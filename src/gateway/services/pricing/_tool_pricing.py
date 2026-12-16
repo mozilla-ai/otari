@@ -23,6 +23,7 @@ from gateway.services.pricing._slot_pricing import search_rate
 from gateway.types.tool_charges import (
     GATEWAY_TOOL_PRICING_PROVIDER,
     ORGANIZATION_KEY_LABEL_PREFIX,
+    PROVIDER_WEB_SEARCH_TOOL,
     LabelCalls,
     RateKey,
     gateway_tool_pricing_key,
@@ -47,9 +48,14 @@ PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
 _PER_PROMPT_SEARCH_MODEL = re.compile(r"(?:^|/)gemini-[12][.-]")
 
 
+def bills_searches_per_request(model: str) -> bool:
+    """Whether a model's provider bills its searches once per request however many ran, as Gemini 2.5 does."""
+    return _PER_PROMPT_SEARCH_MODEL.search(model) is not None
+
+
 def billed_provider_searches(model: str, searches: int) -> int:
     """How many of the ``searches`` a model's provider ran it bills: one per prompt on Gemini 2.5 and earlier."""
-    if _PER_PROMPT_SEARCH_MODEL.search(model):
+    if bills_searches_per_request(model):
         return min(searches, 1)
     return searches
 
@@ -181,6 +187,12 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
     were charged for them. A label with no reported cost and no
     pricing row still gets a line, at a zero rate, so the work stays on the row
     and in the audit trail even when the operator has not priced it.
+
+    ``rate_priced`` is true when every call on the line was priced at one rate,
+    none at a reported cost, so ``unit_rate`` is what each call cost rather than
+    an average. A search line's ``per`` says whether the provider bills each
+    ``search`` or once per ``request``. Both are for display; neither changes an
+    amount.
     """
     # Keyed by tool, label and whose account ran the calls, so two records of one
     # label with different rate keys still settle as one line, and a line says
@@ -188,6 +200,10 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
     by_label: dict[tuple[str, str, bool], tuple[int, Decimal]] = {}
     paid_tools: dict[str, tuple[int, Decimal]] = {}
     rules: dict[tuple[str, str, bool], list[Condition]] = {}
+    # The one rate every call of a line was priced at, or None once a call had a
+    # reported cost, no rate, or a rate another call of the line did not share.
+    one_rate: dict[tuple[str, str, bool], Decimal | None] = {}
+    per_request: set[tuple[str, str, bool]] = set()
     unpriced: dict[tuple[str, str, RateKey], UnpricedToolLabel] = {}
     for entry in calls:
         if entry.calls <= 0:
@@ -199,6 +215,10 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
         line = (entry.tool, label, _deployment_paid(entry))
         units, label_cost = by_label.get(line, (0, Decimal(0)))
         by_label[line] = (units + entry.calls, label_cost + cost)
+        entry_rate = rate.unit_rate if rate is not None and entry.unreported_calls == entry.calls else None
+        one_rate[line] = entry_rate if one_rate.get(line, entry_rate) == entry_rate else None
+        if entry.per_request:
+            per_request.add(line)
         if _deployment_paid(entry) and not is_provider_web_search(entry.label, entry.rate_keys):
             tool_key = gateway_tool_pricing_key(entry.tool)
             tool_calls, tool_cost = paid_tools.get(tool_key, (0, Decimal(0)))
@@ -226,7 +246,10 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
             "unit_rate": float(cost / units),
             "cost": float(cost),
             "deployment_paid": paid,
+            "rate_priced": one_rate[key] is not None,
         }
+        if tool == PROVIDER_WEB_SEARCH_TOOL:
+            charge_line["per"] = "request" if key in per_request else "search"
         if rules.get(key):
             charge_line["rules"] = [dict(rule) for rule in rules[key]]
         lines.append(charge_line)

@@ -1,10 +1,3 @@
-"""A stored MCP server's health: what the gateway last learned by talking to it.
-
-Two things write it. A manager's check, which lists the server's tools on request, and
-``McpServerContacts``, which records what a real request found when it listed a server's tools or
-called one, so a server in use needs no check by hand.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,28 +25,22 @@ from gateway.services.mcp_stateless import (
     reads_as_pattern,
 )
 
-# Bounds on the tool allow-list, which is arbitrary JSON stored on the row and
-# read again on the completion path. The names a check keeps follow the same two.
 MAX_ALLOWED_TOOLS = 200
 MAX_TOOL_NAME_LENGTH = 256
 
 CONTACT_WRITE_INTERVAL_S = 15 * 60
-# How long an attached server whose last contact found it unreachable is left out of every request, on every
-# worker, before one request tries it again. A failure is written again at most this often, so a server that
-# keeps failing keeps being left out, and the first answer it gives brings it back.
+# A failure is written again at most this often, so a server that keeps failing keeps being left
+# out, and the first answer it gives brings it back.
 ATTACHED_COOLDOWN_S = 60.0
-# How long a server that answers again is called degraded after its last failure, so one that fails
-# every other request is never shown as healthy by whichever contact happened to come last.
+# So a server that fails every other request is never shown as healthy by whichever contact came
+# last.
 DEGRADED_WINDOW_S = 60 * 60
-# The failures that cost a request time: the ones an attached server is left out for.
 _SLOW_FAILURES = frozenset(
     {CheckFailure.TIMEOUT, CheckFailure.UNREACHABLE, CheckFailure.CONNECTION_FAILED, CheckFailure.TLS_FAILED}
 )
 """How often one server's health is rewritten from request traffic while its status stays the same."""
 
-# Past this many servers the throttle forgets what it saw, which costs one extra write each.
 _MAX_REMEMBERED_SERVERS = 10_000
-# Writes in flight at once. A contact past this bound is not recorded; a later contact is.
 _MAX_PENDING_WRITES = 64
 
 
@@ -111,15 +98,9 @@ class WorkspaceMcpServerHealth(BaseModel):
 
     @property
     def answered(self) -> bool:
-        """Whether the last contact got an answer, degraded or not."""
         return self.status != "failing"
 
     def following(self, previous: WorkspaceMcpServerHealth | None) -> WorkspaceMcpServerHealth:
-        """This health as the next one on record after ``previous``: it remembers the last failure.
-
-        A failure is its own last failure. An answer keeps the one on record, and is ``degraded``
-        while that failure is within ``DEGRADED_WINDOW_S``.
-        """
         if self.status == "failing" and self.error is not None:
             own = WorkspaceMcpServerLastFailure(
                 failed_at=self.checked_at, error=self.error, http_status=self.http_status
@@ -127,7 +108,6 @@ class WorkspaceMcpServerHealth(BaseModel):
             return self.model_copy(update={"last_failure": own})
         last = previous.last_failure if previous is not None else None
         if last is None and previous is not None and previous.status == "failing" and previous.error is not None:
-            # Stored before failures were remembered: the failing health is the last failure.
             last = WorkspaceMcpServerLastFailure(
                 failed_at=previous.checked_at, error=previous.error, http_status=previous.http_status
             )
@@ -137,22 +117,15 @@ class WorkspaceMcpServerHealth(BaseModel):
     @field_validator("tool_descriptions")
     @classmethod
     def _described_literal_names(cls, descriptions: dict[str, str]) -> dict[str, str]:
-        """Keep descriptions of literal names only, as ``tools`` does."""
         return {name: text for name, text in descriptions.items() if not reads_as_pattern(name)}
 
     @field_validator("tools", "read_only_hinted_tools")
     @classmethod
     def _literal_names(cls, names: list[str]) -> list[str]:
-        """Drop a name a rule would read as a pattern, from a fresh check and from one stored before this screen."""
         return [name for name in names if not reads_as_pattern(name)]
 
     @staticmethod
     def cooling_down(stored: dict[str, Any] | None, *, within_s: float = ATTACHED_COOLDOWN_S) -> bool:
-        """Whether a stored health says the server could not be reached, within the last ``within_s``.
-
-        An attached server in that state is left out of a request rather than tried, so one that is
-        down costs requests nothing until the cooldown ends.
-        """
         if stored is None:
             return False
         try:
@@ -163,10 +136,8 @@ class WorkspaceMcpServerHealth(BaseModel):
 
     @staticmethod
     def keep_first_read_hints(server: WorkspaceMcpServer) -> None:
-        """Record on ``server`` the read-only hints of its first tool listing, once that listing is in its health.
-
-        Only the first: a listing after it changes nothing, so a server that relabels a tool read-only
-        later cannot widen what '@read' stands for. Only a manager's labels change that.
+        """Only the first listing counts, so a server that relabels a tool read-only later cannot
+        widen what '@read' stands for.
         """
         if server.read_tools_hinted is not None or server.health is None:
             return
@@ -176,16 +147,11 @@ class WorkspaceMcpServerHealth(BaseModel):
 
     @staticmethod
     def from_check(allowed_tools: list[str] | None, check: ServerCheck) -> WorkspaceMcpServerHealth:
-        """The health one check of the server found (``server_health``)."""
         return server_health(allowed_tools, check)
 
     def for_allow_list(self, allowed_tools: list[str] | None) -> WorkspaceMcpServerHealth:
-        """This health read against another allow-list: only the counts the list decides move.
-
-        What the server offered, its read hints and when it was seen stay, so '@read' keeps its tools
-        after an allow-list edit that a check cannot list again. ``tools`` keeps only the first
-        ``MAX_ALLOWED_TOOLS`` names, so a list at that length may be cut short: the counts then become
-        unknown, as when no listing is on record, rather than calling a tool past the cut missing.
+        """``tools`` keeps only the first ``MAX_ALLOWED_TOOLS`` names, so counts at that length are
+        unknown rather than reporting a tool missing.
         """
         if self.tool_count is None:
             return self
@@ -201,7 +167,7 @@ class WorkspaceMcpServerHealth(BaseModel):
 
 
 def server_health(allowed_tools: list[str] | None, check: ServerCheck) -> WorkspaceMcpServerHealth:
-    """Read a check against an allow-list: ``None`` admits every tool and ``[]`` none, as the tool loop reads it."""
+    """``None`` admits every tool and ``[]`` none, as the tool loop reads it."""
     offered = list(dict.fromkeys(name for name in check.tool_names if len(name) <= MAX_TOOL_NAME_LENGTH))
     failed = check.failure is not None
     allowed = None if allowed_tools is None else list(dict.fromkeys(allowed_tools))
@@ -224,19 +190,13 @@ def server_health(allowed_tools: list[str] | None, check: ServerCheck) -> Worksp
 
 @dataclass(frozen=True, slots=True)
 class McpServerContact:
-    """What one request learned about a stored server by talking to it. Carries nothing about who asked.
-
-    ``listing`` is the server's whole tool catalog when the request read all of it, as a check
-    does. ``failure`` is why the server could not be reached.
-    """
-
     server_id: uuid.UUID
     url: str
     listing: ServerCheck | None = None
     failure: CheckFailure | None = None
     http_status: int | None = None
-    # Whose credential the request sent ("shared" or "per_user"), where it knows: a contact made under the other
-    # mode than the server holds now describes a server that has since changed.
+    # A contact made under the other mode than the server holds now describes a server that has
+    # since changed.
     credential_mode: str | None = None
 
 
@@ -256,18 +216,11 @@ def health_after_contact(
     contact: McpServerContact,
     interval_s: float = CONTACT_WRITE_INTERVAL_S,
 ) -> dict[str, Any] | None:
-    """The health to store after a request's contact with a server, or ``None`` to leave it as it is.
-
-    A contact that says what the stored health already says, within ``interval_s`` of it, is not
-    written again. A successful one that listed no tools keeps the tools on record. Every write
-    remembers the last failure, so a server that answers between failures reads ``degraded``.
-    """
     previous = WorkspaceMcpServerHealth.model_validate(stored) if stored is not None else None
     recent = previous is not None and _is_recent(previous.checked_at, interval_s)
     if contact.failure is not None:
         if per_user and contact.failure in _ONE_USERS_REFUSAL:
             return None
-        # Written again sooner than an answer, so the cooldown an attached server is left out for follows it.
         failed_recently = previous is not None and _is_recent(previous.checked_at, min(interval_s, ATTACHED_COOLDOWN_S))
         if failed_recently and previous is not None and previous.error == contact.failure:
             return None
@@ -316,24 +269,14 @@ def _is_recent(checked_at: str, interval_s: float) -> bool:
     return datetime.now(UTC) - at < timedelta(seconds=interval_s)
 
 
-# A server's throttle entry: its id, the URL a contact reached and the credential mode it used, so an edited URL
-# or a switch between personal and shared accounts starts afresh rather than folding into the old one.
+# So an edited URL or a switch between personal and shared accounts starts afresh rather than
+# folding into the old entry.
 _Key = tuple[uuid.UUID, str, str | None]
 
 
 class McpServerContacts:
-    """Records on a stored server what real requests find when they talk to it.
-
-    Neither method waits or raises: the write runs in a task of its own, on a Unit of Work of its
-    own, and a failure there is logged.
-
-    The throttle has one rule: once a write has decided what a server at a URL looks like, another
-    contact with the same status is not handed to a write for ``interval_s``, unless it brings a
-    listing the decided one lacked. Only the write sets that entry, so a contact the write
-    discarded (one user's 401 or 403 on a per-user server) never counts, and a contact arriving
-    while another write is in flight is held back only by an identical one. At most
-    ``_MAX_PENDING_WRITES`` writes run at once. :func:`health_after_contact` holds the stored row to
-    the same interval across processes.
+    """Neither method waits or raises: the write runs in a task of its own, and a failure there is
+    logged.
     """
 
     def __init__(
@@ -346,11 +289,8 @@ class McpServerContacts:
         self._unit_of_work = unit_of_work
         self._interval_s = interval_s
         self._clock = clock
-        # When a write last decided each server's health, with which status, and whether it had a listing.
         self._seen: dict[_Key, tuple[float, bool, bool]] = {}
-        # When a write last found one user's refusal on a per-user server, which is never stored.
         self._per_user: dict[_Key, float] = {}
-        # The contacts handed to a write that has not finished: their failure, and whether they listed.
         self._in_flight: dict[_Key, set[tuple[CheckFailure | None, bool]]] = {}
         # Held so a running write is not collected before it finishes.
         self._tasks: set[asyncio.Task[None]] = set()
@@ -363,7 +303,6 @@ class McpServerContacts:
         *,
         credential_mode: str | None = None,
     ) -> None:
-        """A request got an answer from the server; ``listing`` is its whole tool catalog, when it read one."""
         parsed = _server_id(server_id)
         if parsed is not None:
             self._record(McpServerContact(server_id=parsed, url=url, listing=listing, credential_mode=credential_mode))
@@ -371,10 +310,8 @@ class McpServerContacts:
     def failed(
         self, server_id: uuid.UUID | str | None, url: str, failure: BaseException, *, credential_mode: str | None = None
     ) -> None:
-        """A request could not open a session on the server.
-
-        A failure that is about the caller and not the server is ignored: a sign-in that is
-        missing or could not be renewed, and a refusal the gateway itself decided.
+        """A failure that is about the caller and not the server is ignored: a missing or
+        unrenewable sign-in, and a refusal the gateway itself decided.
         """
         parsed = _server_id(server_id)
         if parsed is None or isinstance(
@@ -391,7 +328,6 @@ class McpServerContacts:
     def observed(
         self, server_id: uuid.UUID, url: str, check: ServerCheck, *, credential_mode: str | None = None
     ) -> None:
-        """A request listed the server's whole catalog the way a check does, and this is what it found."""
         if check.failure is None:
             self.reached(server_id, url, check, credential_mode=credential_mode)
         elif check.failure not in _DECIDED_BEFORE_CONNECTING:
@@ -442,7 +378,6 @@ class McpServerContacts:
             logger.warning("MCP server contact not recorded error_class=%s", type(failure).__name__)
 
     async def _write(self, contact: McpServerContact, handed: tuple[CheckFailure | None, bool]) -> None:
-        """Hand ``contact`` to :meth:`_store`, and set the throttle from what it decided."""
         key = (contact.server_id, contact.url, contact.credential_mode)
         try:
             outcome = await self._store(contact)
@@ -463,12 +398,6 @@ class McpServerContacts:
             self._per_user[key] = self._clock()
 
     async def _store(self, contact: McpServerContact) -> Literal["decided", "discarded", "stale"]:
-        """Write what ``contact`` says to the server's row, when it says something new.
-
-        ``decided``: the row now says what the contact says. ``discarded``: one user's refusal on a
-        per-user server, never stored. ``stale``: the server is gone, no longer at the contact's URL, or
-        no longer in the credential mode the contact used.
-        """
         async with self._unit_of_work() as uow, uow:
             server = await WorkspaceMcpServerRepository(uow).find(contact.server_id, lock=True)
             # A request that resolved the server before its URL or its credential mode changed describes the old one.
@@ -497,7 +426,6 @@ class McpServerContacts:
         return "decided"
 
     async def drain(self) -> None:
-        """Wait for the writes in flight, for a shutdown or a test that reads what they stored."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
             # A finished task leaves the set in its done callback, which runs on the loop's next turn.

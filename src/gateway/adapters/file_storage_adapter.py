@@ -381,7 +381,7 @@ def _translate_fsspec_errors(storage_ref: str) -> Iterator[None]:
     except OSError as exc:
         msg = f"fsspec operation failed for {storage_ref!r}: {exc}"
         raise OSError(msg) from exc
-    except Exception as exc:  # noqa: BLE001 — a backend's own client error
+    except Exception as exc:  # noqa: BLE001 - a backend's own client error
         msg = f"fsspec operation failed for {storage_ref!r}: {exc}"
         raise OSError(msg) from exc
 

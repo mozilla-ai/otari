@@ -215,17 +215,9 @@ function isDown(state: {
 // ---------------------------------------------------------------------------
 // Deployment administration
 //
-// The one management surface scoped to the deployment rather than to an
-// organization. `useDeploymentAdminAccess` is its gate, which is why it answers
-// 200 with a boolean where the rest of the prefix refuses a non-operator with
-// 404: a gate cannot be built on a failed request, and hiding a destination
-// grants nothing either way.
-//
-// Read by the deployment accounts, hosted providers and subagent router pages, to word their own
-// refusal, and each holds that decision until this lands. Nothing else asks: the rail and the
-// Overview index need the answer before their first paint, so they take
-// `deployment_operator` off the organization context, which is the same
-// server-side predicate on a read the shell already makes (otari#836).
+// `useDeploymentAdminAccess` answers 200 with a boolean where the rest of this
+// prefix 404s a non-operator. The rail reads `deployment_operator` off the
+// organization context instead, which is cached before first paint.
 // ---------------------------------------------------------------------------
 
 // No `enabled` parameter: both callers sit behind routes whose surfaces

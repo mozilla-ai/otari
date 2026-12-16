@@ -276,6 +276,23 @@ describe("OrganizationMcpServerDetailPage", () => {
     await waitFor(() => expect(reads(calls, `${PATH}/workspaces`)).toBe(2))
   })
 
+  it("undoes a lifted limit from its toast", async () => {
+    const calls = mockApi()
+    const user = userEvent.setup()
+    renderPage()
+    const table = await workspacesTable()
+
+    await pressRowAction(user, "Lift the limit for Beta", table)
+    expect(await screen.findByText("Limit lifted")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.method === "PUT").map((call) => call.body),
+      ).toEqual([{ tools: [] }]),
+    )
+  })
+
   it("holds a row's Set limit while its lift is in flight, until the table is read again", async () => {
     let settleReread = () => {}
     const reread = new Promise<void>((resolve) => {

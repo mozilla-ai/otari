@@ -122,6 +122,8 @@ export const HOSTED_PRICE_RESET_PREVIEW = "hosted-price-reset-preview"
 export const AGENT_RECOMMENDERS = "agent-recommenders"
 // What the subagent router saved, read per window and scope.
 export const SUBAGENT_SAVINGS = "subagent-savings"
+// What each branch cost, read per window and scope; one branch's detail is a child.
+export const RECEIPTS = "receipts"
 // The signed-in identity read on its own (`GET /v1/auth/profile`), for a caller
 // the organization context cannot describe because it has no organization. Not
 // a child of ORGANIZATIONS: switching organization does not change who you are.

@@ -35,14 +35,16 @@ Full-page extraction adds $1.00 per 1,000 pages crawled live.
 """
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._errors import safe_tag
 from any_search._http import is_web_url
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 100
@@ -226,7 +228,7 @@ class YouDotComProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/v1/search"
         response = await self._http.request("POST", endpoint, json=payload, headers={"X-API-Key": self._api_key or ""})
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results", {})
         if not isinstance(results, dict):
             raise _unexpected(response)
@@ -257,26 +259,14 @@ def _with_markdown(extraction: Any) -> Any:
     return {**extraction, "full_page": {**full_page, "extraction_formats": ["markdown", *formats]}}
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object You.com answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        tag = _STATUS_TAGS.get(status)
-        if status == 402:
-            tag = (safe_tag(body.get("error")) if isinstance(body, dict) else None) or "payment_required"
-        raise ProviderError(YouDotComProvider.METADATA.name, status, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(YouDotComProvider.METADATA.name, status, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status, and for a 402 the gateway's flat ``error`` when it looks like one."""
+    if status == 402:
+        return safe_tag(body.get("error")) or "payment_required"
+    return _STATUS_TAGS.get(status)
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(YouDotComProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, YouDotComProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
@@ -316,14 +306,7 @@ def _published(value: Any, response: httpx.Response) -> datetime | None:
 
     ``None`` when You.com sends none, or one in another form, which stays in ``raw``.
     """
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise _unexpected(response)
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        if _ISO_DATE_START.match(value):
-            raise _unexpected(response) from None
-        return None
-    return published if published.tzinfo is not None else published.replace(tzinfo=UTC)
+    iso = isinstance(value, str) and _ISO_DATE_START.match(value)
+    return parse_iso_datetime(
+        value, provider=YouDotComProvider.METADATA.name, response=response, invalid="raise" if iso else "none"
+    )

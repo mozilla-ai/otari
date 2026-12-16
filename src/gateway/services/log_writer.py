@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
@@ -50,7 +52,8 @@ class LogWriter(Protocol):
         """Hand the writer a row, returning whether it accepted it.
 
         Accepted means committed for an inline writer and queued for a batching one,
-        which can still drop a queued row when a flush fails.
+        which can still drop a queued row when a flush fails. A writer that has
+        stopped accepts nothing.
         """
         ...
 
@@ -117,6 +120,9 @@ class BatchLogWriter:
         self._retry_backoff = retry_backoff
         self._stop_timeout = stop_timeout
         self._stopping = asyncio.Event()
+        # Set by ``stop`` and cleared by ``start``. Separate from ``_stopping`` so a
+        # put during the drain is still taken, and only a put after it is refused.
+        self._closed = False
         self._flushing = False
         # Rows taken off the queue and neither written nor counted as dropped yet,
         # so a stop that times out mid-flush counts them among what it drops.
@@ -124,6 +130,10 @@ class BatchLogWriter:
         self._task: asyncio.Task[None] | None = None
 
     async def put(self, log: UsageLog) -> bool:
+        if self._closed:
+            logger.error("BatchLogWriter is stopped; dropping a usage row")
+            ROWS.labels(writer="batch", result="dropped").inc()
+            return False
         try:
             self._queue.put_nowait(log)
         except asyncio.QueueFull:
@@ -138,6 +148,7 @@ class BatchLogWriter:
         ROWS.labels(writer="batch", result="written").inc(len(logs))
 
     async def start(self) -> None:
+        self._closed = False
         self._stopping.clear()
         self._task = asyncio.create_task(self._run())
 
@@ -148,6 +159,9 @@ class BatchLogWriter:
         # progress ends the loop quietly, so no ``TimeoutError`` reaches here.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._drain(), timeout=self._stop_timeout)
+        # Set however the drain ended, so what it did not write is reported by the
+        # put that brought it here instead of being accepted and then dropped.
+        self._closed = True
         lost = self._queue.qsize() + self._taken
         if lost:
             self._taken = 0
@@ -164,6 +178,11 @@ class BatchLogWriter:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+            # A stop deadline that lands while the loop is flushing is swallowed
+            # by the loop, so it is raised again here rather than draining on.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
         await self._flush_all()
 
     async def _run(self) -> None:
@@ -244,18 +263,29 @@ class BatchLogWriter:
                 ROWS.labels(writer="batch", result="dropped").inc()
 
     async def _flush_all(self) -> None:
-        batch: list[UsageLog] = []
-        while not self._queue.empty():
-            try:
-                batch.append(self._queue.get_nowait())
-                self._queue.task_done()
-            except asyncio.QueueEmpty:
-                break
-        self._taken += len(batch)
-        for offset in range(0, len(batch), self._max_batch):
-            chunk = batch[offset : offset + self._max_batch]
-            await self._flush(chunk)
-            self._taken -= len(chunk)
+        """Write the queue until it stays empty.
+
+        Draining once is not enough: a request that finishes while a chunk is
+        being written still hands the writer its row, and taking that row means
+        writing it. ``stop_timeout`` bounds the whole drain, so a queue that
+        keeps filling ends up in ``stop``'s count instead.
+        """
+        while True:
+            batch: list[UsageLog] = []
+            while not self._queue.empty():
+                try:
+                    batch.append(self._queue.get_nowait())
+                    self._queue.task_done()
+                except asyncio.QueueEmpty:  # pragma: no cover - only the loop task takes rows
+                    break
+            if not batch:
+                return
+            self._taken += len(batch)
+            for offset in range(0, len(batch), self._max_batch):
+                chunk = batch[offset : offset + self._max_batch]
+                await self._flush(chunk)
+                self._taken -= len(chunk)
+            QUEUE_DEPTH.set(self._queue.qsize())
 
 
 def create_log_writer(strategy: str, signal: UsageSignalPort) -> LogWriter:
@@ -329,7 +359,27 @@ def _llm_call(log: UsageLog) -> LlmCall:
         selection_reason=log.selection_reason,
         attempt_position=log.attempt_position,
         dispatch_ms=log.dispatch_ms,
+        # Recorded only on an answer encrypted to the client, so the mark never claims a privacy that did not hold.
+        private_inference=log.enclave_attestation is not None,
     )
+
+
+@dataclass(frozen=True)
+class RequestOrigin:
+    """Where the request writing a usage row came from, as ``RecordedUsage`` reports it."""
+
+    key_app: str | None = None
+    harness: str | None = None
+
+
+# Set by the inference preamble once it knows the credential, and read into the facts
+# of each row the request writes. Unset for a row written outside such a request.
+_request_origin: ContextVar[RequestOrigin | None] = ContextVar("usage_request_origin", default=None)
+
+
+def note_request_origin(origin: RequestOrigin) -> None:
+    """Record where this request came from, for the facts of the usage rows it writes."""
+    _request_origin.set(origin)
 
 
 class SignalingLogWriter:
@@ -350,7 +400,7 @@ class SignalingLogWriter:
         # building the facts nor whatever the adapter raises may reach settlement.
         # Built before the row is handed over, because a batch writer flushes it
         # from another task and the facts should not depend on how far it got.
-        usage = _usage_facts(log)
+        usage = _usage_facts(log, _request_origin.get())
         accepted = await self._inner.put(log)
         if accepted and usage is not None:
             await self._announce(usage)
@@ -358,8 +408,9 @@ class SignalingLogWriter:
 
     async def after_commit(self, logs: list[UsageLog]) -> None:
         await self._inner.after_commit(logs)
+        # Settled outside the request that asked for them, so no origin is known.
         for log in logs:
-            usage = _usage_facts(log)
+            usage = _usage_facts(log, None)
             if usage is not None:
                 await self._announce(usage)
 
@@ -376,16 +427,16 @@ class SignalingLogWriter:
         await self._inner.stop()
 
 
-def _usage_facts(log: UsageLog) -> RecordedUsage | None:
+def _usage_facts(log: UsageLog, origin: RequestOrigin | None) -> RecordedUsage | None:
     """The facts ``UsageSignalPort`` is told about ``log``, or ``None`` when they cannot be built."""
     try:
-        return recorded_usage(log)
+        return recorded_usage(log, origin)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Usage row not signaled (%s)", type(exc).__name__)
         return None
 
 
-def recorded_usage(log: UsageLog) -> RecordedUsage:
+def recorded_usage(log: UsageLog, origin: RequestOrigin | None = None) -> RecordedUsage:
     # Unset on a row the request path built, until the column default fills it at flush.
     source = log.source if log.source is not None else SERVED_HERE_SLUG
     return RecordedUsage(
@@ -409,6 +460,8 @@ def recorded_usage(log: UsageLog) -> RecordedUsage:
         integration_traffic=_integration_traffic(source, log.endpoint),
         # Unset, like ``source``, on a row built without it; the column default is false.
         deployment_paid=bool(log.deployment_paid),
+        key_app=origin.key_app if origin is not None else None,
+        harness=origin.harness if origin is not None else None,
     )
 
 

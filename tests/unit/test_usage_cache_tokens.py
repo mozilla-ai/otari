@@ -1,10 +1,3 @@
-"""Unit tests for cache-token capture in the usage carrier and parse sites.
-
-Also covers which cached-token convention a *stored* row is repriced under
-(mozilla-ai/otari#690): the recorded column when it has one, the meters the
-pricing wrote when it does not.
-"""
-
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -70,7 +63,6 @@ def test_from_completion_usage_explicit_overrides_fallback() -> None:
 
 
 def test_from_completion_usage_honors_explicit_zero() -> None:
-    """An explicit cache_read_tokens=0 must not be overridden by the fallback."""
     base = CompletionUsage(
         prompt_tokens=100,
         completion_tokens=20,
@@ -82,8 +74,6 @@ def test_from_completion_usage_honors_explicit_zero() -> None:
 
 
 def test_from_completion_usage_preserves_gateway_usage_cache_fields() -> None:
-    """When the input is already a GatewayUsage, its explicit cache fields are
-    carried over (not silently dropped) without re-supplying them."""
     source = GatewayUsage(
         prompt_tokens=100,
         completion_tokens=20,
@@ -144,7 +134,6 @@ def test_chat_captures_a_cache_write_reported_on_prompt_tokens_details() -> None
 
 
 def _anthropic_chat_usage(five_minute: int, one_hour: int) -> CompletionUsage:
-    """Usage as any-llm's Anthropic Chat Completions conversion reports a cache write."""
     details = PromptTokensDetails(
         cached_tokens=0,
         cache_write_tokens=five_minute + one_hour,
@@ -282,7 +271,6 @@ def test_messages_non_stream_bills_compaction_iterations() -> None:
 
 
 def test_messages_non_stream_captures_1h_cache_write_breakdown() -> None:
-    """Anthropic's optional TTL breakdown is retained for its distinct rate."""
     from anthropic.types.cache_creation import CacheCreation
     from anthropic.types.usage import Usage
     from any_llm.types.messages import MessageResponse
@@ -397,7 +385,6 @@ def test_responses_captures_cache_write_tokens() -> None:
 
 
 def _row(**overrides: object) -> UsageLog:
-    """A stored usage row carrying 1000 prompt tokens with 500 of them cached."""
     fields: dict[str, object] = {
         "id": "row",
         "model": "gpt-4",
@@ -422,7 +409,6 @@ def test_recorded_convention_answers_without_the_meters() -> None:
 
 
 def test_recorded_convention_outranks_the_meter_recovery() -> None:
-    """A recorded convention is read, not re-derived from numbers that only imply it."""
     inclusive_meters = {"total_input_tokens": 1000, "fresh_input_tokens": 500}
     additive_meters = {"total_input_tokens": 1500, "fresh_input_tokens": 1000}
     assert _row_cache_tokens_included(_row(cache_tokens_in_prompt=True, billing_meters=additive_meters)) is True
@@ -430,7 +416,6 @@ def test_recorded_convention_outranks_the_meter_recovery() -> None:
 
 
 def test_unrecorded_convention_falls_back_to_the_meters() -> None:
-    """NULL means "not recorded", which is what keeps rows written before the column working."""
     assert _row_cache_tokens_included(_row(billing_meters={"total_input_tokens": 1000})) is True
     assert _row_cache_tokens_included(_row(billing_meters={"total_input_tokens": 1500})) is False
     # Neither a flag nor meters: nothing recorded the convention, so the ingest

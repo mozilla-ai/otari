@@ -66,6 +66,8 @@ for a component, not for those.
 | `metrics/charts` | `TrendChart`, `Sparkline`, `ChartLegend`, and the `SeriesDef` / `StackedPoint` types |
 | `feedback/ErrorBanner` · `/InfoBanner` · `/EmptyState` · `/EmptyMessage` · `/PageLoading` · `/PageError` · `/ConfirmDialog` · `/FormDialog` · `/ErrorBoundary` · `/Skeleton` · `/errorMessage` | one each |
 | `feedback/Dialog` | `Dialog`, `DialogSection`, and the `DialogSize` / `ScanTone` types |
+| `feedback/Toaster` · `/useToastQueue` | `Toaster` and `TOAST_VISIBLE_LIMIT`; `useToastQueue`, and the `ToastItem` / `ToastInput` types |
+| `feedback/Toast` | `Toast`, the single surface `Toaster` stacks. A page reaches for `useToast` (`shared/hooks`) |
 | `forms/Field` · `/SecretField` · `/TextArea` · `/SearchField` · `/FieldAction` | one component each |
 | `forms/Select` | `Select`, and the `SelectOption` type |
 | `forms/ComboBoxField` | `ComboBoxField`, and the `ComboBoxOption` type |
@@ -196,9 +198,6 @@ How a screen gets its data. A guess there will be wrong:
 - Routing, and adding a rail destination: `web/src/routes/` and the nav registry.
 - Whether to memoize: do not. The React Compiler is enabled.
 
-All four live in [frontend-standards](../../.github/skills/frontend-standards/SKILL.md)
-and [web/AGENTS.md](../AGENTS.md).
-
 ## Topics
 
 | File | Covers |
@@ -232,8 +231,7 @@ call sites, and reaching for one puts a card back on a flat page.
 
 **Ours live in `shared/components/deprecated/`**, which is what makes this
 mechanical rather than a rule somebody has to remember: the specifier says it at
-the call site, and `deprecated/deprecated.test.ts` fails on a call site that is
-not already in its list, naming what to use instead.
+the call site, and Biome's `noRestrictedImports` rule flags new imports.
 
 | Do not use | Use instead | Still in |
 | --- | --- | --- |

@@ -29,18 +29,10 @@ router = APIRouter(
 
 SURFACE = Surface("budgets")
 
-# The rollup below sums exact counters, so its coalesce default is exact too.
 _ZERO = Decimal(0)
 
 
 def _require_single_period_source(duration: int | None, alignment: str | None) -> None:
-    """Refuse the state the table's CHECK refuses, with a message instead of a 500.
-
-    A period comes from a duration or from a calendar boundary. Both set is one
-    concept encoded twice, so the pair would need an "ignored when" rule to mean
-    anything. This moved here with the cadence itself, from the scoped-ceiling
-    route that used to own both.
-    """
     if duration is not None and alignment is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -49,15 +41,12 @@ def _require_single_period_source(duration: int | None, alignment: str | None) -
 
 
 async def _budget_usage(db: AsyncSession, budget_id: str) -> tuple[int, float, float]:
-    """Aggregate active-user spend for one budget: (user_count, total_spend, total_reserved)."""
     row = (
         await db.execute(
             select(
                 func.count(),
-                # ``Decimal`` defaults, not ``0.0``: in PostgreSQL
-                # ``coalesce(numeric, double precision)`` resolves the whole sum
-                # as double precision, which would roll exact counters up through
-                # a binary float on the way to a page that reports them.
+                # Decimal defaults, not 0.0: in PostgreSQL coalesce(numeric, double precision)
+                # resolves the whole sum as double precision.
                 func.coalesce(func.sum(User.spend), _ZERO),
                 func.coalesce(func.sum(User.reserved), _ZERO),
             ).where(User.budget_id == budget_id, User.deleted_at.is_(None))
@@ -92,7 +81,6 @@ async def create_budget(
         raise database_error("create budget", exc) from None
     await db.refresh(budget)
 
-    # A newly created budget has no users assigned yet, so the rollup is zero.
     return BudgetResponse.from_model(budget)
 
 
@@ -107,10 +95,6 @@ async def list_budgets(
     """List the deployment's budgets and the caller's organization's, with pagination."""
     budgets = await service.list_deployment_budgets(organization_id, skip=skip, limit=limit)
 
-    # One grouped query for the whole page instead of a per-budget aggregate, so
-    # listing N budgets stays a fixed two queries rather than N+1. Scoped to the
-    # page's ids: grouping over every budgeted user and then discarding all but
-    # this page would make each call pay for the whole users table.
     page_ids = [budget.budget_id for budget in budgets]
     usage: dict[str, tuple[int, float, float]] = {}
     if page_ids:
@@ -176,20 +160,13 @@ async def update_budget(
             detail=f"Budget with id '{budget_id}' not found",
         )
 
-    # Read before the mutation below, because it is what decides whether the
-    # ceilings naming this budget have to be retimed.
     cadence_before = cadence_of(budget.budget_duration_sec, budget.reset_alignment)
 
-    # Name is tri-state: omit leaves it unchanged, while an explicit null clears
-    # it back to unnamed (unlike the numeric fields, where null is not meaningful).
     if "name" in request.model_fields_set:
         budget.name = request.name
     if request.max_budget is not None:
         budget.max_budget = to_usd(request.max_budget)
-    # Tri-state like the name, and unlike ``max_budget`` above: null is the value
-    # that means "caps nothing on this axis", so a cap that could be raised and
-    # lowered but never taken back off would be a cap with no way out. The
-    # organization-scoped service settles the same two fields the same way.
+    # null on token_limit means caps nothing on this axis, so it is tri-state like name.
     if "token_limit" in request.model_fields_set:
         budget.token_limit = request.token_limit
     if "request_limit" in request.model_fields_set:
@@ -198,10 +175,6 @@ async def update_budget(
         budget.rpm_limit = request.rpm_limit
     if "tpm_limit" in request.model_fields_set:
         budget.tpm_limit = request.tpm_limit
-    # The two cadence fields settle together, because each is only legal in terms
-    # of the other: the pair that has to hold is the one the row ends up with, so
-    # an omitted field contributes what is stored. Switching a rolling budget to a
-    # calendar one is one request that nulls the duration and names the alignment.
     if {"budget_duration_sec", "reset_alignment"} & request.model_fields_set:
         duration = (
             request.budget_duration_sec
@@ -213,15 +186,8 @@ async def update_budget(
         budget.budget_duration_sec = duration
         budget.reset_alignment = alignment
 
-    # A ceiling holds its own window and reads the cadence through this budget, so
-    # changing the cadence without rewriting the windows leaves the two
-    # disagreeing. In one direction that is an enforcement bug rather than a
-    # cosmetic one: `_roll_expired_periods` only updates a row whose `period_end`
-    # is not null, so a budget moved from "no reset" to a periodic cadence would
-    # leave its ceilings with NULL windows that never roll, accumulating spend
-    # forever. Since `b7e1c4a9d2f5` a budget can also belong to an organization,
-    # so the ceilings stranded that way may be a tenant's. Shared with the
-    # tenant-scoped surface rather than written twice.
+    # _roll_expired_periods skips rows with a null period_end, so changing a budget's cadence must
+    # rewrite its ceilings' windows.
     if cadence_of(budget.budget_duration_sec, budget.reset_alignment) != cadence_before:
         await retime_ceilings_for_budget(
             db,

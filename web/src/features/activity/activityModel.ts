@@ -1,15 +1,6 @@
 /**
- * What an activity row means, shared by the page and by the parts it renders.
- *
- * The page reads these to build its columns and its filters; the extracted
- * components read them to render one row, one cell or one detail panel. Split
- * out of `ActivityPage.tsx` so neither imports the other, and so the
- * derivations can be tested without rendering a page.
- *
- * The formatters here are deliberately not reconciled with
- * `shared/helpers/format.ts`, whose `formatUsd`, `formatTokens` and
- * `formatLatency` disagree with them on rounding, grouping and the
- * absent-value spelling; otari#1335 tracks it.
+ * The formatters deliberately differ from `shared/helpers/format.ts` on
+ * rounding, grouping and the absent-value spelling.
  */
 
 import type { ChargeLine, UsageEntry } from "@/client"

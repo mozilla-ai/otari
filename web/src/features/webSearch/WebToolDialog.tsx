@@ -32,9 +32,11 @@ import { formatUnitRate } from "@/shared/helpers/format"
 import { ProviderOptionFields } from "./ProviderOptionFields"
 import {
   buildOptions,
+  NO_PAGES,
+  NO_PAGES_DESCRIPTION,
+  NO_PAGES_LABEL,
   nameProblem,
   sameOptions,
-  servesTheModel,
   splitOptions,
   storedToolRow,
   suggestName,
@@ -404,10 +406,7 @@ export function WebToolDialog({
           placeholder="Choose a provider"
           options={providers.map((entry) => ({
             value: entry.id,
-            label:
-              kind === "search" && !servesTheModel(entry)
-                ? `${entry.id} (search API only)`
-                : entry.id,
+            label: entry.id,
           }))}
           description={
             provider?.doc_url ? (
@@ -430,12 +429,6 @@ export function WebToolDialog({
           {kind === "fetch" && provider.reports_final_url === false ? (
             <InfoBanner tone="warning">
               {provider.id} {REDIRECT_WARNING}
-            </InfoBanner>
-          ) : null}
-          {kind === "search" && !servesTheModel(provider) ? (
-            <InfoBanner tone="warning">
-              The model cannot search with {provider.id} yet; a tool on it
-              serves the search API only.
             </InfoBanner>
           ) : null}
           {isEdit ? null : (
@@ -517,15 +510,18 @@ export function WebToolDialog({
                   placeholder={`The fetch tool (${fetchDefault})`}
                   options={[
                     { value: "", label: `The fetch tool (${fetchDefault})` },
+                    { value: NO_PAGES, label: NO_PAGES_LABEL },
                     ...fetchTools.map((tool) => ({
                       value: tool.name,
                       label: tool.name,
                     })),
                   ]}
                   description={
-                    enrichingProvider?.reports_final_url === false
-                      ? `With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool. ${enrichingProvider.id} ${REDIRECT_WARNING}`
-                      : "With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool."
+                    draft.fetchTool === NO_PAGES
+                      ? NO_PAGES_DESCRIPTION
+                      : enrichingProvider?.reports_final_url === false
+                        ? `With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool. ${enrichingProvider.id} ${REDIRECT_WARNING}`
+                        : "With enrichment on, reads the page for a hit that has no text and bills it as a fetch on that tool."
                   }
                 />
               ) : null}

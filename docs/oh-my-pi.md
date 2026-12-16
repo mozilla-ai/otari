@@ -33,7 +33,8 @@ On a gateway you run, set `OTARI_BASE_URL` to its URL plus `/api/v1` first, as o
 
 ## Differences from pi
 
-Sessions, web search and fetch, and guardrails work as on pi. Subagent routing does not: it relies on pi-subagents, which runs
+Sessions, web search and fetch, guardrails and
+[private inference](pi.md#what-else-it-does) work as on pi. Subagent routing does not: it relies on pi-subagents, which runs
 on pi only. The details are under "Install and use on omp" in the
 [pi-otari README](https://github.com/mozilla-ai/pi-otari#install-and-use-on-omp).
 

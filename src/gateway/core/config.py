@@ -36,6 +36,7 @@ from gateway.core.settings.routing import RoutingSettings
 from gateway.core.settings.tools import ToolSettings
 from gateway.core.settings.traces import TraceSettings
 from gateway.core.settings.update_check import UpdateCheckSettings
+from gateway.core.settings.vector_stores import VectorStoreSettings
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
@@ -84,6 +85,8 @@ TRACE_CONTENT_KEEP = "keep"
 # Response header naming one inference request, minted by the gateway. Clients use
 # it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"
+REPORT_UNAVAILABLE_FILES_HEADER = "Otari-Report-Unavailable-Files"
+UNAVAILABLE_FILES_HEADER = "Otari-Unavailable-Files"
 # Response headers describing how a completion was served: the
 # provider instance that answered (its name, never its base URL), the model it
 # was sent, how many candidates were sent the request, whether a candidate other
@@ -95,6 +98,8 @@ MODEL_HEADER = "Otari-Model"
 ATTEMPT_COUNT_HEADER = "Otari-Attempt-Count"
 FALLBACK_HEADER = "Otari-Fallback"
 DEPLOYMENT_PAID_HEADER = "Otari-Deployment-Paid"
+# Sent as ``true`` only on a request the billing port put on sponsored terms (a free first request).
+SPONSORED_HEADER = "Otari-Sponsored"
 RESPONSE_DURATION_HEADER = "Otari-Response-Duration-Ms"
 # The same duration split into the gateway's own time and the provider's (W3C Server Timing).
 SERVER_TIMING_HEADER = "Server-Timing"
@@ -648,6 +653,7 @@ class GatewayConfig(
     ToolSettings,
     TraceSettings,
     UpdateCheckSettings,
+    VectorStoreSettings,
     BaseSettings,
 ):
     """Gateway configuration with support for YAML files and environment variables."""
@@ -830,6 +836,13 @@ class GatewayConfig(
     enable_metrics: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=False,
         description="Enable Prometheus metrics endpoint at /metrics",
+    )
+    metrics_require_api_key: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
+        default=False,
+        description=(
+            "Serve /metrics only to the master key or an API key holding the metrics:read scope, "
+            "sent as a bearer token. Off by default, which answers anyone who can reach the port."
+        ),
     )
     accept_incoming_trace_context: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=False,
@@ -1022,7 +1035,8 @@ class GatewayConfig(
         description=(
             "Whether an unknown address may create an account with its own organization and "
             "workspace. It applies to POST /api/v1/auth/signup and to a first OAuth sign-in. "
-            "False (the default) limits both to addresses an admin already added. A single-tenant "
+            "False (the default) limits both to an address an organization still wants: an active member, "
+            "or an invitee with a pending invitation. A single-tenant "
             "deployment needs this, because otherwise anyone who can reach the dashboard can "
             "register. True suits a deployment that serves many tenants. The signup form also "
             "requires mail, because a new account cannot sign in until its address is verified. "
@@ -1432,6 +1446,16 @@ class GatewayConfig(
             "its whole deadline and the bound is what stops a hung vendor from taking the "
             "threads the rest of the process needs. Sized once, so config or environment "
             "only. Does not apply to the remote guardrails service."
+        ),
+    )
+    organization_guardrails_need_own_credentials: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Refuse an organization's guardrail definition that leaves a credential to this deployment's "
+            "environment (LAKERA_API_KEY, OPENAI_API_KEY, WATSONX_APIKEY and the like), so no organization's "
+            "checks run on the operator's vendor accounts. Off, a definition may leave a credential to the "
+            "environment unless it names its own endpoint. A definition stored before it was turned on stops "
+            "running until it is given its credentials."
         ),
     )
     tools_header: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(

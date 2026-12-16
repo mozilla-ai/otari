@@ -27,14 +27,21 @@ SESSION_TAG = "session_id"
 # Headers in which an agent harness sends its own session id, and the harness each
 # one belongs to. Each name is the harness's own, so it counts from any client: Claude
 # Code sends ``x-claude-code-session-id`` on every request of a session, opencode
-# ``x-opencode-session-id``, Amp its thread id, and goose its session id. An opencode or
-# goose subagent runs in a session of its own, so it sends its own id.
+# ``x-opencode-session-id``, Amp its thread id, goose its session id, and DeepSeek Harness
+# its session id on DeepSeek's own models. An opencode or goose subagent runs in a session
+# of its own, so it sends its own id.
 HARNESS_SESSION_HEADERS: Mapping[str, str] = {
     "x-claude-code-session-id": "claude-code",
     "x-opencode-session-id": "opencode",
     "x-amp-thread-id": "amp",
     "agent-session-id": "goose",
+    "x-deepseek-harness-session-id": "deepseek-harness",
 }
+
+# The harness the Playground's own completions are shown by. Its ``otari-`` prefix gives it
+# the product mark beside the SDKs. Only the Playground's route sets it: a client that names
+# itself so is recorded with no harness (``unreserved_harness``).
+PLAYGROUND_HARNESS = "otari-playground"
 
 # Session headers that name no harness: LiteLLM's convention, which OpenHands sends with
 # its conversation id. The harness then comes from ``User-Agent``.
@@ -67,7 +74,7 @@ class _MarkedHarness:
 # session's id as ``x-affinity``, so a subagent shares it. OpenClaw sends ``session_id`` and
 # ``x-session-affinity`` once its session affinity is turned on, and its own User-Agent only
 # where it is configured. oh-my-pi sends ``x-claude-code-session-id`` on the Anthropic API,
-# which names the session; its mark names the harness.
+# which names the session, and ``x-session-id`` to other hosts; its mark names the harness.
 _MARKED_HARNESSES = (
     _MarkedHarness("codex", (("originator", "codex"), ("user-agent", "codex")), ("thread-id", "session-id")),
     _MarkedHarness("kilo-code", (("user-agent", "kilo-code/"), ("user-agent", "kilo/")), ("x-session-id",)),
@@ -82,7 +89,7 @@ _MARKED_HARNESSES = (
     _MarkedHarness(
         "openclaw", (("originator", "openclaw"), ("user-agent", "openclaw/")), ("session_id", "x-session-affinity")
     ),
-    _MarkedHarness("oh-my-pi", (("user-agent", "omp/"),), ()),
+    _MarkedHarness("oh-my-pi", (("user-agent", "omp/"),), ("x-session-id",)),
 )
 
 # ``User-Agent`` product names a harness is known by, where it differs from the name shown.
@@ -246,6 +253,13 @@ def is_subagent(headers: Mapping[str, str]) -> bool:
     return any(_clean(headers.get(header)) is not None for header in HARNESS_SUBAGENT_HEADERS)
 
 
+def unreserved_harness(harness: str | None) -> str | None:
+    """The harness a client named, or None where it claims one only the gateway may set."""
+    if harness is not None and harness.lower() == PLAYGROUND_HARNESS:
+        return None
+    return harness
+
+
 def harness_of(headers: Mapping[str, str]) -> str | None:
     """The agent or client that sent the request, from its ``User-Agent`` product name.
 
@@ -260,7 +274,7 @@ def harness_of(headers: Mapping[str, str]) -> str | None:
     for header, harness in HARNESS_SESSION_HEADERS.items():
         if headers.get(header):
             return harness
-    return _user_agent_product(headers)
+    return unreserved_harness(_user_agent_product(headers))
 
 
 def _user_agent_product(headers: Mapping[str, str]) -> str | None:
@@ -364,3 +378,8 @@ class RequestClient:
         harness = harness_of(headers)
         version = _client_version_of(headers) if harness and _user_agent_names(headers, harness) else None
         return cls(harness, _client_language_of(headers), version)
+
+    @classmethod
+    def playground(cls) -> "RequestClient":
+        """The dashboard's Playground, which a browser sends but which is no client the browser names."""
+        return cls(PLAYGROUND_HARNESS, None, None)

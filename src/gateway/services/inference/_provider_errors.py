@@ -45,6 +45,7 @@ from gateway.services.inference._upstream_errors import (
     is_empty_completion,
     is_provider_billing_error,
     is_provider_credential_rejection,
+    is_provider_reported_error,
     is_upstream_connect_failure,
     is_upstream_request_fault,
     is_upstream_stream_interrupted,
@@ -281,7 +282,12 @@ def _structured_output_failed_detail(exc: BaseException) -> str:
 
 def _is_upstream_failure(exc: BaseException) -> bool:
     """Whether ``exc`` came from the provider rather than from the gateway."""
-    if isinstance(exc, IncompleteStreamError) or upstream_exception_shape(exc) != (None, None):
+    if (
+        isinstance(exc, IncompleteStreamError)
+        or upstream_exception_shape(exc) != (None, None)
+        or is_upstream_stream_interrupted(exc)
+        or is_provider_reported_error(exc)
+    ):
         return True
     return any(isinstance(current, AnyLLMError) for current in upstream_exception_chain(exc))
 

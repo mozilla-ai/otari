@@ -32,10 +32,7 @@ import {
 
 const fetchAllBudgets = () => fetchAllRows<Budget>("/budgets")
 
-// `enabled` is for a page that composes this deployment-wide read into a
-// tenant-scoped one: since #821 it answers 403 to anyone who does not operate
-// the deployment, so a caller who knows they are a tenant declines to ask rather
-// than surfacing the refusal (otari#838).
+// `/budgets` 403s for a non-operator; `enabled` lets a tenant page skip it.
 export function useBudgets(enabled = true) {
   return useQuery({
     queryKey: [BUDGETS],
@@ -211,19 +208,8 @@ export function useDeleteScopedBudget() {
 // ---------------------------------------------------------------------------
 // The organization's own budgets and spend ceilings
 //
-// The tenant-scoped counterpart to the budgets and scoped-budget hooks above,
-// which read `/budgets` and `/scoped-budgets` and have answered 403 to
-// anyone who does not operate the deployment since #821. These read the
-// caller's own organization instead, and are owner-or-admin on both halves:
-// unlike the rate overrides, a cap is a statement about what colleagues may
-// spend, so the roles matrix has it Hidden for a member (otari-ai#1943). The
-// exception is `useOwnSpendCeilings`, the limits on the caller themselves.
-//
-// A ceiling naming a budget the organization does not own reports `manageable`
-// false. Those are what the otari-ai cutover writes, and they are listed rather
-// than hidden because they are enforcing today; the page offers to move one onto
-// one of the organization's own budgets instead of pretending it can edit the
-// figure.
+// Owner-or-admin only, except `useOwnSpendCeilings`. A ceiling on a budget the
+// organization does not own reports `manageable` false but still enforces.
 // ---------------------------------------------------------------------------
 
 export function useOrganizationBudgets(enabled = true) {
@@ -240,14 +226,6 @@ export function useOrganizationBudgets(enabled = true) {
   })
 }
 
-/**
- * One page of the organization's spend ceilings, with the total.
- *
- * Read whole until otari#1420: the Overview also read it, for a worst-case
- * aggregate, and a second reader wanting every row is what kept this a walk.
- * That reader moved to the summary endpoint in otari#1425, so the table is the
- * only one left and can ask for the page it shows.
- */
 export function useOrganizationSpendCeilings(
   page: number,
   pageSize: number,
@@ -284,16 +262,8 @@ export function useOrganizationSpendCeilings(
       previousQuery?.queryKey[1] === (context?.organization?.id ?? null)
         ? previous
         : undefined,
-    // A callback, because this is the one read here that a *role* opens, and a
-    // role moves under a mounted query. Switching organization invalidates
-    // everything cached, and React Query resolves a plain `enabled` from the
-    // render before, so an owner or admin here who is a member there refetched
-    // this owners-and-admins-only read under the role just left and the page
-    // reported the refusal (otari#1300). A callback is resolved when the
-    // refetch is decided, by which point the switch has written the new
-    // context, so the read is withheld rather than made and apologized for.
-    // The gate reopens on the caller's next render, which is where `enabled`
-    // is worked out again from the context now in its hands.
+    // A callback: a plain `enabled` is resolved from the previous render, so
+    // after an organization switch this read would refetch under the old role.
     enabled: () =>
       enabled &&
       queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
@@ -351,13 +321,15 @@ function invalidateOrganizationSpend(
 /**
  * Reads the spend ceilings again after a write elsewhere that makes them on
  * the server: a new workspace default caps everyone already in the workspace.
- * The roster carries each placement's ceiling too.
+ * The roster carries each placement's ceiling too, and an operator reads them
+ * as scoped budgets.
  */
 export function useRefreshSpendCeilings() {
   const queryClient = useQueryClient()
   return () => {
     invalidateOrganizationSpend(queryClient)
     void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+    void queryClient.invalidateQueries({ queryKey: [SCOPED_BUDGETS] })
   }
 }
 
@@ -460,10 +432,8 @@ export type MemberCeilingRow = Pick<
 >
 
 /**
- * Reads and writes workspace members' ceilings on the surface the caller may
- * use: the deployment's for an operator, the organization's for its owners and
- * admins, who get 403 from `/scoped-budgets` (#821). The same rows either way;
- * the organization's surface only accepts budgets the organization owns.
+ * Owners and admins get 403 from `/scoped-budgets`; the organization's surface
+ * accepts only budgets the organization owns.
  */
 export function useMemberCeilingWriter(surface: "deployment" | "organization") {
   const queryClient = useQueryClient()

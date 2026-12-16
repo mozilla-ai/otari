@@ -9,6 +9,7 @@ contract.
 from __future__ import annotations
 
 import json
+import logging
 import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter
+from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter, _failure_detail
 from gateway.services.code_execution import ContainerLease
 from gateway.services.sandbox_backend import (
     CODE_EXECUTION_TOOL_NAME,
@@ -37,7 +38,7 @@ from gateway.types.code_execution import CodeExecutionResult, ResultBlock
 class _MockTransport(httpx.AsyncBaseTransport):
     """Tiny in-process httpx transport that routes requests to a handler dict."""
 
-    def __init__(self, handlers: dict[tuple[str, str], httpx.Response | Exception]) -> None:
+    def __init__(self, handlers: dict[tuple[str, str], httpx.Response | Exception | list[httpx.Response]]) -> None:
         self._handlers = handlers
         self.captured: list[httpx.Request] = []
         self.closed = False
@@ -53,6 +54,9 @@ class _MockTransport(httpx.AsyncBaseTransport):
         handler = self._handlers.get(key)
         if handler is None:
             return httpx.Response(404, json={"error": f"no handler for {key}"})
+        if isinstance(handler, list):
+            # A scripted route: each call takes the next answer, the last one repeating.
+            return handler.pop(0) if len(handler) > 1 else handler[0]
         if isinstance(handler, Exception):
             raise handler
         return handler
@@ -659,6 +663,156 @@ async def test_schema_violation_message_omits_the_payload(monkeypatch: pytest.Mo
     rendered = "".join(traceback.format_exception(excinfo.value))
     assert secret not in rendered
     assert "result_block.content" in str(excinfo.value)
+
+
+_CREDENTIALED_SANDBOX_URL = "https://sandbox-bearer-token@sandbox.example"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lease_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_async_client({("POST", "/sessions"): httpx.Response(500)}, monkeypatch)
+
+    with pytest.raises(SandboxNotReachableError) as a_failed_lease:
+        async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            pass
+
+    rendered = "".join(traceback.format_exception(a_failed_lease.value))
+    assert "sandbox-bearer-token" not in rendered
+    assert "500" in str(a_failed_lease.value)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_operation_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chained traceback counts too: the log renders it beside the message."""
+    _patched_async_client(
+        {
+            ("GET", "/sessions/s1/files/list"): httpx.Response(200, json={"files": []}),
+            ("POST", "/sessions/s1/exec"): httpx.Response(500),
+            ("POST", "/sessions/s1/files"): httpx.Response(500),
+        },
+        monkeypatch,
+    )
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        with pytest.raises(SandboxNotReachableError) as a_refused_exec:
+            await session.execute("1", language="python", timeout_s=5)
+        with pytest.raises(SandboxNotReachableError) as a_refused_upload:
+            await session.put_file("in.txt", b"data", mime_type="text/plain")
+
+    for raised in (a_refused_exec.value, a_refused_upload.value):
+        assert "sandbox-bearer-token" not in "".join(traceback.format_exception(raised))
+        assert "500" in str(raised)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_does_not_carry_the_backend_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_async_client(
+        {
+            ("GET", "/sessions/s1/files/list"): httpx.Response(200, json={"files": []}),
+            ("GET", "/sessions/s1/files"): httpx.Response(500),
+        },
+        monkeypatch,
+    )
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        with pytest.raises(SandboxNotReachableError) as a_refused_read:
+            async for _chunk in session.read_file("out.txt", budget_bytes=1024):
+                pass
+
+    rendered = "".join(traceback.format_exception(a_refused_read.value))
+    assert "sandbox-bearer-token" not in rendered
+    assert "500" in str(a_refused_read.value)
+
+
+@pytest.mark.asyncio
+async def test_an_unlistable_workspace_does_not_log_the_backend_credential(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A backend without ListFiles answers 404, which is routine and still names the URL."""
+    _patched_async_client(
+        {
+            # The first list answers so the resume probe passes; the second is the
+            # one the session itself makes, and its 404 is the routine case.
+            ("GET", "/sessions/s1/files/list"): [httpx.Response(200, json={"files": []}), httpx.Response(404)],
+            ("DELETE", "/sessions/s1"): httpx.Response(204),
+        },
+        monkeypatch,
+    )
+    caplog.set_level(logging.DEBUG, logger="gateway.adapters.code_execution_adapter")
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        assert await session.list_files() == []
+
+    not_listable = [record for record in caplog.records if "not listable" in record.getMessage()]
+    assert not_listable, "the routine 404 is reported at debug"
+    for record in not_listable:
+        assert "sandbox-bearer-token" not in caplog.text
+        assert "HTTP 404" in record.getMessage()
+
+
+_TRANSPORT_FAILURES: list[type[httpx.RequestError]] = [httpx.ConnectError, httpx.ReadTimeout]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", _TRANSPORT_FAILURES)
+async def test_a_failed_lease_names_the_failure_without_its_credential(
+    monkeypatch: pytest.MonkeyPatch, failure: type[httpx.RequestError]
+) -> None:
+    _patched_async_client({("POST", "/sessions"): failure("connection refused")}, monkeypatch)
+
+    with pytest.raises(SandboxNotReachableError) as a_failed_lease:
+        async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            pass  # pragma: no cover - enter raises
+
+    assert "sandbox-bearer-token" not in "".join(traceback.format_exception(a_failed_lease.value))
+    assert failure.__name__ in str(a_failed_lease.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", _TRANSPORT_FAILURES)
+async def test_a_failed_read_names_the_failure_without_its_credential(
+    monkeypatch: pytest.MonkeyPatch, failure: type[httpx.RequestError]
+) -> None:
+    _patched_async_client(
+        {
+            ("GET", "/sessions/s1/files/list"): httpx.Response(200, json={"files": []}),
+            ("GET", "/sessions/s1/files"): failure("the read never finished"),
+        },
+        monkeypatch,
+    )
+
+    async with ProtocolCodeExecutionAdapter(_CREDENTIALED_SANDBOX_URL).open_session(
+        timeout_s=5, session_ttl_s=30, resume="s1"
+    ) as session:
+        with pytest.raises(SandboxNotReachableError) as a_failed_read:
+            async for _chunk in session.read_file("out.txt", budget_bytes=1024):
+                pass
+
+    assert "sandbox-bearer-token" not in "".join(traceback.format_exception(a_failed_read.value))
+    assert failure.__name__ in str(a_failed_read.value)
+
+
+@pytest.mark.parametrize("failure", _TRANSPORT_FAILURES)
+def test_a_transport_error_with_no_request_is_named_by_its_type(failure: type[httpx.RequestError]) -> None:
+    """httpx raises when a RequestError has no request, so the summary never reads one blindly."""
+    exc = failure("no request was attached")
+
+    assert _failure_detail(exc) == failure.__name__
+
+
+def test_a_transport_error_with_a_request_names_its_redacted_url() -> None:
+    request = httpx.Request("POST", _CREDENTIALED_SANDBOX_URL + "/sessions")
+
+    detail = _failure_detail(httpx.ConnectError("connection refused", request=request))
+
+    assert detail.startswith("ConnectError to ")
+    assert "sandbox-bearer-token" not in detail
 
 
 @pytest.mark.asyncio

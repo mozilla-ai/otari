@@ -1,47 +1,5 @@
-"""Setting and changing the password a dashboard sign-in uses.
-
-One endpoint, ``PUT /api/v1/auth/password``, and it always acts on the caller's own
-identity. There is deliberately no way here for an admin to set somebody else's
-password: an address on the roster with no password is an identity waiting for
-the signup and reset flows in #650, not one an operator should be able to take
-over.
-
-**Claiming a deployment.** First boot leaves a deployment with an
-operator identity that has no address and no password
-(`gateway.services.tenancy.provisioning_service`), and with the master key still
-accepted as the dashboard login. The first call here *by that identity* supplies
-an address and a password, and that single act is what retires master-key
-sign-in and turns email and password into the steady-state login
-(mozilla-ai/otari-ai#1716). Nothing schedules it and nothing expires: a
-deployment that never claims goes on signing in with the master key
-indefinitely, including one where every member has since set a password of their
-own, because the credential this retires resolves to the operator and to nobody
-else (#702).
-
-**Which proof is required, and why it differs.** The table is small and every
-row has a reason:
-
-| Caller | Identity has a password | Required |
-| --- | --- | --- |
-| Master key, in a header | no | nothing further: the claim |
-| Master key, in a header | yes | nothing further: operator recovery |
-| Session cookie | no | nothing further: the session itself is the proof |
-| Session cookie | yes | the current password |
-
-A cookie-authenticated caller with no password is the ordinary state of somebody
-who signs in through Google, GitHub or a passkey, and of a roster entry that
-never set one. There is no old password to prove, and the session in hand is
-already a completed sign-in, so this is where such an identity gains a password
-rather than a wall it cannot get past (mozilla-ai/otari-ai#2099). The dashboard
-renders that form from ``has_password`` on the membership context's ``caller``,
-which is the same question asked ahead of the request.
-
-The master key never has to present the current one because it is the
-deployment-wide credential: a caller holding it can already do anything the
-management API can, so demanding a password they have forgotten would lock the
-dashboard while leaving the API open. That is what keeps this change from being
-able to strand an operator, and it is why no separate reset endpoint is needed
-before #650 ships one for people who hold no master key.
+"""This route only acts on the caller's own identity, and an identity a provider signs in is refused
+a first password.
 """
 
 from typing import Annotated
@@ -60,19 +18,8 @@ from gateway.services.tenancy.email_address import validated_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity
 from gateway.services.tenancy.user_service import set_password, update_password
 
-# Auth is declared on the router rather than left to arrive through
-# ``CurrentIdentity``, matching `organizations.py`: the credential check is then
-# a property of the route and not of an argument a handler could forget.
-# A deliberately generous ceiling, and deliberately *not* ``MAX_PASSWORD_BYTES``.
-# The real limit is counted in bytes, so the readable refusal ("at most 72 bytes;
-# accented characters count for more than one") has to come from
-# ``validate_new_password`` in the service rather than from a character count here.
-# A schema bound of 72 would pre-empt it with a less useful 422 and would refuse
-# a 73-character password with the wrong explanation. This bound exists only to
-# stop an absurd body being buffered and hashed, which is a different job from
-# the policy. The sign-in schema bounds its own password at ``MAX_PASSWORD_BYTES``
-# for the opposite reason: nothing longer could match a stored hash, so there is
-# no policy message to preserve there.
+# Deliberately generous: the 72-byte limit is counted in bytes and its readable refusal comes from
+# validate_new_password.
 _MAX_SUBMITTED_PASSWORD = 1024
 
 router = APIRouter(
@@ -120,10 +67,7 @@ class SetPasswordRequest(BaseModel):
             "the identity has no sign-in address yet)."
         ),
     )
-    # The column is ``varchar(255)``, so a longer address is a 500 from the
-    # driver rather than a refusal the caller can read. This bounds the raw
-    # value; ``validated_email`` bounds the normalized one, which is a different
-    # number when lower-casing lengthens the string.
+    # The column is varchar(255), so a longer address would be a 500 from the driver.
     email: str | None = Field(
         default=None,
         max_length=MAX_STORED_ADDRESS_LENGTH,
@@ -179,43 +123,24 @@ async def set_dashboard_password(
     member who forgot their password, send them a link with
     ``POST /api/v1/admin/users/{user_id}/password-link``.
 
+    Refused with 409 for an account that signs in through a provider and holds no
+    password: the provider it names is how that account signs in, so this route
+    does not give it a password as well. An account that holds both already can
+    still change the password it has.
+
     Every other session this identity holds ends, the caller's own excepted, so
     a cookie stolen before the change does not outlive it.
     """
-    # ``verify_master_key`` returns the raw key when the request was
-    # header-authenticated and None when the session cookie authenticated it, so
-    # this is the "does the caller hold the deployment credential" signal the
-    # table in the module docstring turns on, rather than a re-read of the
-    # headers here.
     by_master_key = master_key is not None
     keep_session = _caller_session_hash(request, by_master_key=by_master_key)
-    # Resubmitting the address the identity already holds is not a change, and
-    # refusing it would break any client that keeps one form for both claiming
-    # and changing a password. Normalized on both sides, because the stored
-    # value is only lower-cased when this tree wrote it: a row from a
-    # convergence backfill or from an operator's own SQL can carry any casing,
-    # which ``UserRepository.get_by_email`` already accounts for, and comparing
-    # a normalized candidate against a raw column would refuse an identity its
-    # own address.
-    #
-    # The stored side gets ``.strip().lower()`` and not ``validated_email``,
-    # matching how ``get_by_email`` normalizes its argument. Running the shape
-    # check over a column value would raise ``InvalidEmailError`` for a stored
-    # address that is malformed or over-width once normalized, which tells a
-    # caller who submitted a perfectly good address that theirs is invalid, and
-    # quotes the stored one back at them. Those rows are exactly the ones this
-    # comparison exists for, so it must not be the thing that refuses them.
+    # Compare with strip().lower() on both sides: stored rows may carry any casing, and
+    # validated_email would raise on a malformed one.
     if body.email is not None and identity.email is not None:
         if validated_email(body.email) != identity.email.strip().lower():
             raise EmailChangeNotSupportedError
         body = body.model_copy(update={"email": None})
-    # Resolved *before* the write, not read back after it. ``set_password`` and
-    # ``update_password`` each commit, so a read placed after that commit can
-    # fail on its own and turn a change that already landed into a 500; the
-    # caller would then retry with a ``current_password`` that is no longer the
-    # current one. Nothing about the answer needs the write to have happened:
-    # the operator either already holds a password, or this very call is the one
-    # giving them one, and no other identity's password moves the switch (#702).
+    # Resolved before the write: set_password and update_password commit, and a failing read
+    # afterwards would turn a landed change into a 500.
     operator = await load_bootstrap_identity(db)
     claims_the_deployment = operator is not None and operator.id == identity.id
     was_already_claimed = operator is not None and operator.hashed_password is not None
@@ -232,10 +157,6 @@ async def set_dashboard_password(
             keep_session_token_hash=keep_session,
         )
     else:
-        # An account with no address is not evidence of deployment authority: an account
-        # provisioned by an organization's own connection holds none either. So the
-        # authority is derived from what the caller actually proved rather than from the
-        # state of the account, and a session records an address nobody has proved.
         holds_deployment_authority = by_master_key or (claims_the_deployment and not was_already_claimed)
         await set_password(
             db,
@@ -246,12 +167,7 @@ async def set_dashboard_password(
             email=body.email,
             keep_session_token_hash=keep_session,
         )
-    assert identity.email is not None  # guaranteed by set_password
-    # Derived rather than hardcoded True: this route acts on the caller's own
-    # identity, and only the operator's password retires master-key sign-in
-    # (#702). A member changing theirs on an unclaimed deployment answers False,
-    # which is what stops the dashboard telling them it retired a login that is
-    # still the only one their operator has.
+    assert identity.email is not None
     return PasswordResponse(
         email=identity.email,
         master_key_sign_in_retired=was_already_claimed or claims_the_deployment,
@@ -259,12 +175,8 @@ async def set_dashboard_password(
 
 
 def _caller_session_hash(request: Request, *, by_master_key: bool) -> str | None:
-    """The stored hash of the caller's own session, so the change does not sign them out.
-
-    None for a header-authenticated caller. A request carrying header
-    credentials is never authenticated by its cookie (``get_session_identity``
-    refuses to look), so a cookie that happens to ride along on such a request
-    is not "the caller's session" and gets no exemption.
+    """None for a header-authenticated caller: a cookie riding along on such a request is not the
+    caller's session.
     """
     if by_master_key:
         return None

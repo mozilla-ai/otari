@@ -180,6 +180,7 @@ export function AcceptInvitationPage() {
               <OAuthContinueRows
                 providers={providers}
                 termsAccepted={accept.variables?.terms_accepted === true}
+                ipConsent={accept.variables?.ip_consent === true}
               />
             </>
           ) : (

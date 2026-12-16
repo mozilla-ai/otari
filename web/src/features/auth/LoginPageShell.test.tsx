@@ -60,10 +60,7 @@ it("flips between light and dark with one control and no animation control", asy
   )
 })
 
-// The layout fact being pinned: the appearance toggle's box is 44x44 at every
-// width, with no `md:` step down, because the header it sits in is `min-h-14`
-// and has the room. jsdom performs no layout, so the classes that cause the box
-// are the only thing a unit test can see (#1336).
+// jsdom performs no layout, so the classes are what is pinned.
 it("keeps the appearance toggle at the 44px touch floor", () => {
   renderShell()
   const toggle = screen.getByRole("button", {

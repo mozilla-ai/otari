@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
@@ -25,16 +26,13 @@ _TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 
 def _claimed_and_verified(
-    client: TestClient, master_key_header: dict[str, str], mail: RecordingTransport, *, email: str
+    client: TestClient,
+    seed_member: SeedMember,
+    mail: RecordingTransport,
+    *,
+    email: str,
 ) -> None:
-    assert (
-        client.post(
-            f"{API_ROOT}/organizations/me/members",
-            json={"email": email, "role": "member"},
-            headers=master_key_header,
-        ).status_code
-        == 201
-    )
+    seed_member(email=email)
 
     signup = client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD})
     assert signup.status_code == 200, signup.text
@@ -44,15 +42,15 @@ def _claimed_and_verified(
 
 def test_reset_request_then_confirm_then_sign_in(
     client: TestClient,
-    master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     configure_mail(monkeypatch, test_config)
     monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
 
-    _claimed_and_verified(client, master_key_header, recorded_mail, email="ada@example.com")
+    _claimed_and_verified(client, seed_member, recorded_mail, email="ada@example.com")
 
     requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
     assert requested.status_code == 200, requested.text

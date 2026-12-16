@@ -31,7 +31,7 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from any_llm import AnyLLM, LLMProvider
@@ -53,6 +53,10 @@ from pydantic import BaseModel
 from gateway.log_config import logger
 from gateway.services.providers import aresponses
 from gateway.services.traces import resolve_session
+from gateway.streaming import close_stream_quietly
+
+if TYPE_CHECKING:
+    from gateway.services.traces import NativeToolCapture
 
 RESPONSES_INSTANCE_FIELD = "_otari_responses_instance"
 """Names the instance whose Responses API serves this call, set only for one that opted in.
@@ -175,7 +179,9 @@ def conversation_cache_key(headers: Mapping[str, str], *, session_label: str | N
     return {CONVERSATION_CACHE_KEY_FIELD: f"{session.source}:{session.key}"}
 
 
-async def call_messages(native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any]) -> Any:
+async def call_messages(
+    native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+) -> Any:
     """Run ``amessages`` keyword arguments natively, or through the provider's Responses API when marked.
 
     ``native`` is the caller's ``amessages``, taken as an argument so the caller's
@@ -189,7 +195,7 @@ async def call_messages(native: Callable[..., Awaitable[Any]], kwargs: dict[str,
         if provider is not None and serves_responses_natively(provider):
             if isinstance(conversation_key, str) and not kwargs.get("prompt_cache_key"):
                 kwargs["prompt_cache_key"] = conversation_key
-            return await amessages_via_responses(kwargs, instance=instance)
+            return await amessages_via_responses(kwargs, instance=instance, native_capture=native_capture)
         if str(provider) not in _warned_unsupported:
             _warned_unsupported.add(str(provider))
             logger.warning(
@@ -207,14 +213,18 @@ async def call_messages(native: Callable[..., Awaitable[Any]], kwargs: dict[str,
 
 
 async def amessages_via_responses(
-    kwargs: dict[str, Any], *, instance: str
+    kwargs: dict[str, Any], *, instance: str, native_capture: NativeToolCapture | None = None
 ) -> MessageResponse | AsyncIterator[MessageStreamEvent]:
     """Run ``amessages`` keyword arguments as a call to ``instance``'s Responses API, answering in Messages shape."""
     responses_kwargs = responses_kwargs_for(kwargs, instance=instance)
     if responses_kwargs.get("stream"):
         events = await aresponses(**responses_kwargs)
+        if native_capture is not None:
+            events = native_capture.stream_original(events)  # type: ignore[arg-type]
         return _stream_events(events, instance=instance)  # type: ignore[arg-type]
     response = await aresponses(**responses_kwargs)
+    if native_capture is not None:
+        native_capture.observe_original(response)
     return message_from_response(_as_dict(response), instance=instance)
 
 
@@ -918,9 +928,12 @@ class _StreamTranslator:
 
 async def _stream_events(events: AsyncIterator[Any], *, instance: str) -> AsyncIterator[MessageStreamEvent]:
     translator = _StreamTranslator(instance)
-    async for raw in events:
-        event = _as_dict(raw)
-        if not isinstance(event, dict):
-            continue
-        for translated in translator.translate(event):
-            yield translated
+    try:
+        async for raw in events:
+            event = _as_dict(raw)
+            if not isinstance(event, dict):
+                continue
+            for translated in translator.translate(event):
+                yield translated
+    finally:
+        await close_stream_quietly(events)

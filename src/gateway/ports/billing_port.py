@@ -1,45 +1,22 @@
-"""Funding decisions for requests the deployment itself pays for.
-
-The seam between the core and whichever build pays for a request that runs on
-credentials the deployment owns. A request served from the caller's own
-provider key never reaches this port: that caller is billed by their upstream
-directly. Only deployment-paid traffic does, because only there does the
-deployment owe the upstream bill and so has something to meter.
-
-Billing is the overlay-only row of ``ARCHITECTURE.md``'s capability lines: the
-core adapter is a Null Object, so a deployment can serve deployment-paid
-traffic with no funding model at all, and nothing in the core needs to know
-whether real billing exists anywhere.
-
-Every method joins the caller's unit of work and commits nothing, so a hold,
-the charge that consumes it, and whatever record the caller keeps of them
-either all land or none do. That holds only where the caller's session is the
-one the port was resolved against; see ``PortSessionDep`` in
-``gateway.api.deps`` for which routes share it and which do not.
-
-Each gate is a decision, not a reading: it either returns or raises
-:class:`InsufficientFundsError`. Callers get no funding amounts to interpret,
-so "this deployment does not bill" and "this organization is out of funds"
-cannot be confused at a call site.
+"""Every method joins the caller's unit of work and commits nothing; gates raise
+:class:`InsufficientFundsError` and expose no amounts.
 """
 
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Protocol
 
-# What a caller is told when the billing port cannot say whether an organization's funds cover a request.
 FUNDS_CHECK_UNAVAILABLE_DETAIL = "This organization's funds could not be checked. Retry later."
 
 
 @dataclass(frozen=True)
 class BilledModel:
-    """The model a deployment-paid call is served on, so an adapter can fund models differently.
-
-    ``open_weights`` is ``False`` only for a closed model (Claude, GPT, Gemini,
-    Grok and their providers); any other model counts as open-weight.
+    """``open_weights`` is ``False`` only for a closed model (Claude, GPT, Gemini, Grok and their
+    providers).
     """
 
     provider: str
@@ -51,8 +28,6 @@ class BilledModel:
 
 @dataclass(frozen=True)
 class ToolUse:
-    """The successful calls of one gateway-run tool that a charge pays for, and their part of its amount."""
-
     calls: int
     amount: Decimal
     """USD, already included in the charge's ``amount``."""
@@ -62,17 +37,58 @@ NO_TOOLS: Mapping[str, ToolUse] = MappingProxyType({})
 """The ``tools`` of a charge that pays for no gateway-run tool call."""
 
 
-class InsufficientFundsError(Exception):
-    """Raised when an organization's funds cannot cover a deployment-paid request.
+@dataclass(frozen=True)
+class InvocationFacts:
+    """Read from content types, MIME types and field names, never from prompt text."""
 
-    The port owns this error so a caller can refuse a request without naming
-    the funding model that produced it. An adapter may raise a subclass
-    carrying its own wording; ``available`` is the amount the decision was made
-    against, in USD, and is zero when the organization has no funding record at
-    all. ``public_message`` is what the caller is told, and so carries nothing
-    an adapter would not show them. ``action_url`` is where the organization
-    adds funds, when the adapter knows one; the refusal then names it.
+    operation: str = "unknown"
+    """The endpoint the request arrived on, as the usage log labels it."""
+    input_kinds: frozenset[str] = frozenset()
+    """What the request sends: ``text``, ``image``, ``audio``, ``video``, ``file`` or ``unknown``."""
+    output_modalities: frozenset[str] = frozenset()
+    """What the request asks to receive back."""
+    complete: bool = False
+    """Whether the gateway could see everything the request sends."""
+    choices: int = 1
+    """How many completions the request asks for."""
+    declares_tools: bool = False
+    """Whether the request declares a tool, server, or tool header the gateway or the provider would run."""
+    continues_tool_call: bool = False
+    """Whether the newest input is the result of a tool call the model made: the request carries on a turn."""
+
+
+UNKNOWN_INVOCATION = InvocationFacts()
+"""The facts of a request nothing classified, which a port reads as one it should not sponsor."""
+
+
+@dataclass(frozen=True)
+class SponsorshipRequest:
+    organization_id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    api_key_id: str | None
+    requested_model: str
+    prompt_chars: int
+    """The size of the prompt, counted the way the request's budget estimate counts it."""
+    invocation: InvocationFacts
+
+
+@dataclass(frozen=True)
+class Sponsorship:
+    model: str
+    """The selector served in place of the one the caller named. It is one the deployment pays for."""
+    max_output_tokens: int
+    """The most the response may write, which replaces whatever the caller asked for.
+
+    A Messages request's ``thinking`` is dropped with it, since its budget must stay under the cap.
     """
+    max_prompt_chars: int
+    """The most input the terms cover."""
+    claim: str
+    """An opaque handle the port is handed back at :meth:`BillingPort.claim_sponsorship`."""
+
+
+class InsufficientFundsError(Exception):
+    """``available`` is in USD and zero when the organization has no funding record."""
 
     def __init__(self, available: Decimal, message: str | None = None, *, action_url: str | None = None) -> None:
         message = message or f"Insufficient funds (${available:.2f}) to serve this request."
@@ -80,20 +96,22 @@ class InsufficientFundsError(Exception):
         super().__init__(self.public_message)
         self.action_url = action_url
 
+    def with_note(self, note: str) -> "InsufficientFundsError":
+        # Rebuilt without ``__init__``: a copy would call it with the message in place of ``available``.
+        noted = type(self).__new__(type(self))
+        noted.__dict__.update(self.__dict__)
+        noted.public_message = f"{note} {self.public_message}"
+        Exception.__init__(noted, noted.public_message)
+        return noted
+
 
 class BillingPort(Protocol):
-    """What a build must answer to serve a request on deployment-paid credentials.
-
-    Amounts are USD, and ``Decimal`` throughout for the reason the rest of the
-    money path is (see ``src/gateway/AGENTS.md``, "Cost math").
+    """``Decimal`` throughout, as the rest of the money path (see ``src/gateway/AGENTS.md``, "Cost
+    math").
     """
 
     async def apply_due_credit(self, *, organization_id: uuid.UUID) -> None:
-        """Grant any credit the organization is owed by now.
-
-        Idempotent: credit already granted for the current period is not
-        granted twice, so a caller may invoke this as often as it likes.
-        """
+        """Idempotent: credit already granted for the current period is not granted twice."""
         ...
 
     async def require_funds_on_deposit(
@@ -103,26 +121,10 @@ class BillingPort(Protocol):
         billed: BilledModel | None,
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
+        api_key_id: str | None = None,
     ) -> None:
-        """Refuse unless the organization has funds paid in that can pay for ``billed``.
-
-        Counts what the organization has paid in and disregards holds, so it
-        answers "may this organization be served at all", a question about the
-        account rather than about what is currently in flight. It claims
-        nothing: two callers can pass this gate on the same funds, and
-        :meth:`hold` is what settles between them.
-
-        ``billed`` is the model the call is served on, or ``None`` for a call
-        that is not a model's, such as a gateway tool. ``tools`` names, by
-        pricing key, the gateway-run tools a tool's call may run, so funds that
-        pay for some tools and not others can be judged per tool; it is empty
-        for a model's call. ``actor_user_id`` is the
-        user :meth:`charge` will attribute the call to, so funds that pay for
-        one member alone are judged for the member they would pay for.
-
-        Raises:
-            InsufficientFundsError: If the organization has no funds paid in.
-
+        """Counts what the organization has paid in and ignores holds. It claims nothing: two
+        callers can pass this gate on the same funds, and :meth:`hold` settles between them.
         """
         ...
 
@@ -134,50 +136,44 @@ class BillingPort(Protocol):
         tools: frozenset[str],
         actor_user_id: uuid.UUID | None,
     ) -> bool:
-        """Whether :meth:`require_funds_on_deposit` would pass, counting credit owed, while changing nothing.
-
-        Takes the same arguments and judges them the same way. For a caller that
-        advertises rather than serves, such as ``GET /tools``: it grants no
-        credit and starts nothing a refusal would, so asking as often as a client
-        lists tools leaves the organization untouched. An adapter that does not
-        override it reads every organization as funded, which only advertises a
-        tool the request's own gate still refuses.
+        """For callers that advertise rather than serve (``GET /tools``): grants no credit and
+        starts nothing.
         """
         return True
 
     async def concurrency_limit(
         self, *, organization_id: uuid.UUID, billed: BilledModel, actor_user_id: uuid.UUID | None
     ) -> int | None:
-        """How many of the organization's calls on ``billed`` may be in flight at once, or ``None`` for no limit.
-
-        Asked once a call passes :meth:`require_funds_on_deposit`, for the same
-        ``actor_user_id``. The caller counts every call the port limits under one
-        limit per organization, whichever models they are on, and a call waits
-        briefly for a slot before it is refused.
+        """Asked once a call passes :meth:`require_funds_on_deposit`; every limited call counts
+        under one limit per organization and waits briefly for a slot before refusal.
         """
         ...
 
-    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Claim ``amount`` against the organization's unheld funds.
+    async def hold_for_call(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        amount: Decimal,
+        billed: BilledModel,
+        actor_user_id: uuid.UUID | None,
+        api_key_id: str | None,
+        lasts: timedelta,
+        hold_id: str,
+    ) -> Decimal:
+        """Returns the amount held under ``hold_id`` (zero if none); a hold unreleased within
+        ``lasts`` is released by the adapter.
+        """
+        return Decimal("0")
 
-        Decided and claimed as one step, so overlapping requests cannot both be
-        served on the same funds. Every hold is ended by :meth:`release_hold`,
-        whether or not it is charged.
-
-        Raises:
-            InsufficientFundsError: If the unheld funds cannot cover ``amount``.
-
+    async def hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Decided and claimed as one step, so overlapping requests cannot both be served on the
+        same funds.
         """
         ...
 
-    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal) -> None:
-        """Return a hold of ``amount`` to the organization's unheld funds.
-
-        Not idempotent: whoever placed a hold decides once that it is over, and
-        exactly one release lands for it. A release rolled back with the
-        caller's session never landed, and the caller releases that hold again,
-        so an adapter writes the release on the session and nowhere a rollback
-        cannot reach.
+    async def release_hold(self, *, organization_id: uuid.UUID, amount: Decimal, hold_id: str) -> None:
+        """Idempotent: releasing a hold already released, lapsed or never committed lands nothing;
+        the release is on the caller's session, so a rolled-back one never landed.
         """
         ...
 
@@ -191,23 +187,42 @@ class BillingPort(Protocol):
         description: str | None = None,
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
+        idempotency_key: str | None = None,
+        sponsored: bool = False,
     ) -> None:
-        """Charge ``amount`` for a request already served on ``billed``.
-
-        Records the charge even when the organization cannot cover it: the
-        deployment has already paid for that request upstream, so dropping the
-        charge would give the compute away. What is charged is bounded by the
-        hold taken beforehand, and the gates above refuse the next request.
-
-        ``billed`` is the model the request was served on, or ``None`` for a
-        charge that is not a model's, as at :meth:`require_funds_on_deposit`.
-        ``tools`` holds the gateway-run tool calls the charge pays for, keyed by
-        the tool's pricing name (``otari:web_search``), and is empty when there
-        are none; ``amount`` less their amounts is the model's share. A tool
-        loop settles its model call and its tool calls as one charge, so an
-        adapter that funds tools apart from models reads the split from here.
-        ``description``, ``actor_user_id`` and ``api_key_id`` attribute the
-        charge, so an adapter that keeps a ledger can trace it back to the
-        request that incurred it.
+        """Records the charge even when the organization cannot cover it, since the deployment
+        already paid upstream.
         """
         ...
+
+    async def offers_sponsorship(self) -> bool:
+        """Asked before the gateway reads a request's body, so a port that offers nothing (every
+        port by default) costs a request nothing.
+        """
+        return False
+
+    async def sponsor_request(self, request: SponsorshipRequest) -> Sponsorship | None:
+        """Claims nothing: concurrent requests may be offered the same terms and
+        :meth:`claim_sponsorship` decides.
+        """
+        return None
+
+    async def explain_declined_sponsorship(self, *, organization_id: uuid.UUID, rule: str, reason: str) -> str | None:
+        """Asked only when a request is refused for funds; the sentence is shown to the caller so it
+        carries nothing they could not see.
+        """
+        return None
+
+    async def claim_sponsorship(
+        self, *, organization_id: uuid.UUID, claim: str, request_id: str | None, worst_case: Decimal
+    ) -> None:
+        """``worst_case`` is the most the request can cost at the dearest candidate, so a port
+        holding a ceiling can refuse a claim that would exceed it without consuming it.
+        """
+        raise InsufficientFundsError(Decimal("0"))
+
+    async def release_sponsorship(self, *, organization_id: uuid.UUID, claim: str, request_id: str | None) -> None:
+        """Only the request that consumed a claim can release it, so a retry or replay releases
+        nothing of another's.
+        """
+        return None

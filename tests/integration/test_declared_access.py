@@ -274,6 +274,147 @@ def test_a_declaration_restored_to_config_is_written_back_over_the_api_change(te
         assert _authenticates(client, SECRET)
 
 
+def test_a_declared_key_cannot_demote_a_service_key_with_live_end_users(test_config: GatewayConfig) -> None:
+    """The API refuses to demote a service key whose owner has an end user, and a declared entry writes the same
+    columns straight from config.yml, so it must refuse too rather than leave the end user billed to a plain key."""
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    # A renamed entry is a changed one, so the boot writes it over the row rather than leaving it as it is.
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(is_service_key=False, key_name="mlpa-plain"))),
+    ):
+        pass
+
+    refused = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
+    assert refused["is_service_key"] is True
+
+
+def test_a_declared_key_demotes_a_service_key_whose_end_users_are_deleted(test_config: GatewayConfig) -> None:
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+        deleted = client.delete(f"{API_ROOT}/end-users/alice", headers={API_KEY_HEADER: SECRET})
+        assert deleted.status_code == 204, deleted.text
+
+    with _boot(_config(test_config, mlpa=_key(is_service_key=False))) as client:
+        (demoted,) = _declared_keys(client)
+        assert demoted["id"] == key["id"]
+        assert demoted["is_service_key"] is False
+
+
+def test_a_renamed_entry_cannot_demote_a_key_minted_through_the_api(test_config: GatewayConfig) -> None:
+    """An entry naming a new config name for a minted key's secret finds that key by its secret, and refuses.
+
+    The stored key holds no config name, because nothing declares it, so the entry's own name finds nothing. Only
+    the secret ties them together, and the entry would make it a plain key while its end user is live.
+    """
+    with _boot(_config(test_config)) as client:
+        minted = client.post(
+            f"{API_ROOT}/keys",
+            json={
+                "key_name": "minted",
+                "user_id": "mlpa",
+                "is_service_key": True,
+                "scopes": ["inference:run", "end-users:read", "end-users:write"],
+                "end_user_budget_ids": ["end-user-budget-ai"],
+                "end_user_budget_id": "end-user-budget-ai",
+            },
+            headers=MASTER,
+        ).json()
+        assert minted["is_service_key"] is True
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: f"Bearer {minted['key']}"},
+        )
+        assert created.status_code == 201, created.text
+
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(secret=SecretStr(minted["key"]), is_service_key=False))),
+    ):
+        pass
+
+    with _boot(_config(test_config)) as client:
+        stored = client.get(f"{API_ROOT}/keys/{minted['id']}", headers=MASTER).json()
+        assert stored["is_service_key"] is True
+        assert stored["config_name"] is None
+
+
+def test_a_declared_entry_that_drops_its_owner_cannot_demote_the_stored_key(test_config: GatewayConfig) -> None:
+    """An entry that names no user bills the key to the shared default, whose end users are not the key's.
+
+    The end user the stored key made belongs to the owner it was stored with, so the refusal counts that owner's
+    end users rather than the ones the entry would move the key to, which are none.
+    """
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    with (
+        pytest.raises(DeclaredAccessError, match="api_keys.mlpa"),
+        _boot(_config(test_config, mlpa=_key(is_service_key=False, user_id=None))),
+    ):
+        pass
+
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (still,) = _declared_keys(client)
+        assert still["id"] == key["id"]
+        assert still["user_id"] == "mlpa"
+        assert still["is_service_key"] is True
+
+
+def test_an_unchanged_plain_entry_starts_over_a_key_promoted_through_the_api(test_config: GatewayConfig) -> None:
+    """An entry config.yml already wrote, unchanged since, writes nothing, so it cannot fail the start.
+
+    The operator made the declared plain key a service key through the API and it started an end user. The entry
+    still says plain, but a start leaves what the API did to the key standing, so there is no demotion to refuse.
+    """
+    plain = _key(is_service_key=False, end_user_budget_ids=None, end_user_budget_id=None)
+    with _boot(_config(test_config, mlpa=plain)) as client:
+        (key,) = _declared_keys(client)
+        promoted = client.patch(
+            f"{API_ROOT}/keys/{key['id']}",
+            json={
+                "is_service_key": True,
+                "scopes": ["inference:run", "end-users:read", "end-users:write"],
+                "end_user_budget_ids": ["end-user-budget-ai"],
+                "end_user_budget_id": "end-user-budget-ai",
+            },
+            headers=MASTER,
+        )
+        assert promoted.status_code == 200, promoted.text
+        created = client.put(
+            f"{API_ROOT}/end-users/alice",
+            json={"budget_id": "end-user-budget-ai"},
+            headers={API_KEY_HEADER: SECRET},
+        )
+        assert created.status_code == 201, created.text
+
+    with _boot(_config(test_config, mlpa=plain)) as client:
+        (restarted,) = _declared_keys(client)
+        assert restarted["id"] == key["id"]
+        assert restarted["is_service_key"] is True
+
+
 def test_a_key_naming_a_missing_budget_stops_the_start_and_writes_nothing(test_config: GatewayConfig) -> None:
     config = _config(test_config, mlpa=_key(ceiling="no-such-budget"))
 

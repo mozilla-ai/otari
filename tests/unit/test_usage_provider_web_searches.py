@@ -1,5 +1,3 @@
-"""Unit tests for the searches a provider ran itself: read off a response, kept across a stream, tallied."""
-
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,7 +11,7 @@ from gateway.api.routes.chat import _ChatAdapter
 from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter
 from gateway.api.routes.responses import _ResponsesAdapter
 from gateway.core.usage import GatewayUsage, provider_web_searches_of
-from gateway.services.pricing import billed_provider_searches, tool_rate_lookup
+from gateway.services.pricing import billed_provider_searches, bills_searches_per_request, tool_rate_lookup
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import WEB_SEARCH_CALL_ID_PREFIX
 from gateway.streaming import merge_stream_usage
@@ -82,7 +80,6 @@ def _search_call(item_id: str) -> dict[str, Any]:
 
 
 def test_a_responses_response_carries_the_searches_openai_reports() -> None:
-    """The reported count wins over the items, which a response may not list one per search."""
     result = SimpleNamespace(
         usage=_responses_usage(tool_usage={"web_search": {"num_requests": 2}}), output=[_search_call("ws_1")]
     )
@@ -94,7 +91,6 @@ def test_a_responses_response_carries_the_searches_openai_reports() -> None:
 
 
 def test_a_responses_response_with_no_reported_count_counts_its_provider_search_items() -> None:
-    """The gateway's own ``web_search_call`` items are its searches, billed apart, never the provider's."""
     result = SimpleNamespace(
         usage=_responses_usage(),
         output=[
@@ -126,7 +122,6 @@ def test_a_malformed_reported_count_falls_back_to_the_items(tool_usage: Any) -> 
 
 
 def test_a_responses_stream_reads_the_searches_off_its_terminal_response() -> None:
-    """A stream reports its searches on the terminal event's response, where its usage is."""
     completed = SimpleNamespace(
         type="response.completed",
         response=SimpleNamespace(usage=_responses_usage(tool_usage={"web_search": {"num_requests": 3}}), output=[]),
@@ -156,11 +151,21 @@ def test_the_tally_counts_provider_searches_under_their_own_label() -> None:
     assert provider.deployment_paid is False
 
 
-def test_whose_overrides_price_a_provider_search_follows_the_call_not_the_label() -> None:
-    """A search on a tenant's own Anthropic key takes the tenant's override.
+def test_a_copy_of_the_tally_counts_on_its_own() -> None:
+    tally = ToolUsageTally()
+    tally.record_success("web_search")
 
-    One on the deployment's own key takes only the operator's, as the call's tokens do.
-    """
+    copied = tally.copy()
+    copied.record_provider_searches("anthropic", 2, deployment_paid=False)
+
+    assert [(call.label, call.calls) for call in tally.label_calls()] == [(None, 1)]
+    assert sorted((call.label or "", call.calls) for call in copied.label_calls()) == [
+        ("", 1),
+        ("anthropic:web_search", 2),
+    ]
+
+
+def test_whose_overrides_price_a_provider_search_follows_the_call_not_the_label() -> None:
     for deployment_paid in (False, True):
         tally = ToolUsageTally()
         tally.record_provider_searches("anthropic", 1, deployment_paid=deployment_paid)
@@ -183,7 +188,6 @@ def _grounded_usage(searches: int) -> dict[str, Any]:
 
 
 def test_a_chat_completion_carries_the_searches_gemini_grounding_ran() -> None:
-    """any-llm reports Gemini's Google Search queries as ``server_tool_use.web_search_requests``."""
     result = ChatCompletion.model_validate(
         {
             "id": "c",
@@ -233,3 +237,14 @@ def test_a_chat_stream_reads_the_searches_off_its_usage_chunk() -> None:
 def test_gemini_before_3_bills_one_search_per_grounded_prompt(model: str, billed: int) -> None:
     """Gemini 2.5 and earlier bill a grounded prompt once, however many queries it ran; Gemini 3 bills each query."""
     assert billed_provider_searches(model, 3) == billed
+    assert bills_searches_per_request(model) is (billed == 1)
+
+
+def test_the_tally_keeps_that_a_provider_bills_its_searches_per_request() -> None:
+    tally = ToolUsageTally()
+    tally.record_provider_searches("gemini", 1, deployment_paid=False, per_request=True)
+    tally.record_provider_searches("anthropic", 2, deployment_paid=False)
+
+    by_label = {entry.label: entry.per_request for entry in tally.copy().label_calls()}
+
+    assert by_label == {"gemini:web_search": True, "anthropic:web_search": False}

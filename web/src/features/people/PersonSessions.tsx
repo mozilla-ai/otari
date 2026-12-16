@@ -1,6 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useMemo } from "react"
-import type { TraceSummary } from "@/client"
 import { DataTable } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -49,20 +48,7 @@ export function PersonSessions({
     () =>
       columns("", withMarks)
         .filter((column) => column.id !== "user")
-        .map((column) => ({
-          ...column,
-          allowsSorting: false,
-          // A playground run is named for a 40-character id; bounded here so
-          // it truncates instead of pushing the table past the page.
-          cell:
-            column.id === "name"
-              ? (session: TraceSummary) => (
-                  <span className="block max-w-[18rem]">
-                    {column.cell(session)}
-                  </span>
-                )
-              : column.cell,
-        })),
+        .map((column) => ({ ...column, allowsSorting: false })),
     [withMarks],
   )
   const search = { ...sessionsSearchFor(window), user_id: userId }

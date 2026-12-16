@@ -23,12 +23,6 @@ function isPriced(model: string, pricedKeys: Set<string>): boolean {
   return false
 }
 
-// A notice beside `PricingWarning` in the shell: successful requests in the last
-// day whose model usage had no price, so the response carried no inline cost and
-// anything billing from it charged nothing for the model (#1625). Scoped to the
-// selected workspace, as the Activity rows it links to are; each row there offers
-// "Price this model". Deployment-operator-only, because a price is a
-// deployment-wide write. Dismissible per tab.
 export function UnpricedUsageWarning() {
   const { isOperator } = useDeploymentOperator()
   const { selected: workspace } = useSelectedWorkspace()

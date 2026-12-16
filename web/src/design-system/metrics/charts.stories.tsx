@@ -119,6 +119,41 @@ export const TrendStacked: Story = {
   ),
 }
 
+// A money series: the axis cannot hold the cents the tooltip does, so it takes
+// a formatter of its own that drops them from $100 up.
+const COST: StackedPoint[] = DAYS.map((x, index) => ({
+  x,
+  cost: 40 + Math.round(Math.sin(index / 2) * 320) + index * 18,
+}))
+
+const dollars = (value: number) =>
+  `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+
+const dollarsHeadline = (value: number) =>
+  Math.abs(value) >= 100 ? `$${Math.round(value)}` : dollars(value)
+
+/** The y axis takes its own formatter; the tooltip keeps the one it was given. */
+export const TrendHeadlineAxis: Story = {
+  render: () => (
+    <div className="w-[48rem]">
+      <TrendChart
+        data={COST}
+        series={[
+          { key: "cost", label: "Cost", color: "var(--color-chart-cat-1)" },
+        ]}
+        formatValue={dollars}
+        formatYTick={dollarsHeadline}
+        formatXTick={day}
+        ariaLabel="Cost per day"
+        showYAxis
+      />
+    </div>
+  ),
+}
+
 /**
  * Drag across the plot to select a range. The chart reports bucket indices and
  * the caller decides what that means; here it just narrows `window`, which is how

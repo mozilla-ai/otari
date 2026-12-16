@@ -43,6 +43,7 @@ function mockApi(opts: {
   granted?: boolean
   isBootstrapOperator?: boolean
   hasPassword?: boolean
+  signsInWithAProvider?: boolean
   profileFails?: boolean
   accounts?: DeploymentUser[]
   count?: number
@@ -98,6 +99,7 @@ function mockApi(opts: {
       return jsonResponse({
         ...organizationContext().caller,
         has_password: opts.hasPassword ?? false,
+        signs_in_with_a_provider: opts.signsInWithAProvider ?? false,
       })
     }
     if (url.endsWith("/password-link")) {
@@ -257,6 +259,29 @@ describe("DeploymentAccountsPage", () => {
     expect(patch?.body).toEqual({ is_active: false })
   })
 
+  it("undoes a deactivation from its toast", async () => {
+    const requests = mockApi({ accounts: [ANALYST] })
+    const user = userEvent.setup()
+    await renderPage(<DeploymentAccountsPage />)
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Deactivate Analyst")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Deactivate account",
+      }),
+    )
+    expect(await screen.findByText("Account deactivated")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter((request) => request.method === "PATCH")
+          .map((request) => request.body),
+      ).toEqual([{ is_active: false }, { is_active: true }]),
+    )
+  })
+
   it("hands over a password link to share where mail did not go out", async () => {
     const requests = mockApi({
       accounts: [ANALYST],
@@ -374,6 +399,29 @@ describe("DeploymentAccountsPage", () => {
     expect(patch?.body).toEqual({ is_superuser: true })
   })
 
+  it("undoes an operator removal from its toast", async () => {
+    const requests = mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Remove operator access from Analyst")
+    expect(
+      await screen.findByText("Operator access removed"),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter((request) => request.method === "PATCH")
+          .map((request) => request.body),
+      ).toEqual([{ is_superuser: false }, { is_superuser: true }]),
+    )
+  })
+
   it("disables the two lockout controls on the caller's own row, with the reason", async () => {
     // A caller who is not the bootstrap identity, which is what makes the *self*
     // reason the one on the control: a row that is both takes the bootstrap
@@ -465,6 +513,47 @@ describe("DeploymentAccountsPage", () => {
         name: /^Row actions.*The bootstrap operator/,
       }),
     ).toBeInTheDocument()
+  })
+
+  it("points a caller with no password at the account page", async () => {
+    // Such a caller can set one there, so the master key is not their only route.
+    mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+      isBootstrapOperator: true,
+      hasPassword: false,
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Make Analyst the bootstrap operator")
+
+    expect(
+      await screen.findByText(/Set one in Account settings, or run/),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(/with the master key\.$/),
+    ).toBeInTheDocument()
+  })
+
+  it("offers a caller a provider signs in only the master key", async () => {
+    // The password endpoint refuses such an account a password, so the account page is no route.
+    mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+      isBootstrapOperator: true,
+      hasPassword: false,
+      signsInWithAProvider: true,
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Make Analyst the bootstrap operator")
+
+    expect(
+      await screen.findByText(/cannot be given a password, so instead run/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Account settings/)).toBeNull()
   })
 
   it("hands the bootstrap operator role on with the caller's password", async () => {
@@ -733,9 +822,9 @@ describe("Blocked emails", () => {
     )
   })
 
-  it("drops the block banner once its entry is unblocked", async () => {
+  it("undoes a block from its toast", async () => {
     const user = userEvent.setup()
-    mockApi({ blocked: [BLOCKED_DOMAIN], blockedAccountCount: 1 })
+    const requests = mockApi({ blockedAccountCount: 1 })
     await renderPage(<DeploymentAccountsPage />)
 
     await user.type(
@@ -743,16 +832,17 @@ describe("Blocked emails", () => {
       "spam.example",
     )
     await user.click(screen.getByRole("button", { name: "Block" }))
-    const banner = await screen.findByText(/^Blocked spam\.example\./)
+    await user.click(await screen.findByRole("button", { name: "Undo" }))
 
-    await pressRowAction(user, "Unblock spam.example…")
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Unblock",
-      }),
+    await waitFor(() =>
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "DELETE" &&
+            request.url.endsWith(`/admin/blocked-emails/${BLOCKED_DOMAIN.id}`),
+        ),
+      ).toBe(true),
     )
-
-    await waitFor(() => expect(banner).not.toBeInTheDocument())
   })
 
   it("blocks what was typed and says how many accounts it caught", async () => {
@@ -771,10 +861,9 @@ describe("Blocked emails", () => {
     await user.click(screen.getByRole("button", { name: "Block" }))
 
     expect(
-      await screen.findByText(
-        "Blocked spam.example. 2 existing accounts can no longer sign in or use their API keys, and their sessions were ended.",
-      ),
+      await screen.findByText("2 existing accounts signed out"),
     ).toBeInTheDocument()
+    expect(screen.getByText("Blocked spam.example")).toBeInTheDocument()
     const posted = requests.find(
       (request) =>
         request.method === "POST" &&

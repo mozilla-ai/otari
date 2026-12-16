@@ -174,6 +174,157 @@ def test_a_catalog_id_is_priced_at_the_offering_a_request_tries_first(
     assert (decision.actual_cost, decision.baseline_cost) == (Decimal("0.017"), Decimal("0.17"))
 
 
+def test_a_bare_catalog_slug_is_priced_at_the_offering_a_request_tries_first(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_db: Session,
+) -> None:
+    strong, cheap = "kimi-k3", "qwen3-8b"
+    rows = [
+        OfferingRow("anthropic:kimi-k3", "anthropic", "anthropic", 10),
+        OfferingRow("anthropic:qwen3-8b", "anthropic", "anthropic", 1),
+    ]
+    identities = {slug: (slug, (f"anthropic:{slug}",)) for slug in (strong, cheap)}
+    _price(client, master_key_header, f"anthropic:{strong}", input_price=10)
+    _price(client, master_key_header, f"anthropic:{cheap}", input_price=1)
+    set_selector_index(build_selector_index(rows, identities))
+    try:
+        decision_id = _decide(
+            client,
+            master_key_header,
+            api_key_header,
+            harness="pi",
+            candidates={strong: None, cheap: None},
+            parent_model=f"otari/{strong}",
+            answer={**ANSWER, "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": cheap}}},
+        )
+        line = {**LINE, "model": f"otari/{cheap}:high"}
+        response = client.put(_outcome(decision_id), json={"usage": [line]}, headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 204, response.text
+    decision = _stored(test_db, decision_id)
+    assert (decision.baseline_model_key, decision.unpriced_reason) == (strong, None)
+    assert (decision.actual_cost, decision.baseline_cost) == (Decimal("0.017"), Decimal("0.17"))
+
+
+@pytest.mark.parametrize("delimiter", [":", "/"])
+def test_an_alias_is_priced_before_the_catalog_name_it_shadows(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_db: Session,
+    delimiter: str,
+) -> None:
+    """A request by the name reaches the alias's target, so that is what the name is priced at."""
+    strong, cheap = "kimi-k3", "qwen3-8b"
+    rows = [
+        OfferingRow(f"anthropic:{strong}", "anthropic", "anthropic", 10),
+        OfferingRow(f"anthropic:{cheap}", "anthropic", "anthropic", 1),
+    ]
+    identities = {slug: (slug, (f"anthropic:{slug}",)) for slug in (strong, cheap)}
+    _price(client, master_key_header, f"anthropic:{strong}", input_price=10)
+    _price(client, master_key_header, f"anthropic:{cheap}", input_price=1)
+    alias = client.post(
+        f"{API_ROOT}/aliases",
+        json={"name": cheap, "target": f"anthropic{delimiter}{strong}"},
+        headers=master_key_header,
+    )
+    assert alias.status_code in (200, 201), alias.text
+    set_selector_index(build_selector_index(rows, identities))
+    try:
+        decision_id = _decide(
+            client,
+            master_key_header,
+            api_key_header,
+            harness="pi",
+            candidates={strong: None, cheap: None},
+            parent_model=f"otari/{strong}",
+            answer={**ANSWER, "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": cheap}}},
+        )
+        line = {**LINE, "model": f"otari/{cheap}"}
+        response = client.put(_outcome(decision_id), json={"usage": [line]}, headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 204, response.text
+    decision = _stored(test_db, decision_id)
+    assert decision.unpriced_reason is None
+    assert decision.actual_cost == decision.baseline_cost == Decimal("0.17")
+
+
+def test_an_alias_target_is_priced_as_written_not_through_the_catalog(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_db: Session,
+) -> None:
+    """A request by an alias goes to its target as written, even where the catalog lists that target elsewhere."""
+    strong, cheap = "anthropic/kimi-k3", "qwen3-8b"
+    rows = [
+        OfferingRow("deepinfra:kimi-k3", "deepinfra", "deepinfra", 1),
+        OfferingRow(f"deepinfra:{cheap}", "deepinfra", "deepinfra", 1),
+    ]
+    identities = {strong: (strong, ("deepinfra:kimi-k3",)), cheap: (cheap, (f"deepinfra:{cheap}",))}
+    _price(client, master_key_header, "anthropic:kimi-k3", input_price=10)
+    _price(client, master_key_header, "deepinfra:kimi-k3", input_price=1)
+    alias = client.post(f"{API_ROOT}/aliases", json={"name": cheap, "target": strong}, headers=master_key_header)
+    assert alias.status_code in (200, 201), alias.text
+    set_selector_index(build_selector_index(rows, identities))
+    try:
+        decision_id = _decide(
+            client,
+            master_key_header,
+            api_key_header,
+            harness="pi",
+            candidates={"anthropic:kimi-k3": None, cheap: None},
+            parent_model="otari/anthropic:kimi-k3",
+            answer={**ANSWER, "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": cheap}}},
+        )
+        line = {**LINE, "model": f"otari/{cheap}"}
+        response = client.put(_outcome(decision_id), json={"usage": [line]}, headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 204, response.text
+    decision = _stored(test_db, decision_id)
+    assert decision.unpriced_reason is None
+    assert decision.actual_cost == decision.baseline_cost == Decimal("0.17")
+
+
+def test_a_bare_baseline_the_catalog_does_not_resolve_is_unresolved(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_db: Session,
+) -> None:
+    """No rate can be set for a bare name with no offering, so the baseline is not reported as unpriced."""
+    cheap = "qwen3-8b"
+    _price(client, master_key_header, f"anthropic:{cheap}", input_price=1)
+    rows = [OfferingRow(f"anthropic:{cheap}", "anthropic", "anthropic", 1)]
+    set_selector_index(build_selector_index(rows, {cheap: (cheap, (f"anthropic:{cheap}",))}))
+    try:
+        decision_id = _decide(
+            client,
+            master_key_header,
+            api_key_header,
+            harness="pi",
+            candidates={cheap: None, "openai:gpt-5-mini": None},
+            parent_model="otari/opus",
+            answer={**ANSWER, "answers": {RECOMMENDATION_QUESTION: {"type": "choice", "choice": cheap}}},
+        )
+        line = {**LINE, "model": f"otari/{cheap}"}
+        response = client.put(_outcome(decision_id), json={"usage": [line]}, headers=api_key_header)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == 204, response.text
+    decision = _stored(test_db, decision_id)
+    assert (decision.baseline_model_key, decision.unpriced_reason) == (None, "baseline_unresolved")
+
+
 def test_a_report_replaces_the_one_before_it(
     client: TestClient,
     api_key_header: dict[str, str],

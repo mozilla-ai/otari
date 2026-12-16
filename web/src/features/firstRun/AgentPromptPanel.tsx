@@ -252,6 +252,9 @@ export function AgentPromptPanel({
               Run it there, or add it to your project’s{" "}
               <code className="font-mono">.env</code>. It can’t be shown again
               once you leave this page, so keep it somewhere safe.
+              {commandKey.kind === "minted" && commandKey.expiryNote
+                ? ` ${commandKey.expiryNote}`
+                : ""}
             </p>
           )}
         </div>

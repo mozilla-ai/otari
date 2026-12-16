@@ -33,7 +33,7 @@ sweep (``container_sweeper``) only drops rows whose clocks ran out.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -111,27 +111,75 @@ def gateway_container_value(raw: object) -> str | None:
     return None
 
 
-def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
-    """Whether a provider call asks the provider to resume a container by id.
+def _tool_container(tool: object) -> object:
+    """The container id a tool the provider runs asks for, in whichever field its vocabulary puts it."""
+    if not isinstance(tool, dict):
+        return None
+    if tool.get("type") == "code_interpreter":
+        return tool.get("container")
+    # OpenAI's shell tool resumes one through ``environment``, an object whose
+    # ``container_id`` is the id and whose other types (``container_auto``,
+    # ``local``) mint nothing or name no container at all.
+    return _environment_container(tool.get("environment"))
 
-    That is Anthropic's top-level ``container``, or the ``container`` of an
-    OpenAI ``code_interpreter`` tool the provider runs. A container id names an
-    execution environment and its files on the *provider account* that minted
-    it, not on an Otari tenant, so where that account is shared the id cannot
-    be honored. ``auto`` names no container, and an id this gateway minted
-    addresses its own sandbox rather than the provider's.
+
+def _environment_container(environment: object) -> object:
+    """The ``container_id`` an ``environment`` object names, or ``None`` where it names no container."""
+    if isinstance(environment, Mapping) and environment.get("type") == "container_reference":
+        return environment.get("container_id")
+    return None
+
+
+def _tool_mounted_ids(tool: object) -> list[object]:
+    """The raw ids a tool's ``container_auto`` environment mounts, which name state on the provider's account.
+
+    That is a ``file_ids`` entry, or a ``skill_reference`` skill's ``skill_id``. An
+    inline skill carries its own instructions in the request and names nothing there.
+    """
+    if not isinstance(tool, dict) or tool.get("type") != "shell":
+        return []
+    environment = tool.get("environment")
+    if not isinstance(environment, Mapping) or environment.get("type") != "container_auto":
+        return []
+    file_ids = environment.get("file_ids")
+    mounted = [] if isinstance(file_ids, str) or not isinstance(file_ids, Sequence) else [i for i in file_ids if i]
+    skills = environment.get("skills")
+    if isinstance(skills, str) or not isinstance(skills, Sequence):
+        return mounted
+    return mounted + [
+        skill.get("skill_id")
+        for skill in skills
+        if isinstance(skill, Mapping) and skill.get("type") == "skill_reference" and skill.get("skill_id")
+    ]
+
+
+def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
+    """Whether a provider call names provider-side state on the provider's account.
+
+    A container id is Anthropic's top-level ``container``, the ``container`` of an
+    OpenAI ``code_interpreter`` tool the provider runs, or the ``container_id`` in
+    the ``environment`` of its ``shell`` tool. A mounted file or skill id is a
+    ``file_ids`` entry, or a ``skill_reference`` skill's ``skill_id``, in a ``shell``
+    tool's ``container_auto`` environment; an inline skill carries its own
+    instructions in the request. Each names state on the *provider account* that
+    minted it, not on an Otari tenant, so where that account is shared the id
+    cannot be honored. ``auto`` and ``local`` name no container, an id this gateway
+    minted addresses its own sandbox rather than the provider's, and a
+    ``code_interpreter`` tool's file ids are copies this gateway makes in the
+    caller's own account.
+
+    A replayed input item is not read here: one carries the environment the
+    provider answered with, which names no container of the caller's, so the
+    caller's replay is rewritten rather than refused.
     """
     values = [call_kwargs.get("container")]
-    values.extend(
-        tool.get("container")
-        for tool in call_kwargs.get("tools") or ()
-        if isinstance(tool, dict) and tool.get("type") == "code_interpreter"
-    )
+    tools = call_kwargs.get("tools") or ()
+    values.extend(_tool_container(tool) for tool in tools)
     for value in values:
         asked = requested_container(value)
         if asked is not None and asked != CONTAINER_AUTO and not asked.startswith(CONTAINER_ID_PREFIX):
             return True
-    return False
+    return any(_tool_mounted_ids(tool) for tool in tools)
 
 
 class ContainerNotFoundError(LookupError):

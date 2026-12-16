@@ -6,7 +6,11 @@ import { describe, expect, it } from "vitest"
 import type { KeyScope } from "@/client"
 import { heldScopes, KeyScopeFields } from "@/features/keys/KeyScopeFields"
 
-function renderFields(initial: KeyScope[], isServiceKey = false) {
+function renderFields(
+  initial: KeyScope[],
+  isServiceKey = false,
+  isOperator = true,
+) {
   const seen: KeyScope[][] = []
   function Harness() {
     const [value, setValue] = useState(initial)
@@ -18,6 +22,7 @@ function renderFields(initial: KeyScope[], isServiceKey = false) {
           setValue(next)
         }}
         isServiceKey={isServiceKey}
+        isOperator={isOperator}
       />
     )
   }
@@ -146,6 +151,43 @@ describe("KeyScopeFields", () => {
       "end-users:write",
       "end-users:delete",
     ])
+  })
+
+  it("offers the metrics scope only on the operator's form", async () => {
+    const user = userEvent.setup()
+    renderFields(["inference:run"])
+    await openAdvanced(user)
+    expect(
+      screen.getByRole("checkbox", { name: /Scrape Prometheus metrics/ }),
+    ).toBeVisible()
+  })
+
+  it("hides the metrics scope from a member's form for a key without it", async () => {
+    const user = userEvent.setup()
+    renderFields(["inference:run"], false, false)
+    await openAdvanced(user)
+    expect(
+      screen.queryByRole("checkbox", { name: /Scrape Prometheus metrics/ }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("shows a member the metrics scope an operator granted, keeps it, and lets them drop it", async () => {
+    const user = userEvent.setup()
+    const seen = renderFields(["inference:run", "metrics:read"], false, false)
+    const metrics = screen.getByRole("checkbox", {
+      name: /Scrape Prometheus metrics/,
+    })
+    expect(metrics).toBeChecked()
+
+    await user.click(screen.getByRole("checkbox", { name: /Run code/ }))
+    expect(seen.at(-1)).toEqual([
+      "inference:run",
+      "code:execute",
+      "metrics:read",
+    ])
+
+    await user.click(metrics)
+    expect(seen.at(-1)).toEqual(["inference:run", "code:execute"])
   })
 
   it("says a key needs a scope when none is checked", async () => {

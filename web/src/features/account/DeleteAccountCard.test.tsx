@@ -21,6 +21,7 @@ const CALLER: CallerIdentity = {
   full_name: "Ada Lovelace",
   has_password: true,
   claims_deployment: false,
+  signs_in_with_a_provider: false,
 }
 
 function mockApi(

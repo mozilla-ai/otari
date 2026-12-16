@@ -7,6 +7,7 @@ them. Other workers pick them up on their next refresh.
 
 import uuid
 from decimal import Decimal
+from urllib.parse import parse_qsl, urlsplit
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.routing_exceptions import (
@@ -17,6 +18,7 @@ from gateway.exceptions.routing_exceptions import (
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.models.money import to_usd
 from gateway.models.routing import AgentRecommender
+from gateway.models.secret_fields import REDACTED_VALUE
 from gateway.repositories.routing import AgentRecommenderRepository
 from gateway.schemas.routing import (
     AgentRecommenderCreate,
@@ -97,11 +99,14 @@ class AgentRecommenderService:
         """Change a recommender; switching it on switches every other one off.
 
         The stored key is kept when none is sent and neither the provider nor
-        the API base changed: the key goes to that address.
+        the API base changed: the key goes to that address. An API base sent
+        back as the masked form the API showed keeps the stored one, and one
+        carrying a mask that is not the stored base echoed back is refused.
 
         Raises:
             AgentRecommenderNotFoundError: no recommender has this id.
-            InvalidAgentRecommenderError: the configuration could not work.
+            InvalidAgentRecommenderError: the configuration could not work, or
+                the API base carries a mask that is not the stored one.
             AgentRecommenderUnsafeApiBaseError: the SSRF gate refuses the API base.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
             AgentRecommenderSwitchConflictError: another one was switched on at the same moment.
@@ -110,7 +115,7 @@ class AgentRecommenderService:
         async with self._uow:
             row = await self._get(recommender_id)
         # Readable after the block: the session does not expire on commit.
-        api_base = normalize_api_base(patch.api_base) if "api_base" in patch.model_fields_set else row.api_base
+        api_base = self._api_base(patch, stored=row.api_base)
         provider = patch.provider or row.provider
         keeps_key = patch.api_key is None and provider == row.provider and api_base == row.api_base
         has_key = patch.api_key is not None or (keeps_key and row.encrypted_api_key is not None)
@@ -156,6 +161,28 @@ class AgentRecommenderService:
             raise AgentRecommenderNotFoundError
         return row
 
+    @staticmethod
+    def _api_base(patch: AgentRecommenderUpdate, *, stored: str | None) -> str | None:
+        """The endpoint the patch asks for, with the mask the API showed read as an unchanged base.
+
+        Raises:
+            InvalidAgentRecommenderError: the endpoint carries a mask that is not
+                the stored base echoed back, so there is no telling which
+                credential it stood for.
+        """
+        if "api_base" not in patch.model_fields_set:
+            return stored
+        api_base = normalize_api_base(patch.api_base)
+        if api_base is None:
+            return None
+        if api_base == public_api_base(stored):
+            return stored
+        if _carries_mask(api_base):
+            raise InvalidAgentRecommenderError(
+                "The endpoint carries a masked credential. Enter the endpoint in full to change it."
+            )
+        return api_base
+
     async def _check(self, *, provider: str, has_api_key: bool, api_base: str | None, price: RecommenderPrice) -> None:
         """The pure rules, then the SSRF gate, which resolves the address."""
         try:
@@ -180,3 +207,15 @@ class AgentRecommenderService:
 
 def _or(value: float | None, stored: Decimal) -> Decimal:
     return stored if value is None else to_usd(value)
+
+
+def _carries_mask(api_base: str) -> bool:
+    """Whether the credential in a URL's userinfo or query is still masked."""
+    try:
+        parts = urlsplit(api_base)
+        username, password = parts.username, parts.password
+    except ValueError:
+        return False
+    if REDACTED_VALUE in (username, password):
+        return True
+    return any(value == REDACTED_VALUE for _, value in parse_qsl(parts.query, keep_blank_values=True))

@@ -35,9 +35,10 @@ if str(SRC) not in sys.path:
 if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
-from _roster_support import SeededMember, operator_organization_id, write_member_rows
+from _roster_support import SeededMember, SeedMember, operator_organization_id, write_member_rows
 from gateway.api.deps import (
     build_hosted_provider_service,
+    build_invitation_link,
     build_unavailable_model_reporter,
     get_membership_listener,
     set_config,
@@ -378,6 +379,8 @@ def shared_test_config(postgres_url: str, providers: dict[str, dict[str, Any]]) 
         # The suite exercises providers: entries as config.yml serves them;
         # test_configured_provider_import.py turns the copy on.
         import_configured_providers=False,
+        # Tests that attach files drive ingestion themselves, so no background worker races them.
+        vector_store_ingestion_enabled=False,
     )
 
 
@@ -480,6 +483,7 @@ def _refresh_process_state(app: FastAPI, config: GatewayConfig) -> None:
         config=config,
         membership_listener=get_membership_listener,
         hosted_provider_service=functools.partial(build_hosted_provider_service, config=config),
+        signup_invite=functools.partial(build_invitation_link, config=config),
     )
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
     install_rate_limits(app, config)
@@ -738,9 +742,7 @@ def live_server(test_config: GatewayConfig, api_key_obj: dict[str, Any]) -> Gene
 
 
 @pytest.fixture
-def seed_member(
-    db_session: Session, client: TestClient, master_key_header: dict[str, str]
-) -> Callable[..., SeededMember]:
+def seed_member(db_session: Session, client: TestClient, master_key_header: dict[str, str]) -> SeedMember:
     """Put a member at an address into the operator's organization, writing the rows directly.
 
     Yields a function taking the address and the role, for a test that needs a
@@ -759,9 +761,7 @@ def seed_member(
 
 
 @pytest.fixture
-def signed_in_member(
-    db_session: Session, client: TestClient, seed_member: Callable[..., SeededMember]
-) -> Callable[..., TenancyUser]:
+def signed_in_member(db_session: Session, client: TestClient, seed_member: SeedMember) -> Callable[..., TenancyUser]:
     """Seed a member and sign the client in as them, returning the identity it signed in as.
 
     Yields a function taking the address and the role, for a test that acts as

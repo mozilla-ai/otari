@@ -57,6 +57,18 @@ class ModelLimits(NamedTuple):
     context_window: int | None
     max_output_tokens: int | None
 
+    @staticmethod
+    def of(
+        config: GatewayConfig,
+        models_dev: ModelsDevCatalog | None,
+        model_key: str,
+        organization_id: uuid.UUID | None = None,
+        *,
+        provider_type: str | None = None,
+    ) -> "ModelLimits":
+        """:func:`model_limits` for ``model_key``, reached through the type it answers with."""
+        return model_limits(config, models_dev, model_key, organization_id, provider_type=provider_type)
+
 
 class ModelCapabilities(NamedTuple):
     """What models.dev says a model is called and accepts, in OpenRouter's listing fields."""

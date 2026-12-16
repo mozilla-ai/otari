@@ -11,10 +11,11 @@ import httpx
 import pytest
 from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import AnyLLMError, ModelNotFoundError, UnsupportedParameterError
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
+from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
@@ -24,7 +25,8 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
-from gateway.streaming import IncompleteStreamError
+from gateway.services.tools import provider_web_searches
+from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
 _USAGE = {
@@ -32,7 +34,7 @@ _USAGE = {
     "completion_tokens": 7,
     "total_tokens": 18,
     "prompt_tokens_details": {"cached_tokens": 3},
-    "completion_tokens_details": {"reasoning_tokens": 2},
+    "completion_tokens_details": {"reasoning_tokens": 2, "image_tokens": 4},
 }
 
 
@@ -251,6 +253,129 @@ async def test_hosted_tool_is_refused() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "tool_type", ["web_search_20250305", "web_search_20260209", "code_execution_20250522", "code_execution_20250825"]
+)
+async def test_anthropic_native_tools_preserve_options_alongside_functions(stream: bool, tool_type: str) -> None:
+    name = tool_type.rsplit("_", 1)[0]
+    native: dict[str, Any] = {"type": tool_type, "name": name, "cache_control": {"type": "ephemeral"}}
+    if name == "web_search":
+        native.update(
+            max_uses=2, allowed_domains=["example.com"], user_location={"type": "approximate", "country": "US"}
+        )
+    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    captured: dict[str, Any] = {}
+    result = await _call(
+        captured,
+        _aiter([_chunk({"content": "ok"}, "stop")]) if stream else _completion({"content": "ok"}),
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[native, function],
+        tool_choice="auto",
+        stream=stream,
+    )
+    if stream:
+        _ = [event async for event in result]
+    assert captured["tools"] == [
+        native,
+        {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}},
+    ]
+    assert captured["tool_choice"] == "auto"
+    assert function == {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("server_tool_use", "searches"), [({"web_search_requests": 3}, 3), (None, 0)])
+async def test_provider_searches_reach_responses_billing(
+    stream: bool, server_tool_use: dict[str, int] | None, searches: int
+) -> None:
+    usage = {**_USAGE, "server_tool_use": server_tool_use}
+    if stream:
+        source: Any = _aiter([_chunk({"content": "ok"}), _chunk({}, finish_reason="stop"), _chunk(None, usage=usage)])
+    else:
+        completion = _completion({"content": "ok"})
+        source = completion.model_copy(update={"usage": CompletionUsage.model_validate(usage)})
+    result = await _call(
+        {},
+        source,
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[{"type": "web_search_20250305", "name": "web_search"}],
+        stream=stream,
+    )
+    response = [event async for event in result][-1].response if stream else result
+
+    assert provider_web_searches(response) == searches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "tool_type"),
+    [
+        ("mistral", "web_search_20250305"),
+        ("bedrock", "web_search_20250305"),
+        ("openai", "web_search_20250305"),
+        ("anthropic", "web_search"),
+        ("anthropic", "web_search_preview"),
+        ("anthropic", "web_search_20250305_extra"),
+        ("anthropic", "web_fetch_20250910"),
+        ("anthropic", "code_execution_20250825"),
+        ("anthropic", "file_search"),
+    ],
+)
+async def test_unsupported_native_tool_provider_combinations_are_refused(provider: str, tool_type: str) -> None:
+    captured: dict[str, Any] = {}
+    with pytest.raises(UnsupportedParameterError, match=tool_type):
+        await _call(
+            captured,
+            _completion({"content": "ok"}),
+            provider=provider,
+            input_data="hi",
+            tools=[{"type": tool_type, "name": "web_search"}],
+        )
+    assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "tool_type"),
+    [
+        ("mistral", "code_execution_20250825"),
+        ("anthropic", "code_execution"),
+        ("anthropic", "code_execution_20250825_extra"),
+        ("anthropic", "code_interpreter"),
+    ],
+)
+async def test_bridge_rejects_unsupported_code_execution_tools(provider: str, tool_type: str) -> None:
+    with pytest.raises(UnsupportedParameterError, match=tool_type):
+        await _call(
+            {},
+            _completion({"content": "ok"}),
+            provider=provider,
+            input_data="hi",
+            tools=[{"type": tool_type, "name": "code_execution"}],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [{"type": "web_search"}, {"type": "tool", "name": "web_search"}])
+async def test_native_search_does_not_enable_unsupported_tool_choices(choice: dict[str, str]) -> None:
+    with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+        await _call(
+            {},
+            _completion({"content": "ok"}),
+            provider="anthropic",
+            input_data="hi",
+            tools=[{"type": "web_search_20250305", "name": "web_search"}],
+            tool_choice=choice,
+        )
+
+
+@pytest.mark.asyncio
 async def test_input_item_without_chat_equivalent_is_refused() -> None:
     with pytest.raises(UnsupportedParameterError, match="computer_call"):
         await _call({}, _completion({"content": "ok"}), input_data=[{"type": "computer_call", "id": "cc_1"}])
@@ -306,6 +431,7 @@ async def test_completion_translates_to_a_response() -> None:
     assert result.usage.total_tokens == 18
     assert result.usage.input_tokens_details.cached_tokens == 3
     assert result.usage.output_tokens_details.reasoning_tokens == 2
+    assert getattr(result.usage.output_tokens_details, "image_tokens", None) == 4
 
 
 @pytest.mark.asyncio
@@ -494,6 +620,48 @@ async def test_failure_after_output_ends_the_stream_without_a_terminal_event() -
     assert "response.output_text.delta" in seen
     assert "response.completed" not in seen
     assert "response.incomplete" not in seen
+
+
+async def _cut_after_usage() -> AsyncIterator[ChatCompletionChunk]:
+    yield _chunk({"content": "partial"}, usage=_USAGE)
+
+
+async def _dropped_after_usage() -> AsyncIterator[ChatCompletionChunk]:
+    yield _chunk({"content": "partial"}, usage=_USAGE)
+    raise ConnectionError("upstream dropped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "raised"),
+    [(_cut_after_usage, IncompleteStreamError), (_dropped_after_usage, ConnectionError)],
+    ids=["ended-without-finishing", "connection-dropped"],
+)
+async def test_a_cut_stream_leaves_the_usage_the_provider_already_sent_on_its_failure(
+    chunks: Any, raised: type[Exception]
+) -> None:
+    """No event carries usage before the response ends, so the usage a cut stream was sent rides on its failure."""
+    stream = await _call({}, chunks(), input_data="hi", stream=True)
+
+    with pytest.raises(raised) as failure:
+        async for event in stream:
+            assert _ADAPTER.extract_stream_usage(event) is None
+
+    usage = _ADAPTER.extract_usage(cut_round_of(failure.value))
+    assert usage is not None
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (11, 7, 18)
+    assert cache_read_tokens_of(usage) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_stream_cut_before_any_usage_leaves_none_on_its_failure() -> None:
+    stream = await _call({}, _aiter([_chunk({"content": "partial"})]), input_data="hi", stream=True)
+
+    with pytest.raises(IncompleteStreamError) as failure:
+        async for _ in stream:
+            pass
+
+    assert cut_round_of(failure.value) is None
 
 
 # ---------- gateway tool loop over the bridge ----------

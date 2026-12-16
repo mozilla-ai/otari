@@ -380,6 +380,103 @@ def test_bedrock_geo_less_request_with_disagreeing_geo_listings_is_unpriced() ->
     assert agree.resolve("bedrock", "anthropic.claude-x-v1:0") is not None
 
 
+def test_bedrock_geo_less_request_with_disagreeing_geo_listings_is_not_priced_at_the_vendor() -> None:
+    """Bedrock found the model and could not price it; the vendor's own listing is not a substitute."""
+    index = ModelsDevPriceIndex.from_document(
+        {
+            "amazon-bedrock": {
+                "id": "amazon-bedrock",
+                "models": {
+                    "us.zai.glm-x": {"id": "us.zai.glm-x", "cost": {"input": 2, "output": 8}},
+                    "eu.zai.glm-x": {"id": "eu.zai.glm-x", "cost": {"input": 3, "output": 9}},
+                },
+            },
+            "zai": {"id": "zai", "models": {"glm-x": {"id": "glm-x", "cost": {"input": 1, "output": 4}}}},
+            "moonshotai": {
+                "id": "moonshotai",
+                "models": {"kimi-x": {"id": "kimi-x", "cost": {"input": 1, "output": 4}}},
+            },
+            "moonshot": {"id": "moonshot", "models": {"kimi-x": {"id": "kimi-x", "cost": {"input": 1, "output": 4}}}},
+        }
+    )
+
+    found = index.resolve("bedrock", "us.zai.glm-x")
+    assert found is not None
+    assert (found.provider_id, found.input) == ("amazon-bedrock", Decimal("2"))
+
+    assert index.resolve("bedrock", "zai.glm-x") is None
+    assert index.resolve("some-bedrock", "zai.glm-x", implementation="bedrock") is None
+    # Spelled with a vendor row of its own, next to the Bedrock one.
+    assert index.resolve("bedrock", "moonshotai.kimi-x") is None
+    assert index.resolve("bedrock", "moonshot.kimi-x") is None
+
+
+def test_bedrock_geo_less_request_with_disagreeing_geo_listings_is_not_priced_from_an_exact_id_elsewhere() -> None:
+    """Another provider listing the exact geo-less id does not settle a price Bedrock's regions disagree on."""
+    index = ModelsDevPriceIndex.from_document(
+        {
+            "amazon-bedrock": {
+                "id": "amazon-bedrock",
+                "models": {
+                    "us.zai.glm-x": {"id": "us.zai.glm-x", "cost": {"input": 2, "output": 8}},
+                    "eu.zai.glm-x": {"id": "eu.zai.glm-x", "cost": {"input": 3, "output": 9}},
+                },
+            },
+            "reseller": {
+                "id": "reseller",
+                "models": {"zai.glm-x": {"id": "zai.glm-x", "cost": {"input": 1, "output": 4}}},
+            },
+        }
+    )
+
+    assert index.resolve("bedrock", "zai.glm-x") is None
+
+
+def test_bedrock_vendor_prefixed_id_is_not_priced_at_the_vendor_through_the_implementation() -> None:
+    """A hosted provider named anything is Bedrock when its implementation is, and the vendor row is no substitute."""
+    index = ModelsDevPriceIndex.from_document(
+        {
+            "amazon-bedrock": {
+                "id": "amazon-bedrock",
+                "models": {
+                    "us.zai.glm-x": {"id": "us.zai.glm-x", "cost": {"input": 2, "output": 8}},
+                    "eu.zai.glm-x": {"id": "eu.zai.glm-x", "cost": {"input": 3, "output": 9}},
+                },
+            },
+            "zai": {"id": "zai", "models": {"glm-x": {"id": "glm-x", "cost": {"input": 1, "output": 4}}}},
+            "moonshot": {"id": "moonshot", "models": {"kimi-x": {"id": "kimi-x", "cost": {"input": 1, "output": 4}}}},
+            "moonshotai": {
+                "id": "moonshotai",
+                "models": {"kimi-x": {"id": "kimi-x", "cost": {"input": 1, "output": 4}}},
+            },
+        }
+    )
+
+    assert index.resolve("aws-prod", "moonshot.kimi-x", implementation="bedrock") is None
+    # No region lists this one, so there is no Bedrock price to disagree about.
+    assert index.resolve("aws-prod", "zai.glm-x", implementation="bedrock") is None
+    assert index.resolve("aws-prod", "eu.zai.glm-y", implementation="bedrock") is None
+    assert index.resolve("aws-prod", "zai.glm-x") is not None
+
+
+def test_bedrock_geo_less_request_mixing_a_priced_and_an_unpriced_region_is_not_priced_at_the_vendor() -> None:
+    """A region lists the model without a price; the regions share no single price, so the scope refuses."""
+    index = ModelsDevPriceIndex.from_document(
+        {
+            "amazon-bedrock": {
+                "id": "amazon-bedrock",
+                "models": {
+                    "us.zai.glm-x": {"id": "us.zai.glm-x", "cost": {"input": 2, "output": 8}},
+                    "eu.zai.glm-x": {"id": "eu.zai.glm-x"},
+                },
+            },
+            "zai": {"id": "zai", "models": {"glm-x": {"id": "glm-x", "cost": {"input": 1, "output": 4}}}},
+        }
+    )
+
+    assert index.resolve("bedrock", "zai.glm-x") is None
+
+
 def test_bedrock_global_request_does_not_match_a_regional_listing() -> None:
     index = _bedrock(("eu.anthropic.claude-x", 3))
     assert index.resolve("bedrock", "global.anthropic.claude-x-v1:0") is None

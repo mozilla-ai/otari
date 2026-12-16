@@ -65,6 +65,9 @@ class ApiKeyMembershipListener:
             str(user_id), workspace_ids, self_service_only=False, reason=DisabledReason.OPERATOR
         )
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Nothing: nothing here is keyed on a membership ID."""
+
 
 class ApiKeyDeactivationListener:
     """Account deactivation switches off self-service keys without permanently revoking them."""

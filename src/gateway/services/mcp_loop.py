@@ -38,6 +38,7 @@ from gateway.core.usage import (
     cache_read_tokens_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    image_output_tokens_of,
     provider_web_searches_of,
     reasoning_tokens_of,
 )
@@ -46,12 +47,14 @@ from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
     AnsweredRounds,
+    LoopRounds,
     MaxToolIterationsExceeded,
     RoundGate,
     StreamAction,
     ToolBackend,
     log_tool_failure,
     parse_tool_arguments,
+    prompt_chars,
     run_tool_loop,
     run_tool_loop_stream,
     tool_failure_detail,
@@ -76,6 +79,8 @@ from gateway.services.tools import (
 if TYPE_CHECKING:
     from any_llm.types.completion import ChatCompletion, CompletionUsage
 
+    from gateway.services.traces import NativeToolCapture
+
 DEFAULT_MAX_TOOL_ITERATIONS = 10
 
 
@@ -85,12 +90,14 @@ __all__ = [
     "PURPOSE_HINT_HEADER",
     "TOOL_ACTIVITY_FIELD",
     "AnsweredRounds",
+    "LoopRounds",
     "MaxToolIterationsExceeded",
     "RoundGate",
     "ToolBackend",
     "inject_purpose_hints",
     "mcp_tool_loop",
     "mcp_tool_loop_stream",
+    "prompt_chars",
     "reports_tool_activity",
 ]
 
@@ -287,7 +294,7 @@ async def _run_owned_calls(
         raised = False
         try:
             text = await owner.call_tool(name, args)
-        except Exception as exc:  # noqa: BLE001 — see docstring
+        except Exception as exc:  # noqa: BLE001 - see docstring
             detail = tool_failure_detail(owner, name)
             log_tool_failure(name, detail, exc)
             text = f"[tool error] {detail}"
@@ -366,6 +373,7 @@ class _ChatTotals:
     cache_write_5m: int = 0
     cache_write_1h: int = 0
     reasoning: int = 0
+    image: int = 0
     web_searches: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     stream_id: str | None = None
@@ -383,6 +391,7 @@ def _add_usage(acc: _ChatTotals, usage: CompletionUsage | None) -> None:
     acc.cache_write_5m += getattr(ttl, "ephemeral_5m_input_tokens", None) or 0
     acc.cache_write_1h += cache_write_1h_tokens_of(usage)
     acc.reasoning += reasoning_tokens_of(usage)
+    acc.image += image_output_tokens_of(usage)
     acc.web_searches += provider_web_searches_of(usage)
 
 
@@ -409,10 +418,12 @@ def _fold_usage(completion: ChatCompletion | ChatCompletionChunk, totals: _ChatT
                 ephemeral_1h_input_tokens=totals.cache_write_1h,
             )
     reasoning = usage.completion_tokens_details
-    if reasoning is None and totals.reasoning:
+    if reasoning is None and (totals.reasoning or totals.image):
         reasoning = usage.completion_tokens_details = CompletionTokensDetails()
     if reasoning is not None:
         reasoning.reasoning_tokens = totals.reasoning
+        if totals.image:
+            reasoning.image_tokens = totals.image
     if totals.web_searches:
         usage.server_tool_use = ServerToolUsage(web_search_requests=totals.web_searches)
 
@@ -850,6 +861,8 @@ async def mcp_tool_loop_stream(
     emit_activity: bool = False,
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
+    rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ChatCompletionChunk, None]:
     """Yield chunks across multiple `acompletion(stream=True)` calls, with MCP execution between rounds.
 
@@ -885,6 +898,8 @@ async def mcp_tool_loop_stream(
             on_first_response=on_first_response,
             round_gate=round_gate,
             use_budget=use_budget,
+            rounds=rounds,
+            native_capture=native_capture,
         )
     ) as inner:
         async for chunk in inner:
@@ -900,6 +915,7 @@ async def mcp_tool_loop(
     use_budget: ToolUseBudget | None = None,
     native_tools: frozenset[str] = frozenset(),
     round_gate: RoundGate | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> ChatCompletion:
     """Non-streaming variant. Accumulates usage across iterations into the returned completion.
 
@@ -919,6 +935,7 @@ async def mcp_tool_loop(
         max_iterations=max_iterations,
         on_first_response=on_first_response,
         check_first_response=require_choices,
+        native_capture=native_capture,
         round_gate=round_gate,
         use_budget=use_budget,
     )

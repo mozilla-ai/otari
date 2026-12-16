@@ -1,6 +1,7 @@
 """Deleting one's own account (`DELETE /api/v1/auth/account`), end to end against PostgreSQL."""
 
 import asyncio
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,12 +26,18 @@ from gateway.models.platform import RuntimeSetting
 from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.providers import ProviderEndpoint
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
-from gateway.models.tools import OrgWebSearchKey, WorkspaceMcpServer
+from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
+from gateway.models.vector_stores import VectorDatabaseConnection
+from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
+from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
+from gateway.services.vector_stores import _service as vector_store_service_module
+
+from ._lock_waits import lock_waiters, until_a_session_waits_on_a_lock
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 EMAIL = "ada@example.com"
@@ -354,7 +361,34 @@ def _add_secrets(session_factory: Callable[[], Session], account: Account) -> No
                     discovered_at=datetime.now(UTC),
                     enabled=True,
                 ),
+                VectorDatabaseConnection(
+                    workspace_id=account.workspace_id,
+                    provider="qdrant",
+                    api_base="https://qdrant.example.com",
+                    encrypted_api_key="encrypted",
+                    last4="abcd",
+                    # A failed last test: its outcome and error must go.
+                    last_probe_at=datetime.now(UTC),
+                    last_probe_ok=False,
+                    last_probe_error="timeout",
+                ),
             ]
+        )
+        # A second workspace whose last test succeeded: its outcome and the capabilities it found must go too.
+        tested = Workspace(organization_id=account.organization_id, name=f"Tested {uuid.uuid4().hex[:8]}")
+        session.add(tested)
+        session.flush()
+        session.add(
+            VectorDatabaseConnection(
+                workspace_id=tested.id,
+                provider="qdrant",
+                api_base="https://qdrant-2.example.com",
+                encrypted_api_key="encrypted",
+                last4="wxyz",
+                last_probe_at=datetime.now(UTC),
+                last_probe_ok=True,
+                capabilities=["delete_by_filter", "hybrid_search"],
+            )
         )
         session.commit()
     finally:
@@ -387,6 +421,17 @@ def _stored_secrets(session_factory: Callable[[], Session], account: Account) ->
             *session.query(OIDCConnection.encrypted_client_secret)
             .filter(OIDCConnection.organization_id == account.organization_id)
             .all(),
+            *session.query(
+                VectorDatabaseConnection.encrypted_api_key,
+                VectorDatabaseConnection.last4,
+                VectorDatabaseConnection.last_probe_at,
+                VectorDatabaseConnection.last_probe_ok,
+                VectorDatabaseConnection.last_probe_error,
+                VectorDatabaseConnection.capabilities,
+            )
+            .join(Workspace, col(Workspace.id) == VectorDatabaseConnection.workspace_id)
+            .filter(col(Workspace.organization_id) == account.organization_id)
+            .all(),
         ]
     finally:
         session.close()
@@ -404,7 +449,7 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
 
     assert all(value is None for row in _stored_secrets(db_session_factory, account) for value in row)
     unrelated_secrets = _stored_secrets(db_session_factory, unrelated)
-    assert len(unrelated_secrets) == 8
+    assert len(unrelated_secrets) == 10
     assert all(row[0] is not None for row in unrelated_secrets)
     session = db_session_factory()
     try:
@@ -418,6 +463,121 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
             .all()
         )
         assert [token for (token,) in servers] == [None, None]
+        # Both kept, with no key and no saved test result: a workspace's stores are still recorded on it.
+        connections = (
+            session.query(VectorDatabaseConnection)
+            .join(Workspace, col(Workspace.id) == VectorDatabaseConnection.workspace_id)
+            .filter(col(Workspace.organization_id) == account.organization_id)
+            .all()
+        )
+        assert len(connections) == 2
+        for connection in connections:
+            assert (connection.last_probe_at, connection.last_probe_ok, connection.last_probe_error) == (
+                None,
+                None,
+                None,
+            )
+            assert connection.capabilities is None
+    finally:
+        session.close()
+
+
+def _signed_in_as(
+    session_factory: Callable[[], Session], account: Account, server_id: uuid.UUID, *, shared: bool
+) -> str:
+    """Sign ``account``'s service owner in to ``server_id``, alone or for everyone, and return its billing id."""
+    session = session_factory()
+    try:
+        service_key = session.get(APIKey, account.service_key_id)
+        assert service_key is not None
+        user_id = service_key.user_id
+        assert user_id is not None
+        if shared:
+            session.add(
+                McpSharedConnection(
+                    server_id=server_id,
+                    connected_by=account.identity_id,
+                    encrypted_access_token="encrypted",
+                    encrypted_refresh_token="encrypted",
+                    client_id="ada-client",
+                    client_auth_method="client_secret_post",
+                    token_endpoint="https://auth.example.com/token",
+                    server_url="https://mcp.example.com",
+                )
+            )
+        else:
+            session.add(
+                McpUserConnection(
+                    server_id=server_id,
+                    user_id=user_id,
+                    encrypted_access_token="encrypted",
+                    encrypted_refresh_token="encrypted",
+                    client_id="ada-client",
+                    client_auth_method="client_secret_post",
+                    token_endpoint="https://auth.example.com/token",
+                    server_url="https://mcp.example.com",
+                )
+            )
+        session.commit()
+        return user_id
+    finally:
+        session.close()
+
+
+def test_an_organization_left_to_nobody_forgets_its_mcp_sign_ins(
+    client: TestClient, db_session_factory: Callable[[], Session]
+) -> None:
+    account = _add_account(db_session_factory)
+    _add_secrets(db_session_factory, account)
+    unrelated = _add_account(db_session_factory, email="grace@example.com")
+    session = db_session_factory()
+    try:
+        released = session.query(WorkspaceMcpServer).filter(WorkspaceMcpServer.name == "ada-mcp").one()
+        released.oauth_client = {"client_id": "ada-client", "encrypted_secret": "encrypted"}
+        released.oauth_client_issuer = "https://auth.example.com"
+        released.oauth_client_token_endpoint = "https://auth.example.com/token"
+        released.oauth_client_revocation_endpoint = "https://auth.example.com/revoke"
+        released_id = released.id
+        kept = WorkspaceMcpServer(
+            organization_id=unrelated.organization_id,
+            name="grace-mcp",
+            url="https://mcp.example.com",
+            encrypted_token="encrypted",
+        )
+        session.add(kept)
+        session.commit()
+        kept_id = kept.id
+    finally:
+        session.close()
+    # Signed in by someone else than the account being deleted, so no cascade reaches them.
+    released_user = _signed_in_as(db_session_factory, account, released_id, shared=False)
+    unrelated_user = _signed_in_as(db_session_factory, unrelated, kept_id, shared=False)
+    _signed_in_as(db_session_factory, account, released_id, shared=True)
+    _signed_in_as(db_session_factory, unrelated, kept_id, shared=True)
+
+    assert _delete(client, account, current_password=PASSWORD).status_code == 204
+
+    session = db_session_factory()
+    try:
+        released_server = session.get(WorkspaceMcpServer, released_id)
+        assert released_server is not None
+        assert released_server.oauth_client is None
+        assert released_server.oauth_client_issuer is None
+        assert released_server.oauth_client_token_endpoint is None
+        assert released_server.oauth_client_revocation_endpoint is None
+        assert session.query(McpUserConnection).filter(McpUserConnection.server_id == released_id).count() == 0
+        assert session.query(McpSharedConnection).filter(McpSharedConnection.server_id == released_id).count() == 0
+        # The other organization's server keeps what it held.
+        assert session.get(BillingUser, unrelated_user) is not None
+        assert (
+            session.query(McpUserConnection)
+            .filter(McpUserConnection.server_id == kept_id, McpUserConnection.user_id == unrelated_user)
+            .count()
+            == 1
+        )
+        assert session.query(McpSharedConnection).filter(McpSharedConnection.server_id == kept_id).count() == 1
+        # Deleted, but after this: no cascade took the other user's connection with it.
+        assert session.get(BillingUser, released_user) is not None
     finally:
         session.close()
 
@@ -432,7 +592,7 @@ def test_an_organization_others_use_keeps_its_stored_credentials(
     assert _delete(client, account, current_password=PASSWORD).status_code == 204
 
     secrets = _stored_secrets(db_session_factory, owner)
-    assert len(secrets) == 8
+    assert len(secrets) == 10
     assert all(row[0] is not None for row in secrets)
 
 
@@ -581,3 +741,83 @@ def test_an_account_handed_the_bootstrap_role_mid_deletion_is_kept(
     assert response.status_code == 400, response.text
     assert "bootstrap operator" in response.json()["detail"]
     assert _identity_exists(db_session_factory, account.identity_id)
+
+
+def _stored_key(session_factory: Callable[[], Session], workspace_id: uuid.UUID) -> str | None:
+    session = session_factory()
+    try:
+        row = (
+            session.query(VectorDatabaseConnection)
+            .filter(VectorDatabaseConnection.workspace_id == workspace_id)
+            .first()
+        )
+        return None if row is None else row.encrypted_api_key
+    finally:
+        session.close()
+
+
+def _put_connection(client: TestClient, account: Account) -> Any:
+    client.cookies.set(SESSION_COOKIE_NAME, account.session_token)
+    return client.put(
+        f"{API_ROOT}/workspaces/{account.workspace_id}/vector-database",
+        json={"provider": "qdrant", "api_base": "https://1.1.1.1:6333", "api_key": "qdrant-fake-secret-long-1234"},
+    )
+
+
+def test_an_account_deleted_while_its_connection_write_looks_up_the_address_stores_no_key(
+    client: TestClient, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    account = _add_account(db_session_factory)
+    deleted: list[int] = []
+
+    async def delete_meanwhile(_api_base: str) -> None:
+        # The deletion commits while the write is out on its address lookup, between its check and its write.
+        response = await asyncio.to_thread(_delete, client, account, current_password=PASSWORD)
+        deleted.append(response.status_code)
+
+    monkeypatch.setattr(vector_store_service_module, "validate_retrieval_target", delete_meanwhile)
+    written = _put_connection(client, account)
+
+    assert deleted == [204]
+    assert written.status_code in (401, 403, 404), written.text
+    assert _stored_key(db_session_factory, account.workspace_id) is None
+
+
+def test_a_connection_write_that_holds_the_locks_first_is_cleared_by_the_deletion_waiting_on_it(
+    client: TestClient, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    account = _add_account(db_session_factory)
+    deletion: list[threading.Thread] = []
+    deleted: list[int] = []
+    locked = vector_store_repositories_module.VectorDatabaseConnectionRepository.for_workspace_locked
+
+    def delete() -> None:
+        deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+
+    async def start_the_deletion_inside_the_write(self: Any, workspace_id: uuid.UUID) -> Any:
+        # The write holds the organization, identity and workspace now: the deletion starts, and the write
+        # goes on only once the deletion is blocked on one of those locks.
+        if not deletion:
+            thread = threading.Thread(target=delete)
+            deletion.append(thread)
+            thread.start()
+            await until_a_session_waits_on_a_lock(db_session_factory)
+            await asyncio.sleep(0.2)
+            assert lock_waiters(db_session_factory) == 1
+            assert not deleted
+        return await locked(self, workspace_id)
+
+    monkeypatch.setattr(
+        vector_store_repositories_module.VectorDatabaseConnectionRepository,
+        "for_workspace_locked",
+        start_the_deletion_inside_the_write,
+    )
+    written = _put_connection(client, account)
+    deletion[0].join(30)
+
+    assert written.status_code == 200, written.text
+    assert deleted == [204]
+    assert not _identity_exists(db_session_factory, account.identity_id)
+    assert _stored_key(db_session_factory, account.workspace_id) is None

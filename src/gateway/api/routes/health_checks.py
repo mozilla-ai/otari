@@ -1,16 +1,3 @@
-"""The scheduled health checks, from the operator's Health page (``/health-checks``).
-
-Every model the deployment's hosted providers serve is sent one small
-completion on a schedule, and what each answered is kept for 48 hours. Not
-``/health``, which answers whether this process is up. Operator-gated, and
-listed in ``CORE_FEATURES`` as ``FEATURE`` below.
-
-A failed check's error is the provider's message cut to its first line, with
-anything shaped like a key or a bearer token replaced, and at most 300
-characters (``services/health_checks/_probe.py``), before it is stored, shown
-or emailed.
-"""
-
 from fastapi import APIRouter, Depends, status
 
 from gateway.api.deps import (

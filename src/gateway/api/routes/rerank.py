@@ -1,5 +1,3 @@
-"""Rerank endpoint — reorder documents by relevance to a query."""
-
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -10,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     get_config,
     get_db,
     get_log_writer,
@@ -29,7 +28,6 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(tags=["rerank"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/rerank"
 
 
@@ -53,6 +51,7 @@ async def create_rerank(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> RerankResponse:
     """Rerank documents by relevance to a query.
 
@@ -90,8 +89,8 @@ async def create_rerank(
             rerank_kwargs["max_tokens_per_doc"] = request.max_tokens_per_doc
         return await arerank(**rerank_kwargs)
 
-    # Rerank results are returned verbatim and carry ``model``, which would echo
-    # the target an alias exists to hide, so it is relabeled to the alias.
+    # Rerank results carry model verbatim, which would echo the target an alias hides, so it is
+    # relabeled to the alias.
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
         raw_request=raw_request,
@@ -102,6 +101,7 @@ async def create_rerank(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         estimate=estimate,

@@ -10,9 +10,11 @@ import {
   useOrganizationContext,
   useOrganizationMembers,
 } from "@/shared/api/organizations"
-import { useSessionCountSince, useSessionsSince } from "@/shared/api/traces"
+import {
+  useSessionCountSince,
+  useSessionCountsSince,
+} from "@/shared/api/traces"
 import { useRefusalsSince } from "@/shared/api/usage"
-import { useWorkspaces } from "@/shared/api/workspaces"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
@@ -27,8 +29,6 @@ export function useMonth(): { window: SpendWindow; now: number } {
 
 interface People {
   rows: PersonRow[]
-  /** False when the month held more sessions than were read. */
-  isSessionCountComplete: boolean
   /**
    * Every spend ceiling, with ended periods read as nothing spent, for a
    * manager; undefined for anyone the read refuses.
@@ -65,34 +65,45 @@ export function usePeople(
   const contextRead = useOrganizationContext()
   const context = contextRead.data
   const members = useOrganizationMembers()
-  const workspaces = useWorkspaces()
-  // Home's own read, for the whole organization: the same rows, the same
-  // query, so a person's spend and tokens here are what Home's People cut says.
-  // No "vs previous" on People or a person's page, so no previous window.
-  // On the list every figure is the selected workspace's, as the roster is;
-  // with none selected, and on a person's page, it is every workspace the
-  // caller reads.
-  const isReady = !inSelectedWorkspace || isSettled
-  // A deployment that records no sessions serves no route to read them from.
-  const hasSessions = useSurfaces()("traces")
-  const workspaceId = inSelectedWorkspace ? selected?.workspace_id : undefined
-  const spend = useSpend(window, {
-    workspaceId,
-    isEnabled: isReady,
-    resetEndedAt: now,
-    withPrevious: false,
-  })
-  const keysScope = useKeysScope()
-  // `useSpend` reads the key list too; this is the same query, asked once.
-  const keys = useKeys()
-  const refusals = useRefusalsSince(window.start, workspaceId, isReady)
   const personUserId = personId
     ? (members.data ?? [])
         .filter((member) => memberRowKey(member) === personId)
         .map(attributionId)
         .find((id) => id !== null)
     : undefined
-  const sessions = useSessionsSince(
+  // The list reads Home's query, so a person's spend and tokens here are what
+  // Home's People cut says. No "vs previous" on People or a person's page, so
+  // no previous window. On the list every figure is the selected workspace's,
+  // as the roster is; with none selected, and on a person's page, it is every
+  // workspace the caller reads. A person's page reads only that person's rows,
+  // once the roster has said who they are recorded as, and nothing for someone
+  // recorded as no one. A roster that failed to load settles the page too, so
+  // its error shows rather than a spinner.
+  const isReady =
+    (!inSelectedWorkspace || isSettled) &&
+    (personId === undefined || members.data !== undefined || members.isError)
+  const canReadUsage =
+    isReady && (personId === undefined || personUserId !== undefined)
+  // A deployment that records no sessions serves no route to read them from.
+  const hasSessions = useSurfaces()("traces")
+  const workspaceId = inSelectedWorkspace ? selected?.workspace_id : undefined
+  const spend = useSpend(window, {
+    workspaceId,
+    userId: personUserId,
+    isEnabled: canReadUsage,
+    resetEndedAt: now,
+    withPrevious: false,
+  })
+  const keysScope = useKeysScope()
+  // `useSpend` reads the key list too; this is the same query, asked once.
+  const keys = useKeys()
+  const refusals = useRefusalsSince(
+    window.start,
+    workspaceId,
+    canReadUsage,
+    personUserId,
+  )
+  const sessions = useSessionCountsSince(
     window.start,
     workspaceId,
     isReady && hasSessions && personId === undefined,
@@ -108,11 +119,12 @@ export function usePeople(
     rows: personRows(members.data ?? [], {
       spendRows: spend.people,
       refusalsByUser: refusals.data?.by_user ?? [],
-      sessions: sessions.data?.sessions ?? [],
       sessionCounts:
-        personUserId && personSessions.data
-          ? new Map([[personUserId, personSessions.data.count]])
-          : undefined,
+        personId === undefined
+          ? sessions.data
+          : personUserId && personSessions.data
+            ? new Map([[personUserId, personSessions.data.count]])
+            : undefined,
       unread: {
         spend: spend.reads.usage === "failed",
         sessions: readState(sessionRead) === "failed",
@@ -121,13 +133,11 @@ export function usePeople(
       },
       keys: keys.data ?? [],
       now,
+      rosterReadAt: members.dataUpdatedAt || now,
       keyReaderMemberIds: keysScope.isDeploymentWide
         ? undefined
         : new Set(ownMembership ? [ownMembership] : []),
       workspaceId: inSelectedWorkspace ? selected?.workspace_id : undefined,
-      workspaceIds: workspaces.data
-        ? new Set(workspaces.data.map((one) => one.id))
-        : undefined,
       visibleWorkspaceIds: isManager
         ? undefined
         : new Set(
@@ -136,21 +146,18 @@ export function usePeople(
             ),
           ),
     }),
-    isSessionCountComplete: sessions.data?.isComplete ?? true,
     ceilings: isManager ? spend.ceilings : undefined,
     workspaceId,
     isLoading:
       !isReady ||
       spend.isLoading ||
       keys.isLoading ||
-      workspaces.isLoading ||
       refusals.isLoading ||
       sessionRead.isLoading,
     error:
       spend.error ??
       members.error ??
       keys.error ??
-      workspaces.error ??
       refusals.error ??
       sessionRead.error ??
       contextRead.error,

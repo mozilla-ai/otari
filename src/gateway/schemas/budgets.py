@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from gateway.models.budgets import (
     BUDGET_ID_PATTERN,
@@ -750,8 +750,22 @@ class KeyBudgetPublic(BaseModel):
     )
 
 
+class KeyLimitUpdate(BaseModel):
+    """The spending limit a key sets on itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit_usd: float | None = Field(
+        gt=0,
+        le=MAX_USD_LIMIT,
+        description="The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only "
+        "lowering a limit, or setting one where there is none, needs no approval in the browser",
+    )
+
+
 __all__ = [
     "KeyBudgetPublic",
+    "KeyLimitUpdate",
     "KeyEndUsersPublic",
     "KeyLimitPublic",
     "BUDGET_ID_PATTERN",

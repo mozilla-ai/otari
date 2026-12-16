@@ -1,10 +1,9 @@
-"""``UsageSignalPort``: what an overlay is told about each usage row, and what it cannot break.
-
-The row is the billing record and the port is an overlay's, so the writer that
-tells the port hands the row over first and swallows whatever the port does.
-What crosses is a fixed set of facts: never the error text a row may carry.
+"""The writer hands the row over first and swallows whatever the port does; the error text a row may
+carry never crosses.
 """
 
+import asyncio
+import contextvars
 import dataclasses
 import logging
 import sys
@@ -26,9 +25,11 @@ from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, SERVED_HERE_SLUG, Us
 from gateway.ports.usage_signal_port import RecordedUsage, UsageSignalPort
 from gateway.services.log_writer import (
     BatchLogWriter,
+    RequestOrigin,
     SignalingLogWriter,
     SingleLogWriter,
     create_log_writer,
+    note_request_origin,
     recorded_usage,
 )
 
@@ -129,7 +130,6 @@ def test_a_float_cost_is_reported_as_an_exact_amount() -> None:
     ("overrides", "paid"), [({}, False), ({"deployment_paid": False}, False), ({"deployment_paid": True}, True)]
 )
 def test_deployment_paid_is_reported_and_false_when_unset(overrides: dict[str, Any], paid: bool) -> None:
-    """A row built without the flag reads as the column default, false."""
     assert recorded_usage(_usage_row(**overrides)).deployment_paid is paid
 
 
@@ -146,7 +146,6 @@ def test_deployment_paid_is_reported_and_false_when_unset(overrides: dict[str, A
 def test_integration_traffic_is_served_here_and_not_the_playground(
     overrides: dict[str, Any], integration: bool
 ) -> None:
-    """A row the request path built has no source until it is flushed, which means served here."""
     usage = recorded_usage(_usage_row(**overrides))
 
     assert usage.integration_traffic is integration
@@ -174,6 +173,47 @@ async def test_the_row_is_written_then_the_port_is_told_once() -> None:
     assert order == ["put", "signal"]
 
 
+def test_a_row_written_outside_a_request_names_no_origin() -> None:
+    usage = recorded_usage(_usage_row())
+
+    assert (usage.key_app, usage.harness) == (None, None)
+
+
+def _in_a_request(origin: RequestOrigin | None, writer: SignalingLogWriter, row: UsageLog) -> None:
+
+    async def _request() -> None:
+        if origin is not None:
+            note_request_origin(origin)
+        await writer.put(row)
+
+    contextvars.Context().run(asyncio.run, _request())
+
+
+def test_a_row_carries_the_origin_its_request_noted() -> None:
+    recorder = _Recorder()
+    writer = SignalingLogWriter(AsyncMock(), recorder)
+
+    _in_a_request(RequestOrigin(key_app="otari-cli", harness="claude-code"), writer, _usage_row())
+    _in_a_request(None, writer, _usage_row(id="row-2"))
+
+    assert [(usage.key_app, usage.harness) for usage in recorder.recorded] == [
+        ("otari-cli", "claude-code"),
+        (None, None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rows_settled_after_commit_name_no_origin_even_inside_a_request() -> None:
+    """A batch's rows settle outside the request that asked for them, whatever request reads the results."""
+    recorder = _Recorder()
+    note_request_origin(RequestOrigin(key_app="otari-cli", harness="codex"))
+
+    await SignalingLogWriter(AsyncMock(), recorder).after_commit([_usage_row()])
+
+    [usage] = recorder.recorded
+    assert (usage.key_app, usage.harness) == (None, None)
+
+
 @pytest.mark.asyncio
 async def test_a_raising_port_does_not_stop_the_row_and_logs_no_row_text(
     gateway_logs: pytest.LogCaptureFixture,
@@ -193,7 +233,7 @@ async def test_a_raising_port_does_not_stop_the_row_and_logs_no_row_text(
 async def test_a_row_the_facts_cannot_be_built_from_is_still_written(
     gateway_logs: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _broken(log: UsageLog) -> RecordedUsage:
+    def _broken(log: UsageLog, origin: RequestOrigin | None = None) -> RecordedUsage:
         raise ValueError(_SECRET_ERROR)
 
     monkeypatch.setattr("gateway.services.log_writer.recorded_usage", _broken)
@@ -256,7 +296,6 @@ def test_the_null_adapter_is_bound_by_default() -> None:
 
 @pytest.fixture
 def bootstrap_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Any]:
-    """Write a bootstrap module and take it back out of ``sys.modules`` afterwards."""
     written: list[str] = []
 
     def write(name: str, body: str) -> None:
@@ -293,7 +332,6 @@ def register(container):
 
 
 def test_an_overlay_adapter_of_the_wrong_shape_fails_at_build(bootstrap_module: Any) -> None:
-    """Resolved once at startup, so a stale adapter would otherwise only warn on every row."""
     bootstrap_module(
         "stale_usage_signal_bootstrap",
         """

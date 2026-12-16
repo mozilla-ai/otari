@@ -330,3 +330,68 @@ async def test_an_answer_that_ends_while_the_queue_is_full_still_ends() -> None:
         await pump.stop()
 
     assert received == sent
+
+
+@pytest.mark.asyncio
+async def test_an_answer_the_client_took_whole_before_hanging_up_counts_delivered() -> None:
+    from gateway.api.routes.tinfoil import _finish, _UpstreamPump
+    from gateway.services.providers import RelayedResponse
+
+    response: RelayedResponse
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        yield b"data: [DONE]"
+        await asyncio.sleep(0.2)
+        response.trailers = {"x-tinfoil-usage-metrics": "prompt=10,completion=5"}
+        response.complete = True
+
+    response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+    chunks = pump.chunks()
+    await chunks.__anext__()
+
+    async def wants_the_next() -> None:
+        await chunks.__anext__()
+
+    # The client sent the chunk on and asked for the next, then hung up while the trailer was on its way.
+    waiting = asyncio.ensure_future(wants_the_next())
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await waiting
+
+    delivered = await _finish(
+        response, pump, deadline=time.monotonic() + 30, grace=2.0, settle=_settle_nothing, label="tinfoil:gpt-oss-120b"
+    )
+
+    assert delivered
+
+
+@pytest.mark.asyncio
+async def test_an_answer_left_with_chunks_unsent_is_not_delivered() -> None:
+    from gateway.api.routes.tinfoil import _finish, _UpstreamPump
+    from gateway.services.providers import RelayedResponse
+
+    response: RelayedResponse
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        yield b"sealed-1"
+        yield b"sealed-2"
+        response.trailers = {"x-tinfoil-usage-metrics": "prompt=10,completion=5"}
+        response.complete = True
+
+    response = RelayedResponse(status_code=200, headers=[], body=body(), enclave=EVIDENCE)
+    pump = _UpstreamPump(response, "tinfoil:gpt-oss-120b")
+    await pump.chunks().__anext__()  # The client took one chunk and left before sending it on.
+    await asyncio.sleep(0.05)
+
+    delivered = await _finish(
+        response, pump, deadline=time.monotonic() + 30, grace=2.0, settle=_settle_nothing, label="tinfoil:gpt-oss-120b"
+    )
+
+    assert response.complete
+    assert not delivered
+
+
+async def _settle_nothing() -> None:
+    return None

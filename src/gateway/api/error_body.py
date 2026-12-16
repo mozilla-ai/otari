@@ -1,5 +1,3 @@
-"""An error answered with a body of the API dialect's own, rather than FastAPI's ``{"detail": ...}``."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -11,10 +9,8 @@ if TYPE_CHECKING:
 
 
 class BodyHTTPException(HTTPException):
-    """An ``HTTPException`` whose ``body`` is the whole response body.
-
-    Anthropic's SDKs read ``{"type": "error", "error": {...}}`` from the top of an error
-    body, which FastAPI's ``{"detail": ...}`` would bury one level down.
+    """Anthropic's SDKs read the error from the top of the body, which FastAPI's detail would bury a
+    level down.
     """
 
     def __init__(self, status_code: int, body: dict[str, Any], headers: Mapping[str, str] | None = None) -> None:

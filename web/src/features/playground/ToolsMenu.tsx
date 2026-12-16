@@ -7,21 +7,7 @@ import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Divider } from "@/design-system/layout/Divider"
 import { Popover } from "@/design-system/overlays/Popover"
 
-/**
- * The composer's "+" menu: which of this workspace's tools to attach.
- *
- * Three states per tool, from the availability read's two fields, and drawing
- * all three is the point. A tool the deployment never configured is not offered
- * at all, with a link to where it would be configured. One the deployment has
- * and this workspace turned off is shown **disabled with its reason**, because
- * somebody looking for it needs to learn where it went rather than conclude the
- * page is broken. Only an attachable tool is a live checkbox, which is what
- * stops a checkbox from looking attachable and then failing at request time
- * (otari-ai#1419).
- *
- * Any mix can be attached at once: the gateway offers the model all of them in
- * one tool loop.
- */
+// Any mix can be attached: the gateway offers them all in one tool loop.
 export function ToolsMenu({
   tools,
   isWebSearchOn,

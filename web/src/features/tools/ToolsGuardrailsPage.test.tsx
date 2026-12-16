@@ -106,8 +106,8 @@ const RESPONSE: ToolSettingsResponse = {
   sandbox_provider: "protocol",
 }
 
-// What the server hands a non-operator: the same fields with the three
-// service endpoints withheld rather than masked (otari-ai#1969).
+// The server withholds the service endpoints from a non-operator, rather than
+// masking them.
 const TENANT_RESPONSE: ToolSettingsResponse = {
   fields: FIELDS.filter((field) => field.type !== "url"),
   sandbox_provider: null,
@@ -368,10 +368,6 @@ describe("ToolsGuardrailsPage", () => {
     )
     await screen.findByLabelText(SANDBOX_URL)
 
-    // `<main>` supplies the page column and centers it, so a cap here is not a
-    // readable measure: it is the whole page pushed against the left edge with
-    // the rest of a wide viewport left empty (otari-ai#2124). Every other page
-    // in the tree opens with `flex flex-col` and no cap of its own.
     expect(container.firstElementChild?.className).not.toMatch(/\bmax-w-/)
   })
 
@@ -977,10 +973,6 @@ describe("ToolsGuardrailsPage tool status", () => {
   })
 })
 
-// otari-ai#1930: the Tools group is member-visible, but the service settings,
-// the pricing row, and the /api/v1/search tools are operator-only reads, so for
-// everyone else the page was a 403 banner, and the empty field list also
-// dropped the member-appropriate workspace cards nested under it.
 describe("ToolsGuardrailsPage by caller role", () => {
   afterEach(() => {
     vi.restoreAllMocks()

@@ -186,3 +186,55 @@ export const CappedList: Story = {
     )
   },
 }
+
+/**
+ * `isLoading` says the options are still being read. An open menu with nothing
+ * in it would otherwise say there is nothing left to filter by, which is a
+ * different fact from "not yet".
+ */
+export const LoadingOptions: Story = {
+  render: () => {
+    const [values, setValues] = useState<string[]>([])
+    return (
+      <div className="w-[20rem]">
+        <FilterMultiComboBox
+          label="Models"
+          values={values}
+          onChange={setValues}
+          options={[]}
+          placeholder="Any model"
+          isLoading
+        />
+      </div>
+    )
+  },
+}
+
+/**
+ * `onOpenChange` is how a filter bar learns to read its options, which it does
+ * when the menu first opens rather than on every visit to the page: a summary
+ * over the window is a full pass, and a picker nobody opened needed none of it.
+ *
+ * Open the menu here and the options arrive.
+ */
+export const OptionsReadOnOpen: Story = {
+  render: () => {
+    const [values, setValues] = useState<string[]>([])
+    const [isLoading, setIsLoading] = useState(true)
+    return (
+      <div className="w-[20rem]">
+        <FilterMultiComboBox
+          label="Models"
+          values={values}
+          onChange={setValues}
+          options={isLoading ? [] : MODELS}
+          placeholder="Any model"
+          isLoading={isLoading}
+          onOpenChange={(isOpen) => {
+            if (isOpen) setIsLoading(false)
+          }}
+        />
+      </div>
+    )
+  },
+}

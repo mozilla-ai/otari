@@ -1,10 +1,3 @@
-"""Bulk usage log endpoint.
-
-Provides a single query interface over the usage logs of the caller's
-organization with optional time range and user filters, ordered newest-first. Intended for
-external systems that need to sync usage data (billing, analytics).
-"""
-
 import uuid
 from datetime import datetime
 from time import monotonic
@@ -59,15 +52,6 @@ from gateway.services.usage_admin_service import (
 from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters
 from gateway.types.key_scope import KeyScope
 
-# Two routers under one prefix, because their callers authenticate
-# differently. Reading or amending usage rows across an organization is an
-# operator's job, so that gate is declared on the router and a route added later
-# inherits it; ``POST /external-events`` files rows on behalf of the API key that
-# holds them, and ``GET /requests/{request_id}`` reads a key's own request back,
-# so both sit on a router of their own rather than a route-level override, and
-# admitting a non-operator is spelled here. Each
-# router names its own rule, so adding a route to either one inherits a gate
-# rather than none.
 operator_router = APIRouter(
     prefix="/usage",
     tags=["usage"],
@@ -81,15 +65,9 @@ key_router = APIRouter(
 
 SURFACE = Surface("usage")
 
-# How many in-flight requests are serialized. A live panel is read at a glance, so
-# a fixed cap beats a pagination knob; the response reports the true count next to
-# the capped list, and the longest-running are the ones kept.
 _MAX_IN_FLIGHT_ROWS = 50
 
-# How many request groups one call may ask for. The dashboard batches the groups
-# visible on a page of the activity log into a single lookup, so the bound tracks
-# the largest page size (1000) rather than a plan's candidate count; it exists to
-# keep a caller from posting an unbounded IN list.
+# Keeps a caller from posting an unbounded IN list; tracks the largest activity log page (1000).
 _MAX_REQUEST_GROUPS = 1000
 
 
@@ -119,7 +97,6 @@ class InFlightResponse(BaseModel):
     total: int
 
 
-# Shared query descriptions so the list and count endpoints stay in lockstep.
 _START_DESC = "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)"
 _END_DESC = "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)"
 _STATUS_DESC = (
@@ -171,8 +148,8 @@ _COUNTS_DESC = (
     "true = only enforced gateway rows, false = every row that never touches a budget, "
     "meaning imported usage and also gateway traffic on a budget-exempt key"
 )
-# The count endpoint alone narrows the false case further, so it cannot publish the
-# description above: there it would promise the rows this count is what excludes.
+# The count endpoint narrows the false case further, so it cannot reuse the list description, which
+# would promise rows the count excludes.
 _COUNT_COUNTS_DESC = (
     "Filter by budget participation: true = only enforced gateway rows, false = only "
     "imported rows, narrowed past the filter of the same name on GET /api/v1/usage so the "
@@ -183,12 +160,8 @@ _PAID_DESC = (
     "pays for (a hosted provider), false = every other row"
 )
 _WORKSPACE_DESC = "Only usage recorded in this workspace."
-# The three entity filters are repeatable on every usage endpoint, so a chart or a
-# log view can compare a handful of models / users / keys instead of one at a time.
-# The bulk delete / set-price selection body takes the same form (see
-# UsageSelection): "all N matching" is counted over these filters and re-derived
-# from that body, so a filter one side could not express would target a different
-# set of rows than the operator was shown.
+# Filters repeat on every usage endpoint, and the bulk delete body re-derives its selection from
+# them so both sides target the same rows.
 _USER_MULTI_DESC = (
     "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of "
     f"them. At most {MAX_FILTER_VALUES} per call."
@@ -317,11 +290,18 @@ async def get_request_settlement(
     key sees any. Returns 404 until the request has settled (its rows are written
     by a background writer, so a lookup made the instant a stream closes can
     precede them), and for an id that is unknown or belongs to another key, with
-    no way to tell those apart. A stream that failed, including one the provider
-    cut, always writes an error row. A stream the client abandoned before the
-    provider reported usage, with no gateway tool work, writes a row only under
-    the ``estimate`` policy, billed on an estimate, and settles as
-    ``incomplete``; otherwise it writes none, so its id stays 404.
+    no way to tell those apart. A stream that failed while its client was
+    connected, including one the provider cut, always writes an error row. A
+    stream the client abandoned on a model that may reason (or one models.dev
+    does not describe) is read on for the final usage the provider reports,
+    unless the request runs a gateway tool loop. Without that final usage, it
+    or a stream abandoned during a gateway tool loop is billed its hold under
+    the ``estimate`` and ``fail`` policies, settling as ``incomplete``. Any
+    other stream abandoned before the provider reported usage, with no gateway
+    tool work, on a model priced per token, writes a row only under the
+    ``estimate`` policy, billed on an estimate, and settles as ``incomplete``;
+    otherwise it writes none, so its id stays 404. On a model priced per
+    request it always writes one, charged the flat rate.
     """
     api_key, is_master_key = auth_result
     api_key_id: str | None = None
@@ -395,9 +375,8 @@ async def count_usage(
         request_group_id=request_group_id,
         workspace_id=workspace_id,
     )
-    # counts_toward_budget alone does not say "imported": gateway traffic on an
-    # exclude_from_budget key is also False, so without this the count would
-    # promise rows _selection_conditions then refuses to touch.
+    # counts_toward_budget False also covers gateway traffic on an exclude_from_budget key, so the
+    # count would promise rows the selection refuses.
     return UsageCount(total=await usage.count(filters, usage_scope, imported_only=counts_toward_budget is False))
 
 
@@ -419,8 +398,6 @@ async def list_in_flight(raw_request: Request) -> InFlightResponse:
     if registry is None:
         return InFlightResponse(requests=[], total=0)
     entries = registry.snapshot()
-    # One clock reading for the whole response, so two rows started together
-    # report the same elapsed time.
     now = monotonic()
     return InFlightResponse(
         requests=[
@@ -475,12 +452,6 @@ async def set_usage_price_rows(
     touched, so ``users.spend`` is never affected. Master-key only.
     """
     return await set_usage_price(db, request, workspace_ids=workspace_ids)
-
-
-# ---------------------------------------------------------------------------
-# Aggregated analytics (dashboard Usage page). Separate from the bare-array
-# list above, which stays a stable external-consumer contract.
-# ---------------------------------------------------------------------------
 
 
 @operator_router.get("/summary")

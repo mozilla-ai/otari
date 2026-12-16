@@ -33,7 +33,7 @@ The release runs in two halves so the changelog is reviewable before the tag:
    **Otari Release (tag + publish)** (`otari-tag-release.yml`) then tags the
    squash commit `v0.4.0`, opens a draft GitHub Release with the git-cliff
    notes, attaches the Homebrew assets (`otari-homebrew-build.yml`: the
-   `otari-agent` sdist, its pinned requirements and `Formula/otari.rb`), and
+   `otari-cli` sdist, its pinned requirements and `Formula/otari.rb`), and
    publishes it. Releases are immutable once published, so a Release's assets
    and tag cannot change afterwards, which is why the assets are attached
    while it is a draft. If a run fails before publishing, re-run it: it reuses
@@ -50,7 +50,7 @@ so the event can arrive before or after the image is pushed.
 For a local preview of what the next release notes will look like, run
 `make changelog` (set `GITHUB_TOKEN` to resolve PR and author links).
 
-Five workflows react to the published Release:
+Seven workflows react to the published Release:
 
 - **`otari-docker.yml`** builds and pushes the multi-arch image to Docker Hub,
   tagged `{{version}}` (e.g. `0.4.0`), `{{major}}.{{minor}}` (e.g. `0.4`), and the
@@ -60,13 +60,31 @@ Five workflows react to the published Release:
 - **`otari-sdk-codegen.yml`** regenerates each SDK's typed core, stamps the
   release version into the core, and opens a regeneration PR on each SDK repo.
 - **`otari-homebrew.yml`** ships the agent-side CLI (`cli/`, distribution
-  `otari-agent`) to `mozilla-ai/homebrew-tap`. The formula it ships was
+  `otari-cli`) to `mozilla-ai/homebrew-tap`. The formula it ships was
   attached to the Release before publishing: `otari-homebrew-build.yml` builds
   the sdist, whose version setuptools-scm takes from the tag being released,
   and renders `Formula/otari.rb` from `packaging/homebrew/otari.rb.tmpl` and
   the lock (`scripts/homebrew_formula.py`). This workflow installs and
   `brew test`s that formula on a macOS runner, then commits it to the tap, so
   `brew install mozilla-ai/tap/otari` follows every release.
+- **`otari-pypi.yml`** publishes the CLI to PyPI as `otari-cli`: the sdist
+  attached to the Release, the same one the Homebrew formula hashes, plus a
+  wheel built from it. It authenticates with PyPI trusted publishing (the
+  `pypi` environment), so no token is stored. Re-run it for a tag with
+  `gh workflow run otari-pypi.yml -f tag=<tag>`; an existing file is skipped.
+- **`otari-snap.yml`** builds the CLI as the `otari` snap for amd64 and arm64
+  from the same sdist and `requirements.txt` (`packaging/snap/snapcraft.yaml`),
+  installs and runs each on Ubuntu 22.04 and 24.04, then uploads it to the Snap
+  Store's `stable` channel, a prerelease included. The upload uses
+  `SNAPCRAFT_STORE_CREDENTIALS` in the `snapcraft` environment, a
+  `snapcraft export-login` credential limited to `package_push`,
+  `package_update` and `package_release` and exported with
+  `--expires 2099-12-31`; adding `package_access` would cap it at one year.
+  Re-run it for a tag with `gh workflow run otari-snap.yml -f tag=<tag>`,
+  which builds with `main`'s `snapcraft.yaml` and the tag's sdist.
+  The snap is classically confined, because the CLI runs the host's coding
+  tools and writes their settings, so the store reviews that before it allows
+  a release.
 - **`otari-release-labels.yml`** labels every PR merged since the previous
   release with the release tag (for example `v0.4.0`), creating the label, so
   each PR shows the release it shipped in. A final release counts from the
@@ -162,6 +180,7 @@ can, could publish with it. An environment's deployment policy limits it to
 | --- | --- | --- |
 | `docker-hub` | none (OIDC, see below) | `main`, `v*` tags |
 | `homebrew-tap` | `RELEASE_APP_PRIVATE_KEY` | `main`, `v*` tags |
+| `snapcraft` | `SNAPCRAFT_STORE_CREDENTIALS` | `main`, `v*` tags |
 | `sdk-codegen` | `CODEGEN_APP_ID`, `CODEGEN_APP_KEY` | `main`, `v*` tags |
 | `release` | `RELEASE_APP_PRIVATE_KEY` | `main` |
 | `platform-dispatch` | `PLATFORM_DISPATCH_APP_PRIVATE_KEY` | `main` |
@@ -215,21 +234,27 @@ secret of that name is granted to.
 ## SDK releases
 
 The four language SDKs (`otari-sdk-python`, `otari-sdk-ts`, `otari-sdk-go`,
-`otari-sdk-rust`) are versioned independently of Otari and release on their
-own tracks with [release-please](https://github.com/googleapis/release-please). A
-Otari release does not release any SDK; it only opens the regeneration PRs
-described above. A maintainer reviews and merges each, after which that SDK's own
-release-please flow opens a release PR, and merging it cuts and publishes that
-SDK's release.
+`otari-sdk-rust`) release from their own repos with
+[release-please](https://github.com/googleapis/release-please), and each is
+versioned with the Otari release it is generated from: Otari `vX.Y.Z` ships as
+SDK `X.Y.Z`. The regeneration PRs described above carry a `Release-As: X.Y.Z`
+footer, so once one is merged that SDK's release-please flow opens a release PR
+for exactly that version, and merging it cuts and publishes the SDK's release.
+This package-version mapping is separate from the spec-version marker stamped
+into each generated core, which still records the gateway version the SDK was
+generated from.
 
 The flow, end to end:
 
-1. A published release, or a push to `main` that changes
-   `docs/public/openapi.json`, `scripts/sdk_codegen/**`, `openapitools.json` or
-   the workflow itself, regenerates the typed core and opens PRs in the SDK repos
+1. A published Otari release, or a manual run naming one, regenerates the typed
+   core from that release's tag and opens PRs in the SDK repos
    (`.github/workflows/otari-sdk-codegen.yml`; see
    [`scripts/sdk_codegen/README.md`](scripts/sdk_codegen/README.md#automation)).
-2. A maintainer reviews and merges the regeneration PR.
+2. The workflow queues auto-merge on the regeneration PR, which squash-merges
+   once its required checks (and any required review) pass. Cancelling its
+   auto-merge holds it back only until the next codegen run updates the same PR,
+   which queues auto-merge again; for a hold that survives later runs, require an
+   approving review in the SDK repo's branch protection and withhold it.
 3. `release-please` opens or updates the SDK's release PR.
 4. Merging the release PR tags the release and publishes the SDK. For Go, the
    tag itself is the consumable release via `go get`.
@@ -263,9 +288,9 @@ the repository's latest, and the release-triggered workflows (Docker image, SDK
 regeneration) do not run. Otari's `vX.Y.Z` tags and these `<package>-vX.Y.Z` tags
 share the repository, so everything that reads Otari's version from Git matches
 `v[0-9]*` only: `cliff.toml`, `otari-release.yml`, and the `describe_command` of
-the agent CLI's setuptools-scm (`cli/pyproject.toml`). `any-search` and
-`any-fetch` do not read Git: each holds its version as `__version__` in its
-package.
+the agent CLI's setuptools-scm (`cli/pyproject.toml`). `any-search`,
+`any-fetch` and `any-vector` do not read Git: each holds its version as
+`__version__` in its package.
 
 Publishing uses PyPI trusted publishing, so no token is stored. Each project on
 PyPI trusts owner `mozilla-ai`, repository `otari`, workflow

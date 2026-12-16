@@ -1,38 +1,5 @@
-"""Google and GitHub sign-in for the dashboard.
-
-Two calls per provider, and the split from ``auth_session.py`` is the one that
-file's docstring already anticipated: an OAuth sign-in is a redirect through a
-third party, so the credential cannot be another field on the sign-in body.
-What it shares with that endpoint is the end and not the beginning. A completed
-exchange mints the same HttpOnly session cookie a password does, through the
-same ``gateway.services.dashboard_session_service``, so everything downstream of
-a sign-in is unchanged.
-
-**The whole surface is public**, because it is how somebody who is not signed in
-signs in, and both routes are throttled per client IP through
-``throttle_public_auth`` like the signup and reset routes.
-
-**Where the browser's part begins and ends.** ``/authorize`` mints a CSRF
-``state`` and hands back the consent-screen URL; the dashboard stores that state
-in ``sessionStorage`` and sends the person to the provider. The provider returns
-them to ``/auth/{provider}/callback``, a path the gateway always answers (the
-dashboard may be served elsewhere), which ``gateway.main`` redirects into the
-dashboard's own callback page. That page
-compares the returned state against the stored one and, only then, posts the
-code and the state here, where the state is checked again against the row
-``/authorize`` wrote. Two checks that fail in different directions: the
-browser's binds a callback to the tab that started the flow, and this one binds
-it to a flow this deployment started.
-
-**And to the browser that started it.** ``/authorize`` also sets an HttpOnly
-flow cookie holding that flow's token. The callback presents the token its
-own state names, and a state that token does not match is refused. The code and
-the state share one redirect URL that the access log and browser history both
-record; the cookie is the half of the flow that neither does.
-
-**What this route decides, and what it does not.** It proves the person holds the provider account.
-``IdentityService`` decides which account that person signs in as here, through ``IdentityProviderPort``,
-so an overlay can change that policy without editing this file.
+"""The callback must present the flow cookie token its state names, because the code and state in
+the redirect URL are logged.
 """
 
 import uuid
@@ -53,16 +20,13 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._flow_cookies import FlowCookies
 from gateway.api.routes._helpers import database_error
-from gateway.api.routes._public_auth import throttle_public_auth
-
-# The same refusal the password and passkey sign-ins carry, imported rather than
-# restated: the freeze is one deployment-wide state, and three sign-in routes
-# wording it differently would tell a person the doors closed for three reasons.
+from gateway.api.routes._public_auth import client_origin, throttle_public_auth
 from gateway.api.routes.auth_session import MAINTENANCE_MODE_REFUSAL
 from gateway.core.config import API_ROOT, OAUTH_PROVIDERS, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.exceptions import TenancyError
 from gateway.exceptions.identity_exceptions import (
+    OAuthAccountSignsInAnotherWayError,
     OAuthIdentityLinkConflictError,
     OAuthNotConfiguredError,
     OAuthProviderUnavailableError,
@@ -70,6 +34,7 @@ from gateway.exceptions.identity_exceptions import (
     TermsNotAcceptedError,
 )
 from gateway.log_config import logger
+from gateway.models.tenancy import IP_CONSENT_FIELD_DESCRIPTION
 from gateway.services.dashboard_session_service import (
     apply_session_cookie,
     request_is_https,
@@ -87,27 +52,15 @@ router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 
 _FLOWS = FlowCookies(prefix="otari_oauth_flow", path=f"{API_ROOT}{router.prefix}")
 
-# A code is a provider-issued opaque string, a few hundred characters at most;
-# this is a sanity ceiling on an unauthenticated request body rather than a
-# format, matching the bounds ``auth_session.CreateSessionRequest`` sets.
 _MAX_SUBMITTED_CODE = 2048
-# A loose ceiling rather than a format: a state of the wrong length matches
-# nothing. What it bounds is how much an unauthenticated caller can make this
-# process hash.
 _MAX_SUBMITTED_STATE = 512
 
-# Only a provider this deployment could ever configure is a path this router
-# answers at all, so an unknown segment is the framework's own 422 rather than a
-# handler deciding what to do with it. Spelled from the config vocabulary so the
-# two cannot drift.
 ProviderPath = Annotated[
     str,
     Path(
         description="Which OAuth provider to sign in with.",
-        # ``pattern`` rather than an enum type, because the value is an open
-        # string everywhere else it travels (see ``core.config.OAUTH_PROVIDERS``)
-        # and a closed enum here would be the one place that could not carry a
-        # connection an overlay contributes.
+        # pattern rather than an enum: the provider is an open string elsewhere and an overlay can
+        # contribute connections.
         pattern=f"^({'|'.join(OAUTH_PROVIDERS)})$",
     ),
 ]
@@ -159,6 +112,7 @@ class OAuthCallbackRequest(BaseModel):
             "nobody has claimed yet; ignored otherwise."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
 
 
 class OAuthSessionResponse(BaseModel):
@@ -180,9 +134,8 @@ class OAuthSessionResponse(BaseModel):
     password_removed: bool = Field(
         default=False,
         description=(
-            "Whether this sign-in removed a password the account held: the first provider sign-in on an "
-            "address nobody had proven removes the password set before then. The person can set a new one "
-            "from Account settings."
+            "Whether this sign-in removed a password the account held: a sign-in through a link the account "
+            "already holds retires the credentials set before it where its address carried no proof."
         ),
     )
     new_account: bool = Field(
@@ -198,21 +151,7 @@ def require_oauth_provider(
     provider: ProviderPath,
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> None:
-    """Refuse a provider this deployment did not configure, and say which settings.
-
-    A dependency rather than a check inside each handler, and ahead of both, for
-    two reasons. It answers before the throttle and before the maintenance-mode
-    read, so a request naming a provider that could never work costs nothing and
-    never reaches an authorization code; and it makes "is this provider on
-    offer" one decision rather than a property of whichever call happened to
-    look first, which is what let a stubbed exchange hide it.
-
-    Rendered here rather than left to the tenancy error handler, for the reason
-    ``auth_webauthn.require_passkey_support`` gives: that handler blanks the
-    message of every error carrying a status of 500 or above, which is right for
-    an operator problem the caller cannot act on and wrong for this one, where
-    the missing settings are exactly what the operator needs to read.
-    """
+    """Rendered here because the tenancy error handler blanks the message of every 5xx."""
     try:
         require_configured(config, provider)
     except OAuthNotConfiguredError as exc:
@@ -244,8 +183,7 @@ async def authorize(
     try:
         started = await authorization_url(config, provider, db=db)
         await db.commit()
-    # Not DATABASE_ERRORS: building the URL calls the OAuth client, which can
-    # raise TimeoutError for reasons that are not the database's.
+    # Not DATABASE_ERRORS: building the URL calls the OAuth client, which can raise TimeoutError.
     except SQLAlchemyError as exc:
         await db.rollback()
         raise database_error(f"record a pending {provider} sign-in", exc) from None
@@ -311,10 +249,18 @@ async def callback(
             browser_token=_FLOWS.browser_token(request, body.state),
             db=db,
         )
-        signed_in = await identities.sign_in_with_oauth(external, terms_accepted=body.terms_accepted)
-    except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):
-        # A concurrent sign-in finished first, the address is blocked, or the terms are still to accept, so nobody
-        # failed to authenticate.
+        signed_in = await identities.sign_in_with_oauth(
+            external,
+            terms_accepted=body.terms_accepted,
+            ip_consent=body.ip_consent,
+            origin=client_origin(request, config),
+        )
+    except (
+        OAuthAccountSignsInAnotherWayError,
+        OAuthIdentityLinkConflictError,
+        SignInBlockedError,
+        TermsNotAcceptedError,
+    ):
         raise
     except OAuthProviderUnavailableError as exc:
         # Rendered here so the 502 keeps its message, which the tenancy handler would blank.

@@ -1,8 +1,6 @@
-"""Errors the sign-in and account surfaces raise, and the HTTP status each carries."""
-
 from fastapi import status
 
-from gateway.core.error_codes import TERMS_NOT_ACCEPTED
+from gateway.core.error_codes import DISPOSABLE_EMAIL_ADDRESS, SIGNUP_VERIFICATION_REQUIRED, TERMS_NOT_ACCEPTED
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -10,17 +8,12 @@ from gateway.exceptions import (
     TenancyNotFoundError,
     TenancyValidationError,
 )
+from gateway.models.identity import ProviderSignInRefusal
 
 
 class DeploymentAdministrationUnavailableError(TenancyNotFoundError):
-    """The caller is not an operator of this deployment, so the surface is not there.
-
-    A 404 and not the 403 the condition really is, because a surface that answers
-    403 confirms it exists to anyone who asks, which for a deployment-wide
-    account list is a thing worth not confirming. A caller who is not an operator
-    gets the answer an unentitled deployment gets, which is the one that tells
-    them least. The hosted backends' own admin surface refuses the same way
-    (mozilla-ai/otari-ai#1842).
+    """A 404 and not the 403 the condition really is: a 403 would confirm the surface exists to
+    anyone who asks.
     """
 
     def __init__(self) -> None:
@@ -33,46 +26,30 @@ class DeploymentUserNotFoundError(TenancyNotFoundError):
 
 
 class DeploymentUserSelfChangeError(TenancyValidationError):
-    """An operator aiming one of these flags at their own account.
-
-    Deactivating yourself ends the session you are holding, and clearing your own
-    superuser flag takes away the page you did it from. Neither is recoverable
-    from the dashboard, so both are refused rather than confirmed: an operator
-    who really means to stand down has another operator do it, or the deployment
-    still has its bootstrap identity.
+    """Deactivating yourself ends your session and clearing your own superuser flag removes the page
+    you did it from; neither is recoverable from the dashboard.
     """
 
 
 class BootstrapOperatorProtectedError(TenancyValidationError):
-    """A change aimed at the identity ``tenancy_bootstrap_user_id`` names.
-
-    That identity is what master-key sign-in mints a session for, and
-    ``resolve_dashboard_session`` refuses a deactivated one, so deactivating it
-    turns the deployment's fallback credential into a session that dies on
-    arrival. Its superuser flag is protected for the matching reason: the marker
-    is the gate that survives a cleared flag, and the two together are what keep
-    a deployment from being locked out of its own administration.
+    """Deactivating this identity would kill the master-key sign-in fallback, so it is protected
+    against lockout.
     """
 
 
 class AccountDeletionUnconfirmedError(TenancyValidationError):
-    """An account deletion whose typed confirmation is not the account's own address."""
-
     def __init__(self) -> None:
         super().__init__("Type the account's email address to confirm its deletion")
 
 
 class AccountDeletionPasswordRequiredError(TenancyValidationError):
-    """An account deletion with no password, for an account that has one."""
-
     def __init__(self) -> None:
         super().__init__("The current password is required to delete the account")
 
 
 class AccountErasureFailedError(TenancyError):
-    """A store outside the deployment's transaction refused to erase a deleted account's records.
-
-    Some may already be erased, but the account is not deleted, so the deletion can be retried to finish.
+    """Some stores may already be erased, but the account is not deleted, so the deletion can be
+    retried to finish.
     """
 
     def __init__(self) -> None:
@@ -82,56 +59,25 @@ class AccountErasureFailedError(TenancyError):
 
 
 class BootstrapHandoverRefusedError(TenancyValidationError):
-    """A handover of the bootstrap operator role that would not leave a usable anchor.
-
-    A 400 rather than a 403 even when the caller is the reason, because the dashboard's
-    `apiFetch` ends the session on a 403 and the caller here is an operator in good standing.
+    """A 400 rather than a 403: the dashboard's `apiFetch` ends the session on a 403, and the caller
+    is an operator in good standing.
     """
 
 
 class MasterKeyRotationRefusedError(TenancyValidationError):
-    """A session-authenticated master-key rotation that did not prove the bootstrap operator's password.
-
-    A 400 rather than a 403 for the reason ``BootstrapHandoverRefusedError`` gives: the
-    dashboard's ``apiFetch`` ends the session on a 403, and the caller is an operator in good
-    standing who has not proved the password this action requires.
+    """A 400 rather than a 403 for the reason ``BootstrapHandoverRefusedError`` gives: the
+    dashboard's ``apiFetch`` ends the session on a 403.
     """
 
 
 class EmptyDeploymentUserUpdateError(TenancyValidationError):
-    """A change request that names neither flag.
-
-    Refused rather than answered as a no-op: the two fields are optional so that
-    deactivating an account and changing what it may administer stay separate
-    decisions, and a body that set neither is a decision that got lost on the way.
-    """
-
     def __init__(self) -> None:
         super().__init__("Set is_active or is_superuser; a change naming neither does nothing")
 
 
 class InvalidCredentialsError(TenancyError):
-    """A password sign-in that did not succeed, without saying which part failed.
-
-    401 rather than 403: nothing is known about the caller, so the answer is
-    "authenticate", not "you may not". Declared on this class rather than on a
-    shared 401 base, because it is the only 401 the tenancy family raises today
-    and a base class with one subclass is an abstraction with no second user.
-
-    **A deliberate departure from the platform's port.** ``user_service`` there
-    distinguishes ``UserNotFoundError``, ``OAuthAccountPasswordLoginError``,
-    ``IncorrectPasswordError`` and ``EmailNotVerifiedError`` at the sign-in
-    endpoint. Each of those answers "does this address hold an account here, and
-    how does it sign in", which is a question an unauthenticated caller may ask
-    an unlimited number of times. A self-hosted deployment's roster is small
-    enough that enumerating it is worth doing, so the four collapse into one
-    message here, and `gateway.services.password_service` makes them cost the
-    same wall-clock time as well.
-
-    The distinctions survive where a caller has already authenticated:
-    ``CurrentPasswordIncorrectError`` and ``PasswordNotSetError`` below say
-    exactly what went wrong, because by then the caller is not being told
-    anything about somebody else's account.
+    """All unauthenticated sign-in failures collapse into one 401 message (and constant-time work in
+    ``password_service``) to prevent account enumeration.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
@@ -140,15 +86,21 @@ class InvalidCredentialsError(TenancyError):
         super().__init__("Incorrect email or password")
 
 
-class PasskeysNotConfiguredError(TenancyValidationError):
-    """This deployment has no relying-party ID, so it cannot run a ceremony.
+class AccountRecoveredMeanwhileError(TenancyError):
+    """A self-service change to an account whose mailbox was proven after the request was authenticated.
 
-    503 rather than the 400 its base carries: nothing is wrong with the request,
-    the deployment is not set up to answer it, and that is the same shape
-    `api.routes.mail` gives an unconfigured mailer. The message names the
-    setting, because an operator who reached this endpoint meant to offer
-    passkeys and needs to know which line is missing rather than that something
-    was refused.
+    The proof ends every session set up before it, so the request no longer speaks for the account.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Your session has ended. Sign in again.")
+
+
+class PasskeysNotConfiguredError(TenancyValidationError):
+    """503 rather than the 400 its base carries: nothing is wrong with the request, the deployment
+    is not set up to answer it.
     """
 
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -171,12 +123,8 @@ class PasskeyNameTakenError(TenancyConflictError):
 
 
 class PasskeyAlreadyRegisteredError(TenancyConflictError):
-    """This authenticator already has a row, possibly on another identity.
-
-    Said plainly rather than hidden, and the wording does not reveal *whose*.
-    A caller performing this ceremony is signed in and holds the authenticator
-    that just answered, so telling them it is already known here costs nothing;
-    telling them which identity holds it would be somebody else's business.
+    """The caller is signed in and holds the authenticator, so saying it is already known costs
+    nothing; the wording does not reveal whose it is.
     """
 
     def __init__(self) -> None:
@@ -184,13 +132,8 @@ class PasskeyAlreadyRegisteredError(TenancyConflictError):
 
 
 class PasskeyLimitReachedError(TenancyValidationError):
-    """This identity already holds as many passkeys as it may.
-
-    A ceiling on a table an authenticated caller writes in a loop they control,
-    not a policy about how many devices a person should have; see
-    ``MAX_PASSKEYS_PER_IDENTITY``. The message says the number, because the only
-    useful action is to delete one and the caller cannot count what they cannot
-    see.
+    """A ceiling on a table an authenticated caller could fill in a loop, not a policy on how many
+    devices a person should have; see ``MAX_PASSKEYS_PER_IDENTITY``.
     """
 
     def __init__(self, limit: int):
@@ -200,19 +143,8 @@ class PasskeyLimitReachedError(TenancyValidationError):
 
 
 class PasskeyCeremonyError(TenancyValidationError):
-    """A registration or authentication ceremony did not verify.
-
-    One error for every way the ceremony can fail (an unknown or expired
-    challenge, a mismatched origin or relying-party ID, a signature that does
-    not check out, an authenticator answering somebody else's challenge),
-    carrying the library's reason in the log and a fixed sentence to the caller.
-
-    Undifferentiated on purpose, for the reason ``InvalidCredentialsError``
-    gives: the sign-in half of this is reachable unauthenticated, and each
-    distinct refusal would answer a question about which credentials this
-    deployment holds. The registration half is authenticated and could afford
-    to say more, but a caller there cannot act on the distinction either: every
-    branch means "try the ceremony again".
+    """One undifferentiated error for every ceremony failure: the sign-in half is unauthenticated
+    and distinct refusals would reveal which credentials the deployment holds.
     """
 
     def __init__(self) -> None:
@@ -220,14 +152,6 @@ class PasskeyCeremonyError(TenancyValidationError):
 
 
 class PasskeySignInFailedError(TenancyError):
-    """A passkey sign-in that did not succeed, without saying which part failed.
-
-    401 for the reason ``InvalidCredentialsError`` is: nothing is known about
-    the caller. Separate from that class only because the message names the
-    credential the caller actually used, and being told to check an email and
-    password after tapping a passkey is a dead end.
-    """
-
     status_code = status.HTTP_401_UNAUTHORIZED
 
     def __init__(self) -> None:
@@ -235,20 +159,6 @@ class PasskeySignInFailedError(TenancyError):
 
 
 class OAuthNotConfiguredError(TenancyValidationError):
-    """This deployment cannot sign anybody in with the named provider.
-
-    503 rather than the 400 its base carries, for the reason
-    ``PasskeysNotConfiguredError`` gives: nothing is wrong with the request, the
-    deployment is not set up to answer it. The message names the setting,
-    because the only caller who reaches this meant to offer that provider and
-    needs to know which line to fix.
-
-    Reachable at all only because the dashboard hides a provider this deployment
-    does not configure: the affordance is absent rather than disabled
-    (``GET /v1/bootstrap``'s ``oauth_providers``), so this answers a bookmark or
-    a hand-made request rather than a button somebody was offered.
-    """
-
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     def __init__(self, provider: str, *, reason: str | None = None) -> None:
@@ -262,7 +172,6 @@ class OAuthNotConfiguredError(TenancyValidationError):
 
     @classmethod
     def insecure_address(cls, provider: str) -> "OAuthNotConfiguredError":
-        """This deployment's own address cannot build a redirect URI for ``provider``."""
         return cls(
             provider,
             reason=(
@@ -273,18 +182,8 @@ class OAuthNotConfiguredError(TenancyValidationError):
 
 
 class OAuthExchangeError(TenancyValidationError):
-    """The authorization code did not exchange for an identity.
-
-    One error for every way the exchange can fail (a code already spent, a code
-    that expired, a redirect URI the provider does not recognize, the provider
-    being unreachable), carrying a fixed sentence to the caller.
-
-    The provider's own reason is deliberately not interpolated into the message.
-    apron-auth's exchange errors carry the provider's RFC 6749 ``error`` and
-    ``error_description`` verbatim, and this message reaches both the HTTP
-    client and the log aggregator (CWE-532). Chaining keeps that payload on the
-    traceback, which is where debugging needs it and where the error-detail
-    boundary in ``gateway.main`` leaves it.
+    """The provider's RFC 6749 ``error`` and ``error_description`` are not interpolated because the
+    message reaches the client and logs (CWE-532).
     """
 
     def __init__(self, provider: str) -> None:
@@ -292,27 +191,16 @@ class OAuthExchangeError(TenancyValidationError):
 
 
 class OAuthProviderUnavailableError(OAuthExchangeError):
-    """The provider failed or could not be reached while exchanging the code or reading the identity.
-
-    502 rather than its base's 400: the request was sound and the upstream failed, so a provider outage
-    shows as a server-side failure to whatever watches the status codes. The message stays the base's,
-    which is why the route renders this error itself instead of leaving it to the tenancy handler,
-    which replaces every 5xx message with a generic one.
+    """502 rather than the base's 400. The route renders this error itself because the tenancy
+    handler replaces every 5xx message with a generic one.
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
 
 
 class OAuthStateError(TenancyValidationError):
-    """The callback did not carry a ``state`` this deployment is still waiting on.
-
-    Covers every way that can be true (never minted here, already spent,
-    expired, or minted for a different provider), because they are one answer to
-    the caller: start the sign-in again. Which of them it was stays in the log.
-
-    Deliberately indistinguishable from the outside. Telling an attacker that a
-    state existed but had expired, as against never existing at all, tells them
-    their guess was in the right shape.
+    """Every state failure (never minted, spent, expired, another provider) answers alike, so an
+    attacker cannot tell a well-shaped guess from a bad one.
     """
 
     def __init__(self) -> None:
@@ -320,19 +208,8 @@ class OAuthStateError(TenancyValidationError):
 
 
 class OAuthEmailNotVerifiedError(TenancyError):
-    """The provider returned an address it will not vouch for.
-
-    401, and named rather than collapsed into the refusal below, for the reason
-    ``InvalidCredentialsError``'s own docstring carves out: the distinctions
-    survive where a caller has already authenticated. By the time this is
-    raised the provider has confirmed the person at the browser holds that
-    account, so naming the reason tells them about themselves and nobody else,
-    and it is the one refusal here they can act on without an operator.
-
-    An address the provider simply did not speak to (apron-auth reports
-    ``email_verified`` as tri-state, and silence is not an assertion) lands
-    here too. That is the point: an unasserted address is treated as
-    unverified rather than laundered into a verified identity.
+    """An ``email_verified`` the provider did not assert (apron-auth reports it tri-state) lands
+    here too.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
@@ -345,12 +222,6 @@ class OAuthEmailNotVerifiedError(TenancyError):
 
 
 class OAuthEmailMissingError(TenancyError):
-    """The provider shared no email address, so nothing here can be matched to the person.
-
-    401 and named for the reason ``OAuthEmailNotVerifiedError`` gives. Separate from it because the advice
-    differs: there is no address to verify, so the person adds one at the provider.
-    """
-
     status_code = status.HTTP_401_UNAUTHORIZED
 
     def __init__(self, provider: str) -> None:
@@ -361,27 +232,8 @@ class OAuthEmailMissingError(TenancyError):
 
 
 class OAuthIdentityUnknownError(TenancyError):
-    """No account on this deployment signs in as that external identity.
-
-    401, and the message says what to do, because the caller has already proven
-    to the provider that they hold the address: the enumeration risk
-    ``InvalidCredentialsError`` exists to close is a caller asking about
-    *other people's* addresses, and nobody can complete a consent screen for an
-    address they do not control.
-
-    A deactivated identity is refused here rather than in an error of its own.
-    Deactivating somebody has to close every road in, and "your account is
-    switched off" and "there is no account" are the same instruction to the same
-    person: talk to whoever administers this gateway. Saying which would let
-    somebody an operator has already shut out keep confirming their account is
-    still on file.
-
-    This is the base build's roster policy speaking, not a property of OAuth.
-    Otari's signup claims an identity an operator already added and never
-    creates one from nothing (``user_service.create_user_for_signup``), and
-    social sign-in does not get to be the exception that lets any holder of a
-    Google account in. An overlay that provisions on first sight binds its own
-    ``IdentityProviderPort`` adapter and never raises this.
+    """Deactivated identities share this refusal so deactivated users cannot probe whether their
+    account remains on file.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
@@ -393,13 +245,16 @@ class OAuthIdentityUnknownError(TenancyError):
         )
 
 
-class SsoIdentityNotAdmittedError(TenancyError):
-    """No organization both proves the address's email domain and holds a connection to its issuer.
+class OAuthAccountSignsInAnotherWayError(TenancyError):
+    status_code = status.HTTP_401_UNAUTHORIZED
 
-    Distinct from ``OAuthIdentityUnknownError``, whose advice is to have an address added: nothing
-    here is waiting to be added to, because what admits an address is an organization's proof of its
-    domain. Naming neither the issuer nor the organization, because a refusal is answered to whoever
-    presented the identity and would otherwise say which domains this deployment holds proofs for.
+    def __init__(self, provider: str, refusal: ProviderSignInRefusal) -> None:
+        super().__init__(f"The account for that address does not sign in with {provider}. {refusal.advice}")
+
+
+class SsoIdentityNotAdmittedError(TenancyError):
+    """Names neither the issuer nor the organization, because the refusal would otherwise say which
+    domains this deployment holds proofs for.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
@@ -412,12 +267,6 @@ class SsoIdentityNotAdmittedError(TenancyError):
 
 
 class OAuthAccountLinkedElsewhereError(TenancyError):
-    """The account that holds the address is linked to another identity at the same provider.
-
-    401, and named, for the reason ``OAuthEmailNotVerifiedError`` gives: the provider has confirmed that the
-    person at the browser holds the address, so the reason tells them about their own account.
-    """
-
     status_code = status.HTTP_401_UNAUTHORIZED
 
     def __init__(self, provider: str) -> None:
@@ -428,24 +277,18 @@ class OAuthAccountLinkedElsewhereError(TenancyError):
 
 
 class OAuthIdentityLinkConflictError(TenancyConflictError):
-    """Another sign-in linked the provider identity, or the account at that provider, first."""
-
     def __init__(self, provider: str) -> None:
         super().__init__(f"Another sign-in with that {provider} account finished first. Sign in again.")
 
 
 class OIDCConnectionConflictError(TenancyConflictError):
-    """Another request stored this organization's own sign-in connection first."""
-
     def __init__(self) -> None:
         super().__init__("Another change to this organization's sign-in connection finished first. Try again.")
 
 
 class OIDCConnectionDisabledError(TenancyValidationError):
-    """A connection an organization requires sign-in through, given as disabled.
-
-    Enforcement over a connection nobody can sign in through refuses every member holding no
-    exemption, so the pair is refused rather than stored and reported afterwards.
+    """Enforcement over a connection nobody can sign in through refuses every member holding no
+    exemption, so the pair is refused rather than stored.
     """
 
     status_code = status.HTTP_409_CONFLICT
@@ -458,10 +301,8 @@ class OIDCConnectionDisabledError(TenancyValidationError):
 
 
 class OIDCConnectionEnforcedError(TenancyValidationError):
-    """A connection is asked to be removed while its organization still requires sign-in through it.
-
-    Deleting it would leave the requirement in place with no connection left to satisfy it, locking
-    out every member the break-glass exception does not cover.
+    """Deleting it would leave the requirement with no connection to satisfy it, locking out every
+    member the break-glass exception does not cover.
     """
 
     def __init__(self) -> None:
@@ -472,15 +313,11 @@ class OIDCConnectionEnforcedError(TenancyValidationError):
 
 
 class OIDCConnectionNotFoundError(TenancyNotFoundError):
-    """An organization has not configured its own sign-in connection."""
-
     def __init__(self) -> None:
         super().__init__("This organization has not configured its own sign-in connection yet")
 
 
 class OIDCConnectionSecretRequiredError(TenancyValidationError):
-    """A submitted connection left the client secret out where the stored one cannot stand in."""
-
     def __init__(self) -> None:
         super().__init__(
             "Enter the client secret. The stored one is kept only when the issuer and the client ID both "
@@ -489,11 +326,6 @@ class OIDCConnectionSecretRequiredError(TenancyValidationError):
 
 
 class OIDCConnectionUnprovenError(TenancyValidationError):
-    """Enforcement is asked for before this organization's connection has signed anybody in.
-
-    An administrator cannot require a route nobody has proven works.
-    """
-
     def __init__(self) -> None:
         super().__init__(
             "Nobody has signed in through this organization's connection yet, so there is nothing proven to require."
@@ -501,12 +333,7 @@ class OIDCConnectionUnprovenError(TenancyValidationError):
 
 
 class OIDCDiscoveryError(TenancyValidationError):
-    """An organization's own OpenID Connect issuer could not be read into a usable configuration.
-
-    The message names the issuer field alone. It carries no host, no status code, and no provider
-    or transport text, because the issuer is an address the deployment did not choose and a refusal
-    must not describe the attempt back to whoever can read it.
-    """
+    """The message names the issuer field alone, with no host, status or provider text."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -515,11 +342,8 @@ class OIDCDiscoveryError(TenancyValidationError):
 
 
 class OIDCSignInUnavailableError(TenancyNotFoundError):
-    """No organization admits a sign-in at this slug.
-
-    One answer for a slug naming no organization and for one naming an organization with no
-    enabled connection: telling the two apart would turn this surface into a directory of which
-    organizations use Otari.
+    """One answer for no organization and for one with no enabled connection, so this surface is not
+    a directory of which organizations use Otari.
     """
 
     def __init__(self) -> None:
@@ -527,12 +351,6 @@ class OIDCSignInUnavailableError(TenancyNotFoundError):
 
 
 class SsoBreakGlassRequiredError(TenancyValidationError):
-    """Enforcement is asked for without naming an owner who keeps a non-SSO route, or waiving one.
-
-    An organization that wants no exception says so explicitly, so a request setting neither
-    cannot be a half-made decision.
-    """
-
     def __init__(self) -> None:
         super().__init__(
             "Name one of this organization's owners to keep a non-SSO route, or waive that "
@@ -541,11 +359,7 @@ class SsoBreakGlassRequiredError(TenancyValidationError):
 
 
 class SsoNotAddressableError(TenancyValidationError):
-    """This deployment has no address an organization's own provider may send a browser back to.
-
-    Signing in through a provider needs a callback it can reach, which has to be an https address
-    or a loopback one. A deployment that has not been told its own public address cannot offer it.
-    """
+    """A provider callback needs an https or loopback address."""
 
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
@@ -557,12 +371,6 @@ class SsoNotAddressableError(TenancyValidationError):
 
 
 class SsoBreakGlassRouteRequiredError(TenancyValidationError):
-    """The owner named to keep a non-SSO route has no way in that the connection does not provide.
-
-    An exemption for an account that cannot authenticate without the connection is no exemption, so
-    naming one would leave the organization believing it kept a route back that it does not have.
-    """
-
     def __init__(self) -> None:
         super().__init__(
             "The owner named to keep a non-SSO route has no password, no passkey and no other "
@@ -571,11 +379,8 @@ class SsoBreakGlassRouteRequiredError(TenancyValidationError):
 
 
 class CurrentPasswordIncorrectError(TenancyValidationError):
-    """The current password given with a password change does not match.
-
-    400 and not 401, as the platform's own note says: a 401 on this route reads
-    to a browser client as "your session died", and it would sign the caller out
-    of a form they filled in correctly except for one field.
+    """400 and not 401: a 401 on this route reads to a browser client as "your session died" and
+    would sign the caller out of a form filled in correctly except for one field.
     """
 
     def __init__(self) -> None:
@@ -583,36 +388,21 @@ class CurrentPasswordIncorrectError(TenancyValidationError):
 
 
 class PasswordNotSetError(TenancyValidationError):
-    """A password change on an identity that has no password to change."""
-
     def __init__(self) -> None:
         super().__init__("This identity has no password set; set one instead of changing it")
 
 
 class UnmodifiedPasswordError(TenancyValidationError):
-    """The new password is the one already stored."""
-
     def __init__(self) -> None:
         super().__init__("The new password cannot be the same as the current one")
 
 
 class CurrentPasswordRequiredError(TenancyValidationError):
-    """A password change from a session, with no current password supplied."""
-
     def __init__(self) -> None:
         super().__init__("The current password is required to change it")
 
 
 class EmailChangeNotSupportedError(TenancyValidationError):
-    """An address change attempted through the password endpoint.
-
-    Supplying an address is part of claiming an identity that has none. Changing
-    one that already exists is a different operation with its own requirements
-    (it invalidates a sign-in handle, and the new address has to be verified),
-    and it belongs to the verification flow rather than being smuggled in
-    alongside a password.
-    """
-
     def __init__(self) -> None:
         super().__init__("This identity already has an email address; changing it is not supported yet")
 
@@ -622,12 +412,8 @@ class PasswordPolicyError(TenancyValidationError):
 
 
 class SignInAddressRequiredError(TenancyValidationError):
-    """Setting a password on an identity that has no address to sign in with.
-
-    The operator identity first boot provisions is a label rather than a sign-in
-    address (`gateway.services.tenancy.provisioning_service`), so claiming it
-    supplies one. Refused rather than defaulted: a synthesized address would be
-    a credential handle nobody knows.
+    """The operator identity first boot provisions is a label rather than a sign-in address; a
+    synthesized address would be a credential handle nobody knows.
     """
 
     def __init__(self) -> None:
@@ -635,12 +421,6 @@ class SignInAddressRequiredError(TenancyValidationError):
 
 
 class EmailAlreadyInUseError(TenancyConflictError):
-    """Another identity already holds the address being claimed.
-
-    The claim sets the caller's own address and password, never another account's, so the message says so
-    and names the way an operator helps somebody else back in.
-    """
-
     def __init__(self, email: str) -> None:
         super().__init__(
             f"'{email}' already belongs to another account. This sets the address and password of the account "
@@ -649,29 +429,24 @@ class EmailAlreadyInUseError(TenancyConflictError):
         )
 
 
-class PasswordLinkUnavailableError(TenancyConflictError):
-    """An account cannot be given a usable password right now."""
+class FirstPasswordNotAcceptedError(TenancyConflictError):
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"This account signs in with {provider}. A password cannot be added to it.")
+
+
+class PasswordLinkUnavailableError(TenancyConflictError): ...
 
 
 class InvalidEmailError(TenancyValidationError):
-    """An address that could not be a claim handle.
-
-    Deliberately a shape check and nothing more. The address is not delivered to
-    by this edition, and ownership of it is proven by the claim flow that
-    arrives with sign-in, so anything stricter here would be theater.
-    """
+    """Deliberately a shape check only: ownership of the address is proven by the claim flow."""
 
     def __init__(self, email: str):
         super().__init__(f"'{email}' is not a valid email address")
 
 
 class VerificationTokenInvalidError(TenancyValidationError):
-    """A verification token that is unknown, expired, or already consumed.
-
-    One message for all of them, the same reasoning ``InvitationNotFoundError``
-    gives an unknown-or-foreign invitation: distinguishing "expired" from
-    "already used" from "never existed" would let a caller narrow down which
-    is true of a token they do not hold.
+    """One message for unknown, expired and consumed, so a caller cannot narrow down which is true
+    of a token they do not hold.
     """
 
     def __init__(self, message: str = "This verification link is invalid, expired, or already used") -> None:
@@ -679,11 +454,8 @@ class VerificationTokenInvalidError(TenancyValidationError):
 
 
 class VerificationPasswordIncorrectError(VerificationTokenInvalidError):
-    """A live verification token presented with a password other than the one chosen at signup.
-
-    Named apart from a dead link because the two need different actions: this link still works, so the person
-    tries the password again. Only a holder of the link learns that it is live. A subclass, so every refusal
-    still counts toward the per-client limit on verification attempts.
+    """A subclass, so every refusal still counts toward the per-client limit on verification
+    attempts.
     """
 
     def __init__(self) -> None:
@@ -694,18 +466,25 @@ class VerificationPasswordIncorrectError(VerificationTokenInvalidError):
 
 
 class ResetTokenInvalidError(TenancyValidationError):
-    """A password-reset token that is unknown, expired, or already consumed.
-
-    Same collapse as ``VerificationTokenInvalidError``, for the same reason.
-    """
-
     def __init__(self) -> None:
         super().__init__("This password reset link is invalid, expired, or already used")
 
 
-class TermsNotAcceptedError(TenancyValidationError):
-    """An account was about to become usable without accepting the terms this deployment publishes."""
+class DisposableEmailAddressError(TenancyValidationError):
+    error_code = DISPOSABLE_EMAIL_ADDRESS
 
+    def __init__(self) -> None:
+        super().__init__("Try a different email address. This one appears to be temporary.")
+
+
+class SignupChallengeFailedError(TenancyForbiddenError):
+    error_code = SIGNUP_VERIFICATION_REQUIRED
+
+    def __init__(self) -> None:
+        super().__init__("We could not verify this sign-up. Reload the page and try again.")
+
+
+class TermsNotAcceptedError(TenancyValidationError):
     error_code = TERMS_NOT_ACCEPTED
 
     def __init__(self) -> None:
@@ -713,35 +492,19 @@ class TermsNotAcceptedError(TenancyValidationError):
 
 
 class EmailNotVerifiedError(TenancyForbiddenError):
-    """A password sign-in on an identity that has not verified its address.
-
-    Raised only after the password itself has already checked out, which is
-    why it is allowed to say what is actually wrong: the distinction the
-    module docstring on ``authenticate`` promises survives once a caller has
-    proven something, the same way ``CurrentPasswordIncorrectError`` and
-    ``PasswordNotSetError`` do.
-    """
+    """Raised only after the password has checked out, so it may say what is actually wrong."""
 
     def __init__(self) -> None:
         super().__init__("Verify your email before signing in; request a new verification email if yours expired")
 
 
 class SignInBlockedError(TenancyForbiddenError):
-    """A sign-in by an account whose address the deployment's operator has blocked.
-
-    Raised only once the account has proven who it is, so it may say what is wrong.
-    """
-
     def __init__(self) -> None:
         super().__init__("This email address is blocked on this deployment. Contact its operator.")
 
 
 class SsoSignInRequiredError(TenancyForbiddenError):
-    """A sign-in by an account every one of whose organizations admits it only through their own connection.
-
-    Raised only once the account has proven who it is, so it may say what is wrong and what to do
-    instead. Names no issuer: which provider an organization uses is not this refusal's to disclose.
-    """
+    """Names no issuer: which provider an organization uses is not this refusal's to disclose."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -750,15 +513,11 @@ class SsoSignInRequiredError(TenancyForbiddenError):
 
 
 class BlockedEmailError(TenancyValidationError):
-    """An address the deployment's operator has blocked, given to a surface that would add or invite it."""
-
     def __init__(self, email: str) -> None:
-        super().__init__(f"'{email}' is blocked on this deployment and cannot be added or invited")
+        super().__init__(f"'{email}' is blocked on this deployment")
 
 
 class InvalidBlockedEmailEntryError(TenancyValidationError):
-    """A blocklist entry that is neither an address nor a domain."""
-
     def __init__(self, value: str) -> None:
         super().__init__(f"'{value}' is not an email address or a domain")
 
@@ -775,12 +534,14 @@ class BlockedEmailEntryNotFoundError(TenancyNotFoundError):
 
 __all__ = [
     "AccountDeletionPasswordRequiredError",
+    "AccountRecoveredMeanwhileError",
     "AccountDeletionUnconfirmedError",
     "AccountErasureFailedError",
     "BlockedEmailEntryExistsError",
     "BlockedEmailEntryNotFoundError",
     "BlockedEmailError",
     "BootstrapHandoverRefusedError",
+    "FirstPasswordNotAcceptedError",
     "MasterKeyRotationRefusedError",
     "BootstrapOperatorProtectedError",
     "CurrentPasswordIncorrectError",
@@ -788,6 +549,7 @@ __all__ = [
     "DeploymentAdministrationUnavailableError",
     "DeploymentUserNotFoundError",
     "DeploymentUserSelfChangeError",
+    "DisposableEmailAddressError",
     "EmailAlreadyInUseError",
     "EmailChangeNotSupportedError",
     "EmailNotVerifiedError",
@@ -795,6 +557,7 @@ __all__ = [
     "InvalidCredentialsError",
     "InvalidEmailError",
     "OAuthAccountLinkedElsewhereError",
+    "OAuthAccountSignsInAnotherWayError",
     "OAuthEmailMissingError",
     "OAuthEmailNotVerifiedError",
     "OAuthExchangeError",
@@ -830,6 +593,7 @@ __all__ = [
     "InvalidBlockedEmailEntryError",
     "SignInAddressRequiredError",
     "SignInBlockedError",
+    "SignupChallengeFailedError",
     "SsoBreakGlassRequiredError",
     "SsoBreakGlassRouteRequiredError",
     "SsoNotAddressableError",
@@ -842,8 +606,6 @@ __all__ = [
 
 
 class OAuthAppGrantError(TenancyValidationError):
-    """A refused OAuth app request, rendered with the protocol's error response."""
-
     def __init__(self, error: str, description: str) -> None:
         super().__init__(description)
         self.error, self.description = error, description
@@ -855,8 +617,6 @@ class PersonalAccessTokenNotFoundError(TenancyNotFoundError):
 
 
 class PersonalAccessTokenLimitReachedError(TenancyValidationError):
-    """This identity already holds as many access tokens as it may, for the reason passkeys have a ceiling."""
-
     def __init__(self, limit: int):
         super().__init__(
             f"You already have {limit} access tokens, which is the most one account may hold. Delete one first."
@@ -864,8 +624,6 @@ class PersonalAccessTokenLimitReachedError(TenancyValidationError):
 
 
 class PersonalAccessTokenNoOrganizationError(TenancyValidationError):
-    """The account is acting in no organization, and a token reads exactly one."""
-
     def __init__(self) -> None:
         super().__init__(
             "An access token reads one organization, and your account is not acting in one. "
@@ -874,15 +632,11 @@ class PersonalAccessTokenNoOrganizationError(TenancyValidationError):
 
 
 class PersonalAccessTokenBlockedError(TenancyForbiddenError):
-    """The account's address is on the deployment's blocklist, so no token is made for it."""
-
     def __init__(self) -> None:
         super().__init__("Your email address is blocked, so no access token can be made for this account.")
 
 
 class PersonalAccessTokenSessionEndedError(TenancyError):
-    """The dashboard session that asked for the token, or its account, ended while it was being made."""
-
     status_code = status.HTTP_401_UNAUTHORIZED
 
     def __init__(self) -> None:

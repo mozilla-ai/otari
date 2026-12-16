@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gateway.models.money import as_float
-from gateway.types.trace_views import TraceView, TurnView
+from gateway.types.trace_views import SearchCharge, TraceView, TurnView
 from gateway.types.traces import (
     BREAK_GLASS_REASON_MAX_LENGTH,
     BREAK_GLASS_REASON_MIN_LENGTH,
@@ -19,6 +19,7 @@ from gateway.types.traces import (
     ContentAccess,
     ContentRead,
     ContentShare,
+    SearchChargeLine,
     ShareAudience,
     SpanRecord,
     TraceBucket,
@@ -61,15 +62,51 @@ class TraceSummaryPublic(BaseModel):
     input_tokens: int
     output_tokens: int
     cost: float = Field(description="USD, a snapshot of the usage rows' cost. Usage stays the billing record.")
+    private: bool = Field(
+        default=False,
+        description="Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+    )
+
+
+class SessionModelPublic(BaseModel):
+    """One model a session's requests named."""
+
+    model: str = Field(description="The id its spans named it by; of several spellings, the one with the most tokens.")
+    name: str = Field(
+        description="The catalog's name for the model, or, for a model the catalog does not list, its id without "
+        "the maker's prefix."
+    )
+    maker: str | None = Field(
+        description="The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where "
+        "nobody can say who made it."
+    )
+
+
+class TraceListItemPublic(TraceSummaryPublic):
+    """One agent session as the session list shows it, with the models it used."""
+
+    models: list[SessionModelPublic] = Field(
+        description="Every model the session's spans name, a failed attempt's included, one per model however "
+        "many ids it was requested as: the most tokens first, then the first used."
+    )
 
 
 class TraceListPublic(BaseModel):
-    items: list[TraceSummaryPublic]
+    items: list[TraceListItemPublic]
     has_more: bool
 
 
 class TraceCountPublic(BaseModel):
     count: int
+
+
+class TraceUserCountPublic(BaseModel):
+    user_id: str
+    count: int
+
+
+class TraceCountsByUserPublic(BaseModel):
+    items: list[TraceUserCountPublic] = Field(description="One entry per user with a matching session.")
 
 
 class TraceBucketPublic(BaseModel):
@@ -84,6 +121,28 @@ class TraceBucketPublic(BaseModel):
 class TraceSeriesPublic(BaseModel):
     bucket: TraceBucketGrain
     points: list[TraceBucketPublic]
+
+
+class SearchChargePublic(BaseModel):
+    """What settlement charged for one search: its charge line's per-search rate, for display only."""
+
+    amount: float = Field(description="USD charged for this one search, at the settled per-search rate.")
+    label: str = Field(description="The charge line's label, which names what ran the search.")
+    basis: Literal["settled_rate"] = Field(
+        description="Always `settled_rate`: the line's per-search rate, never a share of a total."
+    )
+
+
+class SearchChargeLinePublic(BaseModel):
+    """One web search charge line settled on a model request's usage row."""
+
+    label: str
+    units: int = Field(description="Searches the line bills, which may differ from the search nodes observed.")
+    cost: float = Field(description="USD the line charged.")
+    per: Literal["search", "request"] | None = Field(
+        description="Whether the provider bills each search or once per request. Null on a row settled before "
+        "lines said."
+    )
 
 
 class SpanPublic(BaseModel):
@@ -115,6 +174,15 @@ class SpanPublic(BaseModel):
         "not a model request, and for a model the catalog does not list."
     )
     cost: float | None
+    search_charge: SearchChargePublic | None = Field(
+        description="On a search node, what settlement charged for that search, beside and never inside any "
+        "cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all "
+        "priced at one rate, a provider that bills per request, a failed search, or a provider whose search "
+        "nodes do not tell a billed search apart."
+    )
+    search_charge_lines: list[SearchChargeLinePublic] = Field(
+        description="On a model request, the web search lines settlement charged on its usage row. Empty otherwise."
+    )
     tool_name: str | None
     tool_type: str | None
     tool_call_id: str | None
@@ -374,11 +442,24 @@ def summary_public(summary: TraceSummary) -> TraceSummaryPublic:
         input_tokens=summary.input_tokens,
         output_tokens=summary.output_tokens,
         cost=as_float(summary.cost_snapshot) or 0.0,
+        private=summary.private,
     )
 
 
 def list_public(page: TracePage) -> TraceListPublic:
-    return TraceListPublic(items=[summary_public(item) for item in page.items], has_more=page.has_more)
+    return TraceListPublic(
+        items=[
+            TraceListItemPublic(
+                **summary_public(item).model_dump(),
+                models=[
+                    SessionModelPublic(model=model.model, name=model.name, maker=model.maker)
+                    for model in page.models.get((item.workspace_id, item.trace_id), ())
+                ],
+            )
+            for item in page.items
+        ],
+        has_more=page.has_more,
+    )
 
 
 def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> TraceSeriesPublic:
@@ -388,7 +469,13 @@ def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> 
     )
 
 
-def _span_public(span: SpanRecord, approximate: frozenset[str], context_windows: Mapping[str, int]) -> SpanPublic:
+def _span_public(
+    span: SpanRecord,
+    approximate: frozenset[str],
+    context_windows: Mapping[str, int],
+    charge: SearchCharge | None = None,
+    lines: tuple[SearchChargeLine, ...] = (),
+) -> SpanPublic:
     return SpanPublic(
         span_id=span.span_id,
         parent_span_id=span.parent_span_id,
@@ -413,6 +500,13 @@ def _span_public(span: SpanRecord, approximate: frozenset[str], context_windows:
         reasoning_tokens=span.reasoning_tokens,
         context_window=context_windows.get(span.span_id),
         cost=as_float(span.cost_snapshot),
+        search_charge=SearchChargePublic(amount=float(charge.amount), label=charge.label, basis=charge.basis)
+        if charge is not None
+        else None,
+        search_charge_lines=[
+            SearchChargeLinePublic(label=line.label, units=line.units, cost=float(line.cost), per=line.per)
+            for line in lines
+        ],
         tool_name=span.tool_name,
         tool_type=span.tool_type,
         tool_call_id=span.tool_call_id,
@@ -465,7 +559,16 @@ def detail_public(view: TraceView) -> TraceDetailPublic:
         summary=summary_public(view.summary),
         state=view.state,
         turns=[_turn_public(turn) for turn in view.turns],
-        spans=[_span_public(span, view.approximate, view.context_windows) for span in view.spans],
+        spans=[
+            _span_public(
+                span,
+                view.approximate,
+                view.context_windows,
+                view.search_charges.get(span.span_id),
+                view.search_lines.get(span.span_id, ()),
+            )
+            for span in view.spans
+        ],
         truncated=view.truncated,
         gates=[
             GateSummaryPublic(

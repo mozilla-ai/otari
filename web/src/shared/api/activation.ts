@@ -52,25 +52,6 @@ export function useWorkspaceActivation(
   })
 }
 
-// Issues the workspace's setup key and returns its plaintext exactly once, like
-// `useCreateKey`: the caller shows it and must never write the response into the
-// query cache. KEYS is invalidated because the key it rotates is an ordinary row
-// on the Keys page, and ACTIVATION because the guide's state now records it.
-export function useCreateActivationKey() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (workspaceId: string) =>
-      apiFetch<ActivationApiKey>(
-        `/workspaces/${encodeURIComponent(workspaceId)}/activation/key`,
-        { method: "POST" },
-      ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [KEYS] })
-      void queryClient.invalidateQueries({ queryKey: [ACTIVATION] })
-    },
-  })
-}
-
 // Permanent, and idempotent server-side. Only ACTIVATION is invalidated:
 // dismissing retires the card and leaves the key it issued alone, so nothing on
 // the Keys page changed.
@@ -105,9 +86,9 @@ const LISTENING_POLL_MS = 4_000
  * `useWorkspaceActivation` stops in the background, which is the moment the
  * person is in their terminal sending the request; with window focus refetches
  * off app-wide, they came back to a page that had not looked yet. This observer
- * keeps asking in the background and asks again on return, but only on the
- * screens that wait for a request, so a first run left open on its first screen
- * does not ask every four seconds for as long as it stays open.
+ * keeps asking in the background and asks again on return, but only from the
+ * fork on, where a request can land, so a first run left open on its welcome or
+ * provider screens does not ask every four seconds for as long as it stays open.
  */
 export function useWatchedActivation(
   workspaceId: string | undefined,
@@ -151,10 +132,10 @@ export type MintedSetupKey = ActivationApiKey & { switchFailed: boolean }
 
 /**
  * Mints (or rotates) the workspace's setup key and lets it serve a coding
- * tool. Its plaintext is returned once, like `useCreateActivationKey`'s, and
- * never written into the query cache. A failed switch does not discard the key:
- * the secret was shown nowhere else, so it comes back with `switchFailed` and
- * the caller retries the switch alone (`useAcceptAnyUser`).
+ * tool. Its plaintext is returned once and never written into the query cache.
+ * A failed switch does not discard the key: the secret was shown nowhere else,
+ * so it comes back with `switchFailed` and the caller retries the switch alone
+ * (`useAcceptAnyUser`).
  */
 export function useMintSetupKey() {
   const queryClient = useQueryClient()

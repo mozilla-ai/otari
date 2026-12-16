@@ -1,11 +1,3 @@
-"""Members' requests for a server of the MCP catalog, and the managers' answer.
-
-A member who cannot add MCP servers asks the workspace's owners and admins for one the catalog
-lists. A manager answers by adding the server, through the ordinary create, which approves every
-pending request for it, or by declining here. Thin composition over
-`gateway.services.tools.McpServerRequestService`; see `docs/mcp-catalog.md`.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -23,7 +15,6 @@ from gateway.schemas.tools import (
 )
 from gateway.services.tools import McpServerRequestService
 
-# Auth is declared on the router, as `routes/workspace_mcp_servers.py` does.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/mcp-server-requests",
     tags=["mcp-servers"],

@@ -1243,9 +1243,9 @@ def pricing_required_but_missing(pricing: ModelPricing | None, *, require_pricin
 
     This is the predicate behind the ``require_pricing`` config: an unpriced
     model would otherwise be served free and unmetered (the budget cap cannot
-    restrain it). Callers evaluate this *after* reserving budget — so a missing
+    restrain it). Callers evaluate this *after* reserving budget, so a missing
     user, a blocked user, or an exhausted budget (404/403) take precedence over
-    the missing-pricing rejection (402) — and refund the reservation before
+    the missing-pricing rejection (402), and refund the reservation before
     raising. When ``require_pricing`` is False, the legacy behavior is preserved
     (the request is served and logged without cost). A rate in a unit no
     completion meter reads yet (``second``, ``minute``) is missing in the same

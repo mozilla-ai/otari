@@ -25,7 +25,7 @@ return the sentinel as a normal value. A failed call is counted and never billed
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Protocol
 
@@ -69,12 +69,15 @@ class ToolSpendGate(Protocol):
         ...
 
 
-def _rate_keys_for(tool: str, rate_keys: tuple[RateKey, ...] | None) -> tuple[RateKey, ...] | None:
-    """The rate keys a call prices under: a name past the cap keeps its full ``otari:<tool>`` row.
+def _rate_keys_for(
+    tool: str, rate_keys: tuple[RateKey, ...] | None, *, folded_in: bool = False
+) -> tuple[RateKey, ...] | None:
+    """The rate keys a call prices under, keeping its full ``otari:<tool>`` row when its name is not its meter.
 
-    The meter name is capped, but an operator prices the tool under its whole name, so a capped name would never match.
+    The meter name is capped and the excess folds into ``_other``, but an
+    operator prices the tool under its whole name, so neither would match a row.
     """
-    if rate_keys is None and len(tool) > MAX_TOOL_NAME_CHARS:
+    if rate_keys is None and (folded_in or len(tool) > MAX_TOOL_NAME_CHARS):
         return (gateway_tool_pricing_key(tool),)
     return rate_keys
 
@@ -94,6 +97,7 @@ class _LabelTotals:
     calls: int = 0
     unreported_calls: int = 0
     reported_cost: Decimal = Decimal(0)
+    per_request: bool = False
 
 
 class ToolUsageTally:
@@ -178,7 +182,8 @@ class ToolUsageTally:
         whether the organization's funds pay for it; ``None`` reads it off the label.
         """
         key = self._record(tool, failed=False)
-        totals = self._labels.setdefault((key, label, _rate_keys_for(tool, rate_keys), deployment_paid), _LabelTotals())
+        rate_keys = _rate_keys_for(tool, rate_keys, folded_in=self._folded_in(tool))
+        totals = self._labels.setdefault((key, label, rate_keys, deployment_paid), _LabelTotals())
         totals.calls += 1
         reported = _usable_cost(cost)
         if reported is None:
@@ -186,14 +191,18 @@ class ToolUsageTally:
         else:
             totals.reported_cost += reported
 
-    def record_provider_searches(self, provider: str, searches: int, *, deployment_paid: bool) -> None:
+    def record_provider_searches(
+        self, provider: str, searches: int, *, deployment_paid: bool, per_request: bool = False
+    ) -> None:
         """Record searches a model's provider ran itself and bills per search, as Anthropic's search does.
 
         They are counted under ``web_search`` beside the gateway's own searches and
         priced under the ``<provider>:web_search`` label, at an operator's rate or,
         with default pricing, the provider's list price. ``deployment_paid`` is the
         model call's own, so whose overrides price them follows the credential that
-        ran the call, as it does for the call's tokens.
+        ran the call, as it does for the call's tokens. ``per_request`` marks a provider
+        that bills the request once however many searches it ran, so ``searches`` is
+        already that one.
         """
         if searches <= 0:
             return
@@ -203,6 +212,16 @@ class ToolUsageTally:
         totals = self._labels.setdefault((key, label, (label,), deployment_paid), _LabelTotals())
         totals.calls += searches
         totals.unreported_calls += searches
+        totals.per_request = totals.per_request or per_request
+
+    def copy(self) -> ToolUsageTally:
+        """An independent tally holding the same calls, under the same spend gate."""
+        clone = ToolUsageTally()
+        clone._counts = {tool: dict(entry) for tool, entry in self._counts.items()}
+        clone._labels = {key: replace(totals) for key, totals in self._labels.items()}
+        clone._overflowed = self._overflowed
+        clone.spend_gate = self.spend_gate
+        return clone
 
     def record_failure(self, tool: str) -> None:
         """Record a call that raised. Counted, never billed."""
@@ -223,6 +242,11 @@ class ToolUsageTally:
             return OVERFLOW_TOOL_NAME
         return name
 
+    def _folded_in(self, tool: str) -> bool:
+        """True when ``tool`` has no meter of its own, and so counts under ``_other``."""
+        name = (tool or OVERFLOW_TOOL_NAME)[:MAX_TOOL_NAME_CHARS]
+        return name != OVERFLOW_TOOL_NAME and name not in self._counts
+
     @property
     def overflowed(self) -> bool:
         """True when distinct tool names hit the cap and folded into ``other``."""
@@ -242,6 +266,7 @@ class ToolUsageTally:
                 unreported_calls=totals.unreported_calls,
                 reported_cost=totals.reported_cost,
                 deployment_paid=deployment_paid,
+                per_request=totals.per_request,
             )
             for (tool, label, rate_keys, deployment_paid), totals in self._labels.items()
         ]

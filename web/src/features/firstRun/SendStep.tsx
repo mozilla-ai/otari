@@ -23,8 +23,17 @@ import { StepHead } from "./StepHead"
 
 /** The key the command carries. */
 export type CommandKey =
-  /** Minted on this visit: its secret is here, shown once. */
-  | { kind: "minted"; key: string; prefix?: string; suffix?: string }
+  /**
+   * Minted on this visit: its secret is here, shown once. `expiryNote` says
+   * when it expires, or is "" for a key that never does.
+   */
+  | {
+      kind: "minted"
+      key: string
+      prefix?: string
+      suffix?: string
+      expiryNote: string
+    }
   /** One that already works, whose secret is not here: the command reads the variable. */
   | { kind: "working"; suffix: string; replacesKey: boolean }
   /** On its way. */
@@ -227,6 +236,7 @@ export function SendStep({
               ) : commandKey.kind === "minted" ? (
                 <p className="border-code-border text-caption text-code-foreground/60 border-t px-5 py-3">
                   The copy includes your key. {SAVE_THE_KEY}
+                  {commandKey.expiryNote ? ` ${commandKey.expiryNote}` : ""}
                 </p>
               ) : undefined
             }

@@ -1,5 +1,3 @@
-"""Atomic delivery of OAuth app grants across workers."""
-
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -33,7 +31,6 @@ class OAuthAppGrantRepository(BaseRepository[OAuthAppGrant, Never, Never]):
         credential: str = APP_CREDENTIAL_API_KEY,
         organization_id: uuid.UUID | None = None,
     ) -> None:
-        """Stage an approval without minting or retaining a credential."""
         self.db.add(
             OAuthAppGrant(
                 code_hash=code_hash,
@@ -53,13 +50,11 @@ class OAuthAppGrantRepository(BaseRepository[OAuthAppGrant, Never, Never]):
         await self.db.flush()
 
     async def prune_expired(self, now: datetime) -> None:
-        """Remove stale approvals within the successful authorization transaction."""
         await self.db.execute(delete(OAuthAppGrant).where(OAuthAppGrant.expires_at <= now))
 
     async def find_bound(
         self, *, code_hash: str, client_id: str, redirect_uri: str, challenge: str, now: datetime
     ) -> OAuthAppGrant | None:
-        """Read the approved scope before the service takes identity and workspace locks."""
         result = await self.db.execute(
             select(OAuthAppGrant).where(
                 OAuthAppGrant.code_hash == code_hash,

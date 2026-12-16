@@ -1,19 +1,6 @@
-"""Accepting an organization invitation.
+from typing import Annotated
 
-Deliberately public: the person following an emailed link holds no master
-key and no session, and the token in the link is their whole proof of
-anything here. Both routes therefore take no ``CurrentIdentity`` and are
-scoped to exactly the one invitation the token names.
-
-No session is minted on accept: accepting resolves the membership to
-``active``, the same place ``POST /me/members`` already lands a member added
-directly. An invitee who has never signed in can set a password in the same
-call, which is the only way in on a deployment that sends no mail; without one,
-the identity stays password-less until ``POST /api/v1/auth/signup`` or a
-provider sign-in claims it.
-"""
-
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from gateway.api.deps import (
     GrowthSignalPortDep,
@@ -21,8 +8,10 @@ from gateway.api.deps import (
     InvitationClaimSettingsDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
+    get_config,
 )
-from gateway.api.routes._public_auth import throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, throttle_public_auth
+from gateway.core.config import GatewayConfig
 from gateway.models.tenancy import (
     AcceptInvitationRequest,
     AcceptInvitationResultPublic,
@@ -59,6 +48,7 @@ async def accept_invitation(
     claims: InvitationClaimSettingsDep,
     growth: GrowthSignalPortDep,
     identities: IdentityServiceDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
     body: AcceptInvitationRequest,
 ) -> AcceptInvitationResultPublic:
     """Accept a pending invitation, resolving it to an active membership and optionally setting a first password.
@@ -74,6 +64,8 @@ async def accept_invitation(
         password=body.password,
         full_name=body.full_name,
         terms_accepted=body.terms_accepted,
+        ip_consent=body.ip_consent,
+        origin=client_origin(request, config),
     )
     await report_new_account(growth, acceptance.claimed, background_tasks=background_tasks)
     return acceptance.result

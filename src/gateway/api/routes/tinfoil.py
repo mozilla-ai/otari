@@ -1,24 +1,5 @@
-"""Private inference on Tinfoil, relayed without reading it.
-
-A client attests a Tinfoil enclave itself and encrypts each request body to the
-enclave's attested key, so this route never holds anything that decrypts a
-prompt or a completion. It authenticates the caller's Otari key, admits and
-budgets the request on the model ``X-Tinfoil-Model`` names (which the enclave
-refuses to serve under any other model), replaces the credential with the
-deployment's Tinfoil key, and settles on the usage Tinfoil reports in plaintext.
-
-Point a Tinfoil client here: ``api_base`` is ``<otari>/api/v1/tinfoil/`` and
-``attestation_bundle_url`` is ``<otari>/api/v1/tinfoil``, or Tinfoil's own
-``https://atc.tinfoil.sh``, since a bundle is verified wherever it comes from.
-
-Before sending, the relay verifies that the enclave it connected to is one
-Tinfoil attested, and each usage row records that attestation.
-
-Nothing that reads content runs here: no guardrails, no gateway-run tools, no
-content traces, no fallback to another provider. Tinfoil's own web search runs
-inside its enclave and is billed from the same usage report. Because that holds
-only for a sealed request, a request without an EHBP key is refused, and an
-answer that comes back unsealed is never relayed.
+"""A request without an EHBP key is refused and an unsealed answer is never relayed, because nothing
+here may read content.
 """
 
 from __future__ import annotations
@@ -65,7 +46,7 @@ from gateway.api.routes._pipeline import (
     _session_trace_id,
     log_gateway_rejection,
 )
-from gateway.api.trace_capture import begin_request_trace
+from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
@@ -77,6 +58,7 @@ from gateway.core.error_codes import (
     error_headers,
 )
 from gateway.core.error_details import ProviderDetail
+from gateway.core.retry_after import bounded_retry_after
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
@@ -131,7 +113,6 @@ router = APIRouter(prefix="/tinfoil", tags=["tinfoil"])
 
 USAGE_ENDPOINT_PREFIX = "/v1/tinfoil/"
 
-# The Tinfoil API paths a client may reach through this route.
 RELAYED_PATHS = frozenset({"chat/completions", "responses", "embeddings"})
 
 MODEL_HEADER = "X-Tinfoil-Model"
@@ -145,12 +126,10 @@ ENCAPSULATED_KEY_HEADER = "Ehbp-Encapsulated-Key"
 # EHBP's own unsealed answer when the client encrypted to a key the enclave no longer holds.
 _KEY_CONFIG_PROBLEM_TYPE = "urn:ietf:params:ehbp:error:key-config"
 _MAX_PROBLEM_BYTES = 16 * 1024
-# How much the relay still reads of an answer its client stopped reading, for a usage report about to arrive.
 _TRAILER_GRACE_BYTES = 1024 * 1024
 MAX_ATTESTATION_REQUEST_BYTES = 4096
 
-# Headers passed through as the client sent them. ``X-Tinfoil-Enclave-Url`` is
-# not among them: it chooses where the relay dials and is not sent on.
+# X-Tinfoil-Enclave-Url is not forwarded: it chooses where the relay dials.
 _FORWARDED_REQUEST_HEADERS = ("content-type", "accept", "ehbp-encapsulated-key", MODEL_HEADER.lower())
 _RETURNED_RESPONSE_HEADERS = ("content-type", "ehbp-response-nonce", "cache-control")
 
@@ -175,7 +154,6 @@ _RELAY = TinfoilRelay()
 
 
 def _relay(config: Annotated[GatewayConfig, Depends(get_config)]) -> TinfoilRelay:
-    """The one relay every request shares, so its TLS context and attestation cache are built once."""
     _RELAY.configure(
         connect_timeout=config.tinfoil_connect_timeout_seconds, read_timeout=config.tinfoil_read_timeout_seconds
     )
@@ -212,7 +190,7 @@ async def _attestation(raw_request: Request, relay: TinfoilRelay) -> Response:
     if status_code != status.HTTP_200_OK:
         logger.warning("Tinfoil's attestation service answered %s", status_code)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_ATTESTATION_UNAVAILABLE_DETAIL)
-    # Always JSON, and sandboxed: the body is the attestation service's, served from this origin.
+    # Always JSON and sandboxed: the body is the attestation service's, served from this origin.
     return Response(content=content, media_type="application/json", headers={"Content-Security-Policy": "sandbox"})
 
 
@@ -246,7 +224,6 @@ async def tinfoil_relay(
     max_output_tokens = _max_output_tokens(
         raw_request.headers.get(MAX_OUTPUT_TOKENS_HEADER), config.tinfoil_max_output_tokens
     )
-    # The auth dependency released its connection, so a slow upload pins none while this reads.
     body = await bounded_body(raw_request, config.tinfoil_max_request_bytes, "Request body too large").body()
 
     api_key, _ = auth_result
@@ -255,8 +232,8 @@ async def tinfoil_relay(
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
-    # The session a client names travels in plaintext headers, beside the model, so a sealed
-    # request groups with the rest of its session as any other request does.
+    # The session travels in plaintext headers beside the model, so a sealed request groups with its
+    # session.
     session = resolve_session(raw_request.headers, session_label=None, tags=None)
     source_label = _session_trace_id(session, workspace_id, user_id, api_key_id)
     rate_limit_info = await check_rate_limit(raw_request, user_id)
@@ -285,7 +262,7 @@ async def tinfoil_relay(
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
     async def refuse_country(exc: CountryNotServedError) -> HTTPException:
-        refused = country_not_supported(exc.gate, selector)
+        refused = country_not_supported(exc, selector)
         return await refuse(
             str(refused.detail),
             refused.status_code,
@@ -301,8 +278,8 @@ async def tinfoil_relay(
         raise await refuse(f"'{selector}' does not name a Tinfoil model", status.HTTP_400_BAD_REQUEST, provider=None)
     label = f"{resolved.instance}:{resolved.model}"
 
-    # The one gate an organization holds over private inference itself: its mandated guardrails cannot
-    # run on a request Otari cannot read. A workspace with no organization fails closed.
+    # A sealed request cannot run an organization's mandated guardrails, so private inference is
+    # refused; a workspace with no organization fails closed.
     private_refusal = (
         await organizations.private_inference_refusal(organization_id=organization_id, workspace_id=workspace_id)
         if organization_id is not None
@@ -338,11 +315,9 @@ async def tinfoil_relay(
             refusal.detail, refusal.status_code, provider=resolved.instance, headers=error_headers(refusal.code)
         )
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         raise await refuse_country(exc) from exc
-    # Where nothing declared serves Tinfoil, the deployment's own hosted provider may, paid for by the
-    # organization's funds rather than a key it brought.
     try:
         hosted = await serve_on_hosted_provider(
             config,
@@ -390,10 +365,8 @@ async def tinfoil_relay(
         db, resolved.instance, resolved.model, organization_id=organization_id, deployment_paid=deployment_paid
     )
     pricing = found_pricing.pricing if found_pricing is not None else None
-    # Unlike other routes, an unpriced model is refused whatever require_pricing says: the
-    # body is sealed, so the hold is the only bound on what a request may spend, and an
-    # unpriced hold is zero. A budget-exempt key is spared only on the deployment's own key:
-    # its exemption covers the organization's budgets, not what the deployment pays for.
+    # An unpriced model is refused whatever require_pricing says: the body is sealed, so the hold is
+    # the only spend bound and an unpriced hold is zero.
     if pricing is None and (deployment_paid or not budget_exempt):
         raise await refuse(
             no_pricing_error_detail(label),
@@ -402,18 +375,16 @@ async def tinfoil_relay(
             headers=error_headers(PRICING_REQUIRED),
         )
 
-    # A token covers at least one byte of the text it encodes, and the encrypted body is longer than
-    # the text, so its length in bytes bounds the prompt in tokens. ``estimate_cost`` reads characters
-    # as quarter tokens, hence the four.
-    held_tokens = len(body) + max_output_tokens
+    # A token covers at least one byte, so the encrypted body's length bounds prompt tokens;
+    # embeddings hold no output since the enclave ignores the cap.
+    held_output_tokens = 0 if path == "embeddings" else max_output_tokens
+    held_tokens = len(body) + held_output_tokens
     estimate = estimate_cost(
         pricing,
         prompt_chars=len(body) * 4,
-        max_output_tokens=max_output_tokens,
-        default_output_tokens=max_output_tokens,
+        max_output_tokens=held_output_tokens,
+        default_output_tokens=held_output_tokens,
     )
-    # The answer must end before the sweeper may reclaim its hold, whatever the hold's lifetime,
-    # so the clock starts with the hold.
     ttl = config.budget_reservation_ttl_sec
     deadline = time.monotonic() + ttl - min(30.0, ttl / 4)
     try:
@@ -428,7 +399,7 @@ async def tinfoil_relay(
             scope=BudgetScopeRequest(api_key=api_key, provider_instance=resolved.instance, workspace_id=workspace_id),
             organization_id=organization_id,
             reservation_ttl_sec=config.budget_reservation_ttl_sec,
-            reserved_output_tokens=max_output_tokens,
+            reserved_output_tokens=held_output_tokens,
         )
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
@@ -467,8 +438,8 @@ async def tinfoil_relay(
                 FUNDS_CHECK_UNAVAILABLE_DETAIL, status.HTTP_503_SERVICE_UNAVAILABLE, provider=resolved.instance
             ) from exc
         except BaseException:
-            # Cancelled while checking funds: nothing was sent, so the hold goes back now rather than
-            # waiting for the sweeper.
+            # Cancelled while checking funds: nothing was sent, so the hold goes back now rather
+            # than waiting for the sweeper.
             with anyio.CancelScope(shield=True):
                 await refund_reservation(db, reservation)
             raise
@@ -523,8 +494,8 @@ async def tinfoil_relay(
         raise await refuse(
             FUNDS_CHECK_UNAVAILABLE_DETAIL, status.HTTP_503_SERVICE_UNAVAILABLE, provider=resolved.instance
         )
-    # Funds are checked, not held, so the organization's concurrency limit is what bounds how far
-    # its requests in flight can overdraw them, as on the completion pipeline.
+    # Funds are checked, not held, so the organization's concurrency limit bounds how far requests
+    # in flight can overdraw them.
     grant = open_rate_limit_grant(raw_request)
     if deployment_charge is not None and deployment_charge.concurrency_limit is not None and grant is not None:
         try:
@@ -556,7 +527,6 @@ async def tinfoil_relay(
         api_key_id=api_key_id,
     )
     if config.trace_capture_enabled:
-        # Its spans come from the usage rows, and it never holds content: the relay has none to give it.
         sender = RequestClient.of(raw_request.headers)
         begin_request_trace(
             raw_request,
@@ -588,7 +558,8 @@ async def tinfoil_relay(
     try:
         upstream = await relay.send(origin, path, forwarded, body, deadline=deadline)
     except TinfoilAnswerLostError as exc:
-        # The enclave has the request and may have served it, at the deployment's cost: charged, not refunded.
+        # The enclave has the request and may have served it at the deployment's cost: charged, not
+        # refunded.
         logger.warning("Tinfoil received a request for %s and its answer never arrived: %s", label, exc)
         with anyio.CancelScope(shield=True):
             await settlement.charge_hold()
@@ -616,8 +587,8 @@ async def tinfoil_relay(
         )
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_UNREACHABLE_DETAIL) from exc
     except BaseException as exc:
-        # Anything else, cancellation included, must not strand the hold until the sweeper finds it;
-        # once the enclave has the request it is charged, as a lost answer is.
+        # Cancellation included, must not strand the hold until the sweeper; once the enclave has
+        # the request it is charged, as a lost answer is.
         with anyio.CancelScope(shield=True):
             if getattr(exc, "tinfoil_delivered", False):
                 await settlement.charge_hold()
@@ -633,8 +604,8 @@ async def tinfoil_relay(
         await settlement.settle(upstream, usage_row=attested_row, pricing_found=found_pricing)
 
     if not sealed and _may_be_key_rotation(upstream):
-        # EHBP's key-rotation answer is unsealed by design and the client needs it to attest again,
-        # but only that answer is relayed: any other unsealed problem may name the deployment's account.
+        # EHBP's key-rotation answer is unsealed by design and needed to attest again; any other
+        # unsealed problem may name the deployment's account.
         try:
             problem = await _read_small(upstream, _MAX_PROBLEM_BYTES)
         finally:
@@ -655,7 +626,7 @@ async def tinfoil_relay(
     unsealed = _unsealed_answer(upstream)
     if unsealed is not None:
         # Never relayed: an unsealed body is plaintext the client did not encrypt, or an error
-        # naming the deployment's own Tinfoil account.
+        # naming the deployment's Tinfoil account.
         with anyio.CancelScope(shield=True):
             await upstream.aclose()
             await settle()
@@ -669,9 +640,11 @@ async def tinfoil_relay(
         if finished:
             return
         finished = True
-        await _finish(
+        delivered = await _finish(
             upstream, pump, deadline=deadline, grace=config.tinfoil_usage_grace_seconds, settle=settle, label=label
         )
+        if delivered:
+            mark_answer_delivered(raw_request)
 
     headers = {name: value for name, value in upstream.headers if name in _RETURNED_RESPONSE_HEADERS}
     headers.update(rate_limit_headers(rate_limit_info) if rate_limit_info else {})
@@ -717,7 +690,6 @@ class RelayedStreamingResponse(StreamingResponse):
 
 
 def _max_output_tokens(requested: str | None, cap: int) -> int:
-    """The output cap sent to the enclave: the caller's, when it asks for less than ``cap``."""
     if requested is None:
         return cap
     try:
@@ -746,7 +718,6 @@ def _names_key_config(problem: bytes) -> bool:
 
 
 async def _read_small(upstream: RelayedResponse, limit: int) -> bytes | None:
-    """The whole body of a short answer, or ``None`` when it is longer than ``limit`` or breaks off."""
     content = bytearray()
     try:
         async for chunk in upstream.body:
@@ -766,26 +737,22 @@ async def _finish(
     grace: float,
     settle: Callable[[], Awaitable[None]],
     label: str,
-) -> None:
-    """End a relayed answer however its response ended: wait briefly for usage still on its way, close, settle."""
+) -> bool:
     if not upstream.complete:
         await pump.drain(min(grace, deadline - time.monotonic()))
+    delivered = upstream.complete and pump.delivered_everything
     await pump.stop()
     try:
         await upstream.aclose()
     except Exception as exc:
         logger.warning("Could not close the Tinfoil connection for %s: %s", label, type(exc).__name__)
     await settle()
+    return delivered
 
 
 class _UpstreamPump:
-    """Reads the enclave's answer in a task of its own, and hands it to the response through a short queue.
-
-    A client that hangs up has its response cancelled, and a cancellation that
-    lands in a read of the enclave closes the connection, taking with it the usage
-    report that follows the last chunk as a trailer. So the response only takes
-    from the queue, and the reading goes on in this task, which ``drain`` keeps
-    reading for a bounded grace so the report can still arrive.
+    """A client hang-up cancels the response and a cancelled enclave read closes the connection,
+    losing the trailing usage report; reading continues here.
     """
 
     _QUEUED_CHUNKS = 16
@@ -797,6 +764,8 @@ class _UpstreamPump:
         self._task: asyncio.Task[None] | None = None
         self._discard = False
         self._discarded = 0
+        self._undelivered = 0
+        self._queued = 0
 
     def _start(self) -> asyncio.Task[None]:
         if self._task is None:
@@ -808,38 +777,39 @@ class _UpstreamPump:
             async for chunk in self._upstream.body:
                 if not self._discard:
                     await self._queue.put(chunk)
+                    self._queued += 1
                     continue
                 self._discarded += len(chunk)
                 if self._discarded > _TRAILER_GRACE_BYTES:
                     return
         except Exception as exc:
             logger.warning("Tinfoil relay for %s ended early: %s", self._label, exc)
-        # Queued behind the answer's last chunks, however full the queue is, so the response ends after them.
-        # Not once the response has stopped reading, which ``drain`` and ``stop`` say first, and not when
-        # this task is cancelled, which skips this line.
         if not self._discard:
             await self._queue.put(None)
 
     async def chunks(self) -> AsyncIterator[bytes]:
-        """The answer's chunks, in order, until it ends."""
         self._start()
         while (chunk := await self._queue.get()) is not None:
             yield chunk
+            self._queued -= 1
 
     async def drain(self, timeout: float) -> None:
-        """Read on for at most ``timeout`` with nobody taking the chunks, so a usage trailer can arrive."""
         if timeout <= 0:
             return
         self._discard = True
         task = self._start()
+        self._undelivered += self._queued
+        self._queued = 0
         while not self._queue.empty():
             self._queue.get_nowait()
-        # Whatever ends the reading, the answer settles on what it got.
         with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
             await asyncio.wait_for(asyncio.shield(task), timeout)
 
+    @property
+    def delivered_everything(self) -> bool:
+        return self._undelivered == 0 and self._discarded == 0 and self._queued == 0
+
     async def stop(self) -> None:
-        """Stop reading, and wait until the reading task has let go of the connection."""
         if self._task is None or self._task.done():
             return
         self._discard = True
@@ -849,7 +819,6 @@ class _UpstreamPump:
 
 
 def _unsealed_answer(upstream: RelayedResponse) -> HTTPException | None:
-    """The refusal to answer with in place of an answer Tinfoil did not seal, or ``None`` for a sealed one."""
     if upstream.sealed:
         return None
     if upstream.status_code < status.HTTP_400_BAD_REQUEST:
@@ -861,5 +830,10 @@ def _unsealed_answer(upstream: RelayedResponse) -> HTTPException | None:
             headers=error_headers(PROVIDER_CREDENTIAL_REJECTED),
         )
     if upstream.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-        return HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_RATE_LIMITED_DETAIL)
+        retry_after = bounded_retry_after(upstream.header("retry-after"))
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=_RATE_LIMITED_DETAIL,
+            headers={"Retry-After": retry_after} if retry_after is not None else None,
+        )
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=_REFUSED_DETAIL)

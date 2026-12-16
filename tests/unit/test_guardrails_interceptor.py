@@ -483,6 +483,58 @@ async def test_a_flagged_answer_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "score",
+    [float("nan"), float("inf"), float("-inf"), "0.5", True],
+    ids=["nan", "inf", "-inf", "a string", "a bool"],
+)
+async def test_a_guardrail_score_that_is_not_a_number_still_refuses_as_json(
+    monkeypatch: pytest.MonkeyPatch, score: object
+) -> None:
+    """A refusal is a body a client parses, so an unreadable score must not take it down."""
+    monkeypatch.setattr(
+        "gateway.api.routes._guardrails.run_input_guardrails",
+        _answering(GuardrailResult(profile="mod", mode="block", valid=False, score=score)),
+    )
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    with pytest.raises(AnswerRefused) as exc:
+        await guardrails.finish_answer([_part("an answer")])
+
+    # `json.dumps` is what refuses a non-finite float, so it is what a client's body goes through.
+    entry = json.loads(json.dumps(cast(dict[str, Any], exc.value.detail)["guardrails"][0]))
+    assert entry["score"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_answer_a_nan_scoring_guardrail_flags_is_refused_as_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end over the service's own client, with a service that writes a bare NaN, as a caller's may."""
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, content=b'{"profile": "mod", "result": {"valid": false, "score": NaN}}')
+    )
+    real_async_client = httpx.AsyncClient
+
+    def factory(*_args: object, **_kwargs: object) -> httpx.AsyncClient:
+        return real_async_client(transport=transport)
+
+    monkeypatch.setattr("gateway.services.guardrails.httpx.AsyncClient", factory)
+    response = Response()
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["output"], url="https://guard.example")], response=response
+    )
+    # The URL check is a DNS lookup the suite keeps offline, so the entry's endpoint is taken as already checked.
+    guardrails._unsafe = {}
+
+    with pytest.raises(AnswerRefused) as exc:
+        await guardrails.finish_answer([_part("an answer")])
+
+    rendered = json.loads(json.dumps({"detail": exc.value.detail}))
+    assert rendered["detail"]["guardrails"][0]["score"] is None
+    [entry] = json.loads(response.headers[GUARDRAILS_RESULT_HEADER])
+    assert entry["score"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_flagged_tool_call_for_the_client_refuses_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _flagging("rm -rf"))
     guardrails = RequestGuardrails(

@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from any_llm.types.model import Model
 
@@ -98,6 +99,7 @@ from gateway.services.model_discovery_service import (
     DiscoveryDial,
     ProviderDiscovery,
     get_model_cache,
+    listing_sent_values,
     test_provider_credentials,
 )
 from gateway.services.pricing import DeploymentPricingService
@@ -115,8 +117,8 @@ from gateway.services.providers._hosted_credentials import (
     normalize_api_base,
     normalize_name,
     normalize_provider,
-    origin_of,
     public_api_base,
+    safe_origin,
     unmask_api_base,
 )
 from gateway.services.providers._hosted_name_index import (
@@ -272,7 +274,7 @@ class HostedProviderService:
             HostedProviderUnknownProviderError: ``provider`` names no any-llm implementation.
             HostedProviderInvalidNameError: ``name`` cannot name a hosted provider.
             HostedProviderApiKeyMissingError: no key, for a provider that needs one at its default endpoint.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or its port cannot be parsed.
             SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
             HostedProviderUnknownOrganizationError: the restriction names no organization here.
             HostedProviderAlreadyExistsError: a hosted provider of that name is already configured.
@@ -354,7 +356,7 @@ class HostedProviderService:
             HostedProviderNotFoundError: no such provider.
             HostedProviderReadOnlyError: the provider is defined in configuration.
             HostedProviderUnknownOrganizationError: the restriction names no organization here.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate.
+            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or its port cannot be parsed.
             HostedProviderApiBaseMaskedError: ``api_base`` carries the mask but is not the stored one echoed back.
             HostedProviderKeyRequiredError: the base moves to another origin and no key came with it.
             HostedProviderApiKeyMissingError: the change leaves no key on a provider that needs one.
@@ -373,8 +375,8 @@ class HostedProviderService:
             if request.api_base is not None:
                 if api_base is not None:
                     api_base = unmask_api_base(api_base, row.api_base)
-                new_origin = origin_of(api_base)
-                moved = new_origin != origin_of(row.api_base)
+                new_origin = safe_origin(api_base)
+                moved = new_origin != safe_origin(row.api_base)
                 if (
                     moved
                     and new_origin is not None
@@ -1010,7 +1012,7 @@ class HostedProviderService:
                 api_base = stored.api_base
             stored_credential = credential_of(stored, quiet=True)
             if api_key is None:
-                if origin_of(api_base) != origin_of(stored.api_base) and stored.encrypted_api_key is not None:
+                if safe_origin(api_base) != safe_origin(stored.api_base) and stored.encrypted_api_key is not None:
                     raise HostedProviderKeyRequiredError
                 api_key = stored_credential.api_key if stored_credential is not None else None
             stored_args = stored_credential.client_args if stored_credential is not None else None
@@ -1328,6 +1330,9 @@ class HostedProviderService:
             # A hosted provider is the deployment's own declaration.
             declared=True,
             timeout=self.config.model_discovery_timeout_seconds,
+            # What this call puts on the wire, so an upstream echoing its own
+            # refusal cannot send the key or a header value back in the text.
+            sent_values=listing_sent_values(credential.api_key, credential.client_args),
         )
         if declared and discovery.discovery_unsupported:
             models = [Model(id=model, created=0, object="model", owned_by=name) for model in declared]
@@ -1339,13 +1344,31 @@ class HostedProviderService:
 
     @staticmethod
     async def _validate_api_base(api_base: str | None) -> None:
-        """Refuse an ``api_base`` the SSRF gate rejects; a no-op in the default allow-all state."""
+        """Refuse an ``api_base`` the SSRF gate rejects, or one whose port will not parse; a no-op in the
+        default allow-all state. An address urlsplit cannot read at all is left to the API, which shows it as
+        None rather than whole."""
         if not api_base:
             return
         try:
             await validate_provider_api_base(api_base)
         except UnsafeURLError as exc:
             raise HostedProviderUnsafeApiBaseError(str(exc)) from None
+
+        # An address urlsplit cannot read at all stays accepted, and the API shows it as None rather than whole.
+        try:
+            parts = urlsplit(api_base)
+        except ValueError:
+            return
+        try:
+            # The port is parsed lazily, so reading it is what refuses one out of range or not a number.
+            _ = parts.port
+        except ValueError as exc:
+            raise HostedProviderUnsafeApiBaseError(str(exc)) from None
+        if parts.netloc.rpartition("@")[2].endswith(":"):
+            # An empty port reads as the default unless it is named here.
+            raise HostedProviderUnsafeApiBaseError(
+                "provider api_base port is empty; leave the colon out or give a number"
+            )
 
     @staticmethod
     def _public(source: HostedSource) -> HostedProviderPublic:

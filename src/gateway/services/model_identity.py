@@ -15,11 +15,12 @@ agrees with the name rung on three entries in four, and the disagreements are
 resellers whose names drop a size or date the id keeps, which is why it is the
 fallback and not the rule.
 
-The normalizer keeps digits and words and folds only punctuation and case, so a
-dated build (``deepseek-v4-pro-0813``), a size or tier (``glm-5.3-flash``) and a
-mode a reseller exposes as its own id stay separate models. Over-grouping would
-put two prices under one header; under-grouping only costs a singleton, and the
-raw selector is on every offering row, so a wrong group is never a wrong call.
+The normalizer keeps digits, words and a ``+``, and folds only the other
+punctuation and case, so a dated build (``deepseek-v4-pro-0813``), a size or
+tier (``glm-5.3-flash``) and a mode a reseller exposes as its own id stay
+separate models. Over-grouping would put two prices under one header;
+under-grouping only costs a singleton, and the raw selector is on every
+offering row, so a wrong group is never a wrong call.
 
 No I/O and no configuration: everything here is decidable from the strings.
 """
@@ -64,7 +65,10 @@ _QUANTIZATION = re.compile(r"[-_](fp4|fp8|fp16|bf16|int4|int8|awq|gptq|nvfp4|mxf
 # ``qwen3p7-plus``. Only between digits, so a ``p`` in a word is left alone.
 _P_FOR_POINT = re.compile(r"(?<=\d)p(?=\d)")
 
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+# A ``+`` names a different model, not a different spelling: Command R+ is not
+# Command R, and the two are priced apart. It stays in the grouping key and in
+# the slug, which is the key with its separators kept.
+_NON_ALNUM = re.compile(r"[^a-z0-9+]+")
 
 # The vendor an org segment in a model id names, and the display name for the
 # org of a models.dev ``canonical_model_id``. Lowercased on lookup.
@@ -216,25 +220,25 @@ _OVERRIDES: dict[str, str] = {}
 
 
 def normalize(text: str) -> str:
-    """Letters and digits only, lowercase, with Fireworks' ``5p3`` read as ``5.3``.
+    """Letters, digits and ``+`` only, lowercase, with Fireworks' ``5p3`` read as ``5.3``.
 
     The grouping key. Punctuation and case are the two things providers disagree
-    about for one model; digits and words are what tell two models apart.
+    about for one model; digits, words and a ``+`` are what tell two models apart.
     """
     return _NON_ALNUM.sub("", _P_FOR_POINT.sub(".", text.lower()))
 
 
-_NON_SLUG = re.compile(r"[^a-z0-9.]+")
+_NON_SLUG = re.compile(r"[^a-z0-9.+]+")
 _VENDOR_SPACES = re.compile(r"\s+")
 
 
 def slugify(text: str) -> str:
     """A URL-safe id from a display name: ``GLM-5.3`` becomes ``glm-5.3``.
 
-    Dots stay, since a version reads as one; everything else that is not a
-    letter or digit becomes a dash. Removing the dashes and dots gives
-    :func:`normalize` of the same text, so two groups with different keys
-    cannot share a slug.
+    Dots stay, since a version reads as one, and so does a ``+``, since it is
+    part of the model's name; everything else that is not a letter or digit
+    becomes a dash. Removing the dashes and dots gives :func:`normalize` of the
+    same text, so two groups with different keys cannot share a slug.
     """
     return _NON_SLUG.sub("-", _P_FOR_POINT.sub(".", text.lower())).strip("-.")
 

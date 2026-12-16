@@ -1,14 +1,5 @@
-"""Deployment-wide account administration.
-
-Thin composition over `gateway.services.identity`'s deployment user service, which
-carries the whole of the reasoning: who counts as an operator, why a refusal is a
-404, and which two changes are guarded against locking a deployment out of
-itself.
-
-The one prefix in the management API that is scoped to the *deployment* rather
-than to an organization or a workspace, which is what it is for: every other
-identity surface reads through a membership and so cannot see an account whose
-memberships are all suspended.
+"""Scoped to the deployment because other identity surfaces read through a membership and cannot see
+an account with all memberships suspended.
 """
 
 import uuid
@@ -40,11 +31,8 @@ from gateway.schemas.identity import (
     PasswordLinkPublic,
 )
 
-# Auth on the router for the reason `routes/organizations.py` declares it there:
-# every handler happens to take an identity today, and one that did not would be
-# unauthenticated with nothing to notice. The operator gate is a second check on
-# top, inside the service, because it is about who the caller *is* rather than
-# whether they authenticated.
+# Auth sits on the router so a handler that forgot an identity would not be unauthenticated; the
+# operator gate is a second check on who the caller is.
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
@@ -57,7 +45,6 @@ SURFACE = Surface("admin")
 async def require_deployment_administration(
     service: DeploymentUserServiceDep, current_identity: CurrentIdentity
 ) -> None:
-    """Answer 404 unless the caller operates this deployment, as every route the service gates does."""
     if not await service.has_administration_access(current_identity):
         raise DeploymentAdministrationUnavailableError
 
@@ -189,10 +176,11 @@ async def issue_password_link(
     mail. A password chosen through a link that was not mailed leaves the address verified rather
     than proved. A new link replaces any earlier reset link for the account.
 
-    Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
-    with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
-    disabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's
-    account is refused too unless the request carries the master key.
+    Refused with 409 for a deactivated account, one with no address, one with a verified address and no
+    password, and, where open_signup is disabled, an unverified address no organization still has as a
+    member or invitee. The refusal for a missing password names Account settings for an account that can
+    set one, and says a password cannot be added to an account a provider signs in. The bootstrap
+    operator's account is refused too unless the request carries the master key.
     """
     link = await identities.issue_password_link(account_id=user_id, by_master_key=master_key is not None)
     return PasswordLinkPublic(mail_sent=link.mail_sent, link=link.link, expires_at=link.expires_at)
@@ -221,7 +209,7 @@ async def block_email(
 ) -> BlockedEmailCreatedPublic:
     """Block an address, or a domain and its subdomains, from holding an account on this deployment.
 
-    A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
+    A blocked address cannot sign up, be invited into an organization, or sign in by password,
     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys

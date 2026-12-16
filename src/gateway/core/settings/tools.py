@@ -112,15 +112,18 @@ BUILTIN_FETCH_PROVIDER = "builtin"
 # The value of ``web_search_default_tool`` that turns the deployment's own in-loop search off, in any
 # case: YAML reads ``None`` as a string, and an operator who writes it means this.
 NO_SEARCH_DEFAULT = "none"
+# The value of a search instance's or an organization search key's ``fetch_tool``
+# that reads no page of its results, in any case.
+NO_FETCH_TOOL = "none"
 # The ``allowed_tools`` entry that grants every search tool.
 ALL_SEARCH_TOOLS = "*"
 # Names no instance may take, in any case: each already means something to a
-# default setting or an access list.
+# default setting, a ``fetch_tool`` or an access list.
 RESERVED_INSTANCE_NAMES = frozenset({BUILTIN_FETCH, NO_SEARCH_DEFAULT, ALL_SEARCH_TOOLS})
 
 DEFAULT_WEB_SEARCH_MAX_CALLS = 10
-# The engines the old in-loop backend asks a SearXNG service for when
-# ``web_search_engines`` is unset; why these four is said where it uses them.
+# The engines a SearXNG search on the legacy settings asks for when
+# ``web_search_engines`` is unset.
 DEFAULT_SEARXNG_ENGINES = ("duckduckgo", "mojeek", "qwant", "wikipedia")
 # The options a search on the legacy settings sends its provider: page text from
 # Tavily, so its hits need no page fetches.
@@ -162,8 +165,8 @@ def _requires_api_key(kind: ToolKind, provider: str) -> bool:
 def _option_enums(kind: ToolKind, provider: str) -> dict[str, list[str] | None] | None:
     """The provider's option names, each with the values it is limited to, if any.
 
-    ``None`` when the provider has no schema to check against: one any-search
-    has no adapter for yet.
+    ``None`` when the provider has no schema to check against: one its library
+    does not serve, as a stored row can name.
     """
     if kind == "fetch":
         if provider not in any_fetch.AnyFetch.get_supported_providers():
@@ -310,7 +313,7 @@ def validate_search_tool_entry(name: str, entry: Any) -> None:
     _validate_tool_entry("search", name, entry)
     fetch_tool = entry.get("fetch_tool")
     if fetch_tool is not None and not (isinstance(fetch_tool, str) and fetch_tool.strip()):
-        msg = f"search_tools.{name}.fetch_tool must name a fetch instance."
+        msg = f"search_tools.{name}.fetch_tool must name a fetch instance, or be {NO_FETCH_TOOL}."
         raise ValueError(msg)
 
 
@@ -394,8 +397,8 @@ class ToolSettings(BaseModel):
             "GET /api/v1/search-tools/providers lists them), an 'api_key' where the provider needs "
             "one, an 'api_base' (a searxng entry without one inherits web_search_url), a 'timeout' "
             "in seconds, an 'options' mapping of provider-native defaults, a 'fetch_tool' naming "
-            "the fetch instance that enriches its results, and a 'price_per_call' in USD, the rate a "
-            "search with no reported cost is billed at."
+            "the fetch instance that enriches its results ('none' reads no page), and a "
+            "'price_per_call' in USD, the rate a search with no reported cost is billed at."
         ),
     )
     fetch_tools: Annotated[dict[str, dict[str, Any]], OMITTED] = Field(
@@ -750,8 +753,14 @@ def _instance(kind: ToolKind, name: str, entry: Mapping[str, Any], *, library_ba
         timeout=float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else None,
         options=MappingProxyType(copy.deepcopy(options)),
         dropped_options=frozenset(option_problems(kind, provider, options)),
-        fetch_tool=fetch_tool.strip() if isinstance(fetch_tool, str) and fetch_tool.strip() else None,
+        fetch_tool=(normalized_fetch_tool(fetch_tool) or None) if isinstance(fetch_tool, str) else None,
     )
+
+
+def normalized_fetch_tool(value: str) -> str:
+    """A ``fetch_tool`` as it is stored and read: stripped, and ``none`` in any case as ``none``."""
+    stripped = value.strip()
+    return NO_FETCH_TOOL if stripped.lower() == NO_FETCH_TOOL else stripped
 
 
 def effective_search_instances(settings: ToolSettings) -> dict[str, ToolInstance]:
@@ -931,7 +940,7 @@ def dangling_reference_warnings(settings: ToolSettings) -> dict[str, tuple[str, 
     fetch = effective_fetch_instances(settings)
     warnings: dict[str, tuple[str, str]] = {}
     for name, instance in search.items():
-        if instance.fetch_tool is not None and instance.fetch_tool not in fetch:
+        if instance.fetch_tool not in (None, NO_FETCH_TOOL) and instance.fetch_tool not in fetch:
             warnings[f"search_tools.{name}.fetch_tool"] = (
                 instance.fetch_tool,
                 f"search_tools.{name.replace('%', '%%')}.fetch_tool names no fetch instance (%s), so the fetch "
@@ -947,8 +956,8 @@ def dangling_reference_warnings(settings: ToolSettings) -> dict[str, tuple[str, 
         elif not search[named].library_backed:
             warnings["web_search_default_tool"] = (
                 named,
-                "web_search_default_tool names a search instance (%s) whose provider the in-loop tool cannot "
-                "use yet, so it is treated as unset.",
+                "web_search_default_tool names a search instance (%s) whose provider Otari cannot search "
+                "with, so it is treated as unset.",
             )
     fetch_named = configured_fetch_default(settings)
     if fetch_named not in fetch:
@@ -979,8 +988,8 @@ def validate_default_tool(settings: ToolSettings, key: str, value: object) -> No
             raise ValueError(msg)
         if not instance.library_backed:
             msg = (
-                f"web_search_default_tool cannot name '{value}': the in-loop tool cannot search with "
-                f"provider '{instance.provider}' yet."
+                f"web_search_default_tool cannot name '{value}': Otari cannot search with "
+                f"provider '{instance.provider}'."
             )
             raise ValueError(msg)
     elif key == "web_fetch_default_tool" and value not in effective_fetch_instances(settings):

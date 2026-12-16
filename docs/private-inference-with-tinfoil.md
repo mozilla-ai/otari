@@ -4,7 +4,7 @@
 Otari, your client encrypts each request for the enclave, and Otari
 authenticates, budgets and records it without being able to read it. For what
 that protects and what Otari still sees, see
-[Private Inference](privacy/private-inference.md).
+[Private inference](privacy/private-inference.md).
 
 You need a deployment you run, a Tinfoil API key from the
 [Tinfoil dashboard](https://dash.tinfoil.sh), and a client that encrypts for
@@ -96,6 +96,13 @@ body; see
 Streaming works as with any other provider. Where clients can reach only your
 deployment, set `attestation_bundle_url` to
 `https://otari.example.com/api/v1/tinfoil`, which serves the same bundle.
+
+Embeddings and the Responses API travel the same way, on
+`POST /api/v1/tinfoil/embeddings` and `POST /api/v1/tinfoil/responses`.
+any-llm reaches both. Tinfoil's Python SDK reaches embeddings as
+`client.embeddings` and the Responses API through its OpenAI client, as
+`client.client.responses`. Each takes the same headers, with `X-Tinfoil-Model`
+set to that request's own model.
 
 ## 4. Keep a record of the enclave
 

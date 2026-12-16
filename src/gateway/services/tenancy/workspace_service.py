@@ -1,18 +1,5 @@
-"""Workspaces and their members.
-
-Rehomed from the platform's ``WorkspaceService``, converted to async, with the
-same two-level authorization model:
-
-- creating and deleting a workspace is an organization owner/admin action,
-- managing a workspace's members and settings is open to an organization
-  owner/admin *or* to an owner/admin of that workspace,
-- reading is open to any member of the workspace, plus organization
-  owners/admins, who see every workspace in the organization.
-
-Dropped on arrival, each with its own slice to arrive in: mixpanel tracking,
-per-member budget-policy materialization, the Playground token anchor, and
-organization guardrail provisioning. Their absence is why creation is a plain
-two-row insert here.
+"""Creating and deleting a workspace is organization owner/admin only; members and settings need
+those or a workspace owner/admin; reads need membership.
 """
 
 import uuid
@@ -21,12 +8,15 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.database import database_refusal
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import (
     InvalidRoleError,
     LastWorkspaceError,
     NotAnOrganizationMemberError,
+    NotAuthorizedError,
     WorkspaceAlreadyExistsError,
+    WorkspaceHoldsVectorStoresError,
     WorkspaceInUseError,
     WorkspaceMemberAlreadyExistsError,
     WorkspaceMemberNotFoundError,
@@ -46,15 +36,15 @@ from gateway.models.tenancy import (
     WorkspacesPublic,
     WorkspaceUpdate,
 )
+from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.repositories.tenancy import WorkspaceMemberRepository, WorkspaceRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.organizations import MembershipListener
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
 
 
 class WorkspaceService:
-    """Business logic for the workspace surface."""
-
     def __init__(
         self,
         db: AsyncSession,
@@ -62,7 +52,6 @@ class WorkspaceService:
         uow: UnitOfWork,
         membership_listener: MembershipListener,
     ):
-        """Build the service on a session and a Unit of Work over it, which the listener writes through."""
         self.db = db
         self._uow = uow
         self.workspaces = WorkspaceRepository(db)
@@ -70,20 +59,10 @@ class WorkspaceService:
         self.organizations = OrganizationService(db, membership_listener=None)
         self._membership_listener = membership_listener
 
-    # ------------------------------------------------------------------
-    # Scoping and authorization
-    # ------------------------------------------------------------------
-
     async def _active_organization(self, user: User) -> Organization:
         return await self.organizations.get_active_organization_for_user(user)
 
     async def workspace_in_active_organization(self, *, user: User, workspace_id: uuid.UUID) -> Workspace:
-        """Resolve a workspace the caller may see, or raise not-found.
-
-        Delegates to ``services.tenancy.authorization``, shared with
-        the budgets domain (``WorkspaceAccess``) so the visibility rule is defined
-        once.
-        """
         return await authorization.resolve_visible_workspace(
             self.db,
             user=user,
@@ -98,12 +77,6 @@ class WorkspaceService:
         workspace_id: uuid.UUID,
         organization: Organization,
     ) -> Workspace:
-        """The body of the above, for a caller that already resolved the organization.
-
-        ``delete_workspace`` needs the organization for its own checks, and
-        resolving it twice cost an extra round trip plus a second membership read
-        on a path that already does several.
-        """
         return await authorization.resolve_workspace_in_organization(
             self.db,
             user=user,
@@ -114,11 +87,8 @@ class WorkspaceService:
 
     @staticmethod
     def _validated_role(role: str) -> str:
-        """Reject an unknown role before it is stored.
-
-        The role arrives as a query parameter and lands on a table model, and
-        SQLModel skips validation when constructing a table instance, so nothing
-        else between the request and the row checks it.
+        """The role arrives as a query parameter and lands on a table model, and SQLModel skips
+        validation when constructing a table instance, so nothing else checks it.
         """
         if role not in WORKSPACE_MEMBER_ROLES:
             raise InvalidRoleError(role, WORKSPACE_MEMBER_ROLES)
@@ -126,11 +96,8 @@ class WorkspaceService:
 
     @staticmethod
     def _validated_name(name: str | None) -> str:
-        """Reject a null or blank workspace name for the same reason as a role.
-
-        ``name`` also lands on a table model, and the column is NOT NULL with no
-        minimum length, so an explicit ``null`` reached the database as an
-        integrity error and an empty string stored a nameless workspace.
+        """``name`` lands on a table model with a NOT NULL column and no minimum length, so an
+        explicit null would be an integrity error and an empty string a nameless workspace.
         """
         trimmed = (name or "").strip()
         if not trimmed:
@@ -138,16 +105,6 @@ class WorkspaceService:
         return trimmed
 
     async def _require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None:
-        """Allow an organization owner/admin, or an owner/admin of this workspace.
-
-        Delegates to ``services.tenancy.authorization``, shared with
-        the budgets domain (``WorkspaceAccess``) so the management rule is defined
-        once. Private: `services.tenancy.org_provider_key_service` needs the
-        same rule for workspace-scoped provider-key overrides and model
-        restrictions, and calls ``authorization.require_workspace_management_access``
-        directly rather than through this instance method, so there is one
-        shared entry point rather than two.
-        """
         await authorization.require_workspace_management_access(
             self.db,
             user=user,
@@ -155,12 +112,49 @@ class WorkspaceService:
             organizations=self.organizations,
         )
 
-    # ------------------------------------------------------------------
-    # Workspace lifecycle
-    # ------------------------------------------------------------------
+    async def _require_still_managing(self, *, user: User, workspace: Workspace) -> None:
+        """Both memberships are read from rows because this session's copies predate the lock wait;
+        an inactive organization membership is refused outright.
+        """
+        organization_role = await self.organizations.members.active_role(workspace.organization_id, user.id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role in MANAGEMENT_ROLES:
+            return
+        if await self.members.active_role(workspace.id, user.id) in MANAGEMENT_ROLES:
+            return
+        raise NotAuthorizedError
+
+    async def _require_outranks_organization_manager(
+        self, *, user: User, workspace: Workspace, target_user_id: uuid.UUID
+    ) -> None:
+        """A workspace role alone never reaches an organization owner or admin; callers must hold
+        the workspace's lock.
+        """
+        target_role = await self.organizations.members.active_role(workspace.organization_id, target_user_id)
+        if target_role not in MANAGEMENT_ROLES:
+            return
+        caller_role = await self.organizations.members.active_role(workspace.organization_id, user.id)
+        if target_role == "owner" and caller_role != "owner":
+            raise NotAuthorizedError(
+                "Only an organization owner can change an organization owner's workspace role or remove them"
+                " from a workspace"
+            )
+        if caller_role not in MANAGEMENT_ROLES:
+            raise NotAuthorizedError(
+                "Only an organization owner or admin can change an organization admin's workspace role or"
+                " remove them from a workspace"
+            )
+
+    async def _require_still_managing_organization(self, *, user: User, organization: Organization) -> None:
+        """Only the organization's role counts, so a demoted admin cannot delete a workspace through
+        their workspace role.
+        """
+        if await self.organizations.members.active_role(organization.id, user.id) in MANAGEMENT_ROLES:
+            return
+        raise NotAuthorizedError
 
     async def create_workspace(self, *, user: User, workspace_create: WorkspaceCreate) -> WorkspacePublic:
-        """Create a workspace in the caller's organization, with them as its owner."""
         organization = await self._active_organization(user)
         await self.organizations.require_active_organization_management_access(
             user=user,
@@ -171,9 +165,8 @@ class WorkspaceService:
         if await self.workspaces.get_by_organization_and_name(organization.id, name) is not None:
             raise WorkspaceAlreadyExistsError(name)
 
-        # The pre-check above races the insert, so the unique constraint is what
-        # actually decides. Without this the loser of that race answers 500
-        # instead of the 409 the pre-check would have given it.
+        # The pre-check races the insert, so the unique constraint decides; without this the loser
+        # answers 500 instead of 409.
         try:
             async with self._uow:
                 workspace = await self.workspaces.create_workspace(
@@ -183,10 +176,8 @@ class WorkspaceService:
                     created_by_user_id=user.id,
                 )
                 member = await self.members.create(workspace_id=workspace.id, user_id=user.id, role="owner")
-                # No-op today: a workspace this fresh has no defaults of its own yet.
-                # Called anyway so every WorkspaceMember-creating path materializes
-                # the same way, rather than three of four doing it and this one
-                # relying on being first.
+                # No-op today, called anyway so every WorkspaceMember-creating path materializes the
+                # same way.
                 await self._membership_listener.member_joined(member)
         except IntegrityError:
             raise WorkspaceAlreadyExistsError(name) from None
@@ -194,20 +185,12 @@ class WorkspaceService:
         return WorkspacePublic.model_validate(workspace)
 
     async def get_workspace(self, *, user: User, workspace_id: uuid.UUID) -> WorkspacePublic:
-        """Return one workspace the caller may see."""
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         return WorkspacePublic.model_validate(workspace)
 
     async def list_workspaces(self, *, user: User, skip: int = 0, limit: int = 100) -> WorkspacesPublic:
-        """List the workspaces the caller may see in their organization.
-
-        Organization owners and admins see all of them; everyone else sees the
-        ones they are a member of. The same breadth rule as
-        ``authorization.resolve_visible_workspace_scope``, re-derived here
-        rather than delegated to it: that resolver returns an unpaged
-        workspace-id list for the member case, while this method needs
-        ``skip``/``limit`` pushed into the repository query. Keep the two in
-        agreement.
+        """Re-derived rather than delegated to ``authorization.resolve_visible_workspace_scope``
+        because this pages in the query; keep the two in agreement.
         """
         organization = await self._active_organization(user)
 
@@ -223,10 +206,9 @@ class WorkspaceService:
                 skip=skip,
                 limit=limit,
             )
-            # Re-ordered to the page's own order: the membership rows are paged
-            # by created_at, but `get_by_ids` resolves them with no ORDER BY, so
-            # the page held the right workspaces in an arbitrary sequence and a
-            # caller reading two pages could not tell where one ended.
+            # Re-ordered to the page's order: membership rows are paged by created_at but
+            # `get_by_ids` has no ORDER BY, so pages would hold the right workspaces in arbitrary
+            # order.
             resolved = await self.workspaces.get_by_ids([row.workspace_id for row in member_rows])
             by_id = {workspace.id: workspace for workspace in resolved}
             workspaces = [by_id[row.workspace_id] for row in member_rows if row.workspace_id in by_id]
@@ -237,11 +219,6 @@ class WorkspaceService:
         )
 
     async def require_management_access(self, *, user: User, workspace_id: uuid.UUID) -> None:
-        """Refuse unless ``user`` manages this workspace of their active organization.
-
-        Raises the workspace's not-found error for a workspace outside it, and the
-        management error for a member who does not manage it.
-        """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
 
@@ -253,12 +230,8 @@ class WorkspaceService:
         workspace_update: WorkspaceUpdate,
         stop_content: Callable[[uuid.UUID], Awaitable[None]] | None = None,
     ) -> WorkspacePublic:
-        """Rename a workspace, change its description, or turn one of its trace content or MCP switches on or off.
-
-        Turning trace content or tool output off calls ``stop_content``, so nothing taken in before the
-        switch is stored after it. The order is the rule: only once the caller is
-        known to manage the workspace; before the switch, so a failure there changes
-        nothing; and again after it, for an export that read the switch on in between.
+        """Turning trace content or tool output off calls ``stop_content`` before the switch so a
+        failure changes nothing, and again after for a racing export.
         """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
@@ -279,29 +252,17 @@ class WorkspaceService:
                     raise WorkspaceAlreadyExistsError(new_name)
 
         try:
-            updated = await self.workspaces.update_workspace(workspace, update_data)
-            await self.db.commit()
+            async with self._uow:
+                updated = await self.workspaces.update_workspace(workspace, update_data)
         except IntegrityError:
-            await self.db.rollback()
             raise WorkspaceAlreadyExistsError(str(update_data.get("name", workspace.name))) from None
         if narrows and stop_content is not None:
             await stop_content(workspace.id)
         return WorkspacePublic.model_validate(updated)
 
     async def delete_workspace(self, *, user: User, workspace_id: uuid.UUID) -> None:
-        """Delete a workspace. Members ride the database cascade.
-
-        The last one cannot go: every creation path provisions a workspace
-        because an organization without one has no usable surface, and nothing
-        would provision a replacement for an organization that already exists.
-
-        Nor can one that still holds request-plane rows. Those foreign keys are
-        ON DELETE RESTRICT, so the database refuses; without the guard below the
-        refusal reached the client as a 500 rather than as the conflict it is.
-
-        The workspace and its memberships are announced to the membership
-        listener first, in the same transaction, so whatever else is keyed on
-        them goes at the same time.
+        """The last workspace cannot go, since nothing would provision a replacement; ``ON DELETE
+        RESTRICT`` on request-plane rows reports a conflict.
         """
         organization = await self._active_organization(user)
         await self.organizations.require_active_organization_management_access(
@@ -314,35 +275,42 @@ class WorkspaceService:
             organization=organization,
         )
 
-        # Serialized on the parent row before the count, because the count and
-        # the delete are otherwise read-then-write with no unique index behind
-        # them: two concurrent deletes both read two remaining and both commit,
-        # leaving the organization with none. See ``OrganizationRepository.lock``.
-        await self.organizations.organizations.lock(organization.id)
-        _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
-        if remaining <= 1:
-            raise LastWorkspaceError
-
-        # The same lock every membership-creation path takes. Without it a member
-        # added concurrently lands after this snapshot, rides the cascade, and
-        # leaves an orphaned ceiling behind.
-        await self.workspaces.lock(workspace_id)
-
         try:
             async with self._uow:
+                # Serialized on the parent row before the count, since two concurrent deletes could
+                # both read two remaining and leave none.
+                await self.organizations.organizations.lock(organization.id)
+                # A demotion holds that lock until it commits, so it has landed by now and the
+                # organization role above may be gone.
+                await self._require_still_managing_organization(user=user, organization=organization)
+                _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
+                if remaining <= 1:
+                    raise LastWorkspaceError
+
+                # The same lock every membership-creation path takes; without it a member added
+                # concurrently lands after this snapshot, rides the cascade and leaves an orphaned
+                # ceiling.
+                await self.workspaces.lock(workspace_id)
+
                 member_ids = await self.members.ids_for_workspace(workspace_id)
                 await self._membership_listener.workspace_deleted(workspace_id, member_ids)
                 await self.workspaces.delete_workspace(workspace)
-        except IntegrityError:
-            # Checking first would be a race and four more queries; the database
-            # already knows, so let it answer and translate what it says. The
-            # rollback takes the ceiling deletes back with it, so a refused
-            # delete leaves the workspace exactly as it was.
+        except IntegrityError as exc:
+            # Let the database answer rather than checking first, which would race; the rollback
+            # takes the ceiling deletes back, so a refused delete leaves the workspace as it was.
+            if await self._held_by_vector_stores(exc, [workspace_id]):
+                raise WorkspaceHoldsVectorStoresError from None
             raise WorkspaceInUseError from None
 
-    # ------------------------------------------------------------------
-    # Membership
-    # ------------------------------------------------------------------
+    async def _held_by_vector_stores(self, refusal: IntegrityError, workspace_ids: list[uuid.UUID]) -> bool:
+        """PostgreSQL names the constraint; SQLite names none, so the stores are looked for once the
+        refused delete has rolled back.
+        """
+        constraint = database_refusal(refusal)[1]
+        if constraint is not None:
+            return constraint == VECTOR_STORE_WORKSPACE_FK
+        async with self._uow:
+            return await VectorStoreRepository(self._uow).any_in_workspaces(workspace_ids)
 
     async def list_members(
         self,
@@ -352,7 +320,6 @@ class WorkspaceService:
         skip: int = 0,
         limit: int = 100,
     ) -> WorkspaceMembersPublic:
-        """List a workspace's members. Any member of the workspace may read it."""
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         members, count = await self.members.get_by_workspace(workspace.id, skip=skip, limit=limit)
         return WorkspaceMembersPublic(
@@ -368,10 +335,8 @@ class WorkspaceService:
         user_id: uuid.UUID,
         role: str = "member",
     ) -> WorkspaceMemberPublic:
-        """Add an existing organization member to a workspace.
-
-        Membership of the organization is a precondition, not something this
-        grants: a workspace cannot be a back door into the tenant.
+        """Organization membership is a precondition, not something this grants: a workspace cannot
+        be a back door into the tenant.
         """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
@@ -386,17 +351,14 @@ class WorkspaceService:
         if await self.members.get_by_workspace_and_user(workspace.id, user_id) is not None:
             raise WorkspaceMemberAlreadyExistsError(user_id)
 
-        # Serialized against a concurrent `BudgetService.create_member_policy`
-        # on this workspace, via the same row lock it takes: without it, this
-        # read of the current defaults and that one's read of the current
-        # members can each run before the other's write commits, and the new
-        # member gets neither.
-        await self.workspaces.lock(workspace.id)
-
-        # As in create_workspace: the pre-check races the insert, and the database
-        # is what actually decides. ``add`` reports a concurrent add as a duplicate
-        # and a concurrent delete as a missing workspace.
         async with self._uow:
+            # Serialized against `BudgetService.create_member_policy` via the same row lock, or the
+            # new member could get neither the defaults nor the policy.
+            await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
+
+            # The pre-check races the insert and the database decides; ``add`` reports a concurrent
+            # add as a duplicate and a concurrent delete as a missing workspace.
             member = await self.members.add(workspace_id=workspace.id, user_id=user_id, role=role)
             await self._membership_listener.member_joined(member)
         return WorkspaceMemberPublic.model_validate(member)
@@ -409,7 +371,9 @@ class WorkspaceService:
         user_id: uuid.UUID,
         role: str,
     ) -> WorkspaceMemberPublic:
-        """Change a workspace member's role."""
+        """An organization owner's or admin's workspace role is changed only by a caller who
+        outranks them (``_require_outranks_organization_manager``).
+        """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
         role = self._validated_role(role)
@@ -421,12 +385,16 @@ class WorkspaceService:
         async with self._uow:
             # As in remove_member: a key minted while a demotion runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
+            await self._require_outranks_organization_manager(user=user, workspace=workspace, target_user_id=user_id)
             updated = await self.members.update(member, WorkspaceMemberUpdate(role=role))
             await self._membership_listener.member_role_changed(updated)
         return WorkspaceMemberPublic.model_validate(updated)
 
     async def remove_member(self, *, user: User, workspace_id: uuid.UUID, user_id: uuid.UUID) -> None:
-        """Remove a member from a workspace. Idempotent."""
+        """An organization owner or admin is removed only by a caller who outranks them
+        (``_require_outranks_organization_manager``).
+        """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
 
@@ -435,9 +403,11 @@ class WorkspaceService:
             return
 
         async with self._uow:
-            # The key write routes take the same lock before checking membership,
-            # so a key minted or re-enabled while this runs cannot outlive it.
+            # The key write routes take the same lock before checking membership, so a key minted or
+            # re-enabled while this runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
+            await self._require_outranks_organization_manager(user=user, workspace=workspace, target_user_id=user_id)
             await self._membership_listener.member_removed(member)
             await self.members.delete(member)
 

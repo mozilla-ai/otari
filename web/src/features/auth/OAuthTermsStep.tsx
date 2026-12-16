@@ -1,3 +1,6 @@
+import { useState } from "react"
+
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import { OAuthContinueRows } from "./OAuthContinueRows"
 import { isOAuthProvider, oauthProviderLabel } from "./oauthProviders"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
@@ -25,6 +28,9 @@ export function OAuthTermsStep({
   returnRoute: string
 }) {
   const label = oauthProviderLabel(provider)
+  const [ipConsent, setIpConsent] = useState(false)
+  // The box is read when the press leaves, so it is locked until that start fails.
+  const [leaving, setLeaving] = useState(false)
 
   return (
     <PublicAuthLayout
@@ -35,10 +41,17 @@ export function OAuthTermsStep({
       <div className="flex flex-col gap-3">
         {isOAuthProvider(provider) ? (
           <>
+            <IpConsentCheckbox
+              isSelected={ipConsent}
+              onChange={setIpConsent}
+              isDisabled={leaving}
+            />
             <OAuthContinueRows
               providers={[provider]}
               termsAccepted
+              ipConsent={ipConsent}
               returnRoute={returnRoute}
+              onPendingChange={setLeaving}
             />
             <TermsNotice termsUrl={termsUrl} action="continuing" />
           </>

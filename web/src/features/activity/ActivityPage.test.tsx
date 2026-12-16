@@ -320,9 +320,6 @@ describe("ActivityPage", () => {
   })
 
   it("shows the provider-reported compute time in the detail panel", async () => {
-    // provider_latency_ms is a diagnostic alongside Total time (otari#337); this
-    // asserts the row's value actually reaches the "Provider time" field rather
-    // than only being present in the fixture shape.
     const user = userEvent.setup()
     mockApi({
       rows: [entry({ provider: "groq", provider_latency_ms: 156 })],
@@ -387,6 +384,23 @@ describe("ActivityPage", () => {
     await waitFor(() =>
       expect(listCalls(calls).at(-1)).toContain("source=claude_code"),
     )
+  })
+
+  it("reads the sources outside a drill-down, which narrows the timeline's", async () => {
+    const { calls } = mockApi({ rows: [entry()] })
+    renderPage(<ActivityPage />, "/activity?source_label=sess-1")
+    await screen.findByText("gpt-4o")
+
+    const own = calls
+      .map((c) => c.url)
+      .filter(
+        (url) =>
+          url.includes("/usage/summary?") &&
+          url.includes("dimensions=source") &&
+          !url.includes("dimensions=tool"),
+      )
+    expect(own.length).toBeGreaterThan(0)
+    expect(own.every((url) => !url.includes("source_label="))).toBe(true)
   })
 
   it("keeps a drill-down source listed even when the window holds none of its rows", async () => {
@@ -1475,9 +1489,6 @@ describe("ActivityPage gateway-run tools", () => {
       id: "a non-numeric rate",
       line: { meter: "odd", units: "many", unit_rate: "flat", cost: 1 },
     },
-    // Copilot's case on #606: the discriminator is present and the field it
-    // implies is missing outright, so a guard keyed on the key alone narrows it
-    // and the renderer quotes a rate over no units at all.
     {
       id: "no units at all",
       line: { meter: "legacy", unit_rate: "flat", cost: 1 },
@@ -1722,10 +1733,6 @@ describe("ActivityPage user naming", () => {
     )
   })
 })
-
-// ---------------------------------------------------------------------------
-// Requests in flight, and the frozen log (issue #526)
-// ---------------------------------------------------------------------------
 
 function inFlightRequest(
   overrides: Partial<InFlightRequest> = {},
@@ -2218,9 +2225,6 @@ describe("ActivityPage for a tenant who does not operate the deployment", () => 
       (c) => c.method === "GET" && c.url.includes("/usage"),
     )
     expect(reads).not.toHaveLength(0)
-    // Every one of them, not merely one: a scope applied to the list and
-    // forgotten on the count or the summary would put another tenant's totals
-    // beside this tenant's rows (otari#837).
     for (const call of reads) {
       expect(call.url).toContain(`${API_ROOT}/organizations/me/usage`)
     }
@@ -2243,10 +2247,6 @@ describe("ActivityPage when the organization context fails", () => {
   })
 
   it("still asks for usage, and reports the refusal rather than painting an empty log", async () => {
-    // The usage hooks wait on `GET /api/v1/organizations/me` to learn which surface
-    // this caller may read. An errored context must not read as "keep waiting":
-    // that issues no request at all, and the page then states, with no banner,
-    // that a gateway serving traffic has none (otari#837).
     const calls: string[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
@@ -2264,9 +2264,7 @@ describe("ActivityPage when the organization context fails", () => {
     })
     renderPage(<ActivityPage />)
 
-    // Takes the deployment-wide surface, as every operator gate does on a
-    // failed read (otari#876): an operator keeps their log, and the server
-    // refuses anyone else, so nothing crosses a tenant.
+    // Fails open: the server refuses a non-operator, so nothing crosses a tenant.
     await waitFor(() =>
       expect(calls.some((url) => url.startsWith(`${API_ROOT}/usage`))).toBe(
         true,

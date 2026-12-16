@@ -17,7 +17,6 @@ import {
   oldPriceKey,
   rateOnly,
   sameOptions,
-  servesTheModel,
   splitOptions,
   suggestName,
   testOutcome,
@@ -262,13 +261,6 @@ describe("options", () => {
     expect(
       buildOptions(provider({ options: null }), {}, '{"engines": "x"}'),
     ).toEqual({ ok: true, options: { engines: "x" } })
-  })
-})
-
-describe("servesTheModel", () => {
-  it("is false for a provider the search library has no adapter for", () => {
-    expect(servesTheModel(provider({ id: "searxng", tier: null }))).toBe(false)
-    expect(servesTheModel(provider())).toBe(true)
   })
 })
 

@@ -21,6 +21,7 @@ Otari never guesses from content.
 | opencode's own session id | `x-opencode-session-id`, sent on every request | `harness` |
 | Amp's own thread id | `x-amp-thread-id`, sent on every request | `harness` |
 | goose's own session id | `agent-session-id`, sent on every request | `harness` |
+| DeepSeek Harness's own session id | `x-deepseek-harness-session-id`, sent on every request of its DeepSeek provider | `harness` |
 | Codex's own session id | `thread-id`, or `session-id` without one, when `originator` or `User-Agent` starts with `codex` | `harness` |
 | Kilo Code's own session id | `x-session-id`, when `User-Agent` starts with `Kilo-Code/` or `kilo/` | `harness` |
 | Crush's own session id | `x-session-id`, when `User-Agent` starts with `Charm-Crush/` | `harness` |
@@ -28,6 +29,7 @@ Otari never guesses from content.
 | Roo Code's own task id | `session_id`, when `originator` is `roo-code` or `User-Agent` starts with `roo-code/` | `harness` |
 | Mistral Vibe's root session id | `x-affinity`, when `User-Agent` starts with `Mistral-Vibe/` or `mistral-client-python/Mistral-Vibe/` | `harness` |
 | OpenClaw's own session id | `session_id`, else `x-session-affinity`, when `originator` is `openclaw` or `User-Agent` starts with `openclaw/` | `harness` |
+| oh-my-pi's own session id | `x-session-id`, sent from version 19.2.0 on the APIs other than Anthropic's, when `User-Agent` starts with `omp/` | `harness` |
 | A LiteLLM session id, which OpenHands sends | `x-litellm-session-id` | `harness` |
 | A Claude Code span's session | `session.id` on an exported span | `otlp` |
 | An OTLP span's Claude session | `anthropic.session.id` on an exported span | `otlp` |
@@ -43,7 +45,8 @@ Otari never guesses from content.
   `hermes-agent`, `kimi-code`, `qwen-code`, `github-copilot`, `zed` and `curl`.
 - An SDK is shown by its own name, whichever of its clients sent the request:
   `AsyncOpenAI/Python` and `AzureOpenAI/Python` show as `openai`, and
-  `AnthropicBedrock/Python` as `anthropic`.
+  `AnthropicBedrock/Python` as `anthropic`. Clients named `otari-<language>`,
+  such as `otari-rust`, show the Otari logo beside their name in Traces.
 - A session also records the client's language and version, from the request
   that opened it. The language comes from the SDK's own header
   (`x-stainless-lang`, `x-fern-language`), else from the `User-Agent`: a
@@ -67,6 +70,10 @@ Otari never guesses from content.
   first, so filtering by `harness` or `otlp` alone can miss it.
 - A session belongs to the user whose API key sent it. Two people using the same
   label get two sessions, and a session never crosses workspaces.
+- An OTLP label, `otari.user_session_label` or `otari.session_label`, is kept only
+  when it is identifier-shaped: letters, digits, and `. _ : / -`, up to 256
+  characters. A label with a space or any other character is dropped, and the
+  span's usage is still recorded.
 
 Usage groups spend by the same sessions: a request's usage row records its
 session's trace id as `source_label`, so a session in one view finds its match in
@@ -140,10 +147,145 @@ recorded without a name.
 - **Tools the gateway runs** (web search, web fetch, code execution, MCP tools)
   are timed as they run. An MCP tool called through
   [caller-orchestrated MCP](mcp.md#execution) also names the access rule that
-  allowed or refused it.
+  allowed or refused it. A failed call records why as its error class (a
+  failure tag or an exception class, never a message), with the upstream HTTP
+  status and the provider it reached where known. A caller-orchestrated call
+  that raises before the server answers the tool records no such type, status or
+  provider, so its error class is the plain `tool_error` instead.
 - **Tools the client runs** (a shell, a file read) are recorded from the request
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
+
+### Provider-run web search
+
+Anthropic's native web searches appear for requests made through the Messages
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the search. To request provider-run search on Chat Completions or Responses,
+send Anthropic's dated `web_search_<date>` declaration with
+`Otari-Web-Search: provider`. Interception must be off; `Otari-Web-Search: auto`
+selects gateway-run search on these two paths when a gateway search backend is
+configured. Without one, Otari forwards the declaration to Anthropic.
+
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
+Each invocation is one `web_search` node, marked `provider-run`, under the model
+attempt that made it. Its input, where the request keeps content, is a JSON
+object naming the action and what it was given, the same for both providers:
+`{"type": "search", "query": "..."}` for a search, and for OpenAI also
+`{"type": "search", "queries": [...]}` or `{"type": "open_page", "url": "..."}`. Retries and fallback attempts keep their own searches.
+Searches in later gateway-tool rounds stay under the same model request, in
+first-observed order.
+
+The provider does not report invocation timing. These nodes say `Timing
+unavailable`, have no timeline bar, and add nothing to measured activity,
+duration, or critical-path time. Their order does not imply execution order.
+A recognized successful result, including an empty one, is successful; an
+explicit search failure is an error; an unfinished or inconclusive call has an
+unknown outcome. Search errors count as tool errors but do not alone fail a
+turn or session.
+
+These nodes count toward tool totals, not new charges. Provider search charges
+stay with the model request's usage; budgets, token counts, and tool-cost
+estimates are unchanged. A visible search count can differ from a provider's
+billing counter. Calls without usable identity are not shown, and trace limits
+drop native observations before measured spans.
+
+Search queries and page-opening URLs follow the existing
+[content controls](sessions.md#keep-what-a-session-was-about). Source titles,
+URLs, and page age also require keeping tool output. Content remains encrypted,
+private, shareable, and erasable under the same access rules as other tool
+content. Only bounded normalized fields are kept, never opaque provider search
+payloads such as Anthropic's `encrypted_content`.
+
+### Provider-run web fetch
+
+Anthropic's native web fetches appear for requests made through the Messages
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the fetch: send Anthropic's dated `web_fetch_<date>` declaration with
+`Otari-Web-Fetch: provider`. A fetch Otari runs is a timed tool span instead,
+never also a `provider-run` node.
+
+Each fetch is one `web_fetch` node, marked `provider-run`, under the model
+attempt that made it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). A fetch error reports
+Anthropic's error code, such as `url_not_accessible`. Where the request keeps
+content, its input is `{"type": "fetch", "url": "..."}`; keeping tool output
+also adds the fetched page's URL, title, and retrieval time. The fetched page's
+text is never kept.
+
+Anthropic charges no fee for a fetch beyond tokens, so a `web_fetch` node shows
+no charge and the model request's search charges are unchanged.
+
+### Provider-run code execution
+
+Code that Anthropic runs in its own sandbox appears for Anthropic's dated
+`code_execution_<date>` declaration on Messages, Chat Completions, and
+Responses. Code that OpenAI runs appears for `code_interpreter` on the
+Responses endpoint. These nodes appear only when the provider runs the code:
+the [code-execution executor](tools.md#code-execution-executor) decides who
+does. Under `auto`, Otari forwards Anthropic's declaration on Messages. On
+Chat Completions and Responses, it forwards the declaration only when no
+sandbox is configured. To request forwarding on either endpoint, send
+`Otari-Code-Execution: provider` if the workspace has not pinned an executor.
+Code Otari runs in its own sandbox is a timed tool span instead, never also a
+`provider-run` node.
+
+Each call is one node marked `provider-run` under the model attempt that made
+it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). Anthropic names each call
+`bash_code_execution` (a shell command) or `text_editor_code_execution` (a file
+viewed, created, or edited), or `code_execution` (Python) for
+`code_execution_20250522`; OpenAI's is a `code_interpreter` node. An
+Anthropic error reports its error code, such as `unavailable` or
+`file_not_found`; a failed OpenAI call is an error with no code.
+
+Where the request keeps content, the input is the code or command:
+`{"type": "bash", "command": "..."}`, `{"type": "text_editor", "command":
+"create", "path": "...", "file_text": "..."}`, or `{"type": "python", "code":
+"..."}`. Keeping tool output also adds the result: the return code, stderr, and
+stdout of a command, what an editor command reported, or OpenAI's logs and
+image URLs. Anthropic's encrypted stdout is never kept, and OpenAI includes
+outputs only when the request asks for `code_interpreter_call.outputs`. Input
+and output each stay within the trace content limit of 4,000 characters; a
+longer stdout, file, or log is cut from its end, so the result keeps its
+beginning. Produced file IDs and container IDs are never kept.
+
+These nodes show no charge, and the model request's search charges are
+unchanged.
+
+### Search charge
+
+A `web_search` node can show what Otari charged for that one search: `search
+$0.01` on its row, and **Search charge** in its details. A search Otari ran and
+a search the provider ran both can. The figure is the per-search rate of the
+charge line on its model request's usage, not a share of a total. It is never
+added to a span, turn, or session cost, and never to a tool-cost estimate,
+because the model request's cost already includes it. The model request lists
+its web search charges under **Search charges**, with each line's searches and
+cost.
+
+A node shows a figure only when all of these hold:
+
+- The search succeeded. A failed or inconclusive search is not billed.
+- Every search on its charge line was priced at one rate. A line that includes a
+  cost the search provider reported, or backends at different rates under one
+  label, shows its total on the model request and no figure on its nodes.
+- The provider bills each search. Gemini 2.5 and earlier bill once per grounded
+  request, however many searches ran, so the model request shows that one
+  charge and no node shows a figure.
+- The line charged something. An unpriced search shows nothing, never `$0.00`.
+
+OpenAI nodes show no figure: OpenAI does not bill a call that only opens or
+reads a page, and a node does not record which action it took. The model
+request shows the line's searches and cost. A search Otari ran shows the rate of
+the search backend it ran on; pages read to enrich its results are a separate
+fetch charge, not part of the figure. Requests settled before this feature show
+no figure.
 
 ## Sessions and failures
 
@@ -252,11 +394,92 @@ A span shows what it was about as its input and what a tool returned as its
 output. Content that no key the deployment holds can open reads back empty (see
 [How content is sealed](trace-storage.md#how-content-is-sealed)).
 
+## Who sees a session
+
+A session's record (its tools, models, costs, outcomes and guardrail verdicts)
+is listed for the people who manage its workspace, and for its own user.
+
+| Reader | Sees in the session list |
+| --- | --- |
+| An organization owner or admin | Every session in every workspace of the organization. |
+| A workspace owner or admin | Every session in that workspace. |
+| A workspace member or viewer who is not an organization owner or admin | Their own sessions in that workspace, and nobody else's. |
+| The deployment's operator | Every session in their active organization, on the operator's own pages. |
+
+A session outside what you see reads as not found, whether you open it, look up
+one of its requests, or filter the list by its user.
+
+The **Tasks** tab of **Activity** does not follow this table. See
+[Who sees a receipt](#who-sees-a-receipt).
+
+## Receipts
+
+A receipt adds up what a coding agent spent on one Git branch of one repository.
+A session reports its repository and branch, and the **Tasks** tab of **Activity**
+sums the session's usage per branch. To turn reports on and read the tab, see
+[See what each branch cost](receipts.md).
+
+### What a receipt counts
+
+- A session that changes branch is split at its next report: after the command
+  that changed it, or at your next prompt. Requests between the change and that
+  report count toward the branch before. The report carries the time of your
+  machine's clock and usage carries the gateway's, so a clock that is off moves
+  this boundary by the same amount.
+- What a session spent before its first report goes to its first branch.
+- A session keeps at most 200 reports. After that a further branch change is not
+  stored, so later spend stays on the last stored branch.
+- Subagents count: they run inside their parent's session.
+- Work on `main` is one row named `main`. A detached `HEAD` reports nothing, so
+  what a session spends while detached stays on the branch it reported last. A
+  session that never reported a branch is in no receipt.
+- The same holds after `otari receipts off`: a running session queues no further
+  report, so what it spends later stays on the branch it reported last, also
+  after you change branch. A report that was already waiting to be sent can
+  still arrive. If you exported `OTARI_HOOK_REPORT_TASK=1` yourself, `off` does
+  not remove it: unset the variable too, or the hook keeps reporting.
+- A repository is known by a short name, and repositories with the same short
+  name are one repository here: their branches of the same name are one
+  receipt. The short name is the last two parts of the `origin` remote's path,
+  without the host. So `acme/app` on two hosts is one name, and `group/sub/app`
+  and `other/sub/app` are both `sub/app`. An `origin` that is a local path gives
+  its last part only. A repository with no `origin` gives its directory name.
+- Imported usage, requests outside a session, and sessions that reported no
+  branch are in no receipt. So the receipts can add up to less than the spend on
+  the usage pages.
+- A session's reports are kept until `trace_session_max_age_days` (90 by
+  default) after its first one. A later branch change does not extend this. Then
+  that session's spend stays in usage and leaves Receipts. Reports of one
+  session expire together, so a partly expired session never moves spend to a
+  later branch. If the same session id reports
+  again after that, its older usage still inside the window read goes to the new
+  first branch. A session's trace can go sooner, after `trace_retention_days`
+  (30 by default) with no activity, so a receipt can outlive the trace it links
+  to. See [Trace storage](trace-storage.md).
+
+### Who sees a receipt
+
+The **Tasks** tab shows an owner or admin of the organization everyone's tasks.
+Everyone else sees only their own tasks there, an owner or admin of a workspace
+included. This is narrower than [who sees a session](#who-sees-a-session): a
+workspace owner can open colleagues' sessions on the **Traces** page, but their
+Tasks tab lists only their own branches.
+
+The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
+than the tab. Like the usage reads, it covers every workspace of the
+organization for an organization owner or admin, joined or not, and for
+everyone else the workspaces they belong to. So without a `user_id` filter, a
+workspace member also gets the task totals of colleagues in that workspace:
+repository, branch and cost, never content. The detail read,
+`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
+each session of the branch with its user, trace id and cost. The tab adds the
+user filter for everyone but an organization owner or admin.
+
 ## Who reads content
 
-A session's content is private to the user it belongs to. Other members, admins,
-organization owners and the deployment's operator still see the session (its
-tools, models, costs, outcomes and guardrail verdicts) but not what it was about.
+A session's content is private to the user it belongs to. Everyone else who sees
+the session sees its record, but not what it was about, unless the user shared it
+with them or it was opened by break-glass, as the table below lists.
 
 | Reader | Reads a session's content |
 | --- | --- |

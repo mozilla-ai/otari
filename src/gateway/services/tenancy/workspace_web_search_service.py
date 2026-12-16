@@ -1,17 +1,5 @@
-"""A workspace's limits on the deployment-wide web search backend.
-
-The backend is an operator concern and stays one, so nothing here can point a workspace somewhere else.
-A workspace's policy decides who on this deployment may search, and how far their searches may reach.
-
-A policy may veto and may narrow, and it never grants.
-How it narrows one request is the tools domain's rule, in ``services/tools/_web_access.py``.
-
-Reading or writing a stored policy requires an owner or admin of the workspace or of its organization.
-Reads are gated as well as writes, because the row is the workspace's posture and not one member's allowance.
-
-:func:`resolve_workspace_web_search_config` reads a stored row, and :class:`WorkspaceWebSearchPolicies`
-is the policy a request runs under.
-Neither takes an identity, because the workspace comes from the authenticated key.
+"""A policy may veto and narrow, never grant; the backend is an operator concern, so nothing here
+can point a workspace elsewhere.
 """
 
 from __future__ import annotations
@@ -36,24 +24,18 @@ from gateway.services.web_retrieval_policy import read_domain_list
 if TYPE_CHECKING:
     from gateway.services.tools import WorkspaceSearchKeys
 
-# The largest result ceiling the column holds, a 32-bit integer. Not a ceiling
-# of the gateway's own, which sets none (decision 65): a larger value is refused
-# as malformed rather than failing in the database.
+# The largest result ceiling the column holds (a 32-bit integer); a larger value is refused as
+# malformed rather than failing in the database.
 _MAX_STORED_RESULTS = 2_147_483_647
-# Bound the opaque bag so one workspace's row cannot grow without limit; the
-# same numbers the hosted `WorkspaceWebSearchConfigUpdate` uses, since this is
-# the same configuration.
 _MAX_PROVIDER_OPTION_KEYS = 30
 _MAX_PROVIDER_OPTIONS_BYTES = 4096
 _MAX_PURPOSE_HINT_LENGTH = 2048
 
 
-class InvalidStoredWebSearchDomainError(ValueError):
-    """A legacy workspace row contains a domain rule that cannot be enforced."""
+class InvalidStoredWebSearchDomainError(ValueError): ...
 
 
 def _normalize_domains(value: list[str] | None) -> list[str] | None:
-    """Read a domain list a caller wrote, where a blank entry is an empty form field and is dropped."""
     if value is None:
         return None
     hosts = read_domain_list([raw for raw in value if not (isinstance(raw, str) and not raw.strip())])
@@ -61,11 +43,7 @@ def _normalize_domains(value: list[str] | None) -> list[str] | None:
 
 
 def _check_provider_options(value: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Bound the opaque bag by key count and by serialized size.
-
-    Both, not just the count: a handful of provider knobs need a few hundred
-    bytes, and the key count alone would still admit a multi-megabyte value.
-    """
+    """Bounded by key count and serialized size: the count alone would admit a multi-megabyte value."""
     if value is None:
         return None
     if len(value) > _MAX_PROVIDER_OPTION_KEYS:
@@ -83,10 +61,8 @@ class WorkspaceWebSearchConfigUpdate(BaseModel):
     cleared rather than left as it was.
     """
 
-    # Required rather than defaulted (the hosted model defaults it to false),
-    # for the reason `WorkspaceCodeExecutionPolicyUpdate.enabled` is: there, no
-    # row means disabled, so an omitted flag and the stored default agree. Here
-    # no row means *unnarrowed*, so either default would surprise somebody.
+    # Required rather than defaulted: no row means unnarrowed here, so either default would surprise
+    # somebody.
     enabled: bool = Field(
         description=(
             "False refuses web access for this workspace through otari_web_search, "
@@ -148,7 +124,6 @@ class WorkspaceWebSearchConfigUpdate(BaseModel):
     @field_validator("search_executor", "fetch_executor", mode="before")
     @classmethod
     def _parse_executor(cls, value: object) -> object:
-        """Accept the vocabulary in any case, and a blank string as no pin."""
         if isinstance(value, str) and not value.strip():
             return None
         parsed = CodeExecutor.parse(value)
@@ -169,20 +144,12 @@ class WorkspaceWebSearchConfigPublic(BaseModel):
     """A workspace's web-search configuration, or the unconfigured one it has without a row."""
 
     workspace_id: uuid.UUID
-    # False when the workspace has no row: everything below is then the
-    # deployment's own behavior rather than a stored decision, which is what a
-    # dashboard needs to say "not configured" instead of showing a policy
-    # nobody set.
+    # False when the workspace has no row: everything else is then the deployment's own behavior,
+    # not a stored decision.
     configured: bool
-    # Whether this workspace's ``otari_web_search`` declarations can run at all:
-    # the deployment has a search of its own, or the workspace has a usable
-    # organization search key. The counterpart of
-    # `WorkspaceCodeExecutionPolicyPublic.sandbox_configured`, and the ceiling
-    # this row sits under: a workspace switched on with nothing to search with
-    # reads as unavailable rather than as working.
+    # Whether the deployment has a search of its own or the workspace has a usable organization
+    # search key.
     web_search_configured: bool
-    # What a workspace with no row gets on this deployment: on, or off until a
-    # workspace admin turns it on (``web_search_workspace_default``).
     default_enabled: bool
     enabled: bool
     max_results: int | None
@@ -242,11 +209,8 @@ async def resolve_workspace_web_search_config(
     db: AsyncSession,
     workspace_id: uuid.UUID,
 ) -> ResolvedWebSearchConfig | None:
-    """The workspace's stored configuration, or ``None`` when it has none.
-
-    ``None`` and "a row that narrows nothing" are deliberately the same outcome
-    for the caller; the distinction only matters to the management surface,
-    which reports it as ``configured``.
+    """``None`` and a row that narrows nothing are the same outcome for callers; only the management
+    surface reports the difference as ``configured``.
     """
     config = await db.get(WorkspaceWebSearchConfig, workspace_id)
     if config is None:
@@ -259,26 +223,23 @@ async def resolve_workspace_web_search_config(
         blocked_domains=_stored_domains(config.blocked_domains),
         provider_options=config.provider_options,
         authorized_tools=None,
-        # A stored value outside the vocabulary reads as no pin, so an old row does not fail every request.
+        # A stored value outside the vocabulary reads as no pin, so an old row does not fail every
+        # request.
         search_executor=CodeExecutor.parse(config.search_executor),
         fetch_executor=CodeExecutor.parse(config.fetch_executor),
     )
 
 
 def _stored_domains(value: object) -> tuple[str, ...] | None:
-    """Read a stored row's domain list, refusing one that cannot be enforced."""
     try:
         return read_domain_list(value)
     except ValueError as exc:
         raise InvalidStoredWebSearchDomainError("stored web-search domain list is invalid") from exc
 
 
-# Whether a workspace has a usable organization search key, which serves its
-# ``otari_web_search`` declarations where the deployment has no search of its own.
 HasSearchKey = Callable[[uuid.UUID], Awaitable[bool]]
 
 
-# The policy of a workspace that holds no row, carrying only its search key.
 _NO_NARROWING = ResolvedWebSearchConfig(
     enabled=True,
     max_results=None,
@@ -288,13 +249,10 @@ _NO_NARROWING = ResolvedWebSearchConfig(
     provider_options=None,
     authorized_tools=None,
 )
-# The policy of a workspace that holds no row where this deployment makes web access opt-in.
 _NOT_TURNED_ON = replace(_NO_NARROWING, enabled=False)
 
 
 class WorkspaceWebSearchPolicies:
-    """The web search policy a workspace's requests run under, with its own keys where it has them."""
-
     def __init__(self, db: AsyncSession, *, search_keys: WorkspaceSearchKeys, on_without_policy: bool) -> None:
         self._db = db
         self._search_keys = search_keys
@@ -303,13 +261,8 @@ class WorkspaceWebSearchPolicies:
     async def resolve(
         self, workspace_id: uuid.UUID, requested_tools: Sequence[WebTool]
     ) -> ResolvedWebSearchConfig | None:
-        """The policy that governs ``requested_tools``, or ``None`` where the workspace has none.
-
-        Raises:
-            WebSearchPolicyResolutionFailedError: a stored domain rule is invalid.
-        """
-        # A stored row authorizes no tool by name, so the requested tools decide only which keys are read:
-        # the search key for a search, the fetch key for either tool, since it also enriches search hits.
+        # A stored row authorizes no tool by name, so requested tools decide only which keys are
+        # read.
         try:
             policy = await resolve_workspace_web_search_config(self._db, workspace_id)
         except InvalidStoredWebSearchDomainError:
@@ -325,11 +278,8 @@ class WorkspaceWebSearchPolicies:
         return replace(policy or _NO_NARROWING, credential=keys.search, fetch_credential=keys.fetch)
 
     async def access(self, workspace_id: uuid.UUID) -> tuple[bool, ResolvedWebSearchConfig]:
-        """Whether the workspace's requests may declare the web tools, and the policy they resolve on.
-
-        The policy carries the workspace's search and fetch keys whatever the switch says, so a caller
-        can tell a tool nothing serves from one the workspace refuses. A stored row that is invalid refuses
-        every web declaration, so it reads as not allowed.
+        """The policy carries the search and fetch keys whatever the switch says; an invalid stored
+        row refuses every web declaration.
         """
         try:
             stored = await resolve_workspace_web_search_config(self._db, workspace_id)
@@ -341,10 +291,8 @@ class WorkspaceWebSearchPolicies:
         return allowed, replace(stored or _NO_NARROWING, credential=keys.search, fetch_credential=keys.fetch)
 
     async def executors(self, workspace_id: uuid.UUID) -> tuple[CodeExecutor | None, CodeExecutor | None]:
-        """Who the workspace pinned to run a provider's own search and fetch keywords, ``None`` where it did not.
-
-        Reads the pins alone: a stored domain rule governs only a tool Otari runs, so one
-        that is invalid must not refuse a keyword the provider runs.
+        """Reads the pins alone: a stored domain rule governs only a tool Otari runs, so an invalid
+        one must not refuse a keyword the provider runs.
         """
         config = await self._db.get(WorkspaceWebSearchConfig, workspace_id)
         if config is None:
@@ -353,22 +301,18 @@ class WorkspaceWebSearchPolicies:
 
 
 class WorkspaceWebSearchService:
-    """Read, upsert and clear one workspace's web-search configuration."""
-
     def __init__(
         self, db: AsyncSession, *, web_search_configured: bool, default_enabled: bool, has_search_key: HasSearchKey
     ):
         self.db = db
         self.organizations = OrganizationService(db, membership_listener=None)
-        # Passed in rather than read here: whether a backend is configured is a
-        # question about the running deployment's config, which the route layer
-        # already holds and a service has no business reaching for.
+        # Passed in rather than read here: whether a backend is configured is a question about the
+        # running config, which the route layer already holds.
         self.web_search_configured = web_search_configured
         self.default_enabled = default_enabled
         self.has_search_key = has_search_key
 
     async def get_config(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceWebSearchConfigPublic:
-        """The workspace's configuration. Reading it takes the same role as setting it."""
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
         config = await self.db.get(WorkspaceWebSearchConfig, workspace.id)
         if config is None:
@@ -382,21 +326,12 @@ class WorkspaceWebSearchService:
         workspace_id: uuid.UUID,
         request: WorkspaceWebSearchConfigUpdate,
     ) -> WorkspaceWebSearchConfigPublic:
-        """Store the workspace's configuration, replacing any existing one.
-
-        Read-then-insert with nothing locking the gap, so two writers can both
-        find no row and both insert; the primary key refuses the second. That
-        refusal is not a conflict anybody needs to hear about, because a ``PUT``
-        of the whole configuration is idempotent: the loser re-reads the row the
-        winner created and applies its own values over it, which is the same
-        outcome it would have reached had it arrived a moment later. The same
-        handling as the code execution policy service, for the same
-        reason: one row per workspace and nothing to disambiguate.
+        """Read-then-insert with no lock, so the primary key refuses the second writer; the ``PUT``
+        is idempotent, so the loser re-reads the winner's row.
         """
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
-        # Read off the row once, here: a rollback below expires every instance in
-        # the session, so `workspace.id` after one is a lazy load in a place that
-        # cannot await it.
+        # Read off the row once: a rollback below expires every instance, so `workspace.id`
+        # afterwards would be a lazy load that cannot be awaited.
         resolved_id = workspace.id
 
         config = await self.db.get(WorkspaceWebSearchConfig, resolved_id)
@@ -408,23 +343,19 @@ class WorkspaceWebSearchService:
         try:
             await self._commit()
         except IntegrityError:
-            # `_commit` has already rolled back, which is what makes the read
-            # below usable: a failed flush leaves the session unusable, so
-            # anything attempted before a rollback raises `PendingRollbackError`
-            # and masks this.
+            # `_commit` has already rolled back, which makes this read usable: a failed flush leaves
+            # the session unusable and raises `PendingRollbackError`.
             config = await self.db.get(WorkspaceWebSearchConfig, resolved_id)
             if config is None:
-                raise  # not the race: nothing is there to have collided with
+                raise
             self._apply(config, request)
             await self._commit()
         await self.db.refresh(config)
         return await self._public(config, resolved_id)
 
     async def clear_config(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceWebSearchConfigPublic:
-        """Drop the workspace's configuration, returning it to the deployment's behavior.
-
-        Idempotent: a workspace that has no row is already in the state this
-        asks for, so it answers with the unconfigured shape rather than a 404.
+        """Idempotent: a workspace with no row answers with the unconfigured shape rather than a
+        404.
         """
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
 
@@ -435,13 +366,8 @@ class WorkspaceWebSearchService:
         return await self._unconfigured(workspace.id)
 
     async def _commit(self) -> None:
-        """Commit, rolling back before any failure escapes.
-
-        Every write path here goes through this rather than repeating the
-        pattern, because the rollback is required and not tidy: SQLAlchemy
-        leaves a session with a failed flush unusable, so a caller that skips it
-        gets `PendingRollbackError` from the next statement instead of the error
-        that actually happened.
+        """SQLAlchemy leaves a session with a failed flush unusable, so skipping the rollback gives
+        `PendingRollbackError` instead of the real error.
         """
         try:
             await self.db.commit()
@@ -451,7 +377,6 @@ class WorkspaceWebSearchService:
 
     @staticmethod
     def _apply(config: WorkspaceWebSearchConfig, request: WorkspaceWebSearchConfigUpdate) -> None:
-        """Write the whole request onto the row. Every field, since this is a ``PUT``."""
         config.enabled = request.enabled
         config.max_results = request.max_results
         config.purpose_hint = _blank_to_none(request.purpose_hint)
@@ -462,7 +387,6 @@ class WorkspaceWebSearchService:
         config.fetch_executor = request.fetch_executor.value if request.fetch_executor is not None else None
 
     async def _can_search(self, workspace_id: uuid.UUID) -> bool:
-        """Whether the workspace's search declarations have something to run on, its own key counting."""
         return self.web_search_configured or await self.has_search_key(workspace_id)
 
     async def _public(
@@ -480,12 +404,8 @@ class WorkspaceWebSearchService:
         )
 
     async def _resolve_manageable(self, *, user: User, workspace_id: uuid.UUID) -> Workspace:
-        """Resolve a workspace the caller may see *and* manage.
-
-        Visibility first, so a workspace the caller may not see answers 404
-        rather than 403 and stays indistinguishable from one that does not
-        exist; the role check then answers 403 for a member who may read the
-        workspace but not set its posture.
+        """Visibility first, so a workspace the caller may not see answers 404, indistinguishable
+        from a nonexistent one; the role check then answers 403.
         """
         workspace = await authorization.resolve_visible_workspace(
             self.db, user=user, workspace_id=workspace_id, organizations=self.organizations
@@ -497,11 +417,8 @@ class WorkspaceWebSearchService:
 
 
 def _blank_to_none(value: str | None) -> str | None:
-    """Treat a whitespace-only hint as absent.
-
-    A cleared text input arrives as ``""``, and storing that would set the
-    workspace's hint to an empty string, which reads as "configured" while
-    injecting nothing.
+    """A cleared text input arrives as ``""``, which would store an empty hint that reads as
+    configured while injecting nothing.
     """
     if value is None:
         return None

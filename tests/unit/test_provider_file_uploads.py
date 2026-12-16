@@ -1,11 +1,3 @@
-"""The copy an attached file gets in the provider account that runs a request's code.
-
-Covers the policy around the upload, with the provider's client stubbed: a copy
-with time left in the same account is reused, one about to expire or in another
-account is not, every copy is reserved before it is uploaded and confirmed
-after, and each refusal stops the request with nothing left behind.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -39,8 +31,6 @@ _CREDENTIAL = ResolvedCredential(api_key="sk-test")
 
 
 class _Copies:
-    """The copy table, in memory, recording what was done to it and in what order."""
-
     def __init__(self, *rows: FileProviderCopy, confirms: bool = True) -> None:
         self.rows = list(rows)
         self.events: list[str] = []
@@ -86,8 +76,6 @@ class _Copies:
 
 
 class _Uow:
-    """A Unit of Work whose blocks open and close and do nothing else."""
-
     async def __aenter__(self) -> _Uow:
         return self
 
@@ -105,8 +93,6 @@ class _Store:
 
 
 class _Client:
-    """The provider's files client, answering each upload."""
-
     def __init__(
         self,
         metadata: ProviderCopyReceipt | None = None,
@@ -202,7 +188,6 @@ async def test_a_copy_with_time_left_in_the_same_account_is_reused(monkeypatch: 
 
 @pytest.mark.asyncio
 async def test_a_copy_in_another_account_is_not_reused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A changed credential names another account, so its copy is made again there."""
     copies = _Copies(_confirmed(datetime.now(UTC) + timedelta(hours=1), identity="a0"))
     client = _Client(ProviderCopyReceipt(file_id="file_new"))
 
@@ -261,7 +246,6 @@ async def test_an_upload_asks_for_the_configured_lifetime(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_the_row_keeps_an_earlier_expiry_the_provider_reported(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A provider is free to hold a copy for less time, and the row follows what it said."""
     copies = _Copies()
     reported = datetime.now(UTC) + timedelta(minutes=30)
     client = _Client(ProviderCopyReceipt(file_id="file_new", expires_at=reported))

@@ -6,7 +6,7 @@ import dataclasses
 import math
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -33,6 +33,7 @@ from gateway.models.traces import (
 from gateway.repositories.traces import TraceGrowth, TraceKey, TracesRepositories
 from gateway.services.traces._collector import CALL_ID_DIGEST, call_id_digest
 from gateway.services.traces._content import SealItem, SpanContent
+from gateway.services.traces._native_tools import is_native_tool
 from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_once, trace_view
 from gateway.types.trace_views import TraceView
 from gateway.types.traces import (
@@ -47,7 +48,11 @@ from gateway.types.traces import (
     ContentReader,
     ContentShare,
     GuardrailDefinition,
+    ModelLabel,
+    SearchChargeLine,
+    SessionModel,
     SessionOwners,
+    SettledCharges,
     ShareAudience,
     SpanRecord,
     TraceBucket,
@@ -94,6 +99,9 @@ MAX_GUARDRAIL_VERSIONS_PER_WORKSPACE = 1_000
 # A model's context window as a session's organization reaches it: (provider, model, organization).
 OrganizationContextWindowOf = Callable[[str | None, str, uuid.UUID | None], int | None]
 
+# The model each recorded id belongs to. An id it leaves out is named as written.
+ModelNamer = Callable[[Collection[str]], Mapping[str, ModelLabel]]
+
 
 class TraceService:
     """Agent traces in this deployment's database, inside a tenant scope.
@@ -111,11 +119,15 @@ class TraceService:
         content: SpanContent,
         owners: SessionOwners,
         context_window_of: OrganizationContextWindowOf,
+        name_models: ModelNamer,
+        charges: SettledCharges | None = None,
     ) -> None:
         self._uow = uow
+        self._charges = charges
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
+        self._name_models = name_models
         self._traces = repositories.traces
         self._spans = repositories.spans
         self._definitions = repositories.definitions
@@ -277,15 +289,46 @@ class TraceService:
     async def search(
         self, scope: TraceScope, filters: TraceFilter, *, limit: int, offset: int, sort: TraceSort = TraceSort()
     ) -> TracePage:
-        """Return one page of the scope's traces in ``sort`` order, newest activity first by default."""
+        """One page of the scope's traces in ``sort`` order, newest activity first by default, with their models."""
         async with self._uow:
-            rows = await self._traces.page(_workspace_ids(scope), filters, limit=limit + 1, offset=offset, sort=sort)
-            return TracePage(items=tuple(_summary(row) for row in rows[:limit]), has_more=len(rows) > limit)
+            rows = await self._traces.page(scope.reach, filters, limit=limit + 1, offset=offset, sort=sort)
+            items = await self._summaries(rows[:limit])
+            used = await self._spans.models_of([(item.workspace_id, item.trace_id) for item in items])
+        return TracePage(items=items, has_more=len(rows) > limit, models=self._session_models(used))
+
+    def _session_models(
+        self, used: Sequence[tuple[uuid.UUID, str, str, int, datetime | None]]
+    ) -> dict[TraceKey, tuple[SessionModel, ...]]:
+        """Each trace's models, the spellings of one model folded together, the most tokens first, then the earliest.
+
+        A folded model goes by the spelling that carried the most of its tokens.
+        """
+        labels = self._name_models({model for _, _, model, _, _ in used})
+        folded: dict[TraceKey, dict[str, _FoldedModel]] = defaultdict(dict)
+        for workspace_id, trace_id, model, tokens, first in used:
+            label = labels.get(model) or ModelLabel(group=model, name=model, maker=None)
+            group = folded[(workspace_id, trace_id)].setdefault(label.group, _FoldedModel(label))
+            group.tokens += tokens
+            group.first = min(group.first, _utc(first) if first is not None else _NEVER)
+            if (tokens, model) > (group.busiest_tokens, group.busiest):
+                group.busiest, group.busiest_tokens = model, tokens
+        return {
+            key: tuple(
+                SessionModel(model=group.busiest, name=group.label.name, maker=group.label.maker)
+                for group in sorted(groups.values(), key=lambda group: (-group.tokens, group.first, group.label.name))
+            )
+            for key, groups in folded.items()
+        }
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         """Return how many of the scope's traces match."""
         async with self._uow:
-            return await self._traces.count_matching(_workspace_ids(scope), filters)
+            return await self._traces.count_matching(scope.reach, filters)
+
+    async def count_by_user(self, scope: TraceScope, filters: TraceFilter) -> list[tuple[str, int]]:
+        """Return how many of the scope's traces match, per user, as ``(user_id, count)``."""
+        async with self._uow:
+            return await self._traces.count_by_user(scope.reach, filters)
 
     async def get(
         self,
@@ -314,12 +357,13 @@ class TraceService:
         """
         now = datetime.now(UTC)
         async with self._uow:
-            rows = await self._traces.find(_workspace_ids(scope), trace_id, workspace_id=workspace_id)
+            rows = await self._traces.find(scope.reach, trace_id, workspace_id=workspace_id)
             if not rows:
                 return None
             if len(rows) > 1:
                 raise TraceAmbiguousError(trace_id)
             row = rows[0]
+            [summary] = await self._summaries([row])
             spans = list(await self._spans.for_trace(row.workspace_id, row.trace_id, limit=span_limit + 1))
             records = [_span_record(span) for span in spans[:span_limit]]
             digests = {
@@ -379,8 +423,10 @@ class TraceService:
                 keys_opened=keys_opened,
             )
             records[position] = dataclasses.replace(records[position], content=content)
+        returned_ids = {record.span_id for record in records}
+        records = [record for record in records if not is_native_tool(record) or record.parent_span_id in returned_ids]
         return TraceDetail(
-            summary=_summary(row),
+            summary=summary,
             spans=tuple(records),
             truncated=len(spans) > span_limit,
             definitions=tuple(_definition(definition) for definition in definitions),
@@ -402,7 +448,7 @@ class TraceService:
         )
         if stored is None:
             raise TraceNotFoundError(trace_id)
-        return trace_view(stored, now=datetime.now(UTC))
+        return trace_view(stored, now=datetime.now(UTC), charge_lines=await self._charge_lines(stored))
 
     async def break_glass_reads(
         self, *, organization_id: uuid.UUID | None, kind: BreakGlassKind | None, limit: int, offset: int = 0
@@ -569,7 +615,7 @@ class TraceService:
             await self._shares.revoke(share, datetime.now(UTC))
 
     async def _owned(self, scope: TraceScope, trace_id: str, workspace_id: uuid.UUID | None) -> Trace:
-        rows = await self._traces.find(_workspace_ids(scope), trace_id, workspace_id=workspace_id)
+        rows = await self._traces.find(scope.reach, trace_id, workspace_id=workspace_id)
         if not rows:
             raise TraceNotFoundError(trace_id)
         if len(rows) > 1:
@@ -611,13 +657,13 @@ class TraceService:
         """
         grain = TRACE_BUCKET_DURATION[bucket]
         async with self._uow:
-            oldest, newest = await self._traces.activity_bounds(_workspace_ids(scope), filters)
+            oldest, newest = await self._traces.activity_bounds(scope.reach, filters)
             if oldest is None or newest is None:
                 return ()
             lower = filters.start or oldest
             upper = filters.end or newest + timedelta(microseconds=1)
             starts = _bucket_starts(lower, upper, grain, MAX_SERIES_BUCKETS)
-            rows = await self._traces.count_active(_workspace_ids(scope), filters, starts=starts, grain=grain)
+            rows = await self._traces.count_active(scope.reach, filters, starts=starts, grain=grain)
             return tuple(
                 TraceBucket(bucket=start.strftime("%Y-%m-%dT%H:%M:%SZ"), succeeded=ok, failed=bad)
                 for start, ok, bad in rows
@@ -638,7 +684,15 @@ class TraceService:
             stored,
             now=datetime.now(UTC),
             context_window_of=lambda provider, model: self._context_window_of(provider, model, organization_id),
+            charge_lines=await self._charge_lines(stored),
         )
+
+    async def _charge_lines(self, stored: TraceDetail) -> Mapping[str, tuple[SearchChargeLine, ...]]:
+        """The web search lines settled on the usage row of each model request the gateway recorded."""
+        attempts = [span.span_id for span in stored.spans if span.kind == "llm" and span.origin == "gateway"]
+        if self._charges is None or not attempts:
+            return {}
+        return await self._charges.search_lines(stored.summary.workspace_id, attempts)
 
     async def for_request(self, scope: TraceScope, request_id: str) -> TraceSummary:
         """The session a gateway request was traced into, found by its ``Otari-Request-ID``.
@@ -647,12 +701,21 @@ class TraceService:
             RequestTraceNotFoundError: the scope holds no trace of the request.
         """
         async with self._uow:
-            workspace_ids = _workspace_ids(scope)
-            key = await self._spans.trace_of_request(workspace_ids, request_id)
-            rows = [] if key is None else await self._traces.find(workspace_ids, key[1], workspace_id=key[0])
-            if not rows:
+            row = await self._traces.find_of_request(scope.reach, request_id)
+            if row is None:
                 raise RequestTraceNotFoundError(request_id)
-            return _summary(rows[0])
+            [summary] = await self._summaries([row])
+            return summary
+
+    async def _summaries(self, rows: Sequence[Trace]) -> tuple[TraceSummary, ...]:
+        """Each row's summary, marked private where one of its model requests was served inside an attested enclave.
+
+        One lookup for all of them, so the list, a session's detail and a request's lookup agree.
+        """
+        private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in rows])
+        return tuple(
+            dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private) for row in rows
+        )
 
     async def purge_user(self, user_id: str) -> int:
         """Delete every trace a user owns, in every workspace, for erasure.
@@ -687,12 +750,22 @@ def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: in
     return [first + grain * index for index in range(max(0, total - limit), total)]
 
 
+_NEVER = datetime.max.replace(tzinfo=UTC)
+
+
+@dataclasses.dataclass
+class _FoldedModel:
+    """One model of one trace while its spellings are added up."""
+
+    label: ModelLabel
+    tokens: int = 0
+    first: datetime = _NEVER
+    busiest: str = ""
+    busiest_tokens: int = -1
+
+
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-
-
-def _workspace_ids(scope: TraceScope) -> frozenset[uuid.UUID] | None:
-    return None if scope.deployment_wide else scope.workspace_ids
 
 
 def _span_moment(span: SpanRecord, written_at: datetime) -> tuple[datetime, datetime]:
@@ -710,7 +783,9 @@ def _unique_spans(spans: Sequence[SpanRecord]) -> list[SpanRecord]:
 
 
 def _new_trace(trace: TraceWrite, written_at: datetime) -> dict[str, Any]:
-    moments = [_span_moment(span, written_at) for span in trace.spans] or [(written_at, written_at)]
+    moments = [_span_moment(span, written_at) for span in trace.spans if not is_native_tool(span)] or [
+        (written_at, written_at)
+    ]
     return {
         "workspace_id": trace.workspace_id,
         "trace_id": trace.trace_id,
@@ -731,7 +806,7 @@ def _key(trace: TraceWrite) -> TraceKey:
 
 
 def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> TraceGrowth:
-    moments = [_span_moment(span, written_at) for span in spans]
+    moments = [_span_moment(span, written_at) for span in spans if not is_native_tool(span)]
     llm = [span for span in spans if span.kind == "llm"]
     calls = counted_once(llm)
     errors = [span for span in spans if span.outcome == "error" and not span.recovered]
@@ -748,8 +823,8 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
         input_tokens=sum(span.input_tokens or 0 for span in calls),
         output_tokens=sum(span.output_tokens or 0 for span in calls),
         cost=sum((span.cost_snapshot or Decimal(0) for span in llm), Decimal(0)),
-        earliest=min(earliest for earliest, _ in moments),
-        latest=max(latest for _, latest in moments),
+        earliest=min((earliest for earliest, _ in moments), default=None),
+        latest=max((latest for _, latest in moments), default=None),
     )
 
 

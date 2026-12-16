@@ -129,7 +129,19 @@ class InferenceSettings(BaseModel):
             "How long a non-streaming provider call may take, in seconds, for providers that take a "
             "per-request timeout. Connecting stays capped at 5 seconds where the provider's SDK allows "
             "it. Without one the Anthropic SDK refuses a non-streaming request with a large max_tokens "
-            "before sending it."
+            "before sending it. It also bounds each embedding call made to ingest a file into a vector store, "
+            "whichever the provider."
+        ),
+    )
+
+    inference_max_request_bytes: Annotated[int, Shown(SettingsGroup.MODELS)] = Field(
+        default=32 * 1024 * 1024,
+        ge=1024,
+        description=(
+            "The largest request body the Messages, Chat Completions, Responses and Playground chat routes "
+            "accept, in bytes. A larger one is refused with 413 before it is parsed or sent to a provider. "
+            "Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by "
+            "files_max_bytes instead."
         ),
     )
 
@@ -196,6 +208,16 @@ class InferenceSettings(BaseModel):
             "another country, or from one no source knows, skips that provider's candidates. A provider "
             "type with no entry serves every country. Needs client_country_header, "
             "client_country_database or a country file stored from the Settings page."
+        ),
+    )
+
+    ip_consent_providers: Annotated[list[str], Shown(SettingsGroup.MODELS)] = Field(
+        default_factory=list,
+        description=(
+            "Provider types, such as openai, that serve a person only once they agreed that the "
+            "deployment stores their IP address, through an optional checkbox at signup or on the "
+            "account page. Keys and sessions of other members are not affected, nor the master key, "
+            "nor a key that bills to no person. Empty, no checkbox is offered and nothing is refused."
         ),
     )
 
@@ -281,6 +303,14 @@ class InferenceSettings(BaseModel):
         ge=1,
         description="How often expired idempotency records are deleted.",
     )
+    job_settlement_sweep_interval_sec: Annotated[int, OMITTED] = Field(
+        default=60,
+        ge=1,
+        description=(
+            "How often video jobs and batches nobody has read back are asked about and billed. The provider "
+            "charges for them whether or not anyone fetches the result, so this cannot be off."
+        ),
+    )
 
     @field_validator("client_country_header", "client_country_database")
     @classmethod
@@ -317,6 +347,22 @@ class InferenceSettings(BaseModel):
             except ValueError as exc:
                 msg = f"provider_supported_countries.{provider_type}: {exc}"
                 raise ValueError(msg) from None
+        return normalized
+
+    @field_validator("ip_consent_providers", mode="before")
+    @classmethod
+    def _normalize_ip_consent_providers(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        known = {member.value for member in LLMProvider}
+        normalized: list[str] = []
+        for raw_type in value:
+            provider_type = str(raw_type).strip().lower()
+            if provider_type not in known:
+                msg = f"ip_consent_providers: {raw_type!r} is not a provider type"
+                raise ValueError(msg)
+            if provider_type not in normalized:
+                normalized.append(provider_type)
         return normalized
 
     def country_gate_needs_stored_database(self) -> bool:

@@ -40,7 +40,6 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 from any_llm import LLMProvider
@@ -48,8 +47,12 @@ from fastapi import BackgroundTasks
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
-from gateway.core.metered_pricing import quantize_rate
-from gateway.core.provider_params import TENANT_ENDPOINT_PROVIDERS, tenant_client_args
+from gateway.core.provider_params import (
+    TENANT_ENDPOINT_PROVIDERS,
+    TENANT_UNSERVABLE_PROVIDERS,
+    tenant_client_args,
+    unshaped_client_args,
+)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import (
     OrgProviderKeyNotFoundError,
@@ -88,6 +91,7 @@ from gateway.services.catalog import (
 from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.model_discovery_service import ProviderDiscovery, test_provider_credentials
 from gateway.services.organization_pricing_service import EffectiveRate, OrganizationPricingService
+from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import normalize_effective_at
 from gateway.services.providers._model_kinds import page_by_kind
 from gateway.services.providers._owned_endpoint_network import (
@@ -140,11 +144,21 @@ _ENDPOINT_CREDENTIAL_UNSERVABLE = (
     "Replace it, or clear the base URL to remove it."
 )
 
-_RATE_FIELDS = (
-    "input_price_per_million",
-    "output_price_per_million",
-    "cache_read_price_per_million",
-    "cache_write_price_per_million",
+# What an admin needs when a place name stored with a key, or with a key's
+# endpoint credential, is not shaped like a place. The SDK would build another
+# host from it, so the value is never dialed. It is not echoed: it is exactly
+# the text that would have chosen the host.
+_CLIENT_ARGS_UNSERVABLE = (
+    "A place name stored with this key is not shaped like a place, so this key serves nothing. "
+    "Replace the key's client settings, then try again."
+)
+
+
+# What an admin needs when the provider's SDK authenticates only as the
+# deployment, so no key of the organization's can call it.
+_NO_CREDENTIAL_OF_ITS_OWN = (
+    "This provider authenticates with the gateway's own Google Cloud credentials, never with a key, "
+    "so an organization's key for it serves nothing. Ask the operator to add it as a hosted provider."
 )
 
 
@@ -169,25 +183,14 @@ class _Price:
     unit: PriceUnit = "token"
 
 
-def _quantized(value: Decimal | None) -> Decimal | None:
-    return None if value is None else quantize_rate(value)
-
-
 def _same_rates(stored: OrganizationModelPricing, default: ModelPricing) -> bool:
-    """Whether a stored rate still says what today's community default says, per the same unit.
+    """Whether a stored rate still says what today's community default says, per the same unit and cost block.
 
-    Compared at the rate column's own scale, because the stored value has been
-    through it and the freshly resolved one has not, so an exact comparison
-    would report a difference the database cannot hold and reprice every model
-    on every refresh. The unit counts: the same number per image and per token
-    are two prices.
+    The comparison is the deployment price list's own: the same number per
+    image and per token are two prices, and a price only the block carries
+    (a search, a per-second video) is a price a refresh must see move.
     """
-    for field in _RATE_FIELDS:
-        if _quantized(getattr(stored, field)) != _quantized(getattr(default, field)):
-            return False
-    if (stored.unit or "token") != (default.unit or "token"):
-        return False
-    return list(stored.pricing_tiers or []) == list(default.pricing_tiers or [])
+    return DeploymentPricingService.rates_match(stored, default)
 
 
 def _priced_by_deployment(rate: EffectiveRate | None) -> bool:
@@ -436,6 +439,8 @@ class OrgProviderModelService:
         async with self.uow:
             key = await self._key_for_user(user, key_id)
             provider = key.provider
+            if provider in TENANT_UNSERVABLE_PROVIDERS:
+                return OrgProviderAvailableModelsPublic(provider=provider, models=[], error=_NO_CREDENTIAL_OF_ITS_OWN)
             credential = self._credential(key)
         if credential is None:
             return OrgProviderAvailableModelsPublic(provider=provider, models=[], error=_UNDECRYPTABLE)
@@ -669,6 +674,10 @@ class OrgProviderModelService:
         async with self.uow:
             key = await self._key_for_user(user, key_id)
             offered = await self.models.names_for_key(key_id)
+            if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+                return OrgProviderModelsRefreshPublic(
+                    added=[], repriced=[], count=len(offered), error=_NO_CREDENTIAL_OF_ITS_OWN
+                )
             credential = self._credential(key)
 
         if credential is None:
@@ -937,8 +946,12 @@ class OrgProviderModelService:
         Kept under the key and its organization: another organization can list a
         different server under the same prefix.
         """
+        if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+            return ProviderDiscovery(provider=key.provider, models=[], error=_NO_CREDENTIAL_OF_ITS_OWN)
         api_key = credential.api_key
         client_args: dict[str, object] = tenant_client_args(key.provider, credential.client_args)
+        if unshaped_client_args(key.provider, client_args):
+            return ProviderDiscovery(provider=key.provider, models=[], error=_CLIENT_ARGS_UNSERVABLE)
         engine_client = None
         try:
             endpoint_headers = endpoint_auth_headers(key)
