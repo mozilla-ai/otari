@@ -143,7 +143,10 @@ Then post to GitHub:
     -F body=@<comment file>
   ```
 
-  The line must be one the diff shows on the head side. If GitHub answers 422
+  For a comment on several lines, which a multi-line suggestion block needs,
+  also pass `-F start_line=<first line> -f start_side=RIGHT`, with `line` as
+  the last; a suggestion replaces exactly the lines the comment covers. The
+  lines must be ones the diff shows on the head side. If GitHub answers 422
   because it is not, post that finding with `gh pr comment` instead, naming
   the file and line.
 
@@ -160,8 +163,8 @@ For each inline comment:
 - Follow the repository's prose style in what you post: US English, and no em
   dashes or double hyphens used as separators.
 
-Attribute the review to the agent or tool that actually produced it. Never use a
-hard-coded or inaccurate attribution.
+Attribute the review to the harness and model the prompt that pointed you here
+names. Never use a hard-coded or inaccurate attribution.
 
 ## Notes
 

@@ -12,6 +12,6 @@
 
 # Workflows run with the repository's secrets and write token, and the
 # pull_request_target ones act on fork PRs; the /review prompt is the
-# instructions its Claude token acts on.
+# instructions its otari.ai key acts on.
 /.github/workflows/  @mozilla-ai/otari-team
 /.github/prompts/    @mozilla-ai/otari-team

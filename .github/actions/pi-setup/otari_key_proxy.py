@@ -2,9 +2,9 @@
 
 Usage: otari_key_proxy.py <key-file> <port> <upstream-origin>
 
-Only paths under /api/v1/ are forwarded, so the port is not an open proxy.
-Responses are streamed as they arrive, which server-sent events need, and
-each one ends by closing the connection.
+Only the calls pi-otari makes are forwarded, so the port cannot reach the
+key's other endpoints. Responses are streamed as they arrive, which
+server-sent events need, and each one ends by closing the connection.
 """
 
 import http.client
@@ -26,6 +26,8 @@ _HOP_BY_HOP = {
     "content-length",
 }
 
+_ALLOWED = {("POST", "/api/v1/chat/completions"), ("GET", "/api/v1/models")}
+
 
 def main() -> None:
     key_file, port, origin = sys.argv[1], int(sys.argv[2]), sys.argv[3]
@@ -35,7 +37,7 @@ def main() -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def _forward(self) -> None:
-            if not self.path.startswith("/api/v1/"):
+            if (self.command, urllib.parse.urlsplit(self.path).path) not in _ALLOWED:
                 self.send_error(404)
                 return
             length = int(self.headers.get("Content-Length") or 0)
@@ -44,8 +46,12 @@ def main() -> None:
             headers["Authorization"] = f"Bearer {key}"
             connection = http.client.HTTPSConnection(upstream.hostname, upstream.port or 443, timeout=600)
             try:
-                connection.request(self.command, self.path, body=body, headers=headers)
-                response = connection.getresponse()
+                try:
+                    connection.request(self.command, self.path, body=body, headers=headers)
+                    response = connection.getresponse()
+                except OSError:
+                    self.send_error(502, "otari.ai could not be reached")
+                    return
                 self.send_response(response.status, response.reason)
                 for name, value in response.getheaders():
                     if name.lower() not in _HOP_BY_HOP:
@@ -58,7 +64,7 @@ def main() -> None:
             finally:
                 connection.close()
 
-        do_GET = do_POST = do_DELETE = _forward
+        do_GET = do_POST = _forward
 
         def log_message(self, format: str, *args: object) -> None:
             pass
