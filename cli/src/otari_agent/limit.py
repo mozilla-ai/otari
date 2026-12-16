@@ -27,6 +27,7 @@ from otari_agent._approval import (
     release_waiter_lock,
     require_cli_app,
     revoke_key,
+    state_lock,
     waiter_lock,
 )
 from otari_agent._common import (
@@ -314,10 +315,11 @@ def limit(
                 code, reason, lead = _approval_outcome(error)
                 fail(code, reason, lead, _again(wanted))
                 return
-            store.save(new_key)
-            update_manifest(
-                expires_at=expiry_for(expiration, issued), **({"manage_url": manage_url} if manage_url else {})
-            )
+            with state_lock():
+                store.save(new_key)
+                update_manifest(
+                    expires_at=expiry_for(expiration, issued), **({"manage_url": manage_url} if manage_url else {})
+                )
             claude_router_key(new_key)
             revoked = revoke_key(client, base, key)
             # The raise is done by now: a balance that cannot be read must not turn it into a failure.

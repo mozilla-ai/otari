@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -314,6 +315,35 @@ def read_manifest() -> dict[str, Any]:
     except (FileNotFoundError, ValueError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+@contextlib.contextmanager
+def publish_profiles(changes: dict[Path, str]) -> Iterator[None]:
+    """Under the state lock, roll back changed files until the manifest rename commits them."""
+    manifest = manifest_path()
+    before = manifest.stat() if manifest.exists() else None
+    originals: dict[Path, str | None] = {}
+    try:
+        for path, text in changes.items():
+            original = None
+            if not path.is_symlink() and path.is_file():
+                original = path.read_text(encoding="utf-8", errors="replace")
+                if original == text:
+                    continue
+            originals[path] = original
+            write_private(path, text)
+        yield
+    except BaseException:
+        after = manifest.stat() if manifest.exists() else None
+        if (before is None and after is None) or (before and after and os.path.samestat(before, after)):
+            for path, original in reversed(originals.items()):
+                if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8") != changes[path]:
+                    continue
+                if original is None:
+                    path.unlink()
+                else:
+                    write_private(path, original)
+        raise
 
 
 def update_manifest(**fields: Any) -> None:

@@ -12,11 +12,11 @@ from otari_agent._common import (
     KeyStore,
     SetupError,
     claude_settings_path,
+    publish_profiles,
     read_manifest,
     receipts_on,
     update_manifest,
     with_receipts,
-    write_private,
 )
 
 
@@ -32,19 +32,16 @@ def _apply(*, on: bool) -> bool:
         manifest = read_manifest()
         base = manifest.get("url")
         snapshots = dict(manifest.get("picker_snapshots", {}))
+        changes = {}
         if isinstance(document, dict):
             text = json.dumps(with_receipts(document, on=on), indent=2) + "\n"
             if base and (saved := snapshots.pop("claude-code", None)):
                 key = KeyStore(base).load()
                 if key and saved == _opencode.snapshot_id(base, key, original):
                     snapshots["claude-code"] = _opencode.snapshot_id(base, key, text)
-            write_private(settings, text)
-        try:
+            changes[settings] = text
+        with publish_profiles(changes):
             update_manifest(receipts={"on": True} if on else None, picker_snapshots=snapshots or None)
-        except OSError:
-            if isinstance(document, dict) and settings.read_text(encoding="utf-8") == text:
-                write_private(settings, original)
-            raise
         return isinstance(document, dict)
 
 

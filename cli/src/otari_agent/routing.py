@@ -17,7 +17,7 @@ import click
 import httpx
 
 from otari_agent import ui
-from otari_agent._approval import approve_key, require_cli_app, revoke_key
+from otari_agent._approval import approve_key, require_cli_app, revoke_key, state_lock
 from otari_agent._common import (
     API_ROOT,
     EXIT_UNREACHABLE,
@@ -214,10 +214,11 @@ def _key_that_may_ask(
         raise SetupError(
             "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
         )
-    store.save(new_key)
-    update_manifest(
-        expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
-    )
+    with state_lock():
+        store.save(new_key)
+        update_manifest(
+            expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
+        )
     revoked = revoke_key(client, base, key)
     say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
     say("  The old one was revoked." if revoked else "  The old one is still valid: revoke it in the dashboard.")
@@ -375,7 +376,8 @@ def routing_off_all(say: Any) -> list[str]:
     for tool, entry in recorded.items():
         _teardown(tool, entry, say)
     if recorded:
-        update_manifest(routing=None)
+        with state_lock():
+            update_manifest(routing=None)
         say(f"Subagent routing is off in {', '.join(_LABELS.get(tool, tool) for tool in recorded)}.")
     return list(recorded)
 
@@ -458,7 +460,8 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
                     if tool == "claude-code"
                     else _pi_on(candidates or {}, recorded.get(tool))
                 )
-                update_manifest(routing=recorded)
+                with state_lock():
+                    update_manifest(routing=recorded)
                 results[tool] = {"check_pick": probe.model, "candidates": candidates}
                 lines.append("")
                 if tool == "claude-code":
@@ -504,6 +507,7 @@ def routing_off(tools: tuple[str, ...]) -> None:
         if _teardown(tool, recorded[tool], click.echo):
             del recorded[tool]
             cleared.append(tool)
-    update_manifest(routing=recorded or None)
+    with state_lock():
+        update_manifest(routing=recorded or None)
     if cleared:
         click.echo(f"Subagent routing is off in {', '.join(_LABELS[tool] for tool in cleared)}.")
