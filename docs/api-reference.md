@@ -106,8 +106,8 @@ Otari implements three completion surfaces:
 - `POST /api/v1/messages` and `/api/v1/messages/count_tokens`, Anthropic Messages
 - `POST /api/v1/responses`, OpenAI Responses
 
-Otari also serves embeddings, images, audio, files, batches, videos,
-moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
+Otari also serves embeddings, images, audio, files, [vector stores](vector-stores.md),
+batches, videos, moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
 `GET /api/v1/models` and the OpenAPI document for the deployment you are calling.
 
 ### Embedding input type
