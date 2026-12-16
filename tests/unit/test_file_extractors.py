@@ -736,6 +736,19 @@ def test_a_shared_string_index_past_the_ceiling_is_not_read_as_a_shorter_one(mon
     assert _cut_noted(lambda: list(archive.iter_at_depth("part.xml", 0))) == "text"
 
 
+def test_a_stored_value_past_the_ceiling_leaves_it_to_the_cells_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The long value reaches the parser's handler in several pieces, and none of them is kept."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10_000)
+    part = f'<row><c t="s"><v>{"1" * 50_000}</v></c><c t="s"><v>10</v></c><c><is><t>text</t></is></c></row>'
+    archive = file_extractors._Archive(_zip({"part.xml": part}))
+
+    (row,) = archive.iter_at_depth("part.xml", 0)
+
+    assert [value.text for value in row.iter("v")] == [None, "10"]
+    assert [text.text for text in row.iter("t")] == ["text"]
+    assert _cut_noted(lambda: list(archive.iter_at_depth("part.xml", 0))) == "text"
+
+
 def test_text_no_reader_takes_leaves_the_ceiling_to_the_text_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
     body = f"<w:p><w:r><mc:Fallback><w:t>{'x' * 50}</w:t></mc:Fallback><w:t>shown</w:t></w:r></w:p>"

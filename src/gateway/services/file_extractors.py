@@ -381,8 +381,9 @@ class _PartParser:
             _note_cut()
             # A cell's stored value may be an index, which a cut would turn into another one.
             if _local(self._text_of.tag) == "v":
+                self._text_left += sum(map(len, self._text))
                 self._text.clear()
-                self._text_left = 0
+                self._text_of = None
                 return
             data = data[: self._text_left]
         if data:
