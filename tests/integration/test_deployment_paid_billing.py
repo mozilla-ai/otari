@@ -737,6 +737,29 @@ def test_an_openai_client_is_given_the_reason_for_a_refusal_for_insufficient_fun
     assert response.headers[REQUEST_ID_HEADER]
 
 
+@pytest.mark.parametrize("url", [None, "https://otari.example/billing"], ids=["no-url", "url"])
+def test_an_embeddings_refusal_for_insufficient_funds_is_readable_to_an_openai_client(
+    billed: tuple[TestClient, ModuleType], url: str | None
+) -> None:
+    client, probe = billed
+    _price(client, "openai:text-embedding-3-small")
+    key = _key(client)
+    probe.FUNDS.update(available=Decimal("0"), action_url=url)
+
+    response = client.post(
+        f"{API_ROOT}/embeddings",
+        json={"model": "openai:text-embedding-3-small", "input": "Hi"},
+        headers=_auth(key),
+    )
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    payload = response.json()
+    assert payload["error"]["message"] == payload["detail"]
+    assert payload["error"]["code"] == INSUFFICIENT_FUNDS
+    assert payload["error"].get("billing_url") == url
+    assert payload.get("billing_url") == url
+
+
 @_OPENAI_ROUTES
 def test_an_openai_client_is_told_a_model_needs_a_price_not_funds(
     billed_strict: tuple[TestClient, ModuleType], path: str, body: dict[str, Any]

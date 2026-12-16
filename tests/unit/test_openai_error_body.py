@@ -12,9 +12,11 @@ from starlette.requests import Request
 
 from gateway.api.error_body import BodyHTTPException, openai_error
 from gateway.api.routes.chat import chat_completions
+from gateway.api.routes.embeddings import create_embedding
 from gateway.api.routes.messages import create_message
 from gateway.api.routes.playground import playground_chat_completions
 from gateway.api.routes.responses import create_response
+from gateway.api.routes.retired_root import retired_root
 from gateway.core.config import REQUEST_ID_HEADER
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
@@ -22,6 +24,7 @@ from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
     PRICING_REQUIRED,
     ErrorKind,
+    RefusalException,
     error_headers,
 )
 from gateway.main import _http_exception_handler
@@ -40,7 +43,7 @@ async def _body(endpoint: Any, exc: Exception) -> tuple[dict[str, Any], Any]:
     return json.loads(bytes(response.body)), response
 
 
-@pytest.mark.parametrize("endpoint", [chat_completions, create_response])
+@pytest.mark.parametrize("endpoint", [chat_completions, create_response, create_embedding, retired_root])
 @pytest.mark.asyncio
 async def test_a_refusal_gets_an_openai_error_beside_its_top_level_fields(endpoint: Any) -> None:
     url = "https://otari.example/billing"
@@ -131,4 +134,36 @@ def test_every_kind_has_a_type() -> None:
         (ErrorKind.REQUEST_TOO_LARGE, 413),
     ]:
         assert ErrorKind.from_status(status_code) is kind
-        assert openai_error(status_code, "x", None, None)["type"].endswith("_error")
+        assert openai_error(status_code, "x", None, {})["type"].endswith("_error")
+
+
+@pytest.mark.parametrize(
+    ("status_code", "error_type"),
+    [(405, "invalid_request_error"), (409, "invalid_request_error"), (422, "invalid_request_error")],
+)
+@pytest.mark.asyncio
+async def test_a_client_error_with_no_kind_is_an_invalid_request(status_code: int, error_type: str) -> None:
+    body, _ = await _body(chat_completions, HTTPException(status_code, "Nope."))
+
+    assert body["error"]["type"] == error_type
+
+
+@pytest.mark.asyncio
+async def test_a_status_with_no_standard_phrase_does_not_fail_the_handler() -> None:
+    response = await _http_exception_handler(_request(chat_completions), HTTPException(499, {"no": "message"}))
+
+    assert response.status_code == 499
+    assert json.loads(bytes(response.body))["error"]["message"] == "Error"
+
+
+@pytest.mark.asyncio
+async def test_a_refusals_fields_are_repeated_inside_error() -> None:
+    exc = RefusalException(
+        403, "End user 'dave' is blocked", headers=error_headers("user_blocked"), fields={"end_user": "dave"}
+    )
+
+    body, _ = await _body(chat_completions, exc)
+
+    assert body["end_user"] == "dave"
+    assert body["error"]["end_user"] == "dave"
+    assert body["error"]["code"] == "user_blocked"

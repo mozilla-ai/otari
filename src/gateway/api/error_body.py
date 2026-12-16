@@ -47,22 +47,31 @@ _OPENAI_ERROR_TYPES = {
 }
 
 
-def openai_error(status_code: int, detail: Any, code: str | None, billing_url: str | None) -> dict[str, Any]:
+def openai_error(status_code: int, detail: Any, code: str | None, fields: Mapping[str, str]) -> dict[str, Any]:
     """OpenAI's SDKs read ``error.message`` and hand callers ``error`` as the exception's body, so the
     top-level fields their handlers read are repeated inside it.
     """
     text = detail.get("message") if isinstance(detail, dict) else detail
-    message = text if isinstance(text, str) else HTTPStatus(status_code).phrase
-    kind = (
-        ErrorKind.INVALID_REQUEST if status_code == HTTPStatus.PAYMENT_REQUIRED else ErrorKind.from_status(status_code)
-    )
     error: dict[str, Any] = {
-        "message": message,
-        "type": _OPENAI_ERROR_TYPES[kind],
+        "message": text if isinstance(text, str) else _status_phrase(status_code),
+        "type": _error_type(status_code),
         "detail": detail,
     }
     if code is not None:
         error["code"] = code
-    if billing_url is not None:
-        error["billing_url"] = billing_url
-    return error
+    return {**error, **fields}
+
+
+def _status_phrase(status_code: int) -> str:
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Error"
+
+
+def _error_type(status_code: int) -> str:
+    kind = ErrorKind.from_status(status_code)
+    # A client error from_status has no kind for (409, 422) is still the caller's request.
+    if kind is ErrorKind.API and 400 <= status_code < 500:
+        kind = ErrorKind.INVALID_REQUEST
+    return _OPENAI_ERROR_TYPES[kind]

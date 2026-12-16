@@ -1302,7 +1302,7 @@ async def _http_exception_handler(request: Request, exc: Exception) -> Response:
     if is_openai_error_route(request):
         fields = body_fields_of(exc)
         body = {"detail": exc.detail, **({} if code is None else {"code": code}), **fields}
-        body["error"] = openai_error(exc.status_code, exc.detail, code, fields.get("billing_url"))
+        body["error"] = openai_error(exc.status_code, exc.detail, code, fields)
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
     if code is None:
         return with_request_id(request, await http_exception_handler(request, exc))
