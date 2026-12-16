@@ -436,11 +436,15 @@ name = "langchain-otari"
 version = "0.2.0"
 source = { editable = "../langchain-otari" }
 dependencies = [
+    { name = "langchain-core" },
     { name = "langchain-openai" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "langchain-openai", specifier = ">=1.0.0" }]
+requires-dist = [
+    { name = "langchain-core", specifier = ">=1.2.5" },
+    { name = "langchain-openai", specifier = ">=1.0.0" },
+]
 
 [[package]]
 name = "langchain-protocol"

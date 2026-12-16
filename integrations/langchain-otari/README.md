@@ -46,7 +46,10 @@ print(len(vectors), len(query))
 Pass the same embedder to a LangChain vector store to index and search.
 The async methods are `aembed_documents` and `aembed_query`. Split documents
 to fit your model's context window before embedding. Set `chunk_size` to
-control how many texts go in each request (default 96).
+control how many texts go in each request (default 96). Only
+`encoding_format="float"` is supported so each vector contains numbers.
+Embeddings ignore `OPENAI_PROXY`. Pass `openai_proxy` explicitly to configure
+an OpenAI client proxy. Standard HTTP proxy environment settings still apply.
 
 For Cohere retrieval, set `document_input_type="search_document"` and
 `query_input_type="search_query"`. Voyage takes `"document"` and `"query"`
@@ -58,9 +61,28 @@ for agent, session and streaming examples.
 
 ## Loading saved chat models
 
-For a trusted configuration you created with LangChain's `dumps`, call
-`loads(saved, allowed_objects=[ChatOtari], valid_namespaces=["langchain_otari"], secrets_from_env=True)`
-from `langchain_core.load`. LangChain's built-in allowlist excludes Otari.
-Version 0.2.0 saves a reference to `OTARI_API_KEY`. Recreate configurations
-saved with 0.1.0 from the original model settings because they reference
-`OPENAI_API_KEY` and an unavailable module.
+Loading requires `langchain-core>=1.2.5`, installed with this package.
+Only load trusted configurations. LangChain checks the class allowlist, but
+the key you supply determines the project that pays for requests. Select the
+key from your own record of which project owns the saved configuration.
+
+```python
+from langchain_core.load import loads
+from langchain_otari import ChatOtari
+
+
+def restore_chat(saved: str, project_key: str) -> ChatOtari:
+    return loads(
+        saved,
+        allowed_objects=[ChatOtari],
+        valid_namespaces=["langchain_otari"],
+        secrets_map={"OTARI_API_KEY": project_key},
+        secrets_from_env=False,
+    )
+```
+
+Keep the original model selector, gateway URL and other nonsecret settings
+when upgrading. Version 0.1.0 saves an unavailable module and an OpenAI key
+reference, and its allowlist rejects the 0.2.0 class ID. When upgrading or
+rolling back across these versions, recreate the model from those settings
+with `ChatOtari(model=selector, base_url=gateway_url, api_key=project_key)`.

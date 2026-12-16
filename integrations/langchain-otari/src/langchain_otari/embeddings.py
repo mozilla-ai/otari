@@ -10,6 +10,13 @@ from pydantic import Field, model_validator
 from ._config import gateway_settings
 
 
+def _require_float(options: dict[str, Any]) -> None:
+    # The SDK merges extra_body into the request after the named parameters.
+    for source in (options, options.get("extra_body") or {}):
+        if source.get("encoding_format", "float") != "float":
+            raise ValueError("OtariEmbeddings requires encoding_format='float'.")
+
+
 class OtariEmbeddings(OpenAIEmbeddings):
     """Embed text through Otari, optionally distinguishing queries from documents.
 
@@ -20,6 +27,7 @@ class OtariEmbeddings(OpenAIEmbeddings):
 
     model: str = Field(min_length=1)
     chunk_size: int = Field(default=96, gt=0)
+    openai_proxy: str | None = None
     check_embedding_ctx_length: Literal[False] = False
     document_input_type: str | None = None
     query_input_type: str | None = None
@@ -30,10 +38,15 @@ class OtariEmbeddings(OpenAIEmbeddings):
         if not isinstance(values, dict):
             return values
         settings = gateway_settings(values)
-        settings["model_kwargs"] = {"encoding_format": "float", **(settings.get("model_kwargs") or {})}
+        _require_float(settings)
+        settings.pop("encoding_format", None)
+        model_kwargs = settings.get("model_kwargs") or {}
+        _require_float(model_kwargs)
+        settings["model_kwargs"] = {**model_kwargs, "encoding_format": "float"}
         return settings
 
     def _options(self, input_type: str | None, kwargs: dict[str, Any]) -> dict[str, Any]:
+        _require_float(kwargs)
         if input_type is not None:
             body = {**(self.model_kwargs.get("extra_body") or {}), **(kwargs.get("extra_body") or {})}
             body.setdefault("input_type", input_type)

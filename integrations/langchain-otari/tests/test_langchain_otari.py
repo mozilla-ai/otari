@@ -56,6 +56,7 @@ def test_serializes_its_secret_under_the_otari_name() -> None:
 
 def test_chat_round_trip_uses_only_otari_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "wrong")
+    monkeypatch.setenv("OTARI_API_KEY", "another-project")
     model = ChatOtari(model="alias", api_key="original", base_url="https://gateway.example/api/v1")
     serialized = dumps(model)
     assert "original" not in serialized
@@ -65,6 +66,7 @@ def test_chat_round_trip_uses_only_otari_credentials(monkeypatch: pytest.MonkeyP
         allowed_objects=[ChatOtari],
         valid_namespaces=["langchain_otari"],
         secrets_map={"OTARI_API_KEY": "replacement"},
+        secrets_from_env=False,
     )
     assert restored.root_client.api_key == "replacement"
     assert restored.openai_api_base == model.openai_api_base
@@ -119,6 +121,7 @@ def test_embedding_requests(monkeypatch: pytest.MonkeyPatch) -> None:
                 assert await embeddings.aembed_documents(texts) == [[1.0], [2.0], [3.0]]
                 assert await embeddings.aembed_query("find") == [4.0]
 
+    monkeypatch.setenv("OPENAI_PROXY", "http://proxy.example:8080")
     monkeypatch.setenv("OTARI_API_KEY", "unused")
     monkeypatch.setenv("OTARI_BASE_URL", "https://unused.example")
     asyncio.run(exercise())
@@ -132,3 +135,29 @@ def test_embedding_requests(monkeypatch: pytest.MonkeyPatch) -> None:
         ]
         * 2
     )
+
+
+def test_embeddings_explicit_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_PROXY", "http://ambient.example")
+    model = OtariEmbeddings(model="alias", api_key="test", encoding_format="float")
+    assert model.model_kwargs == {"encoding_format": "float"}
+    assert model.openai_proxy is None
+    explicit = OtariEmbeddings(model="alias", api_key="test", openai_proxy="http://explicit.example")
+    assert explicit.openai_proxy == "http://explicit.example"
+
+
+@pytest.mark.parametrize("options", [{"encoding_format": "base64"}, {"extra_body": {"encoding_format": "base64"}}])
+def test_embeddings_reject_non_numeric_formats(options: dict) -> None:
+    for settings in (options, {"model_kwargs": options}):
+        with pytest.raises(ValueError, match="encoding_format"):
+            OtariEmbeddings(model="alias", api_key="test", **settings)
+
+    model = OtariEmbeddings(model="alias", api_key="test", client=object(), async_client=object())
+    with pytest.raises(ValueError, match="encoding_format"):
+        model.embed_documents(["text"], **options)
+    with pytest.raises(ValueError, match="encoding_format"):
+        model.embed_query("text", **options)
+    with pytest.raises(ValueError, match="encoding_format"):
+        asyncio.run(model.aembed_documents(["text"], **options))
+    with pytest.raises(ValueError, match="encoding_format"):
+        asyncio.run(model.aembed_query("text", **options))
