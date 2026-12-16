@@ -2656,13 +2656,14 @@ async def test_concurrent_verifications_of_one_token_verify_exactly_once(
     ``VerificationTokenInvalidError`` every other double-use path answers with.
     """
     organization, _ = await _seed_owner(async_db)
+    hashed_password = await hash_password_async("vera-password")
     users = UserRepository(async_db)
     identity = await users.create_local_identity(
         full_name="Vera", active_organization_id=organization.id, email="vera@example.com"
     )
     identity_id = identity.id
     token = generate_token()
-    identity.hashed_password = await hash_password_async("vera-password")
+    identity.hashed_password = hashed_password
     identity.email_verification_token_hash = hash_token(token)
     identity.email_verification_token_expires_at = datetime.now(UTC) + timedelta(hours=1)
     await async_db.commit()
