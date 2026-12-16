@@ -1,4 +1,4 @@
-"""Whether this task's transaction holds a database lock.
+"""Whether a transaction open over this work holds a database lock.
 
 A write takes locks the database holds until the transaction ends: row locks on PostgreSQL,
 and on SQLite the engine's single write lock, which stops every other writer in the
@@ -24,11 +24,10 @@ class _HeldLocks(NamedTuple):
     connections: set[Connection]
 
 
-# NOTE: the set is mutated in place and never replaced. SQLAlchemy closes a session in a context of
-# its own, where rebinding a ContextVar is discarded but a mutation is not. The owning task is
-# recorded because a task inherits a copy of this context, and the transactions it opens are its own
-# rather than this one's.
-_locked: ContextVar[_HeldLocks | None] = ContextVar("otari_held_locks", default=None)
+# NOTE: a set is mutated in place and never replaced, because SQLAlchemy closes a session in a
+# context of its own, where rebinding a ContextVar is discarded but a mutation is not. A child task
+# appends its own record rather than replacing the one it inherited, which the parent still holds.
+_locked: ContextVar[tuple[_HeldLocks, ...]] = ContextVar("otari_held_locks", default=())
 
 _WRITE_VERBS = ("DELETE", "INSERT", "REPLACE", "UPDATE")
 _ADVISORY_LOCK_FUNCTIONS = frozenset(
@@ -69,9 +68,8 @@ def refuse_work_under_a_lock(refused: bool = True) -> None:
 
 
 def is_lock_held() -> bool:
-    """Whether any transaction open in this task holds a database lock."""
-    held = _locked.get()
-    return bool(held is not None and held.connections)
+    """Whether any transaction open over this work holds a database lock."""
+    return any(held.connections for held in _locked.get())
 
 
 def _get_locked_connections() -> set[Connection] | None:
@@ -83,11 +81,13 @@ def _get_locked_connections() -> set[Connection] | None:
         task = asyncio.current_task()
     except RuntimeError:
         return None
-    held = _locked.get()
-    if held is None or held.task is not task:
-        held = _HeldLocks(task, set())
-        _locked.set(held)
-    return held.connections
+    records = _locked.get()
+    for held in records:
+        if held.task is task:
+            return held.connections
+    own = _HeldLocks(task, set())
+    _locked.set((*records, own))
+    return own.connections
 
 
 def _calls_an_advisory_lock(statement: ClauseElement) -> bool:
@@ -130,8 +130,7 @@ def _watch_statement(
 
 
 def _clear(connection: Connection) -> None:
-    held = _locked.get()
-    if held is not None:
+    for held in _locked.get():
         held.connections.discard(connection)
 
 
