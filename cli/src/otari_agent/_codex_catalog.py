@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import tomllib
 from typing import TYPE_CHECKING, Any
@@ -152,12 +153,13 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
             [binary, "debug", "models", "--bundled"], capture_output=True, timeout=3, check=False
         )
         if result.returncode:
-            message = result.stderr.lower()
-            if b"unrecognized" in message or b"unknown" in message or b"unexpected argument" in message:
+            unsupported = (
+                rb"(?:unrecognized|unknown|unexpected) (?:subcommand|command|argument|option|flag) "
+                rb"[`'\"]?(?:debug|models|--bundled)\b"
+            )
+            if re.search(unsupported, result.stderr, re.IGNORECASE):
                 return None
             raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.")
-        if not result.stdout:
-            return None
         return _render(result.stdout, models)
     except FileNotFoundError:
         return None
