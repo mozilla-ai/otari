@@ -179,6 +179,7 @@ function LimitCell({
     const { manager } = row
     const isInherited =
       manager &&
+      !row.limits.hasOtherLimit &&
       (workspaceId
         ? !manager.addedTo.includes(workspaceId)
         : manager.addedTo.length === 0)
@@ -364,13 +365,17 @@ export function TeamHome({
   const workspaceFor = async (row: SpendRow): Promise<string | undefined> => {
     if (workspaceId) return workspaceId
     // A model's or a provider's spend is in any workspace, so every one is a
-    // candidate, as for an organization owner or admin; anyone else's or a
-    // key's are the ones they are in.
-    const candidates =
-      row.workspaceIds ?? (workspaces.data ?? []).map((one) => one.id)
+    // candidate, as for an organization owner or admin, the ones they were
+    // added to first; anyone else's or a key's are the ones they are in.
+    const candidates = row.workspaceIds ?? [
+      ...new Set([
+        ...(row.manager?.addedTo ?? []),
+        ...(workspaces.data ?? []).map((one) => one.id),
+      ]),
+    ]
     const { filter } = cut
     if (candidates.length <= 1 || !filter) return candidates[0]
-    const costs = await Promise.all(
+    const uses = await Promise.all(
       candidates.map((candidate) => {
         const params = new URLSearchParams({
           workspace_id: candidate,
@@ -380,11 +385,22 @@ export function TeamHome({
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)
-          .then((summary) => summary.totals.cost)
+          .then(({ totals }) => ({
+            cost: totals.cost,
+            requests: totals.request_count,
+          }))
           .catch(() => undefined)
       }),
     )
-    return busiestWorkspace(candidates, costs)
+    // Nothing anywhere points to no workspace, so stay unless they were added
+    // to one.
+    if (
+      row.manager &&
+      uses.every((use) => !use || (use.cost === 0 && use.requests === 0))
+    ) {
+      return row.manager.addedTo[0]
+    }
+    return busiestWorkspace(candidates, uses)
   }
 
   const open = async (row: SpendRow) => {

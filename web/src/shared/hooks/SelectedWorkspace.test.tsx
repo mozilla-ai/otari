@@ -162,7 +162,7 @@ describe("SelectedWorkspace", () => {
     expect(screen.getByTestId("role")).toHaveTextContent(/^member$/)
   })
 
-  it("selects nothing when the list of workspaces is sent empty", async () => {
+  it("reads a list of workspaces sent empty as an answer, not as an older server", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json(
         organizationContext({

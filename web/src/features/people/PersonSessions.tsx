@@ -64,12 +64,19 @@ export function PersonSessions({
     }
   }
   const rows = traces.data?.items ?? []
+  const addedTo = (person.member.workspaces ?? []).map(
+    (place) => place.workspace_id,
+  )
   // An organization owner or admin is in every workspace, so theirs are the
-  // ones they ran something in.
+  // ones they ran something in, then the ones they were added to unless every
+  // session is in `rows`.
   const theirs =
     person.member.status === "active" && isManagementRole(person.member.role)
-      ? rows.map((trace) => trace.workspace_id)
-      : (person.member.workspaces ?? []).map((place) => place.workspace_id)
+      ? [
+          ...rows.map((trace) => trace.workspace_id),
+          ...(traces.data?.has_more === false ? [] : addedTo),
+        ]
+      : addedTo
   const onOpenAll = () => {
     if (!selected || !theirs.includes(selected.workspace_id)) {
       showWorkspace(theirs.find(canOpen))

@@ -1268,7 +1268,7 @@ export function OrganizationMembersPage() {
             member.status === "active" && isManagementRole(member.role)
           // Someone in every workspace has only the ones that limit them named.
           const named = isEverywhere
-            ? placements.filter((one) => one.ceiling?.max_budget != null)
+            ? placements.filter((one) => one.ceiling != null)
             : placements
           if (!isEverywhere && named.length === 0) {
             return <span className="text-caption">None</span>

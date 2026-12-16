@@ -172,7 +172,7 @@ describe("WorkspaceDefaultLimit", () => {
     await renderLimit()
     expect(
       await screen.findByText(
-        /^Except organization owners and admins: the limit reaches them only/,
+        /^Organization owners and admins have the limit only where/,
       ),
     ).toBeVisible()
     expect(

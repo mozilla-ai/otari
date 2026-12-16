@@ -345,7 +345,7 @@ export function PeoplePage() {
           title="No workspace selected"
           description={
             canManageOrganization
-              ? "This organization has no workspace yet. Everyone in it is on Members & roles."
+              ? "There is no workspace to open here. Everyone in the organization is on Members & roles."
               : "You do not belong to a workspace in this organization yet. An owner or admin can add you to one."
           }
         />

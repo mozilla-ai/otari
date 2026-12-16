@@ -70,10 +70,9 @@ A workspace's default limit for each person applies to them only where they were
 also added by name. Whoever creates a workspace is added to it. To add someone
 else, an organization owner or admin opens **Edit member** on **Members & roles**
 and ticks the workspace, which gives them its default limit or the budget picked
-there. Unticking it disables
-their API keys for that workspace and leaves them a member of it. Only someone
-who outranks them in the organization can untick it: an organization owner for an
-owner, an organization owner or admin for an admin.
+there. Unticking it disables their API keys for that workspace and leaves them a
+member of it. Only an organization owner can untick it for an owner, and only an
+organization owner or admin for an admin.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the

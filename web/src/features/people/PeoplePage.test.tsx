@@ -83,6 +83,8 @@ async function renderPeople(
     isInMobile = true,
     personId = undefined as string | undefined,
     sessions = [] as TraceSummary[],
+    sessionsRead = "answers" as "answers" | "hangs" | "fails",
+    hasMoreSessions = false,
     ceilings = [] as OrganizationSpendCeiling[],
     members = [
       person("Wei", [["ws-platform", "member"]]),
@@ -208,7 +210,11 @@ async function renderPeople(
           failed: [],
         })
       case "/organizations/me/traces":
-        return Response.json({ items: sessions, total: sessions.length })
+        if (sessionsRead === "hangs") return new Promise<Response>(() => {})
+        if (sessionsRead === "fails") {
+          return Response.json({ detail: "Traces are down" }, { status: 500 })
+        }
+        return Response.json({ items: sessions, has_more: hasMoreSessions })
       case "/organizations/me/spend-ceilings":
         return paged(ceilings)
       case "/organizations/me/keys":
@@ -820,6 +826,62 @@ describe("People", () => {
     )
   })
 
+  it.each([
+    ["keeps the workspace an admin was added to", true, "ws-platform"],
+    [
+      "leaves it once every session is known to be elsewhere",
+      false,
+      "ws-mobile",
+    ],
+  ])("%s", async (_case, hasMoreSessions, expected) => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+      sessions: [
+        traceSummary({
+          name: "Fix the parser",
+          user_id: "user-Ada",
+          workspace_id: "ws-mobile",
+        }),
+      ],
+      hasMoreSessions,
+    })
+    await screen.findByText("Fix the parser")
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe(expected),
+    )
+  })
+
+  it.each(["hangs", "fails"] as const)(
+    "opens an organization admin's sessions where they were added, when reading them %s",
+    async (sessionsRead) => {
+      const user = userEvent.setup()
+      await renderPeople("owner", "ws-platform", {
+        personId: "om-Ada",
+        members: [person("Ada", [["ws-mobile", "member"]], { role: "admin" })],
+        sessionsRead,
+      })
+      if (sessionsRead === "fails") {
+        await screen.findAllByText("Traces are down", {}, { timeout: 10_000 })
+      }
+
+      await user.click(
+        await screen.findByRole("link", { name: "All sessions" }),
+      )
+
+      await waitFor(() =>
+        expect(
+          window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+        ).toBe("ws-mobile"),
+      )
+    },
+    15_000,
+  )
+
   it("shows an organization admin's own limit beside the workspace's that does not reach them", async () => {
     await renderPeople("owner", "ws-platform", {
       personId: "om-Ada",
@@ -840,6 +902,25 @@ describe("People", () => {
       screen.getByText(
         "A limit for each person in Platform does not apply to them: organization admin.",
       ),
+    ).toBeVisible()
+    expect(screen.queryByText(/No personal limit/)).toBeNull()
+  })
+
+  it("does not say an organization admin with a token limit has no limit", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          max_budget: null,
+        }),
+      ],
+    })
+
+    expect(
+      await screen.findByText(/A limit for each person in Platform does not/),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
   })

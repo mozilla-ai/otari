@@ -125,7 +125,12 @@ describe("ObserveFilterBar options", () => {
         ? jsonResponse({
             ...(await operatorContext().json()),
             workspaces: [
-              { workspace_id: "ws-1", name: "Platform team", role: "owner" },
+              {
+                workspace_id: "ws-1",
+                name: "Platform team",
+                role: "owner",
+                inherited: false,
+              },
             ],
           })
         : answer(input, init),

@@ -40,6 +40,26 @@ const member = {
   ],
 } as unknown as OrganizationMember
 
+describe("a limit with no dollar amount", () => {
+  it.each([
+    ["their own", { scope_id: "m1" }, true],
+    [
+      "a workspace's",
+      { scope_type: "workspace_member", scope_id: "wm2" } as const,
+      true,
+    ],
+    ["someone else's", { scope_id: "m2" }, undefined],
+    ["one provider's", { scope_id: "m1", provider_key_id: "p" }, undefined],
+  ])("is noted on a person when it is %s", (_case, overrides, expected) => {
+    const limits = limitsOnPerson(
+      [ceiling({ max_budget: null, ...overrides })],
+      member,
+    )
+    expect(limits.binding).toBeNull()
+    expect(limits.hasOtherLimit).toBe(expected)
+  })
+})
+
 describe("perWords", () => {
   it("reads a calendar boundary as a word", () => {
     expect(perWords(ceiling({ reset_alignment: "calendar_week" }))).toBe(

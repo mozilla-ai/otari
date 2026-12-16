@@ -2,7 +2,7 @@ import { Outlet, useLocation, useRouterState } from "@tanstack/react-router"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { OrganizationMember } from "@/client"
+import type { OrganizationMember, OrganizationSpendCeiling } from "@/client"
 import { TeamHome } from "@/features/home/TeamHome"
 import { API_ROOT } from "@/shared/api/client"
 import { formatUsd } from "@/shared/helpers/format"
@@ -12,6 +12,7 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  organizationSpendCeiling,
   SURFACES,
   usageTotals,
   workspace,
@@ -221,7 +222,13 @@ describe("Home, People active", () => {
     })
 
   /** Every read answered; returns the trace count requests it saw. */
-  function mockApi(others: OrganizationMember[] = []) {
+  function mockApi(
+    others: OrganizationMember[] = [],
+    {
+      workspaces = [] as { id: string; name: string }[],
+      ceilings = [] as OrganizationSpendCeiling[],
+    } = {},
+  ) {
     const counts: URL[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input), "http://test")
@@ -239,6 +246,12 @@ describe("Home, People active", () => {
             workspace_memberships: [
               { workspace_id: "ws-a", name: "Platform", role: "owner" },
             ],
+            workspaces: ["ws-a", "ws-b"].map((id) => ({
+              workspace_id: id,
+              name: id,
+              role: "owner",
+              inherited: id === "ws-b",
+            })),
           }),
         )
       }
@@ -268,9 +281,11 @@ describe("Home, People active", () => {
         return Response.json({ count: 3 })
       }
       if (path === "/organizations/me/spend-ceilings") {
-        return Response.json({ data: [], count: 0 })
+        return Response.json({ data: ceilings, count: ceilings.length })
       }
-      if (path === "/workspaces") return Response.json({ data: [], count: 0 })
+      if (path === "/workspaces") {
+        return Response.json({ data: workspaces, count: workspaces.length })
+      }
       return Response.json([])
     })
     return counts
@@ -279,6 +294,7 @@ describe("Home, People active", () => {
   async function renderHome(url: string, { hasTraces = true } = {}) {
     await renderWithRouter(<TeamHome />, {
       url,
+      routes: [{ path: "/traces", element: <LocationProbe /> }],
       shell: (
         <Provider>
           <DeploymentProvider
@@ -335,6 +351,90 @@ describe("Home, People active", () => {
       expect(
         await screen.findByText("No personal limit: organization admin"),
       ).toBeVisible()
+    },
+  )
+
+  it.each([
+    ["no workspace", [], "No personal limit: organization admin"],
+    ["one", placed("olu", "ws-b", "Olu Ade").workspaces, "No limit"],
+  ])(
+    "words the limit of an admin added to %s, over all workspaces",
+    async (_case, workspaces, expected) => {
+      mockApi([
+        { ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces },
+      ])
+      await renderHome("/?by=people")
+      const row = (await screen.findByText("Olu Ade")).closest("tr")
+      expect(
+        await within(row as HTMLElement).findByText(expected),
+      ).toBeVisible()
+    },
+  )
+
+  it("does not say an admin with a token limit has no personal limit", async () => {
+    mockApi(
+      [{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces: [] }],
+      {
+        ceilings: [
+          organizationSpendCeiling({
+            scope_type: "org_member",
+            scope_id: "m-olu",
+            max_budget: null,
+          }),
+        ],
+      },
+    )
+    await renderHome("/?by=people")
+    const row = (await screen.findByText("Olu Ade")).closest("tr")
+    expect(
+      await within(row as HTMLElement).findByText("No limit"),
+    ).toBeVisible()
+  })
+
+  it("stays in the workspace open for an admin who used none and was added to none", async () => {
+    window.localStorage.setItem("otari.dashboard.selectedWorkspace", "ws-b")
+    mockApi(
+      [{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces: [] }],
+      {
+        workspaces: [
+          { id: "ws-a", name: "Platform" },
+          { id: "ws-b", name: "Data" },
+        ],
+      },
+    )
+    const user = userEvent.setup()
+    await renderHome("/?by=people")
+    await user.click(await screen.findByText("Olu Ade"))
+    await screen.findByTestId("location")
+    expect(
+      window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+    ).toBe("ws-b")
+  })
+
+  it.each([
+    ["is not loaded", []],
+    [
+      "is, and nothing they used cost anything",
+      [
+        { id: "ws-a", name: "Platform" },
+        { id: "ws-b", name: "Data" },
+      ],
+    ],
+  ])(
+    "opens an admin's sessions where they were added when the workspace list %s",
+    async (_case, workspaces) => {
+      mockApi([{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin" }], {
+        workspaces,
+      })
+      const user = userEvent.setup()
+      await renderHome("/?by=people")
+      await user.click(await screen.findByText("Olu Ade"))
+      expect((await screen.findByTestId("location")).textContent).toContain(
+        "/traces",
+      )
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-b")
     },
   )
 

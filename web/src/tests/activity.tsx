@@ -286,6 +286,7 @@ export function mockApi(
                   workspace_id: opts.workspace,
                   name: "Production",
                   role: "owner",
+                  inherited: false,
                 },
               ]
             : [],

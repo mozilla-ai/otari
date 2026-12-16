@@ -181,7 +181,12 @@ async function renderMemberHome({
                   { workspace_id: PLATFORM, name: "Platform", role: "member" },
                 ],
                 workspaces: [
-                  { workspace_id: PLATFORM, name: "Platform", role: "member" },
+                  {
+                    workspace_id: PLATFORM,
+                    name: "Platform",
+                    role: "member",
+                    inherited: false,
+                  },
                 ],
               }
             : AS_WEI,
@@ -474,7 +479,7 @@ describe("MemberHome, the limit on the member", () => {
     })
     expect(await screen.findByText("Used up this week")).toBeVisible()
     expect(
-      screen.getByText("Everyone in Platform has this limit."),
+      screen.getByText("The limit for each person in Platform."),
     ).toBeVisible()
   })
 

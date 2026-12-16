@@ -275,7 +275,7 @@ describe("the words under a member's limit", () => {
       memberLimitNote(set(40, { isEveryone: true, count: 2 }), "Platform"),
     ).toBe("The tightest of 2 limits on you.")
     expect(memberLimitNote(set(40, { isEveryone: true }), "Platform")).toBe(
-      "Everyone in Platform has this limit.",
+      "The limit for each person in Platform.",
     )
     expect(memberLimitNote({ kind: "none" }, "Platform")).toBe(undefined)
   })

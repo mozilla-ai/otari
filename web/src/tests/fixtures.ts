@@ -271,10 +271,16 @@ export function organizationContext(
     // Empty by default: a test that needs the caller added to a workspace names
     // it.
     workspace_memberships: [],
-    // What the server answers for anyone added to every workspace there is. A
-    // test about an owner or admin who was not names `workspaces`.
+    // What the server answers for anyone added to every workspace there is, at
+    // least an admin in each if they manage the organization. A test about an
+    // owner or admin who was not added names `workspaces`.
     workspaces: (overrides.workspace_memberships ?? []).map((one) => ({
       ...one,
+      role:
+        ["owner", "admin"].includes(overrides.role ?? "owner") &&
+        one.role !== "owner"
+          ? "admin"
+          : one.role,
       inherited: false,
     })),
     // True by default because the fixture models a fresh deployment whose

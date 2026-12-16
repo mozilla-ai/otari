@@ -161,7 +161,9 @@ export function PersonBudget({
         ) : undefined
       }
     >
-      {isReadFailed && !binding ? null : inherited && !binding ? (
+      {isReadFailed && !binding ? null : inherited &&
+        !binding &&
+        !limits.hasOtherLimit ? (
         <p className="text-body text-muted">
           No personal limit: {inherited.as}. {inherited.note}.
         </p>
@@ -183,7 +185,7 @@ export function PersonBudget({
           )}
         />
       )}
-      {inherited && binding ? (
+      {inherited && (binding || limits.hasOtherLimit) ? (
         <p className="text-caption">
           {inherited.note}: {inherited.as}.
         </p>

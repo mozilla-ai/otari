@@ -171,7 +171,8 @@ export function WorkspaceGeneralForm({
             />
             <span className="text-caption">
               Each member gets their own allowance of this budget. A change
-              applies to members who join afterwards. {DEFAULT_LIMIT_REACH}
+              applies to members who join afterwards.
+              {selectedBudget === NO_DEFAULT ? null : ` ${DEFAULT_LIMIT_REACH}`}
             </span>
           </>
         ) : null}
