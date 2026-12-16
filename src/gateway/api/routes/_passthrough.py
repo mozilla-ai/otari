@@ -857,15 +857,17 @@ async def run_passthrough(
                 model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
             )
         except asyncio.CancelledError:
-            await refund_reservation(db, reservation)
+            await run_to_completion(refund_reservation(db, reservation))
             raise
         if unoffered is not None:
-            raise await _refuse(
-                reservation,
-                resolved,
-                status.HTTP_424_FAILED_DEPENDENCY,
-                unoffered,
-                **error_headers(PROVIDER_NOT_CONFIGURED),
+            raise await run_to_completion(
+                _refuse(
+                    reservation,
+                    resolved,
+                    status.HTTP_424_FAILED_DEPENDENCY,
+                    unoffered,
+                    **error_headers(PROVIDER_NOT_CONFIGURED),
+                )
             )
 
     # The estimate is held on the organization's funds so concurrent calls cannot all pass the
