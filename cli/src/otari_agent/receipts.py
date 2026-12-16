@@ -1,10 +1,4 @@
-"""`otari receipts`: let Otari price each Git branch, by reporting which one a session works in.
-
-Off until `otari receipts on`, because the report carries a repository and a
-branch name. Turning it on changes only what `otari setup` wrote: the settings
-`otari claude` starts Claude Code with, and the environment `otari pi` starts
-pi with. See :mod:`otari_agent.task_context` for what is sent and how.
-"""
+"""Off until `otari receipts on`, because the report carries a repository and a branch name."""
 
 from __future__ import annotations
 
@@ -26,10 +20,7 @@ from otari_agent._common import (
 
 
 def _apply(*, on: bool) -> bool:
-    """Rewrite Claude Code's Otari settings to match the choice, then record it; True when that file was there.
-
-    The settings first: a write that fails there leaves the choice as it was, so the same command repairs it.
-    """
+    """Settings first: a failed write leaves the choice as it was, so the same command repairs it."""
     settings = claude_settings_path()
     document = read_state(settings)
     if document is not None:

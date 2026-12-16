@@ -1,12 +1,5 @@
-"""`otari routing`: let Otari pick the model each new subagent starts on, in Claude Code and pi.
-
-`otari setup` connects the tools; this turns on the subagent router for them. In Claude Code that is the
-`otari-router` plugin, installed for every session, plain `claude` included: Otari picks among Claude Code's own
-haiku, sonnet and opus. In pi it is the pi-otari extension with pi-subagents, and the models to choose among are
-named in pi's settings. Each pick is one decision call billed to this machine's Otari key.
-
-What `routing on` adds is recorded in Otari's setup file, so `routing off` and `otari logout` remove exactly that
-and nothing the person had before.
+"""What `routing on` adds is recorded in Otari's setup file, so `routing off` and `otari logout`
+remove exactly that.
 """
 
 from __future__ import annotations
@@ -55,38 +48,29 @@ from otari_agent._pi_tools import (
 )
 from otari_agent.claude_code_paths import claude_user_settings_path
 
-# How long the key this asks for when the stored one may not use the router lives.
 _ROUTING_KEY_LIFETIME = "30-days"
 PLUGIN = "otari-router@otari"
 MARKETPLACE = "mozilla-ai/otari"
-# What the marketplace is called once added: the name its own marketplace file declares.
 MARKETPLACE_NAME = PLUGIN.split("@", 1)[1]
 PI_EXTENSIONS = (PI_OTARI_SOURCE, "npm:pi-subagents")
-# What each candidate is for, simplest work first. Two candidates take the first and the last.
 TIERS = (
     "Simple, mechanical work: find, search, read and report.",
     "Moderate reasoning: contained code changes, tests.",
     "Hard reasoning: design choices, subtle bugs, large refactors.",
 )
-# How the output names the kind of task each candidate takes.
 _TASKS = {TIERS[0]: "simple", TIERS[1]: "moderate", TIERS[2]: "hard"}
 _TASK_WIDTH = max(map(len, _TASKS.values()))
-# The gateway's default candidates for Claude Code, shown when its answer does not list them.
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
-# The probe's task reads as simple work, so a router that answers shows its cheapest pick.
 PROBE_TASK = "Find where the config file is read and report the function names."
 TOOL_IDS = ("claude-code", "pi")
 _LABELS = {"claude-code": "Claude Code", "pi": "pi"}
 _BINARIES = {"claude-code": "claude", "pi": "pi"}
 
-# Replaced in tests: every change to a tool goes through its own CLI.
 _run = subprocess.run
 
 
 @dataclass(frozen=True)
 class Probe:
-    """What the gateway said when asked for one recommendation."""
-
     status: int
     model: str | None = None
     detail: str = ""
@@ -97,11 +81,7 @@ def _tool(argv: list[str], *, stdin: str = "") -> subprocess.CompletedProcess[st
     return run_tool(argv, stdin=stdin, runner=_run)
 
 
-# --------------------------------------------------------------------------- the gateway
-
-
 def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dict[str, str] | None) -> Probe:
-    """Ask for one recommendation, as the tool would at a spawn. One decision call, billed to the key."""
     body: dict[str, Any] = {
         "harness": tool,
         "session_id": f"otari-routing-check-{uuid.uuid4()}",
@@ -123,7 +103,8 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
         answer = {}
     detail = answer.get("detail") if isinstance(answer, dict) else None
     model = answer.get("model") if isinstance(answer, dict) else None
-    # Its keys are the models the router chose among, which an operator may have changed from the defaults.
+    # Its keys are the models the router chose among, which an operator may have changed from the
+    # defaults.
     odds = answer.get("probabilities") if isinstance(answer, dict) else None
     return Probe(
         response.status_code,
@@ -134,7 +115,6 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
 
 
 def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]]:
-    """The workspace's models with what a million input and output tokens cost together."""
     try:
         response = client.get(f"{base}{API_ROOT}/models", headers=auth_headers(key))
     except httpx.HTTPError:
@@ -164,10 +144,6 @@ def _tiered(names: list[str]) -> dict[str, str]:
 
 
 def pick_candidates(served: list[tuple[str, float]], wanted: list[str] | None) -> dict[str, str]:
-    """Up to three models to choose among, simplest work first, each with what it is for.
-
-    `wanted` names them in that order; otherwise the cheapest, the middle and the dearest served model.
-    """
     if wanted:
         names = wanted
     else:
@@ -196,7 +172,6 @@ def _refused(probe: Probe, base: str) -> SetupError:
 
 
 def _remaining_ask(cap: dict[str, Any]) -> str:
-    """What to suggest for the replacement key: what the old one has left, up to the cent, never below one request."""
     left = float(cap.get("remaining_usd", cap["limit_usd"]))
     cents = max(math.ceil(round(left * 100, 6)), math.ceil(round(MIN_REQUEST_USD * 100, 6)))
     return f"{cents / 100:.2f}"
@@ -205,7 +180,6 @@ def _remaining_ask(cap: dict[str, Any]) -> str:
 def _key_that_may_ask(
     client: httpx.Client, base: str, store: KeyStore, key: str, *, open_browser: bool, say: Any
 ) -> str:
-    """The stored key when it may ask the router; otherwise a new one, approved in the browser."""
     try:
         response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=auth_headers(key))
     except httpx.HTTPError:
@@ -221,7 +195,6 @@ def _key_that_may_ask(
     except httpx.HTTPError:
         raise unreachable_error(base) from None
     except (ValueError, AttributeError):
-        # The suggested amount is a courtesy: a budget this cannot read just means no suggestion.
         body = {}
     cap = own_cap(body)
     # What is left, not the old limit: spend so far does not come back with the new key.
@@ -252,9 +225,6 @@ def _key_that_may_ask(
     return new_key
 
 
-# --------------------------------------------------------------------------- Claude Code
-
-
 def _claude_plugin_installed() -> bool:
     done = _tool(["claude", "plugin", "list", "--json"])
     try:
@@ -265,9 +235,9 @@ def _claude_plugin_installed() -> bool:
 
 
 def _claude_marketplace_known() -> bool:
-    """Whether Claude Code already knew the Otari marketplace before `routing on` added it."""
     done = _tool(["claude", "plugin", "marketplace", "list", "--json"])
-    # An answer this cannot read counts as known: keeping a marketplace beats removing one the user relies on.
+    # An answer this cannot read counts as known: keeping a marketplace beats removing one the user
+    # relies on.
     if done.returncode != 0:
         return True
     try:
@@ -278,7 +248,9 @@ def _claude_marketplace_known() -> bool:
 
 
 def _drop_empty_marketplace_list() -> None:
-    """Drop the `extraKnownMarketplaces` key Claude Code leaves behind empty after removing the only one."""
+    """Claude Code leaves an empty `extraKnownMarketplaces` key behind after removing the only
+    marketplace.
+    """
     path = claude_user_settings_path()
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
@@ -290,8 +262,8 @@ def _drop_empty_marketplace_list() -> None:
 
 
 def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str, Any]:
-    # A plugin or marketplace the user had before routing was on stays when it goes off; a second `on` keeps the
-    # first answer.
+    # A plugin or marketplace the user had before routing stays when it goes off; a second `on`
+    # keeps the first answer.
     preinstalled = previous["preinstalled"] if previous and "preinstalled" in previous else _claude_plugin_installed()
     known = (
         previous["marketplace_preinstalled"]
@@ -311,7 +283,6 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
         stdin=json.dumps({"otari_url": base, "otari_api_key": key}),
     )
     if done.returncode != 0:
-        # Nothing is recorded yet, so `routing off` could not find what this left installed.
         if not preinstalled:
             _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         if not known:
@@ -327,7 +298,8 @@ def _claude_off(recorded: dict[str, Any]) -> None:
         done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         if done.returncode != 0 and "not_installed" not in done.stdout:
             raise tool_error("Removing the otari-router plugin", done)
-    # A record from before this flag existed says only whether the plugin was the user's; their plugin needs it.
+    # A record from before this flag existed says only whether the plugin was the user's; their
+    # plugin needs the marketplace.
     if not recorded.get("marketplace_preinstalled", recorded.get("preinstalled", False)):
         done = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
         if done.returncode == 0:
@@ -336,14 +308,11 @@ def _claude_off(recorded: dict[str, Any]) -> None:
             raise tool_error("Removing the Otari plugin marketplace from Claude Code", done)
 
 
-# --------------------------------------------------------------------------- pi
-
-
 def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[str, Any]:
     version = pi_version(runner=_run)
     if version is not None and version < PI_MIN_VERSION:
         raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
-    read_json_dict(pi_settings_path())  # a settings file that is not JSON stops here, before anything is installed
+    read_json_dict(pi_settings_path())
     installed = list((previous or {}).get("installed", []))
     for extension in PI_EXTENSIONS:
         if pi_package_listed(extension):
@@ -383,13 +352,9 @@ def _pi_off(recorded: dict[str, Any]) -> None:
         _tool(["pi", "remove", extension])
 
 
-# --------------------------------------------------------------------------- commands
-
-
 def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
-    """Undo one tool's routing; a tool that is gone or will not cooperate is a warning, never a stop.
-
-    Returns False only when the tool is there but the teardown failed, so the record is worth keeping.
+    """Returns False only when the tool is there but the teardown failed, so the record is worth
+    keeping.
     """
     if shutil.which(_BINARIES[tool]) is None:
         say(f"{_LABELS[tool]} is not installed, so its routing setup was left as it is.")
@@ -406,7 +371,6 @@ def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
 
 
 def routing_off_all(say: Any) -> list[str]:
-    """Undo every `routing on`; what `otari logout` calls. Returns the tools it was on for."""
     recorded = read_manifest().get("routing") or {}
     for tool, entry in recorded.items():
         _teardown(tool, entry, say)
@@ -467,7 +431,6 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
     if key is None:
         raise SetupError("Not set up. Run otari setup first.")
     chosen = _selected(tools)
-    # A model named twice is one candidate, so `a,a` is too few and `a,b,a` is two.
     wanted = list(dict.fromkeys(name.strip() for name in models.split(",") if name.strip())) if models else None
     if wanted is not None and not 2 <= len(wanted) <= len(TIERS):  # noqa: PLR2004
         raise click.BadParameter(
@@ -478,7 +441,6 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
             recorded = dict(read_manifest().get("routing") or {})
-            # Printed once every tool is on, so a failure part way never follows a line saying it worked.
             lines: list[str] = []
             for tool in chosen:
                 candidates = None
