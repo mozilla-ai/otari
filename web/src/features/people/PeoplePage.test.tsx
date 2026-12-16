@@ -179,8 +179,8 @@ async function renderPeople(
           })),
           failed: [],
         })
-      case "/organizations/me/traces":
-        return Response.json({ items: [], total: 0 })
+      case "/organizations/me/traces/count/by-user":
+        return Response.json({ items: [] })
       case "/organizations/me/keys":
         return Response.json([])
       case "/organizations/me/usage/summary":

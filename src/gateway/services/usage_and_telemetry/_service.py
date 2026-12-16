@@ -1,5 +1,3 @@
-"""The usage domain's reads, each in a block of its own on the Unit of Work it was built with."""
-
 import uuid
 from collections.abc import Collection
 from dataclasses import replace
@@ -53,20 +51,12 @@ from gateway.services.usage_and_telemetry._window import (
 )
 from gateway.types.traces import SearchChargeLine
 
-# How many rows each breakdown returns before the remainder is folded into a
-# single synthesized "other" row (so the tables still reconcile with the totals).
 _BREAKDOWN_TOP_N = 100
 
-# Sessions (``source_label``) are an order of magnitude higher-cardinality than
-# models or users: one agent workload can open hundreds of them in a month, and
-# the interesting signal is a long-ish head ("which tasks burned the budget"),
-# not just the top few. Give that dimension a deeper cap so the head is not
-# swallowed by the "other" fold.
+# Sessions are far higher-cardinality than models or users, so they get a deeper cap to keep the
+# head out of the other fold.
 _SESSION_BREAKDOWN_TOP_N = 250
 
-# Every breakdown a summary can compute, mapped to its top-N cap. A dimension name
-# is the ``by_<name>`` response field it fills, so a caller reads the selector and
-# the payload with one vocabulary.
 _SUMMARY_DIMENSIONS: dict[str, int] = {
     "model": _BREAKDOWN_TOP_N,
     "user": _BREAKDOWN_TOP_N,
@@ -77,21 +67,15 @@ _SUMMARY_DIMENSIONS: dict[str, int] = {
     "provider": _BREAKDOWN_TOP_N,
 }
 
-# The failure taxonomy (``errors_by_status_code``) is a GROUP BY pass like the
-# breakdowns above, but it groups failures by status code rather than spend by a
-# dimension, so it is selectable by name without living in _SUMMARY_DIMENSIONS.
-# It is the one dimension whose response field is not ``by_<name>``.
+# The failure taxonomy is the one dimension whose response field is not ``by_<name>``.
 _ERROR_TAXONOMY_DIMENSION = "status_code"
 _TOOL_DIMENSION = "tool"
 _ALL_SUMMARY_DIMENSIONS: set[str] = set(_SUMMARY_DIMENSIONS) | {_ERROR_TAXONOMY_DIMENSION, _TOOL_DIMENSION}
 
-# A grouped series names its dimension by the column; a breakdown by the response field.
 _SERIES_DIMENSIONS: dict[str, str] = {"model": "model", "user_id": "user", "api_key_id": "api_key", "source": "source"}
 
-# A session that reports more contexts than this is no agent changing branch, so the rest are not kept.
 MAX_TASK_CONTEXTS_PER_SESSION = 200
 
-# How many of a branch's sessions one receipt lists.
 _RECEIPT_SESSIONS = 200
 
 
@@ -102,12 +86,6 @@ def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple
 
 
 class UsageService:
-    """Usage rows, read inside a scope the caller derived.
-
-    A breakdown by user or by key is labeled with the user's alias or the key's
-    name, read through the domains that own them.
-    """
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -124,10 +102,7 @@ class UsageService:
         self._users = users
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
-        """Move these users' usage onto ``to_user_id``, clearing the caller-supplied fields that could name a person.
-
-        Where their sessions were working goes too: a repository or branch name can name a person.
-        """
+        """Task contexts go too, since a repository or branch name can name a person."""
         async with self._uow:
             await self._usage_logs.reassign_owner(user_ids, to_user_id)
             await self._task_contexts.delete_for_users(user_ids)
@@ -143,15 +118,8 @@ class UsageService:
         branch: str,
         observed_at: datetime,
     ) -> bool:
-        """Keep the repository and branch a session reports working in; False when nothing new was kept.
-
-        The session is the caller's own: its trace id is derived from the key's
-        workspace and user, as it is for the requests that session routes, so a
-        report can never attach to another user's or another tenant's session.
-        A report that repeats the context already in force is not kept, nor one
-        observed in the future, which would claim usage not yet spent. A session's
-        reports are read in the order they arrive, which is the order the hook's
-        queue sends them in.
+        """The trace id derives from the key's workspace and user, so a report cannot attach to
+        another user's or tenant's session.
         """
         now = datetime.now(UTC)
         at = min(observed_at if observed_at.tzinfo else observed_at.replace(tzinfo=UTC), now)
@@ -177,15 +145,12 @@ class UsageService:
         skip: int = 0,
         limit: int,
     ) -> ReceiptList:
-        """What each branch cost in a bounded window, dearest first.
-
-        Only usage this gateway served inside a session that reported where it
-        was working is counted, so the receipts need not add up to the window's spend.
+        """Only usage inside a session that reported where it worked is counted, so receipts need
+        not add up to the window's spend.
         """
         start, end = _utc_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
         async with self._uow:
-            # One row past the page says whether another page follows.
             rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
         return ReceiptList(
             items=[
@@ -217,11 +182,11 @@ class UsageService:
         user_ids: list[str] | None,
         workspace_id: uuid.UUID | None,
     ) -> ReceiptDetail | None:
-        """One branch's cost in a bounded window by model and by session, or None when nothing was spent on it."""
         start, end = _utc_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
         async with self._uow:
-            # Read apart from the two lists: each is capped, and a total of a capped list is short.
+            # Totals are read apart from the two lists because each is capped and a total of a
+            # capped list is short.
             totals = await self._task_contexts.receipt_totals(filters, scope, repo=repo, branch=branch)
             if totals is None:
                 return None
@@ -259,23 +224,16 @@ class UsageService:
         )
 
     async def expire_task_contexts(self, *, observed_before: datetime) -> int:
-        """Delete the contexts of every session whose first one is older than ``observed_before``; returns how many."""
         async with self._uow:
             return await self._task_contexts.delete_expired_sessions(observed_before)
 
     async def served_traffic(self, *, workspace_ids: Collection[uuid.UUID], since: datetime) -> list[ServedTraffic]:
-        """The requests served here since ``since`` in these workspaces, by name sent, offering reached and key."""
         async with self._uow:
             return await self._usage_logs.served_traffic(workspace_ids=workspace_ids, since=since)
 
     async def offering_speed(
         self, *, workspace_ids: Collection[uuid.UUID], offerings: Collection[tuple[str, str, str]]
     ) -> dict[str, OfferingSpeed]:
-        """How fast each offering answered these workspaces' requests lately, keyed by selector.
-
-        ``offerings`` holds ``(selector, instance, model id)``. An offering with too
-        few measured requests is absent.
-        """
         async with self._uow:
             samples = await self._usage_logs.speed_samples(
                 workspace_ids=workspace_ids,
@@ -286,13 +244,8 @@ class UsageService:
         return speed_by_selector(samples, offerings)
 
     async def page(self, filters: UsageFilters, scope: UsageScope, *, skip: int, limit: int) -> list[UsageEntry]:
-        """The rows matching these filters inside this scope, most recent first, each labeled with its user and key.
-
-        The labels are read for the whole page at once rather than per row, and
-        rather than left to the client: naming a page of rows must not cost a round
-        trip each, nor oblige a dashboard to hold every user and every key in memory
-        to label 100 rows. A row whose owner was deleted still comes back, with a
-        null label.
+        """Labels are read for the whole page at once, and a row whose owner was deleted still comes
+        back with a null label.
         """
         async with self._uow:
             rows = await self._usage_logs.page(filters, scope, skip=skip, limit=limit)
@@ -310,25 +263,19 @@ class UsageService:
         ]
 
     async def count(self, filters: UsageFilters, scope: UsageScope, *, imported_only: bool = False) -> int:
-        """How many rows match these filters inside this scope; with ``imported_only``, only imported rows."""
         async with self._uow:
             return await self._usage_logs.count_matching(filters, scope, imported_only=imported_only)
 
     async def search_lines(
         self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
     ) -> dict[str, tuple[SearchChargeLine, ...]]:
-        """The web search lines settled on each of these rows in ``workspace_id``, by row id, for its trace."""
         async with self._uow:
             breakdowns = await self._usage_logs.pricing_breakdowns(workspace_id, attempt_ids)
         return {row_id: lines for row_id, breakdown in breakdowns.items() if (lines := search_charge_lines(breakdown))}
 
     async def request_settlement(self, request_id: str, *, api_key_id: str | None) -> RequestSettlement | None:
-        """What one request settled at, or ``None`` until the row that settles it is written.
-
-        With ``api_key_id`` only that key's rows count, so another key's request
-        reads the same as one that does not exist. Absorbed rows and a vision
-        side-call alone mean the row that settles the request has not been written
-        yet.
+        """With ``api_key_id`` only that key's rows count, so another key's request reads the same
+        as one that does not exist.
         """
         async with self._uow:
             rows = await self._usage_logs.request_rows(request_id, api_key_id=api_key_id)
@@ -351,7 +298,6 @@ class UsageService:
         )
 
     async def cost_and_requests(self, filters: UsageFilters, scope: UsageScope) -> tuple[float, int]:
-        """The spend and the request count over the matching rows, counting requests as every summary does."""
         async with self._uow:
             return await self._usage_logs.cost_and_requests(filters, scope)
 
@@ -364,20 +310,10 @@ class UsageService:
         dimensions: list[SummaryDimension] | None,
         group_by_tag: str | None = None,
     ) -> UsageSummary:
-        """Totals, the requested breakdowns and a zero-filled series over a bounded window.
-
-        Each breakdown is its own ``GROUP BY`` pass, so ``dimensions`` names the
-        ones to compute; ``None`` computes them all.
-        """
         start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
-        # ``none`` is dropped rather than rejected: it exists only so a caller can send
-        # an empty selection, and it never contributes a dimension of its own.
         requested = _ALL_SUMMARY_DIMENSIONS if dimensions is None else {d for d in dimensions if d != "none"}
         async with self._uow:
-            # The totals and every requested breakdown come back from one read, so
-            # a summary that names several dimensions scans the window once rather
-            # than once per dimension (see UsageLogRepository.summary_aggregates).
             aggregates = await self._usage_logs.summary_aggregates(
                 filters,
                 scope,
@@ -389,10 +325,8 @@ class UsageService:
                 for name in _SUMMARY_DIMENSIONS
                 if name in requested
             }
-            # The failure taxonomy is a GROUP BY pass like the others, so it answers to the
-            # same selector rather than being charged to every caller: the tiles and the
-            # timeline ask for no dimensions at all. No window reaches the cap (HTTP has
-            # far fewer codes), so unlike the cost breakdowns there is no fold row.
+            # No window reaches the status code cap, so unlike the cost breakdowns there is no fold
+            # row.
             errors_by_status_code = (
                 [
                     UsageErrorCodeRow(status_code=code, error_class=error_class_for(code), requests=requests)
@@ -413,7 +347,6 @@ class UsageService:
                 else []
             )
             points = await self._usage_logs.series(filters, scope, bucket=bucket)
-        # Zero-fill empty buckets so the chart is time-linear (GROUP BY drops gaps).
         series = dense_series(start, end, bucket, {point.bucket_start: point for point in points})
         return UsageSummary(
             start_date=start.isoformat(),
@@ -436,10 +369,8 @@ class UsageService:
     async def grouped_series(
         self, filters: UsageFilters, scope: UsageScope, *, bucket: Bucket, group_by: SeriesGroupBy
     ) -> UsageGroupedSeries:
-        """A series split by one dimension: the window's top groups by spend, the rest folded into one.
-
-        The points are sparse, so it is the bucket grid that is bounded: an hourly
-        bucket over the widest window would otherwise be ~8.8k buckets for each group.
+        """Points are sparse, so the bucket grid is what is bounded; an hourly bucket over the
+        widest window would be about 8.8k per group.
         """
         start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
@@ -470,24 +401,10 @@ class UsageService:
     async def _breakdown(
         self, filters: UsageFilters, scope: UsageScope, totals: UsageTotals, *, dimension: str, limit: int
     ) -> list[UsageGroupRow]:
-        """One dimension's top groups, read on its own and labeled.
-
-        Used where the caller needs a single dimension rather than a whole
-        summary (:meth:`grouped_series`); the summary itself reads every
-        dimension it needs in one pass and labels those rows with :meth:`_labeled`.
-        """
         rows = await self._usage_logs.groups(filters, scope, dimension=dimension, limit=limit)
         return await self._labeled(rows, totals, dimension=dimension)
 
     async def _labeled(self, rows: list[UsageGroupRow], totals: UsageTotals, *, dimension: str) -> list[UsageGroupRow]:
-        """One dimension's top groups, labeled where the key is an opaque id, with the remainder folded.
-
-        The user and key dimensions are labeled because their keys are ids:
-        resolving the label here is what lets a client offer a user or key filter
-        without holding those whole tables. A model is labeled and grouped with
-        its other spellings (:func:`grouped_models`); a source or endpoint
-        already reads as its own name.
-        """
         if dimension == "model":
             return _with_fold(grouped_models(rows), totals)
         keys = {row.key for row in rows if row.key is not None}
@@ -505,9 +422,7 @@ class UsageService:
 
 
 def _with_fold(rows: list[UsageGroupRow], totals: UsageTotals) -> list[UsageGroupRow]:
-    """Append the groups past the cap as one synthesized ``other`` row, so a breakdown reconciles with the totals."""
-    # request_count is an exact integer, so a positive residual is the reliable
-    # signal that groups were folded; cost/tokens residuals follow from totals.
+    # request_count is an exact integer, so a positive residual reliably signals folded groups.
     residual_requests = totals.request_count - sum(row.requests for row in rows)
     if residual_requests <= 0:
         return rows

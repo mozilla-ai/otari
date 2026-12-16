@@ -1,16 +1,3 @@
-"""What a server's logo is and where to look for it, with no network and no database.
-
-Most registry entries name no icon, so each server gets a short list of places to
-try, best first: the icon its registry entry names, the publisher's and the
-website's touch icon and favicon, then the GitHub organization's avatar for an
-``io.github.*`` name. A server added by URL alone gets its host's. The first
-image that passes :func:`sniff_image` is the logo.
-
-Also here: whether a catalog entry is its maker's own server or someone else's
-(:func:`publisher_kind`), and how bright a logo is, so a dashboard can put a tile
-behind one that would vanish on its background.
-"""
-
 import asyncio
 import hashlib
 import io
@@ -21,11 +8,10 @@ from importlib import resources
 from typing import ClassVar, Literal, Self, cast
 from urllib.parse import urlsplit
 
-# A fetched logo larger than this is refused.
 MAX_LOGO_BYTES = 256 * 1024
-# An admin's upload: the dashboard sends a 256 px PNG, so this is generous.
+# The dashboard sends a 256 px PNG, so this is generous.
 MAX_UPLOAD_BYTES = 512 * 1024
-# A raster declaring more pixels than this is refused before it is decoded. A logo is shown small.
+# Refused before decoding; a logo is shown small.
 _MAX_PIXELS = 1024 * 1024
 
 PublisherKind = Literal["vendor", "community"]
@@ -40,7 +26,8 @@ _RASTER_SIGNATURES: tuple[tuple[bytes, str], ...] = (
     (b"\x00\x00\x01\x00", "image/x-icon"),
 )
 
-# A logo darker than this disappears on a dark background, and one lighter than LIGHT_LOGO_ABOVE on a light one.
+# A logo darker than this disappears on a dark background, and one lighter than ``LIGHT_LOGO_ABOVE``
+# on a light one.
 DARK_LOGO_BELOW = 0.35
 LIGHT_LOGO_ABOVE = 0.85
 _SAMPLE_SIZE = 64
@@ -53,8 +40,6 @@ _SHAPES = frozenset({"path", "rect", "circle", "ellipse", "polygon", "polyline",
 
 @dataclass(frozen=True)
 class Logo:
-    """An image the gateway serves as a logo."""
-
     content: bytes
     content_type: str
     etag: str
@@ -64,27 +49,23 @@ class Logo:
 
     @classmethod
     def of(cls, content: bytes, content_type: str) -> Self:
-        """The logo these bytes make, with its digest and how bright its ink is."""
         return cls(content, content_type, etag_of(content), logo_luminance(content, content_type))
 
     @classmethod
     async def measured(cls, content: bytes, content_type: str) -> Self:
-        """:meth:`of`, run on a worker thread: measuring decodes a raster, which would hold the event loop."""
+        """Run on a worker thread: measuring decodes a raster, which would hold the event loop."""
         return await asyncio.to_thread(cls.of, content, content_type)
 
     @staticmethod
     async def decodes(content: bytes) -> bool:
-        """Whether a raster's pixel data decodes in full, on a worker thread. Within the pixel cap only."""
         return await asyncio.to_thread(_raster_decodes, content)
 
     @staticmethod
     def sniff(content: bytes) -> str | None:
-        """The image type these bytes are, or None when they are no image a logo may be."""
         return sniff_image(content)
 
     @staticmethod
     def tone(luminance: float | None, tile: str = "auto") -> LogoTone | None:
-        """Which background a logo this bright needs a tile on (``logo_tone``)."""
         return logo_tone(luminance, tile)
 
 
@@ -93,7 +74,7 @@ def etag_of(content: bytes) -> str:
 
 
 def _parse_svg(content: bytes) -> ElementTree.Element | None:
-    """The root of a well-formed SVG, or None. A document type is refused outright, so no entity is ever expanded."""
+    """A document type is refused outright, so no entity is ever expanded."""
     head = content[:4096].lower()
     if b"<!doctype" in head or b"<!entity" in content.lower():
         return None
@@ -117,7 +98,6 @@ def _raster_size_ok(content: bytes) -> bool:
 
 
 def _raster_decodes(content: bytes) -> bool:
-    """Whether every pixel of a raster within the pixel cap decodes: a truncated or corrupt one does not."""
     from PIL import Image, UnidentifiedImageError  # noqa: PLC0415 - only logo handling needs it
 
     if not _raster_size_ok(content):
@@ -131,11 +111,7 @@ def _raster_decodes(content: bytes) -> bool:
 
 
 def sniff_image(content: bytes) -> str | None:
-    """The image type ``content`` really is, or None. Never trusts a Content-Type header.
-
-    An SVG counts only when it parses with no document type; a raster only when Pillow
-    reads its header and it is not absurdly large.
-    """
+    """Never trusts a Content-Type header; an SVG counts only when it parses with no document type."""
     for signature, content_type in _RASTER_SIGNATURES:
         if content.startswith(signature):
             return content_type if _raster_size_ok(content) else None
@@ -148,7 +124,6 @@ def sniff_image(content: bytes) -> str | None:
 
 
 def _channel_luminance(red: float, green: float, blue: float) -> float:
-    """Rec. 709 luma of 0 to 1 sRGB values."""
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
@@ -173,7 +148,6 @@ def _raster_luminance(content: bytes) -> float | None:
         image.thumbnail((_SAMPLE_SIZE, _SAMPLE_SIZE))
         rgba = image.convert("RGBA")
         width, height = rgba.size
-        # RGBA mode: every pixel is four 0 to 255 channels.
         pixels = cast(list[tuple[int, int, int, int]], list(rgba.get_flattened_data()))
     # A logo drawn on its own filled square never fades into a background, whatever its colors.
     edge = [
@@ -201,9 +175,8 @@ def _declared_fill(element: ElementTree.Element) -> str | None:
 
 
 def _svg_luminance(content: bytes) -> float | None:
-    """Average brightness of the flat colors an SVG's shapes paint with, fills inherited as SVG inherits them.
-
-    A shape with no fill anywhere above it paints black. Gradients and colors this cannot read are skipped.
+    """A shape with no fill anywhere above it paints black; gradients and unreadable colors are
+    skipped.
     """
     root = _parse_svg(content)
     if root is None:
@@ -224,7 +197,6 @@ def _svg_luminance(content: bytes) -> float | None:
 
 
 def logo_luminance(content: bytes, content_type: str) -> float | None:
-    """How bright a logo's ink is, 0 to 1, or None when it cannot be told. Never raises."""
     try:
         if content_type == "image/svg+xml":
             return _svg_luminance(content)
@@ -238,8 +210,6 @@ def make_logo(content: bytes, content_type: str) -> Logo:
 
 
 def logo_tone(luminance: float | None, tile: str = "auto") -> LogoTone | None:
-    """``dark`` when the logo needs a light tile on a dark background, ``light`` a gray one on a light
-    background, ``tile`` one on every theme, None when it reads on both or an admin said never."""
     if tile == "never":
         return None
     if tile == "always":
@@ -276,29 +246,21 @@ _HOSTING_SUFFIXES = frozenset(
 )
 _SHARED_SUFFIXES = _COUNTRY_SUFFIXES | _HOSTING_SUFFIXES
 
-# Makers' own servers the rule in :func:`publisher_kind` cannot recognize, as (registry name, endpoint host).
-# HAND-MAINTAINED, and each entry needs evidence from the maker itself, checked on the date given.
+# HAND-MAINTAINED: each entry needs evidence from the maker itself.
 OFFICIAL_ENDPOINTS: frozenset[tuple[str, str]] = frozenset(
     {
-        # GitHub serves it from a domain not named GitHub. The README of github.com/github/github-mcp-server
-        # gives this URL as the remote server, and the registry lists it under GitHub's own organization.
-        # Checked 2026-11-12.
+        # GitHub serves it from a domain not named GitHub; its README gives this URL and the
+        # registry lists it under GitHub's own organization.
         ("io.github.github/github-mcp-server", "api.githubcopilot.com"),
-        # On atlassian.com under Atlassian's own namespace; only its title ("Atlassian Rovo MCP Server") says
-        # more than the domain's name. Checked 2026-11-12.
+        # On atlassian.com under Atlassian's own namespace; only its title says more than the
+        # domain's name.
         ("com.atlassian/atlassian-mcp-server", "mcp.atlassian.com"),
-        # Popular entries published under a GitHub account or on a domain other than their namespace's. Each
-        # endpoint is the one the maker's own page gives, checked 2026-11-17:
-        # Sentry: the README of github.com/getsentry/sentry-mcp, and docs.sentry.io/product/sentry-mcp/.
+        # Popular entries published under a GitHub account or a domain other than their namespace's;
+        # each endpoint is the one the maker's own page gives.
         ("io.github.getsentry/sentry-mcp", "mcp.sentry.dev"),
-        # Upstash: the README of github.com/upstash/context7 gives this URL for the remote server.
         ("io.github.upstash/context7", "mcp.context7.com"),
-        # Grafana: grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/ (Grafana Cloud only), and the
-        # server.json of github.com/grafana/mcp-grafana declares it as that server's remote.
         ("io.github.grafana/mcp-grafana", "mcp.grafana.com"),
-        # PostHog: posthog.com/docs/model-context-protocol calls it PostHog's hosted endpoint.
         ("io.github.PostHog/mcp", "mcp.posthog.com"),
-        # Neon: neon.com/docs/ai/neon-mcp-server, and github.com/neondatabase/mcp-server-neon publishes com.neon/mcp.
         ("com.neon/mcp", "mcp.neon.tech"),
     }
 )
@@ -314,7 +276,6 @@ def _host(url_or_host: str | None) -> str:
 
 
 def registrable_domain(url_or_host: str | None) -> str | None:
-    """The domain its owner registered: ``mcp.stripe.com`` is ``stripe.com``, ``foo.vercel.app`` itself."""
     labels = [label for label in _host(url_or_host).split(".") if label]
     for size in (3, 2):
         if len(labels) > size and ".".join(labels[-size:]) in _SHARED_SUFFIXES:
@@ -323,7 +284,6 @@ def registrable_domain(url_or_host: str | None) -> str | None:
 
 
 def _github_owner(name: str) -> str | None:
-    """The GitHub account a server is published under, when its namespace is ``io.github.<account>``."""
     labels = name.partition("/")[0].split(".")
     if len(labels) >= 3 and labels[:2] == ["io", "github"]:
         return labels[2]
@@ -331,11 +291,6 @@ def _github_owner(name: str) -> str | None:
 
 
 def publisher_from_name(name: str) -> str:
-    """Who publishes a server, from its registry namespace.
-
-    ``com.stripe/mcp`` is ``stripe.com``, ``com.paypal.mcp/mcp`` is ``paypal.com``, and
-    ``io.github.getsentry/x`` is ``github.com/getsentry``.
-    """
     owner = _github_owner(name)
     if owner is not None:
         return f"github.com/{owner}"
@@ -350,8 +305,6 @@ def _letters(value: str) -> str:
 
 
 def _is_named(title: str, domain: str) -> bool:
-    """Whether ``title`` is the name of ``domain`` and no more: "Figma MCP Server" and "Monday.com" are, on
-    figma.com and monday.com; "Fudge for Shopify" on fudge.ai is not."""
     label, *suffix = domain.split(".")
     words = [word for word in re.split(r"[^a-z0-9]+", title.lower()) if word and word not in _GENERIC_TITLE_WORDS]
     while len(words) > 1 and words[-1] in suffix:
@@ -360,15 +313,8 @@ def _is_named(title: str, domain: str) -> bool:
 
 
 def publisher_kind(name: str, title: str, url: str) -> PublisherKind:
-    """``vendor`` when the server is its maker's own, on the maker's own domain, else ``community``.
-
-    Only the registry namespace is checked by the registry (a reverse-DNS namespace by proving the
-    domain), so it is the only field this trusts: the endpoint must sit on the namespace's own
-    registered domain, which is not a hosting platform's, and the title must be that domain's name
-    and no more ("Fudge for Shopify" on fudge.ai is nobody's official Shopify server). A website or
-    title the publisher writes never earns the badge, and neither does an ``io.github`` namespace,
-    which proves a GitHub account and no domain. A server on ``OFFICIAL_ENDPOINTS`` is vendor without
-    the rule.
+    """Only the registry namespace is verified, so it is the only field trusted; ``io.github``
+    proves a GitHub account and no domain.
     """
     if (name, _host(url)) in OFFICIAL_ENDPOINTS:
         return "vendor"
@@ -388,14 +334,11 @@ def _site_icons(host: str) -> list[str]:
 
 
 def _site_page(host: str) -> str:
-    """A site's home page, whose declared icons are tried when the usual paths hold none."""
     return f"https://{host}/"
 
 
 def catalog_logo_sources(name: str, website_url: str | None, icon_url: str | None) -> list[str]:
-    """Where to look for a catalog server's logo, best first.
-
-    A GitHub organization's avatar comes last: it is the publisher's, not always the server's
+    """A GitHub organization's avatar comes last: it is the publisher's, not always the server's
     (Context7 is published by upstash).
     """
     sources: list[str] = [icon_url] if icon_url else []
@@ -418,7 +361,6 @@ def catalog_logo_sources(name: str, website_url: str | None, icon_url: str | Non
 
 
 def _url_host(url: str) -> str:
-    """The host of an http or https URL, or "" for anything else."""
     try:
         parts = urlsplit(url.strip())
     except ValueError:
@@ -429,7 +371,6 @@ def _url_host(url: str) -> str:
 
 
 def host_logo_sources(url: str) -> list[str]:
-    """Where to look for the logo of a server known only by its URL: its owner's site, then its own host."""
     host = _url_host(url)
     if not host:
         return []
@@ -443,7 +384,6 @@ def host_logo_sources(url: str) -> list[str]:
 
 
 def host_key(url: str) -> str | None:
-    """The logo key of a server known only by its URL, or None for a URL with no host."""
     host = _url_host(url)
     return f"host:{host}" if host else None
 
@@ -452,8 +392,7 @@ def catalog_key(name: str) -> str:
     return f"catalog:{name}"
 
 
-# Bundled logos for servers on the Popular list, keyed by registry name. From Simple Icons
-# (https://simpleicons.org), whose icon data is CC0-1.0; the marks stay their owners' trademarks.
+# From Simple Icons (CC0-1.0); the marks stay their owners' trademarks.
 _BUNDLED_FILES: dict[str, str] = {
     "com.stripe/mcp": "stripe.svg",
     "com.paypal.mcp/mcp": "paypal.svg",
@@ -467,7 +406,6 @@ _bundled_cache: dict[str, Logo] = {}
 
 
 def bundled_logo(name: str) -> Logo | None:
-    """The logo shipped with Otari for this catalog name, or None."""
     file_name = _BUNDLED_FILES.get(name)
     if file_name is None:
         return None

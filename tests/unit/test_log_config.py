@@ -294,3 +294,43 @@ def test_debug_level_logs_health_probes_too() -> None:
     config = log_config.uvicorn_log_config(logging.DEBUG, probe_paths=("/api/v1/health",))
 
     assert "probes" not in config["handlers"]["access"]["filters"]
+
+
+class _Collected(logging.Handler):
+    """A handler attached after the config, as an OpenTelemetry exporter is, keeping each message."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+def test_no_access_line_carries_the_callers_address(capsys: pytest.CaptureFixture[str]) -> None:
+    import logging.config
+
+    config = log_config.uvicorn_log_config()
+    loggers = [logging.getLogger(name) for name in config["loggers"]]
+    saved = [(each.handlers[:], each.level, each.propagate, each.filters[:]) for each in loggers]
+    access = logging.getLogger("uvicorn.access")
+    exported = _Collected()
+    try:
+        logging.config.dictConfig(config)
+        access.addHandler(exported)
+        access.info('%s - "%s %s HTTP/%s" %d', "203.0.113.7:51234", "GET", "/api/v1/models", "1.1", 200)
+    finally:
+        for each, (handlers, level, propagate, filters) in zip(loggers, saved, strict=True):
+            each.handlers, each.level, each.propagate, each.filters = handlers, level, propagate, filters
+
+    printed = capsys.readouterr().out
+    assert "203.0.113.7" not in printed
+    assert '"GET /api/v1/models HTTP/1.1" 200' in printed
+    assert exported.messages == ['"GET /api/v1/models HTTP/1.1" 200']
+
+
+def test_a_record_that_is_not_an_access_line_is_left_alone() -> None:
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "%s connected", ("203.0.113.7",), None)
+
+    assert log_config.ClientAddressFilter().filter(record)
+    assert record.getMessage() == "203.0.113.7 connected"

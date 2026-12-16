@@ -1,5 +1,3 @@
-"""Delete a session's task contexts once its first one is past retention."""
-
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -11,8 +9,6 @@ from gateway.services.usage_and_telemetry._service import UsageService
 
 
 class TaskContextRetention:
-    """Expire sessions whose first task context is older than ``max_age_days``, once per ``interval`` seconds."""
-
     def __init__(
         self, build_service: Callable[[UnitOfWork], UsageService], *, max_age_days: int, interval: float
     ) -> None:
@@ -26,7 +22,6 @@ class TaskContextRetention:
             await self.sweep()
 
     async def sweep(self) -> None:
-        """One pass. A failure is logged and left for the next pass, so the worker never ends on one."""
         try:
             async with create_unit_of_work() as uow:
                 removed = await self._build_service(uow).expire_task_contexts(

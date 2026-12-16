@@ -244,6 +244,15 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         )
         return result.scalar_one()
 
+    async def count_by_user(self, reach: TraceReach, query: TraceFilter) -> list[tuple[str, int]]:
+        """Count the matching traces per user, for the traces that name one, as ``(user_id, count)``."""
+        result = await self.db.execute(
+            select(Trace.user_id, func.count())
+            .where(*_scoped(reach, _conditions(query)), Trace.user_id.is_not(None))
+            .group_by(Trace.user_id)
+        )
+        return [(str(row[0]), int(row[1])) for row in result.all()]
+
     async def activity_bounds(self, reach: TraceReach, query: TraceFilter) -> tuple[datetime | None, datetime | None]:
         conditions = _scoped(reach, _conditions(replace(query, start=None, end=None)))
         row = (

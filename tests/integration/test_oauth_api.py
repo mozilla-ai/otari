@@ -499,7 +499,7 @@ def test_open_signup_registers_an_address_nobody_holds_and_signs_it_in(
     assert str(identity.id) == response.json()["user_id"]
 
 
-def test_a_sign_in_that_registers_an_account_records_the_country_it_came_from_once(
+def test_only_a_sign_in_with_ip_consent_records_the_country_it_came_from(
     client: TestClient,
     oauth_configured: None,
     signup_open: None,
@@ -511,14 +511,15 @@ def test_a_sign_in_that_registers_an_account_records_the_country_it_came_from_on
     stub_exchange(monkeypatch, email="stranger@example.com")
     callback = f"{API_ROOT}/auth/oauth/google/callback"
 
-    first = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "DE"})
+    first = client.post(callback, json={"code": "c", "state": "s", "ip_consent": True}, headers={"CF-IPCountry": "DE"})
     assert first.status_code == 200, first.text
     later = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "FR"})
     assert later.status_code == 200, later.text
 
     identity = _identity(db_session, "stranger@example.com")
     # The test client names itself by a host that is no IP address, which is not stored.
-    assert (identity.signup_ip, identity.signup_country) == (None, "DE")
+    assert identity.ip_consented_at is not None
+    assert (identity.consent_ip, identity.consent_country) == (None, "DE")
 
 
 def test_the_registered_identity_lands_the_tenancy_the_signup_form_lands(

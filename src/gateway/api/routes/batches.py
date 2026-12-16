@@ -406,9 +406,9 @@ async def create_batch(
     organization_id = await organization_for_workspace_id(db, workspace_id)
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
-        raise country_not_supported(exc.gate, request.model) from exc
+        raise country_not_supported(exc, request.model) from exc
 
     provider_class = AnyLLM.get_provider_class(provider)
     if not getattr(provider_class, "SUPPORTS_BATCH", False):
@@ -433,7 +433,7 @@ async def create_batch(
             headers=error_headers(MODEL_NOT_ALLOWED),
         ) from exc
     except CountryNotServedError as exc:
-        raise country_not_supported(exc.gate, request.model) from exc
+        raise country_not_supported(exc, request.model) from exc
     except Exception as exc:
         raise hosted_credential_unusable(resolved.instance, exc) from exc
     if served is not None:
@@ -788,7 +788,9 @@ async def retrieve_batch(
         config,
         provider,
         port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(config, raw_request, db, organization_id, api_key=api_key),
+        country_gate=await country_gate_for(
+            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
+        ),
         organization_id=organization_id,
         workspace_id=workspace_id,
     )
@@ -822,7 +824,9 @@ async def cancel_batch(
         config,
         provider,
         port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(config, raw_request, db, organization_id, api_key=api_key),
+        country_gate=await country_gate_for(
+            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
+        ),
         organization_id=organization_id,
         workspace_id=workspace_id,
     )
@@ -886,7 +890,9 @@ async def list_batches(
         config,
         provider,
         port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(config, raw_request, db, organization_id, api_key=api_key),
+        country_gate=await country_gate_for(
+            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
+        ),
         organization_id=organization_id,
         workspace_id=workspace_id,
     )
@@ -983,7 +989,9 @@ async def retrieve_batch_results(
         config,
         provider,
         port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(config, raw_request, db, origin_organization_id, api_key=api_key),
+        country_gate=await country_gate_for(
+            config, raw_request, db, origin_organization_id, api_key=api_key, accepted_work=True
+        ),
         organization_id=origin_organization_id,
         workspace_id=origin_workspace_id,
     )

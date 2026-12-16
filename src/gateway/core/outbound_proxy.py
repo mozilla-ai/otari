@@ -1,8 +1,5 @@
-"""The proxy the standard environment variables name for an outbound request.
-
-For the clients that call otari.ai and keep ``trust_env=False``, so they never
-read a ``.netrc`` credential or a certificate setting: the proxy is the one part
-of the environment they take.
+"""These clients keep trust_env=False so they never read .netrc or certificate settings; the proxy
+is the one part of the environment they take.
 """
 
 import ipaddress
@@ -17,12 +14,8 @@ _PROXY_SCHEMES = ("http", "https")
 
 
 def environment_proxy(url: str) -> str | None:
-    """The proxy ``HTTPS_PROXY``, ``HTTP_PROXY`` or ``ALL_PROXY`` names for ``url``, or ``None``.
-
-    A value without a scheme is an HTTP proxy, as curl reads it. ``None`` too
-    when ``NO_PROXY`` exempts the host, and for a proxy that is not an HTTP one
-    (SOCKS needs a package the gateway does not install) or does not parse, so
-    a bad setting fails the call as unreachable rather than as a server error.
+    """A SOCKS or unparseable proxy yields None so a bad setting fails the call as unreachable
+    rather than as a server error.
     """
     parts = urlsplit(url)
     proxies = urllib.request.getproxies_environment()
@@ -46,12 +39,6 @@ def environment_proxy(url: str) -> str | None:
 
 
 def _exempt(host: str, no_proxy: str) -> bool:
-    """Whether ``NO_PROXY`` names ``host``.
-
-    An entry is ``*``, a host or a domain the host is under (with or without a
-    leading dot, with or without a port), a bracketed IPv6 address, or an IP
-    network in CIDR notation.
-    """
     host = host.lower()
     for entry in no_proxy.split(","):
         name = entry.strip().lower()

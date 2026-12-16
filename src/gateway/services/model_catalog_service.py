@@ -1,21 +1,3 @@
-"""Model metadata from the public models.dev catalog, fetched and cached.
-
-models.dev (https://models.dev, MIT licensed) publishes per-model metadata beyond
-what pricing needs: input/output modalities, reasoning and
-tool-calling flags, structured-output and attachment support, knowledge cutoff,
-release date, and open-weights status. This module fetches its ``api.json`` (the
-v2 document, or v1 when v2 fails), reads it into the typed catalog of
-``gateway.types.models_dev``, and serves that from memory, keeping the last good
-copy through a failure, so an offline or unreachable models.dev never breaks the
-dashboard. The catalog refresher (``services/pricing_refresh_service.py``)
-stores each download in the database and serves the stored copy on every worker.
-
-Until a worker has a downloaded or stored catalog, it serves the one bundled
-with the gateway. ``GatewayConfig.models_dev_metadata`` gates the outbound call
-only. Prices come from the bundled or accepted snapshot (``services/pricing``),
-not from this fetch.
-"""
-
 import asyncio
 import json
 import logging
@@ -38,26 +20,21 @@ from gateway.types.models_dev import (
     ModelsDevSource,
 )
 
-# The catalog is a few MB; a short read timeout keeps a slow models.dev from
-# stalling a dashboard load, and a failure just means "the last good copy this time".
+# A short timeout keeps a slow models.dev from stalling a dashboard load; a failure serves the last
+# good copy.
 _FETCH_TIMEOUT_SECONDS = 15.0
 
-# Read the body incrementally and stop if it exceeds this, so a misbehaving or
-# compromised models.dev cannot force the gateway to buffer an unbounded response
-# into memory. Generous relative to the few-MB real catalog; overflow is a failed
-# fetch like any other.
+# The body is read incrementally so a compromised models.dev cannot force an unbounded buffer;
+# overflow is a failed fetch.
 _MAX_CATALOG_BYTES = 64 * 1024 * 1024
 
-# A failed fetch is cached briefly so an offline gateway does not re-attempt (and
-# re-wait the timeout) on every request, without pinning the failure for the full
-# success TTL.
+# A failed fetch is cached briefly so an offline gateway does not wait out the timeout on every
+# request.
 _NEGATIVE_TTL_SECONDS = 60
 
 
 @dataclass
 class ModelCatalogEntry:
-    """Metadata models.dev carries for one model."""
-
     name: str | None = None
     description: str | None = None
     family: str | None = None
@@ -89,7 +66,6 @@ class ModelCatalogEntry:
 
     @classmethod
     def from_model(cls, model: ModelsDevModel) -> "ModelCatalogEntry":
-        """The metadata view of one catalog model."""
         rates = model.cost.rates if model.cost is not None else None
         return cls(
             name=model.name,
@@ -122,14 +98,8 @@ class ModelCatalogEntry:
 
 @dataclass
 class _CatalogCache:
-    """Single-blob TTL cache for the whole models.dev catalog.
-
-    ``data`` is the catalog this worker serves, kept through a failed fetch so
-    an outage does not take the facts away, ``fetched_at`` when it was
-    downloaded, by this worker or by the one that stored it, and ``source`` the
-    base URL it was downloaded from, None when that is not known. ``ok`` and
-    ``at`` describe this worker's last fetch attempt, and so which TTL governs
-    the next one.
+    """ok and at describe this worker's last fetch attempt and so which TTL governs the next; data
+    is kept through a failed fetch.
     """
 
     data: ModelsDevCatalog | None = None
@@ -142,28 +112,21 @@ class _CatalogCache:
 _cache = _CatalogCache()
 _lock = asyncio.Lock()
 
-# Set once at startup from ``GatewayConfig.models_dev_base_url``: the price
-# refresh downloads without the config object in hand.
 _base_url = MODELS_DEV_BASE_URL
 
 
 def configure_models_dev_base_url(url: str) -> None:
-    """Set where the catalog is downloaded from, from ``config.models_dev_base_url``."""
     global _base_url
     _base_url = url.rstrip("/")
 
 
 def models_dev_base_url() -> str:
-    """Where the catalog is downloaded from."""
     return _base_url
 
 
 def catalog_source_changed() -> bool:
-    """Whether the served catalog came from another base URL than the configured one.
-
-    True after a restart that moved ``models_dev_base_url``, until a download
-    from the new source is served: the old catalog stays up as the fallback,
-    but no claim or age makes it count as fresh.
+    """True after a restart moved models_dev_base_url until the new source is served; the old
+    catalog stays as fallback but never counts as fresh.
     """
     return _cache.data is not None and _cache.source != _base_url
 
@@ -173,7 +136,6 @@ _bundled: ModelsDevCatalog | None = None
 
 
 def _fallback() -> ModelsDevCatalog | None:
-    """The catalog a worker serves before it has downloaded one: the bundled one, kept until another serves."""
     global _bundled
     if _bundled is None:
         _bundled = bundled_catalog()
@@ -181,7 +143,6 @@ def _fallback() -> ModelsDevCatalog | None:
 
 
 def load_bundled_fallback() -> None:
-    """Read the bundled catalog before a request needs it, unless another serves; run it off the loop."""
     if _cache.data is None:
         _fallback()
 
@@ -191,17 +152,11 @@ def _served() -> ModelsDevCatalog | None:
 
 
 def cached_models_dev_catalog() -> ModelsDevCatalog | None:
-    """The catalog as last fetched, at any age, else the bundled one, without fetching or locking.
-
-    For a reader that runs off the request path and must not bind the fetch
-    lock to its own loop: it answers from whatever a page load or the catalog
-    refresher last put here.
-    """
+    """Reads off the request path must not bind the fetch lock to their own loop."""
     return _served()
 
 
 def serve_catalog(catalog: ModelsDevCatalog, fetched_at: datetime, source: str | None) -> None:
-    """Serve ``catalog``, downloaded at ``fetched_at`` from ``source``: a stored copy, or one this worker fetched."""
     global _bundled
     _cache.data = catalog
     _cache.fetched_at = fetched_at
@@ -210,7 +165,6 @@ def serve_catalog(catalog: ModelsDevCatalog, fetched_at: datetime, source: str |
 
 
 def clear_catalog_cache() -> None:
-    """Reset the cache (tests, and after a config change)."""
     _cache.data = None
     _cache.fetched_at = None
     _cache.source = None
@@ -219,10 +173,8 @@ def clear_catalog_cache() -> None:
 
 
 def _read_cache(ttl: int) -> object:
-    """Return the cached data if still fresh, else the ``_MISS`` sentinel.
-
-    A successful fetch honors the configured TTL (0 disables caching, so it is
-    never fresh); a failed one is held only for ``_NEGATIVE_TTL_SECONDS``.
+    """A TTL of 0 disables caching so a success is never fresh; a failed fetch is held only for
+    _NEGATIVE_TTL_SECONDS.
     """
     if _cache.at == 0.0 or (_cache.ok and ttl == 0):
         return _MISS
@@ -232,19 +184,13 @@ def _read_cache(ttl: int) -> object:
     return _MISS
 
 
-class ModelsDevFetchError(Exception):
-    """The models.dev catalog could not be downloaded or read."""
+class ModelsDevFetchError(Exception): ...
 
 
-class ModelsDevRefusedError(ModelsDevFetchError):
-    """The download has a shape the gateway cannot read, so it is not served."""
+class ModelsDevRefusedError(ModelsDevFetchError): ...
 
 
 async def _download() -> ModelsDevCatalog:
-    """The first models.dev document that downloads and reads, v2 then v1; raises the last one's failure.
-
-    Each document that fails is logged once, with the one tried next.
-    """
     failure: ModelsDevFetchError | None = None
     for source in MODELS_DEV_SOURCES:
         if failure is not None:
@@ -258,10 +204,8 @@ async def _download() -> ModelsDevCatalog:
 
 
 async def _download_from(source: ModelsDevSource) -> ModelsDevCatalog:
-    """One bounded download of one document, read into a catalog; every failure is a ``ModelsDevFetchError``.
-
-    A document whose shape the gateway cannot read is refused. One it reads
-    with a few damaged models is kept, with one warning naming them.
+    """A document whose shape cannot be read is refused; one with a few damaged models is kept with
+    a warning.
     """
     name = f"models.dev {source.name} catalog"
     try:
@@ -289,9 +233,8 @@ async def _download_from(source: ModelsDevSource) -> ModelsDevCatalog:
         raise ModelsDevRefusedError(f"{name} refused: {reason}")
     issues = catalog.issues
     if issues.count or issues.unknown_units or issues.unknown_conditions:
-        # A condition added upstream only skips its rule, as one on any key no
-        # request fact answers does, so it stays off the screen a new install
-        # reads for its setup link. A unit added upstream leaves a price uncharged.
+        # A condition added upstream only skips its rule, so it stays off the screen; a unit added
+        # upstream leaves a price uncharged.
         level = logging.WARNING if issues.count or issues.unknown_units else logging.DEBUG
         # The line carries fetched text, so the console handler must not read it as markup.
         logger.log(level, "%s read with %s", name, issues.describe(), extra={"markup": False})
@@ -319,12 +262,8 @@ def _fresh_cached(reuse_within: float) -> ModelsDevCatalog | None:
 
 
 async def fetch_models_dev_document(*, reuse_within: float = 0.0, fill_cache: bool = False) -> ModelsDevCatalog:
-    """Download ``api.json`` for a caller that needs it now, raising on failure.
-
-    The price refresh and the catalog refresher use this. A catalog served here
-    that was downloaded within ``reuse_within`` seconds, by this worker or by the
-    one that stored it, is returned instead of downloading again. A download
-    made here is served from then on when ``fill_cache`` is set.
+    """A catalog downloaded within reuse_within seconds by this worker or the one that stored it is
+    returned instead of downloading again.
     """
     async with _lock:
         if (reused := _fresh_cached(reuse_within)) is not None:
@@ -336,13 +275,8 @@ async def fetch_models_dev_document(*, reuse_within: float = 0.0, fill_cache: bo
 
 
 async def load_models_dev_catalog(config: GatewayConfig, *, serve_stale: bool = False) -> ModelsDevCatalog | None:
-    """Return the models.dev catalog this worker serves, fetching it first only where a read may.
-
-    A read fetches only with ``models_dev_metadata`` on, ``serve_stale`` off
-    and the cache past ``models_dev_cache_ttl_seconds``. ``serve_stale`` is for
-    a read the catalog refresher keeps warm (:func:`background_catalog_enabled`),
-    so it never waits on models.dev. Until a catalog is fetched or stored, the
-    bundled one is returned; a failed fetch returns the last good catalog.
+    """serve_stale is for reads the refresher keeps warm so they never wait on models.dev; a failed
+    fetch returns the last good catalog.
     """
     if not config.models_dev_metadata or serve_stale:
         return _served()
@@ -352,8 +286,7 @@ async def load_models_dev_catalog(config: GatewayConfig, *, serve_stale: bool = 
         return _served()
 
     async with _lock:
-        # Double-check under the lock so a burst of dashboard loads triggers one
-        # fetch, not one per request.
+        # Double-checked under the lock so a burst of loads triggers one fetch.
         if _read_cache(ttl) is not _MISS:
             return _served()
         data = await _fetch()
@@ -364,32 +297,24 @@ async def load_models_dev_catalog(config: GatewayConfig, *, serve_stale: bool = 
         return _served()
 
 
-# Floor on the refresh cadence, for the same reason as the discovery refresher's:
-# a tiny configured TTL must not turn into a fetch storm against models.dev.
+# A tiny configured TTL must not become a fetch storm against models.dev.
 _MIN_REFRESH_INTERVAL_SECONDS = 300.0
 
 
 def background_catalog_enabled(config: GatewayConfig) -> bool:
-    """Whether the catalog refresher downloads, so reads answer from what it serves.
-
-    ``models_dev_cache_ttl_seconds = 0`` is the documented way to disable
-    caching, so it keeps meaning "fetch on every read", and without
-    ``models_dev_metadata`` nothing is downloaded for the facts.
+    """models_dev_cache_ttl_seconds = 0 is the documented way to disable caching, so it keeps
+    meaning fetch on every read.
     """
     return config.models_dev_metadata and config.models_dev_cache_ttl_seconds > 0
 
 
 def catalog_refresh_interval(config: GatewayConfig) -> float:
-    """How often the catalog refresher downloads models.dev, in seconds."""
     return max(_MIN_REFRESH_INTERVAL_SECONDS, float(config.models_dev_cache_ttl_seconds))
 
 
 def build_metadata_map(config: GatewayConfig, catalog: ModelsDevCatalog | None) -> dict[str, ModelCatalogEntry]:
-    """Metadata for every model under a configured provider, keyed ``instance:model``.
-
-    Keys use the configured instance name (not the provider type), so a named
-    instance backed by, say, openai still joins to the models the dashboard shows
-    under that instance. models.dev is looked up by the instance's provider type.
+    """Keys use the configured instance name, while models.dev is looked up by the instance's
+    provider type.
     """
     out: dict[str, ModelCatalogEntry] = {}
     if catalog is None:

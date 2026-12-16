@@ -796,7 +796,7 @@ def _hosted_candidate(
             ) from exc
         except CountryNotServedError as exc:
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
-            raise CandidateCannotServe(country_not_supported(exc.gate, selector)) from exc
+            raise CandidateCannotServe(country_not_supported(exc, selector)) from exc
         except Exception as exc:
             logger.error(
                 "ModelProviderPort failed to resolve a credential for %s:%s: %s",
@@ -988,7 +988,7 @@ async def _serve_from_hosted_credential(
     try:
         credential = await ensure_hosted_country(country_gate, credential)
     except CountryNotServedError as exc:
-        detail = exc.gate.refusal_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
+        detail = exc.refusal_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
         await release_reservation(ctx)
         await log_gateway_rejection(
             db=ctx.db,
@@ -1006,7 +1006,7 @@ async def _serve_from_hosted_credential(
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
         )
-        raise _country_refusal(adapter, detail) from exc
+        raise _country_refusal(adapter, detail, code=exc.error_code) from exc
 
     try:
         served = dispatch_on_hosted_credential(credential, model=resolved.model, alias=resolved.alias)
@@ -1616,7 +1616,8 @@ async def _compile_request_plan(
             tags=tags,
             safety_identifier=safety_identifier,
         )
-        raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION) from exc
+        headers = error_headers(exc.error_code) if exc.error_code is not None else None
+        raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers) from exc
 
 
 async def _resolve_keyed_user_id(
@@ -1891,7 +1892,12 @@ async def resolve_request_context(
         "organization_for_workspace_id", organization_for_workspace_id, _orig_organization_for_workspace_id
     )(db, workspace_id)
     country_gate = await country_gate_for(
-        config, raw_request, db, organization_id, api_key=api_key, session=session_principal is not None
+        config,
+        raw_request,
+        db,
+        organization_id,
+        api_key=api_key,
+        session_user_id=session_principal.user_id if session_principal is not None else None,
     )
     # Before anything is priced, planned or reserved, because the terms replace the model all of it keys on.
     offer = await offered_terms(
@@ -2087,9 +2093,11 @@ async def resolve_request_context(
 
     try:
         if gate_instance is not None:
-            ensure_provider_country(config, country_gate, gate_instance)
+            ensure_provider_country(
+                config, country_gate, gate_instance, gate_impl.value if gate_impl is not None else None
+            )
     except CountryNotServedError as exc:
-        detail = exc.gate.refusal_detail(model)
+        detail = exc.refusal_detail(model)
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -2106,7 +2114,7 @@ async def resolve_request_context(
             tags=tags,
             safety_identifier=upstream_user,
         )
-        raise _country_refusal(adapter, detail) from exc
+        raise _country_refusal(adapter, detail, code=exc.error_code) from exc
 
     if idempotency is not None and session_principal is None:
         try:
@@ -2490,7 +2498,7 @@ async def resolve_request_context(
             raise domain_error(adapter, exc) from exc
         except CountryNotServedError as exc:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
-            detail = exc.gate.refusal_detail(model)
+            detail = exc.refusal_detail(model)
             await log_gateway_rejection(
                 db=db,
                 log_writer=log_writer,
@@ -2507,7 +2515,7 @@ async def resolve_request_context(
                 tags=tags,
                 safety_identifier=upstream_user,
             )
-            raise _country_refusal(adapter, detail) from exc
+            raise _country_refusal(adapter, detail, code=exc.error_code) from exc
         except Exception as exc:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             logger.error("Request setup failed after reservation: %s", exc)

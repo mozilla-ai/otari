@@ -390,10 +390,6 @@ export function PeoplePage() {
           people.rows.some((person) => person.apiKeys === undefined)
             ? " Each person sees only their own API keys."
             : ""
-        }${
-          people.isSessionCountComplete
-            ? ""
-            : " This month has more sessions than this page can count, so session counts are minimums."
         }`}
         isLast
       >

@@ -1,25 +1,3 @@
-"""Reading traces back: the session list, one session with its turns, and the per-bucket counts.
-
-A trace is stored as spans; what a person reads is turns. A turn is derived here,
-from step order, each time a trace is read, so a span that arrives late is part
-of the answer as soon as it is stored and no stored state can disagree with it:
-
-- a step whose last input was the user's own text opens a turn, and the steps
-  after it, which hand tool results back, belong to it;
-- a tool the client ran ends when the next step arrived, and starts when the
-  step before it ended, which is when the model asked for it, so its duration
-  is marked approximate;
-- a turn's state follows its last step: failed when that step failed, active
-  while the session has been busy within the idle window, completed otherwise.
-  A failed attempt a fallback recovered does not fail anything;
-- a gate an agent's hook reported hangs under the tool call it checked, by call
-  id, or else under the step it ran in (a Stop gate checks no tool call).
-  It arrives on its own export, so this is the only place the two meet;
-- what a model request or a judge gate's model calls cost, where the usage
-  ledger priced it afterwards, is folded onto it by its id, and the span that
-  carried it is not read.
-"""
-
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -40,9 +18,7 @@ from gateway.types.traces import (
     TraceDetail,
 )
 
-# How long a session may be quiet and still count as in progress.
 IDLE_TIMEOUT = timedelta(minutes=10)
-# The most spans one read returns; past it the detail says it was cut.
 MAX_SPANS_PER_READ = 5_000
 
 
@@ -58,10 +34,9 @@ def _moment(span: SpanRecord) -> datetime:
 
 
 def _fill_client_tool_starts(spans: list[SpanRecord], steps: list[SpanRecord]) -> tuple[list[SpanRecord], set[str]]:
-    """Give each client-run tool the end of the step before the one that answered it as its start."""
     approximate: set[str] = set()
     filled: list[SpanRecord] = []
-    # By end, not start: the step that ended last, which a long or overlapping step may not be the last to start.
+    # By end, not start: a long or overlapping step may not be the last to start.
     ended = sorted(
         ((step.end_time, step.span_id, step) for step in steps if step.end_time is not None), key=lambda e: e[:2]
     )
@@ -78,15 +53,10 @@ def _fill_client_tool_starts(spans: list[SpanRecord], steps: list[SpanRecord]) -
     return filled, approximate
 
 
-# A model request, or a judge gate, whose model calls the usage ledger prices.
 _PRICED_KINDS = frozenset({"llm", "guardrail"})
 
 
 def _price_requests(spans: list[SpanRecord]) -> list[SpanRecord]:
-    """Each model request and judge gate with what the usage ledger says it cost.
-
-    No span is left that only carried a cost.
-    """
     priced: dict[str, SpanRecord] = {}
     further: dict[str, Decimal] = {}
     for span in spans:
@@ -116,11 +86,8 @@ def _price_requests(spans: list[SpanRecord]) -> list[SpanRecord]:
 
 
 def _settle_tools(spans: list[SpanRecord]) -> list[SpanRecord]:
-    """Give a tool call what its decision and its run say about it, wherever they were stored.
-
-    An agent may export a tool's children apart from the tool itself, and the
-    projection only sees the children of one export, so a refusal or a failed run
-    the tool never heard of is settled here.
+    """An agent may export a tool's children apart from the tool, so a refusal or failed run the
+    projection never saw is settled here.
     """
     decided: dict[str, SpanRecord] = {}
     failed: set[str] = set()
@@ -144,10 +111,8 @@ def _settle_tools(spans: list[SpanRecord]) -> list[SpanRecord]:
 
 
 def _nearest_tool(candidates: list[SpanRecord], gate: SpanRecord) -> str | None:
-    """The tool call a gate checked, among those sharing its call id.
-
-    A client may reuse a call id across turns (``call_1`` each time), so the one
-    that started last at or before the check wins; failing that, the earliest.
+    """A client may reuse a call id across turns, so the one that started last at or before the
+    check wins; failing that, the earliest.
     """
     candidates = [tool for tool in candidates if not is_native_tool(tool)]
     if not candidates:
@@ -160,7 +125,6 @@ def _nearest_tool(candidates: list[SpanRecord], gate: SpanRecord) -> str | None:
 
 
 def _attach_gates(spans: list[SpanRecord], steps: list[SpanRecord]) -> list[SpanRecord]:
-    """Give each reported gate with no parent the tool call it checked, or else the step it ran in."""
     tools: dict[str, list[SpanRecord]] = {}
     for span in spans:
         if span.kind == "tool" and span.tool_call_id and not is_native_tool(span):
@@ -196,11 +160,6 @@ def _gate_verdict(span: SpanRecord) -> str:
 def _gate_summaries(
     spans: list[SpanRecord], definitions: tuple[GuardrailDefinition, ...] = ()
 ) -> tuple[GateSummary, ...]:
-    """Each gate the session's guardrail declares or its hook reported, the ones that did something first.
-
-    A declared gate that never ran is listed with no checks. Where the guardrail
-    changed during the session, the version seen last describes each gate.
-    """
     counts: dict[str, dict[str, int]] = {}
     first: dict[str, str] = {}
     notable: dict[str, str] = {}
@@ -241,13 +200,8 @@ def _gate_summaries(
 
 
 def counted_once(llm: list[SpanRecord]) -> list[SpanRecord]:
-    """The LLM spans whose tokens count: one per call an agent exported.
-
-    Two instrumentations of one process can each describe the same call, sharing its
-    response id; both spans are kept, and the tokens of the one reporting most are
-    counted, its cache counts breaking a tie. A gateway request's spans share its
-    request id across calls, and a span's own id stands in where it carried no
-    response id, so neither is matched.
+    """Two instrumentations of one process can describe a call with one response id; the span
+    reporting most tokens counts, cache counts break a tie.
     """
 
     def shared(span: SpanRecord) -> bool:
@@ -291,8 +245,8 @@ def _turns(spans: list[SpanRecord], *, now: datetime, last_activity: datetime) -
                 parent = by_id[parent].parent_span_id
         if span.kind != "step" and parent in owner:
             owner[parent].children.append(span)
-    # Over every turn at once, so a call whose two spans fall in two turns counts in one,
-    # and only over spans in a turn, so a copy no turn holds never displaces one that is.
+    # Over every turn at once, so a call whose two spans fall in two turns counts in one; a copy no
+    # turn holds never displaces one that is.
     in_turns = [span for turn in turns for span in turn.children if span.kind == "llm"]
     counted = {span.span_id for span in counted_once(in_turns)}
     # A gateway tool loop records each model round as an unbilled LLM span under the billed one.
@@ -344,10 +298,8 @@ ContextWindowOf = Callable[[str | None, str], int | None]
 
 
 def _context_windows(spans: Sequence[SpanRecord], window_of: ContextWindowOf) -> dict[str, int]:
-    """The context window of each model request's model, looked up once per distinct model.
-
-    A lookup that fails reads as an unknown window: this is metadata for the reader,
-    never a reason the session cannot be read.
+    """A failed lookup reads as an unknown window: this is metadata, never a reason the session
+    cannot be read.
     """
     known: dict[tuple[str | None, str], int | None] = {}
     windows: dict[str, int] = {}
@@ -374,11 +326,6 @@ def trace_view(
     context_window_of: ContextWindowOf | None = None,
     charge_lines: Mapping[str, tuple[SearchChargeLine, ...]] | None = None,
 ) -> TraceView:
-    """One stored trace as a person reads it: its spans in order, grouped into turns.
-
-    ``charge_lines`` holds the web search lines of each settled usage row, by its
-    model request's span id, which the search nodes and model requests show.
-    """
     steps = sorted((span for span in detail.spans if span.kind == "step"), key=_moment)
     priced = _price_requests(list(detail.spans))
     spans, approximate = _fill_client_tool_starts(_settle_tools(_attach_gates(priced, steps)), steps)

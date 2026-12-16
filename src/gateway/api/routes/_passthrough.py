@@ -208,7 +208,7 @@ async def resolve_provider_by_name(
     try:
         ensure_provider_country(config, country_gate, provider)
     except CountryNotServedError as exc:
-        raise country_not_supported(exc.gate, provider, noun="Provider") from exc
+        raise country_not_supported(exc, provider, noun="Provider") from exc
     if provider in config.providers:
         impl = LLMProvider(config.provider_instance_type(provider))
         return impl, get_provider_kwargs(config, impl, instance=provider), False
@@ -242,7 +242,7 @@ async def resolve_provider_by_name(
             headers=error_headers(MODEL_NOT_ALLOWED),
         ) from exc
     except CountryNotServedError as exc:
-        raise country_not_supported(exc.gate, provider, noun="Provider") from exc
+        raise country_not_supported(exc, provider, noun="Provider") from exc
     except Exception as exc:
         raise hosted_credential_unusable(provider, exc) from exc
     if served is not None:
@@ -517,7 +517,7 @@ async def run_passthrough(
                 **error_headers(MODEL_NOT_ALLOWED),
             ) from exc
         except CountryNotServedError as exc:
-            refused = country_not_supported(exc.gate, model)
+            refused = country_not_supported(exc, model)
             raise await _refuse(
                 reservation, resolved, refused.status_code, str(refused.detail), **(refused.headers or {})
             ) from exc
@@ -771,10 +771,10 @@ async def run_passthrough(
         )
 
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         await refund_reservation(db, reservation)
-        refused = country_not_supported(exc.gate, model)
+        refused = country_not_supported(exc, model)
         await _log_rejection(
             str(refused.detail),
             row_model=resolved.model,
@@ -1645,7 +1645,7 @@ async def run_decision(
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
         ensure_provider_country(config, gate, quote.served_by or provider_name)
     except CountryNotServedError as exc:
-        refused = country_not_supported(exc.gate, quoted)
+        refused = country_not_supported(exc, quoted)
         await log_rejection(str(refused.detail), row_model=model, row_provider=provider_name, status_code=403)
         raise refused from exc
 

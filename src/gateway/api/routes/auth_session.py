@@ -136,7 +136,7 @@ def _check_login_rate_limit(request: Request) -> None:
     try:
         login_rate_limiter.check(client_ip)
     except HTTPException:
-        logger.warning("Dashboard sign-in rate limit exceeded for %s", client_ip)
+        logger.warning("Dashboard sign-in rate limit exceeded")
         raise
 
 

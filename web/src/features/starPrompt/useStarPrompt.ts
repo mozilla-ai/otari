@@ -64,6 +64,7 @@ export function useStarPrompt({
   // A browser that can never show the prompt does not ask for the count.
   const ownRequests = useOwnRequestCount(
     stored !== null && retired === null && !isFirstVisit,
+    REQUESTS_REQUIRED,
   )
   const gatewayDown = useGatewayUnreachable()
   const bandUp = useShellBandUp()

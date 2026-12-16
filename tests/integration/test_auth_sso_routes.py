@@ -369,7 +369,7 @@ def test_a_second_sign_in_through_the_same_connection_reaches_the_same_account(
     assert second.json()["user_id"] == first.json()["user_id"]
 
 
-def test_a_sign_in_that_makes_an_account_records_the_country_it_came_from_once(
+def test_only_a_sign_in_with_ip_consent_records_the_country_it_came_from(
     client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig
 ) -> None:
     monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
@@ -377,11 +377,11 @@ def test_a_sign_in_that_makes_an_account_records_the_country_it_came_from_once(
     stub_exchange(monkeypatch)
 
     user_ids = set()
-    for code, country in (("code-one", "DE"), ("code-two", "FR")):
+    for code, country, ip_consent in (("code-one", "DE", True), ("code-two", "FR", False)):
         bound = _authorize(client, organization.slug)
         response = client.post(
             f"{API_ROOT}/auth/sso/callback",
-            json={"code": code, "state": bound["state"]},
+            json={"code": code, "state": bound["state"], "ip_consent": ip_consent},
             headers={"CF-IPCountry": country},
         )
         assert response.status_code == 200, response.text
@@ -391,7 +391,8 @@ def test_a_sign_in_that_makes_an_account_records_the_country_it_came_from_once(
     account = db_session.get(User, uuid.UUID(user_ids.pop()))
     assert account is not None
     # The test client names itself by a host that is no IP address, which is not stored.
-    assert (account.signup_ip, account.signup_country) == (None, "DE")
+    assert account.ip_consented_at is not None
+    assert (account.consent_ip, account.consent_country) == (None, "DE")
 
 
 def test_a_valid_flow_cookie_reaches_the_provider_rather_than_a_state_refusal(

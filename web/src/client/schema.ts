@@ -767,6 +767,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/profile/ip-consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Own Ip Consent
+         * @description Give or withdraw the caller's consent to the deployment storing their IP address.
+         *
+         *     A provider listed in ``ip_consent_providers`` serves the caller's own keys
+         *     and sessions only while they hold this consent. Always the caller's own
+         *     identity, and the same answer as ``PATCH``.
+         */
+        put: operations["auth-update_own_ip_consent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/resend-verification": {
         parameters: {
             query?: never;
@@ -5917,6 +5941,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/traces/count/by-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Traces By User
+         * @description Count the agent sessions that match, per user. Sessions that name no user are left out.
+         */
+        get: operations["organization-traces-count_traces_by_user"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/traces/requests/{request_id}": {
         parameters: {
             query?: never;
@@ -8251,6 +8295,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/traces/count/by-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Traces By User
+         * @description Count the agent sessions that match, per user. Sessions that name no user are left out.
+         */
+        get: operations["traces-count_traces_by_user"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/traces/requests/{request_id}": {
         parameters: {
             query?: never;
@@ -8730,7 +8794,7 @@ export interface paths {
         };
         /**
          * List Vector Stores
-         * @description List the key's workspace's vector stores.
+         * @description List the vector stores the key reaches: the workspace's shared ones, and its user's private ones.
          */
         get: operations["vector-stores-list_vector_stores"];
         put?: never;
@@ -8738,6 +8802,8 @@ export interface paths {
          * Create Vector Store
          * @description Create a vector store in the key's workspace, pinned to an embedding model.
          *
+         *     The store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI
+         *     client sends through ``extra_body``.
          *     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
          *     deployment's. When its dimension is known the store's collection is created in the database at once.
          *     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
@@ -8764,7 +8830,12 @@ export interface paths {
         put?: never;
         /**
          * Modify Vector Store
-         * @description Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).
+         * @description Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
+         *
+         *     Only the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending
+         *     the visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store
+         *     turns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files
+         *     others attached first.
          */
         post: operations["vector-stores-modify_vector_store"];
         /**
@@ -10236,6 +10307,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/vector-stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Managed Vector Stores
+         * @description Every vector store of the workspace, private ones included. Workspace owners and admins only.
+         *
+         *     Says that each store exists, who created it and how much it holds, so a manager can delete or forget one its
+         *     creator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers
+         *     have no route to a private store's contents.
+         */
+        get: operations["vector-stores-list_managed_vector_stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
         parameters: {
             query?: never;
@@ -10247,12 +10342,37 @@ export interface paths {
          * List Forgotten Vector Stores
          * @description One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
          *
+         *     Owners and admins read every record; anyone else, those of shared stores and of the private stores they created.
+         *
          *     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
          */
         get: operations["vector-stores-list_forgotten_vector_stores"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Managed Vector Store
+         * @description Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
+         *
+         *     The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
+         *     records, and a 502 that keeps the records when the database does not confirm the drop.
+         */
+        delete: operations["vector-stores-delete_managed_vector_store"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10460,6 +10580,12 @@ export interface components {
              * @description Filled in only if not already set.
              */
             full_name?: string | null;
+            /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
             /**
              * Password
              * @description Sets the invited identity's password in the same step, where the preview answered a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was emailed or an admin handed it over.
@@ -12348,6 +12474,11 @@ export interface components {
              * @description Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.
              */
             has_password: boolean;
+            /**
+             * Ip Consented At
+             * @description When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.
+             */
+            ip_consented_at?: string | null;
             /**
              * Signs In With A Provider
              * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
@@ -14306,6 +14437,11 @@ export interface components {
              * @description Whether this deployment accepts deliberate feedback submissions.
              */
             feedback_enabled: boolean;
+            /**
+             * Ip Consent Providers
+             * @description Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.
+             */
+            ip_consent_providers: string[];
             /** @description How far an email this deployment sends gets. Signing up without an invitation, a verification resend and a password reset are accepted wherever this is not 'none', and anything whose outcome depends on somebody receiving the message needs 'delivers'. Every message this deployment sends carries a link back to itself and needs its own public URL to build one, so one value answers for every feature rather than one per feature. */
             mail: components["schemas"]["MailReadiness"];
             /**
@@ -15504,7 +15640,9 @@ export interface components {
          *
          *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
          *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
-         *     is the only address it gives.
+         *     is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;
+         *     ``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private
+         *     store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
          */
         ForgottenVectorStorePublic: {
             /** Api Base */
@@ -15513,6 +15651,8 @@ export interface components {
             collection_names: string[];
             /** Connection Id */
             connection_id: string | null;
+            /** Created By */
+            created_by: string | null;
             /**
              * Forgotten At
              * Format: date-time
@@ -15531,6 +15671,11 @@ export interface components {
             vector_store_id: string;
             /** Vector Store Name */
             vector_store_name: string | null;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
             /**
              * Workspace Id
              * Format: uuid
@@ -17700,6 +17845,54 @@ export interface components {
             reason?: ("not_configured" | "workspace_disabled" | "insufficient_funds") | null;
         };
         /**
+         * ManagedVectorStore
+         * @description What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
+         *
+         *     ``name`` is null for a private store: its creator chose the name, and a
+         *     manager needs the id, size and creator to decide on a delete, not what the
+         *     store is about. ``created_by`` is the user whose key created it, null for a store made
+         *     before that was recorded or whose creator's account was deleted.
+         */
+        ManagedVectorStore: {
+            /** Created At */
+            created_at: number;
+            /** Created By */
+            created_by: string | null;
+            /** File Count */
+            file_count: number;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Usage Bytes */
+            usage_bytes: number;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
+        };
+        /**
+         * ManagedVectorStoreList
+         * @description One page of a workspace's stores as its managers see them, in the vector store lists' shape.
+         */
+        ManagedVectorStoreList: {
+            /** Data */
+            data: components["schemas"]["ManagedVectorStore"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default list
+             * @constant
+             */
+            object: "list";
+        };
+        /**
          * McpCatalogServerPublic
          * @description One remote MCP server the catalog lists.
          */
@@ -19178,6 +19371,12 @@ export interface components {
              * @description The authorization code from the provider's redirect.
              */
             code: string;
+            /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
             /**
              * State
              * @description The 'state' from the provider's redirect, as issued by /authorize.
@@ -22962,6 +23161,12 @@ export interface components {
         /** ResetPasswordRequest */
         ResetPasswordRequest: {
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * New Password
              * @description The password to sign in with from now on. At least 8 characters, at most 72 bytes.
              */
@@ -24116,6 +24321,12 @@ export interface components {
              */
             invite?: string | null;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * Password
              * @description The password to sign in with once verified. At least 8 characters, at most 72 bytes.
              */
@@ -24291,6 +24502,12 @@ export interface components {
              * @description The authorization code from the provider's redirect.
              */
             code: string;
+            /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
             /**
              * Iss
              * @description The 'iss' from the provider's redirect (RFC 9207), where it sent one. Checked against this connection's issuer when its discovery document advertises the parameter; a provider that does not advertise it sends none.
@@ -25063,6 +25280,14 @@ export interface components {
             /** Count */
             count: number;
         };
+        /** TraceCountsByUserPublic */
+        TraceCountsByUserPublic: {
+            /**
+             * Items
+             * @description One entry per user with a matching session.
+             */
+            items: components["schemas"]["TraceUserCountPublic"][];
+        };
         /** TraceDetailPublic */
         TraceDetailPublic: {
             /**
@@ -25275,6 +25500,13 @@ export interface components {
              * Format: uuid
              */
             workspace_id: string;
+        };
+        /** TraceUserCountPublic */
+        TraceUserCountPublic: {
+            /** Count */
+            count: number;
+            /** User Id */
+            user_id: string;
         };
         /**
          * TurnPublic
@@ -25524,6 +25756,20 @@ export interface components {
             release_url: string | null;
             /** Update Available */
             update_available: boolean;
+        };
+        /**
+         * UpdateIpConsentRequest
+         * @description The caller's consent to the deployment storing their IP address, given or withdrawn.
+         * @example {
+         *       "consent": true
+         *     }
+         */
+        UpdateIpConsentRequest: {
+            /**
+             * Consent
+             * @description True stores the IP address and country of this request as the caller's consent, replacing any stored before. False withdraws the consent and erases the stored address and country.
+             */
+            consent: boolean;
         };
         /**
          * UpdateKeyRequest
@@ -26537,6 +26783,13 @@ export interface components {
             } | null;
             /** Name */
             name?: string | null;
+            /**
+             * Visibility
+             * @description Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it. Defaults to private.
+             * @default private
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
         };
         /** VectorStoreDeleted */
         VectorStoreDeleted: {
@@ -26694,10 +26947,15 @@ export interface components {
             status: "expired" | "in_progress" | "completed";
             /** Usage Bytes */
             usage_bytes: number;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
         };
         /**
          * VectorStoreUpdateRequest
-         * @description OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.
+         * @description OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused.
          */
         VectorStoreUpdateRequest: {
             /** Embedding Dimension */
@@ -26711,6 +26969,11 @@ export interface components {
             } | null;
             /** Name */
             name?: string | null;
+            /**
+             * Visibility
+             * @description Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it.
+             */
+            visibility?: ("private" | "workspace") | null;
         };
         /** VerifyEmailRequest */
         VerifyEmailRequest: {
@@ -29201,6 +29464,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateAvatarRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallerIdentityPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-update_own_ip_consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateIpConsentRequest"];
             };
         };
         responses: {
@@ -37986,6 +38282,56 @@ export interface operations {
             };
         };
     };
+    "organization-traces-count_traces_by_user": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceCountsByUserPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-traces-trace_of_request": {
         parameters: {
             query?: never;
@@ -41798,6 +42144,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceCountPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "traces-count_traces_by_user": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceCountsByUserPublic"];
                 };
             };
             /** @description Validation Error */
@@ -45655,6 +46051,46 @@ export interface operations {
             };
         };
     };
+    "vector-stores-list_managed_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedVectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "vector-stores-list_forgotten_vector_stores": {
         parameters: {
             query?: {
@@ -45692,6 +46128,45 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    "vector-stores-delete_managed_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

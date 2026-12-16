@@ -1,5 +1,6 @@
 """OpenAI-shaped vector store routes take an API key only and confine every lookup to its workspace,
-so the master key is refused.
+so the master key is refused. The workspace's owners and admins list, delete and forget any store on
+``forget_router``, which serves nothing of a store's files.
 """
 
 import uuid
@@ -23,6 +24,7 @@ from gateway.models.api_keys import APIKey
 from gateway.schemas.vector_stores import (
     ForgottenVectorStoreList,
     ForgottenVectorStorePublic,
+    ManagedVectorStoreList,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -78,9 +80,10 @@ Cursor = Annotated[str | None, Query(description="An id from a previous page.")]
 
 
 def _caller(api_key: APIKey) -> StoreCaller:
+    """A key with no user owns no file and no private store: it reaches the shared stores alone."""
     return StoreCaller(
         workspace_id=api_key.workspace_id,
-        user_id=api_key.user_id or "",
+        user_id=api_key.user_id,
         may_read_files=may_read_files(api_key),
         api_key_id=api_key.id,
         may_run_inference=KeyScope.INFERENCE_RUN in api_key.scopes,
@@ -108,6 +111,8 @@ async def create_vector_store(
 ) -> VectorStoreObject:
     """Create a vector store in the key's workspace, pinned to an embedding model.
 
+    The store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI
+    client sends through ``extra_body``.
     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
     deployment's. When its dimension is known the store's collection is created in the database at once.
     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
@@ -124,7 +129,7 @@ async def list_vector_stores(
     after: Cursor = None,
     before: Cursor = None,
 ) -> VectorStoreList:
-    """List the key's workspace's vector stores."""
+    """List the vector stores the key reaches: the workspace's shared ones, and its user's private ones."""
     return await service.list_stores(
         _caller(api_key), PageRequest(limit=limit, order=order, after=after, before=before)
     )
@@ -142,7 +147,13 @@ async def get_vector_store(
 async def modify_vector_store(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, body: VectorStoreUpdateRequest
 ) -> VectorStoreObject:
-    """Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400)."""
+    """Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
+
+    Only the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending
+    the visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store
+    turns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files
+    others attached first.
+    """
     return await service.update_store(_caller(api_key), vector_store_id, body)
 
 
@@ -335,6 +346,51 @@ async def test_vector_database_connection(
     return await service.test_connection(user=current_identity, workspace_id=workspace_id)
 
 
+@forget_router.get("")
+async def list_managed_vector_stores(
+    service: VectorStoreServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+) -> ManagedVectorStoreList:
+    """Every vector store of the workspace, private ones included. Workspace owners and admins only.
+
+    Says that each store exists, who created it and how much it holds, so a manager can delete or forget one its
+    creator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers
+    have no route to a private store's contents.
+    """
+    return await service.list_managed_stores(
+        user=current_identity,
+        workspace_id=workspace_id,
+        page=PageRequest(limit=limit, order=order, after=after, before=before),
+    )
+
+
+@forget_router.delete(
+    "/{vector_store_id}",
+    responses={
+        502: {
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept "
+            "its records and could not confirm what the database did."
+        }
+    },
+)
+async def delete_managed_vector_store(
+    service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, vector_store_id: str
+) -> VectorStoreDeleted:
+    """Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
+
+    The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
+    records, and a 502 that keeps the records when the database does not confirm the drop.
+    """
+    return await service.delete_managed_store(
+        user=current_identity, workspace_id=workspace_id, store_id=vector_store_id
+    )
+
+
 @forget_router.post("/{vector_store_id}/forget")
 async def forget_vector_store(
     service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, vector_store_id: str
@@ -361,6 +417,8 @@ async def list_forgotten_vector_stores(
     before: Cursor = None,
 ) -> ForgottenVectorStoreList:
     """One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+
+    Owners and admins read every record; anyone else, those of shared stores and of the private stores they created.
 
     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
     """
