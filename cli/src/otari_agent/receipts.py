@@ -24,6 +24,8 @@ def _apply(*, on: bool) -> bool:
     """Keep the saved picker valid across a receipts change."""
     settings = claude_settings_path()
     with state_lock():
+        if settings.is_symlink() or (settings.exists() and not settings.is_file()):
+            raise SetupError("Claude settings must be a regular file. Move the link or directory aside and retry.")
         try:
             original = settings.read_text(encoding="utf-8")
             document = json.loads(original)

@@ -50,22 +50,27 @@ The dashboard's first-request page shows the same command, with the right
 1. **Opens your browser.** Sign in or sign up, review the key's spending limit
    and lifetime, and click **Allow access**. Setup waits up to 15 minutes for
    you. Nothing is created until you approve.
-2. **Stores the key.** In the macOS Keychain, or in an owner-only file where
-   there is no Keychain (see [The files it writes](#the-files-it-writes)).
-3. **Asks which tools to configure.** In a terminal, it shows a checklist of the
+2. **Asks which tools to configure.** In a terminal, it shows a checklist of the
    coding tools it found, all on. Turn off the ones you do not want (arrows to
    move, space to toggle, enter to confirm); only the ones left on are changed.
-   If you cancel the checklist, the key is already stored and nothing is
-   configured; run `otari setup` again to choose tools without a new approval.
+   Canceling keeps your working key and tool settings. On a first connection,
+   Otari saves the approved key so you can run `otari setup` again without
+   another approval.
    To skip the checklist, name the tools with `--tool`, for example
    `otari setup --tool claude-code --tool codex`.
+3. **Checks which models the key can use.** A replacement key takes effect
+   only when setup saves its matching tool settings.
 4. **Writes the tool files.** One settings file for each of Claude Code, Codex
    and OpenCode. It installs the pi-otari extension for pi and the Otari
    provider plugin for [Hermes](hermes.md).
 5. **Installs the Set up Otari skill** in Claude Code, Codex, OpenCode and pi, so an agent there can run
-   these commands next time you ask about Otari.
+   these commands next time you ask about Otari. Setup saves the key in the
+   macOS Keychain or an owner-only file (see [The files it writes](#the-files-it-writes)).
 6. **Sends one test request** to the model the tools start on, and prints the
    reply and its cost.
+
+If a limit increase or routing approval replaces your key, launch each tool
+through Otari while online to save a fresh model list for that key.
 
 The key has no spending limit unless you set one, and it expires in 30 days.
 `--limit` and `--expiration` only suggest values: you can change both on the
@@ -312,6 +317,12 @@ folder.
 | `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
 | `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |
 | `~/.config/otari/keys/<host>.key` | The key, only where there is no macOS Keychain. Owner-only. |
+
+For Codex versions with a model picker, `otari codex` also saves matching
+copies of the profile and catalog in `$CODEX_HOME` (normally `~/.codex`) and
+`~/.config/otari/codex-launch/`. Separate launches can use different model
+lists without changing each other's files. Identical launches reuse these
+copies, and `otari logout` removes them.
 
 On Windows, `~` is your user folder, and the key is kept in the same kind of
 file. The key is never in a tool's settings file. pi has no settings file of

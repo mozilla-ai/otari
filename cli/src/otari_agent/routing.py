@@ -21,6 +21,7 @@ from otari_agent._approval import approve_key, require_cli_app, revoke_key, stat
 from otari_agent._common import (
     API_ROOT,
     EXIT_UNREACHABLE,
+    KEY_REFRESH_NOTICE,
     MIN_REQUEST_USD,
     KeyStore,
     SetupError,
@@ -30,6 +31,7 @@ from otari_agent._common import (
     own_cap,
     read_manifest,
     resolve_url,
+    rotate_key,
     unreachable_error,
     update_manifest,
 )
@@ -215,13 +217,11 @@ def _key_that_may_ask(
             "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
         )
     with state_lock():
-        store.save(new_key)
-        update_manifest(
-            expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
-        )
+        rotate_key(store, key, new_key, expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), manage_url=manage_url)
     revoked = revoke_key(client, base, key)
     say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
     say("  The old one was revoked." if revoked else "  The old one is still valid: revoke it in the dashboard.")
+    say(KEY_REFRESH_NOTICE)
     claude_router_key(new_key)
     return new_key
 

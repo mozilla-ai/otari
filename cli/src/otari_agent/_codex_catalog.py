@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import tomllib
 from typing import TYPE_CHECKING, Any
 
-from otari_agent._common import SetupError
+from otari_agent._common import SetupError, create_private, state_dir
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -105,6 +106,32 @@ def _entry(
 
 class ProbeError(SetupError):
     """The installed Codex could not report its supported model schema."""
+
+
+def _pin(path: Path, text: str) -> None:
+    if not path.exists() and create_private(path, text):
+        return
+    if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8") != text:
+        raise SetupError(f"Cannot use the saved Codex launch file at {path}. Move it aside and retry.")
+
+
+def launch_profile(profile: Path) -> str:
+    """Pin the pair while locked so a later refresh cannot change what the child opens."""
+    text = profile.read_text(encoding="utf-8")
+    if "model_catalog_json =" not in text:
+        return "otari"
+    path = state_dir() / "codex-models.json"
+    reference = f"model_catalog_json = {json.dumps(str(path))}"
+    if reference not in text.splitlines():
+        raise SetupError("The Codex catalog path changed. Run otari setup --tool codex.")
+    models = path.read_text(encoding="utf-8")
+    digest = hashlib.sha256(models.encode()).hexdigest()
+    catalog_path = state_dir() / "codex-launch" / f"{digest}.json"
+    _pin(catalog_path, models)
+    text = text.replace(reference, f"model_catalog_json = {json.dumps(str(catalog_path))}", 1)
+    name = "otari-" + hashlib.sha256(text.encode()).hexdigest()
+    _pin(profile.with_name(f"{name}.config.toml"), text)
+    return name
 
 
 def matches(profile: Path, catalog_path: Path, models: list[str]) -> bool:

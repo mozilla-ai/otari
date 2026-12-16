@@ -39,6 +39,7 @@ from otari_agent._common import (
     EXIT_TIMEOUT,
     EXIT_UNREACHABLE,
     EXPIRATIONS,
+    KEY_REFRESH_NOTICE,
     NEXT_SETUP,
     NEXT_STATUS,
     KeyStore,
@@ -50,7 +51,7 @@ from otari_agent._common import (
     format_usd,
     own_cap,
     resolve_url,
-    update_manifest,
+    rotate_key,
 )
 
 # The limit is a budget others share; it answers 409, never 403, which `_NO_ROUTE` would send to the
@@ -209,7 +210,8 @@ def limit(
             finish_waiter(
                 ok=code == 0,
                 reason=None if code == 0 else str(result.get("reason") or "failed"),
-                message=message or str(result.get("message") or "The limit was changed."),
+                message=(message or str(result.get("message") or "The limit was changed."))
+                + (f" {KEY_REFRESH_NOTICE}" if result.get("action") == "raised" else ""),
                 next=None if code == 0 else str(result.get("next") or NEXT_SETUP),
                 op="limit",
             )
@@ -316,10 +318,7 @@ def limit(
                 fail(code, reason, lead, _again(wanted))
                 return
             with state_lock():
-                store.save(new_key)
-                update_manifest(
-                    expires_at=expiry_for(expiration, issued), **({"manage_url": manage_url} if manage_url else {})
-                )
+                rotate_key(store, key, new_key, expires_at=expiry_for(expiration, issued), manage_url=manage_url)
             claude_router_key(new_key)
             revoked = revoke_key(client, base, key)
             # The raise is done by now: a balance that cannot be read must not turn it into a failure.
@@ -334,6 +333,7 @@ def limit(
                 f"  The new key starts with the full {format_usd(float(wanted))}: "
                 "what the old one spent does not carry over."
             )
+            say(KEY_REFRESH_NOTICE)
             outcome = _result("raised", applied, current)
             outcome.update({"old_key_revoked": revoked, "manage_url": manage_url or None})
             if after is None:

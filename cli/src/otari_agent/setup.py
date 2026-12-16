@@ -60,9 +60,6 @@ from otari_agent._approval import (
     wrapped,
 )
 from otari_agent._approval import (
-    can_redraw as _can_redraw,
-)
-from otari_agent._approval import (
     clear_own_pending as _clear_own_pending,
 )
 from otari_agent._approval import (
@@ -548,7 +545,7 @@ def _configure_codex(
         files.append(path)
     command, *arguments = store.helper_argv()
     lines = [
-        "# Written by `otari setup`. Used only by `otari codex` (`codex --profile otari`).",
+        "# Written by `otari setup`. Used by `otari codex`.",
         f"model = {_toml_string(models[0])}",
         'model_provider = "otari"',
         *([f"model_catalog_json = {_toml_string(str(path))}"] if catalog else []),
@@ -662,7 +659,9 @@ def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
     return None
 
 
-def _install_skill(label: str, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
+def _install_skill(
+    label: str, directory: Path, records: list[Any], say: Any, rollback: contextlib.ExitStack
+) -> dict[str, Any] | None:
     text = _skill_text()
     if text is None:
         return None
@@ -670,10 +669,12 @@ def _install_skill(label: str, directory: Path, records: list[Any], say: Any) ->
     target = folder / "SKILL.md"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     mode = _lstat_mode(folder)
+    installed = {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
     if mode is None:
         folder.mkdir(parents=True)
+        rollback.callback(_remove_skills, [installed], say)
         _write_skill(target, text)
-        return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
+        return installed
     record = _skill_record(records, target)
     # A link, a file where the folder belongs, or a folder this command did not create is the person's.
     if not stat.S_ISDIR(mode) or record is None or record.get("created_dir") != str(folder):
@@ -686,8 +687,20 @@ def _install_skill(label: str, directory: Path, records: list[Any], say: Any) ->
     if target_mode is not None and _sha256_file(target) != record.get("sha256"):
         say(ui.dim(f"  Kept your edited otari-setup skill in {label}."))
         return None
-    _write_skill(target, text)
-    return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
+    original = target.read_text(encoding="utf-8") if target_mode is not None else None
+    if original != text:
+
+        def restore() -> None:
+            if folder.is_symlink() or target.is_symlink() or not target.is_file() or _sha256_file(target) != digest:
+                return
+            if original is None:
+                target.unlink()
+            else:
+                _write_skill(target, original)
+
+        rollback.callback(restore)
+        _write_skill(target, text)
+    return installed
 
 
 def _remove_skills(records: list[Any], say: Any) -> list[Path]:
@@ -1275,11 +1288,6 @@ def _connect(
                     reason="refused",
                 )
             key = adopted
-            with _state_lock():
-                _current_settings(previous, stored, store=store)
-                store.save(key)
-            claude_router_key(key)
-            say(ui.done(f"The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
         else:
             if stored is not None:
                 try:
@@ -1342,27 +1350,7 @@ def _connect(
                     choosing=choose_tools is not None and len(_installed(TOOLS)) >= _CHECKLIST_MIN,
                     polished=polished,
                 )
-                with _state_lock():
-                    _current_settings(previous, stored, store=store)
-                    store.save(key)
-                claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
-                if polished:
-                    if not _can_redraw():
-                        say()
-                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])}"))
-                    say(_wrapped(f"Stored in {store.where}", indent=2, style=ui.dim))
-                else:
-                    say()
-                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
-                if (line := _expiry_line(expires_at)) is not None:
-                    say(ui.dim(f"  {line}"))
-                if replaced:
-                    say(
-                        ui.dim(
-                            "  The key it replaced still works. Revoke it in the dashboard if you no longer need it."
-                        )
-                    )
         assert key is not None  # noqa: S101
         limit_line = _limit_line(client, base, key)
         if limit_line:
@@ -1370,7 +1358,16 @@ def _connect(
         say()
 
         if choose_tools is not None:
-            tools = choose_tools()
+            try:
+                tools = choose_tools()
+            except click.exceptions.Exit as error:
+                # A first approval survives checklist cancellation, but never displaces a working key.
+                if error.exit_code == 130 and not reused and served_to_stored is None:
+                    with _state_lock():
+                        _current_settings(previous, stored, store=store)
+                        store.save(key)
+                    claude_router_key(key)
+                raise
 
         try:
             rows = served_to_stored if reused and served_to_stored is not None else _served(client, base, key)
@@ -1442,19 +1439,23 @@ def _connect(
         otari = _invocation()
         messages: list[str] = []
         with _state_lock():
-            _current_settings(previous, key, store=store)
-            for item in configured:
-                notes: list[str] = []
-                directory = _skills_dir(item.tool)
-                record = None
-                if directory is not None:
-                    record = _install_skill(item.label, directory, previous.get("skills") or [], notes.append)
-                if record is not None:
-                    skills.append(record)
-                skill = ui.dim("  + otari-setup skill") if record is not None else ""
-                messages.append(f"  {ui.done(f'{item.label:<12}')} {ui.command(f'{otari} {item.binary}')}{skill}")
-                messages.extend(notes)
-            with publish_profiles(pending):
+            _current_settings(previous, stored, store=store)
+            with publish_profiles(pending) as rollback:
+                for item in configured:
+                    notes: list[str] = []
+                    directory = _skills_dir(item.tool)
+                    record = None
+                    if directory is not None:
+                        record = _install_skill(
+                            item.label, directory, previous.get("skills") or [], notes.append, rollback
+                        )
+                    if record is not None:
+                        skills.append(record)
+                    skill = ui.dim("  + otari-setup skill") if record is not None else ""
+                    messages.append(f"  {ui.done(f'{item.label:<12}')} {ui.command(f'{otari} {item.binary}')}{skill}")
+                    messages.extend(notes)
+                if not reused:
+                    store.replace(stored, key, rollback)
                 _write_manifest(
                     base,
                     configured,
@@ -1469,6 +1470,19 @@ def _connect(
                     selection=offered,
                     profiles=pending,
                 )
+        if not reused:
+            claude_router_key(key)
+            prefix = "" if adopted is not None else "Approved. "
+            ending = f"{prefix}The key ending in {ui.heading(key[-4:])}"
+            if polished:
+                say(ui.done(ending))
+                say(_wrapped(f"Stored in {store.where}", indent=2, style=ui.dim))
+            else:
+                say(ui.done(f"{ending} is stored in {store.where}."))
+            if (line := _expiry_line(expires_at)) is not None:
+                say(ui.dim(f"  {line}"))
+            if replaced:
+                say(ui.dim("  The key it replaced still works. Revoke it in the dashboard if you no longer need it."))
         if offered:
             for message in messages:
                 say(message)
@@ -1914,6 +1928,8 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                     not chosen or not _codex_catalog.matches(config, _state_dir() / "codex-models.json", list(chosen))
                 ):
                     raise
+                if tool.id == "codex":
+                    arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
             click.echo(ui.warn(f"Could not refresh {tool.label} models. Using saved settings."), err=True)
         else:
             with _state_lock():
@@ -1930,6 +1946,8 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                     fingerprint = _picker_snapshot(url, key, config, pending)
                     if snapshots.get(tool.id) != fingerprint:
                         update_manifest(picker_snapshots={**snapshots, tool.id: fingerprint})
+                if tool.id == "codex":
+                    arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
     _exec(tool.binary, [tool.binary, *arguments], env)
 
 
@@ -1952,7 +1970,7 @@ def claude(arguments: tuple[str, ...]) -> None:
 def codex(arguments: tuple[str, ...]) -> None:
     """Start Codex on Otari. Arguments go to `codex` unchanged."""
     with _launching():
-        _launch(_BY_ID["codex"], _codex_profile(), ["--profile", "otari", *arguments])
+        _launch(_BY_ID["codex"], _codex_profile(), list(arguments))
 
 
 @click.command("opencode", context_settings=_PASS_THROUGH)
@@ -2104,15 +2122,24 @@ def logout(url: str | None) -> None:
         lock_path(),
         waiter_lock_path(),
     ]
-    launches = _state_dir() / "opencode-launch"
-    if not launches.is_symlink() and launches.is_dir():
-        candidates.extend(path for path in launches.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.json", path.name))
+    for profile in list(candidates):
+        if profile.name == "otari.config.toml":
+            for copy in profile.parent.glob("otari-*.config.toml"):
+                match = re.fullmatch(r"otari-([a-f0-9]{64})\.config\.toml", copy.name)
+                if match and not copy.is_symlink() and copy.is_file():
+                    digest = hashlib.sha256(copy.read_text(encoding="utf-8", errors="replace").encode()).hexdigest()
+                    if digest == match[1]:
+                        candidates.append(copy)
+    launch_dirs = [_state_dir() / name for name in ("opencode-launch", "codex-launch")]
+    for launches in launch_dirs:
+        if not launches.is_symlink() and launches.is_dir():
+            candidates.extend(path for path in launches.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.json", path.name))
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
             removed.append(path)
     removed.extend(_remove_skills(skill_records, click.echo))
-    for folder in (launches, _state_dir() / "keys", _state_dir()):
+    for folder in (*launch_dirs, _state_dir() / "keys", _state_dir()):
         # Only when empty: anything else in there is not this command's to remove.
         with contextlib.suppress(OSError):
             folder.rmdir()

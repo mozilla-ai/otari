@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import shlex
 import shutil
 import stat
@@ -298,6 +299,23 @@ class KeyStore:
         except FileNotFoundError:
             return None
 
+    def replace(self, previous: str | None, key: str, rollback: contextlib.ExitStack) -> None:
+        """Switch keys under the state lock, with the manifest as the commit point."""
+        if self.load() != previous:
+            raise SetupError("The Otari key changed. Run the command again.")
+        if previous == key:
+            return
+
+        def restore() -> None:
+            if self.load() == key:
+                if previous is None:
+                    self.forget()
+                else:
+                    self.save(previous)
+
+        rollback.callback(restore)
+        self.save(key)
+
     def forget(self) -> None:
         if self.uses_keychain:
             subprocess.run(  # noqa: S603
@@ -317,33 +335,56 @@ def read_manifest() -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _restore_profile(path: Path, text: str, original: str | None) -> None:
+    if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
+        return
+    if original is None:
+        path.unlink()
+    else:
+        write_private(path, original)
+
+
 @contextlib.contextmanager
-def publish_profiles(changes: dict[Path, str]) -> Iterator[None]:
+def publish_profiles(changes: dict[Path, str]) -> Iterator[contextlib.ExitStack]:
     """Under the state lock, roll back changed files until the manifest rename commits them."""
     manifest = manifest_path()
     before = manifest.stat() if manifest.exists() else None
-    originals: dict[Path, str | None] = {}
+    for path in changes:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise SetupError(f"Expected a regular file at {tilde(path)}. Move it aside and retry.")
+    rollback = contextlib.ExitStack()
     try:
         for path, text in changes.items():
-            original = None
-            if not path.is_symlink() and path.is_file():
-                original = path.read_text(encoding="utf-8", errors="replace")
-                if original == text:
-                    continue
-            originals[path] = original
+            original = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+            if original == text:
+                continue
+            rollback.callback(_restore_profile, path, text, original)
             write_private(path, text)
-        yield
+        yield rollback
     except BaseException:
         after = manifest.stat() if manifest.exists() else None
-        if (before is None and after is None) or (before and after and os.path.samestat(before, after)):
-            for path, original in reversed(originals.items()):
-                if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8") != changes[path]:
-                    continue
-                if original is None:
-                    path.unlink()
-                else:
-                    write_private(path, original)
+        if after is None or (before is not None and os.path.samestat(before, after)):
+            rollback.close()
         raise
+
+
+KEY_REFRESH_NOTICE = "Launch each coding tool through Otari while online to save its model list for the new key."
+
+
+def rotate_key(store: KeyStore, previous: str, key: str, *, expires_at: str | None, manage_url: str) -> None:
+    """A new credential must discover its own models before offline use."""
+    with publish_profiles({}) as rollback:
+        store.replace(previous, key, rollback)
+        if read_manifest().get("url") not in (None, store.url):
+            return
+        update_manifest(
+            expires_at=expires_at,
+            picker_generation=secrets.token_hex(16),
+            opencode_snapshot=None,
+            picker_snapshots=None,
+            environment_picker=None,
+            **({"manage_url": manage_url} if manage_url else {}),
+        )
 
 
 def update_manifest(**fields: Any) -> None:

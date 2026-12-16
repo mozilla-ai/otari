@@ -48,6 +48,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
     monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.delenv("OTARI_URL", raising=False)
     monkeypatch.delenv("OTARI_MODELS", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
@@ -4585,6 +4586,7 @@ def test_setup_cannot_certify_a_concurrent_launch_for_another_gateway(
     catalog: _CatalogGateway,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: json.dumps(list(chosen)))
     runner = CliRunner()
     other = "https://other.example"
     KeyStore(other).save(KEY)
@@ -4645,6 +4647,7 @@ def test_pre_denial_response_cannot_repopulate_an_empty_cache(
     monkeypatch: pytest.MonkeyPatch,
     tool: str,
 ) -> None:
+    monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: json.dumps(list(chosen)))
     runner = CliRunner()
     assert runner.invoke(cli, ["models", "--all"]).exit_code == 0
     original = otari_setup._launch_catalog  # noqa: SLF001
@@ -4664,3 +4667,149 @@ def test_pre_denial_response_cannot_repopulate_an_empty_cache(
     catalog.status = 200
     assert runner.invoke(cli, [tool]).exit_code == 0
     assert len(launched) == 1
+
+
+def test_receipts_rejects_a_symlink_without_modifying_the_link_or_target(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    settings = _settings_path(home)
+    target = home / "my-settings.json"
+    settings.rename(target)
+    settings.symlink_to(target)
+    before = target.read_bytes()
+    manifest = read_manifest()
+    result = CliRunner().invoke(cli, ["receipts", "on"])
+    assert result.exit_code != 0 and "regular file" in result.output
+    assert settings.is_symlink() and target.read_bytes() == before
+    assert read_manifest() == manifest
+    assert not launched
+
+
+def test_blocked_profile_does_not_install_a_skill(home: Path, catalog: _CatalogGateway) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    settings = _settings_path(home)
+    settings.mkdir(parents=True)
+    runner = CliRunner()
+    result = runner.invoke(cli, _setup("claude-code"))
+    assert result.exit_code != 0 and "regular file" in result.output
+    assert settings.is_dir() and not _claude_skill(home).parent.exists()
+    settings.rmdir()
+    assert runner.invoke(cli, _setup("claude-code")).exit_code == 0
+    assert _claude_skill(home).is_file()
+    assert runner.invoke(cli, ["logout"]).exit_code == 0
+    assert not _claude_skill(home).parent.exists()
+
+
+@pytest.mark.parametrize("adopt", [True, False])
+def test_concurrent_receipts_keeps_the_old_key_and_picker_during_replacement(
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    adopt: bool,
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    store = KeyStore(URL)
+
+    def approve(*_: Any, **kwargs: Any) -> tuple[str, list[str], str]:
+        catalog.key = NEW_KEY
+        return NEW_KEY, [], ""
+
+    def change_receipts(*_: Any) -> None:
+        assert store.load() == KEY
+        assert runner.invoke(cli, ["receipts", "on"]).exit_code == 0
+
+    if adopt:
+        catalog.key = NEW_KEY
+    monkeypatch.setattr(otari_setup, "_limit_line", change_receipts)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    args = [*_setup("opencode"), "--key" if adopt else "--new-key"]
+    result = runner.invoke(cli, args, input=NEW_KEY if adopt else None)
+    assert result.exit_code != 0 and "settings changed" in result.output
+    assert store.load() == KEY and read_manifest()["receipts"]["on"]
+    catalog.key, catalog.status = KEY, 503
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    assert launched[-1][2]["OTARI_API_KEY"] == KEY
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_interrupted_setup_keeps_key_profiles_and_skills_together(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    committed: bool,
+) -> None:
+    runner = CliRunner()
+    store = KeyStore(URL)
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    catalog.key = NEW_KEY
+    catalog.rows = [{"id": "vendor/coder-2"}]
+    state = home / ".config/otari"
+    _interrupt_after_replace(monkeypatch, state / "setup.json" if committed else state / "keys/api.otari.example.key")
+    result = runner.invoke(cli, [*_setup("claude-code", "opencode"), "--key"], input=NEW_KEY)
+    assert result.exit_code != 0
+    expected = NEW_KEY if committed else KEY
+    assert store.load() == expected
+    assert _claude_skill(home).parent.exists() is committed
+    assert bool(read_manifest().get("skills")) is committed
+    catalog.key, catalog.status = expected, 503
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    assert launched[-1][2]["OTARI_API_KEY"] == expected
+    contents = Path(launched[-1][2]["OPENCODE_CONFIG"]).read_text()
+    assert ("vendor/coder-2" in contents) is committed
+
+
+def test_setup_rollback_respects_a_newer_key_and_an_edited_skill(
+    home: Path, catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    catalog.key = NEW_KEY
+    skill = _claude_skill(home)
+
+    def fail(*_: Any, **kwargs: Any) -> None:
+        assert store.load() == NEW_KEY
+        store.save("replacement")
+        skill.write_text("my edits")
+        raise PermissionError
+
+    monkeypatch.setattr(otari_setup, "_write_manifest", fail)
+    result = CliRunner().invoke(cli, [*_setup("claude-code"), "--key"], input=NEW_KEY)
+    assert isinstance(result.exception, PermissionError)
+    assert store.load() == "replacement" and skill.read_text() == "my edits"
+    assert not _settings_path(home).exists()
+
+
+def test_codex_launch_keeps_its_own_profile_and_catalog_until_logout(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: json.dumps(list(chosen)))
+    profiles = []
+    for model in ["vendor/coder", "vendor/coder-2"]:
+        catalog.rows = [{"id": model}]
+        assert runner.invoke(cli, ["codex", "exec", "hi"]).exit_code == 0
+        argv = launched[-1][1]
+        assert argv[:2] == ["codex", "--profile"] and argv[3:] == ["exec", "hi"]
+        profiles.append(home / ".codex" / f"{argv[2]}.config.toml")
+    catalog.status = 503
+    assert runner.invoke(cli, ["codex"]).exit_code == 0
+    assert launched[-1][1][2] == launched[-2][1][2]
+    paths = []
+    for profile, model in zip(profiles, ["vendor/coder", "vendor/coder-2"], strict=True):
+        settings = tomllib.loads(profile.read_text())
+        path = Path(settings["model_catalog_json"])
+        assert settings["model"] == model and json.loads(path.read_text()) == [model]
+        assert KEY not in profile.read_text() and KEY not in path.read_text()
+        paths.append(path)
+    personal = home / ".codex" / f"otari-{'a' * 64}.config.toml"
+    personal.write_text("my profile")
+    assert runner.invoke(cli, ["logout"]).exit_code == 0
+    assert personal.read_text() == "my profile"
+    assert all(not path.exists() for path in profiles + paths)
