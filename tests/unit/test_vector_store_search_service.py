@@ -843,3 +843,62 @@ async def test_a_missing_model_is_not_logged_as_a_warning_on_every_search(caplog
     with pytest.raises(VectorStoreModelUnavailableError):
         await _search(_Client()).search(_caller(), _STORE, "q", _VECTOR, embedder)
     assert [record for record in caplog.records if record.levelno >= logging.INFO] == []
+
+
+@pytest.mark.asyncio
+async def test_each_page_of_files_is_read_in_a_block_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A block holds a database connection, which other requests wait for."""
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    world, client = _many(5)
+    per_block: list[int] = []
+
+    class Unit:
+        async def __aenter__(self) -> None:
+            per_block.append(-world.pages)
+
+        async def __aexit__(self, *_: object) -> None:
+            per_block[-1] += world.pages
+
+    search = _search(client, world)
+    monkeypatch.setattr(search, "_uow", Unit())
+    result = await search.search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert len(result.hits) == 5
+    # The last block re-checks what the database returned.
+    assert per_block == [1, 1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    ("store", "raised"),
+    [({"gone": True}, VectorStoreNotFoundError), ({"removing_at": 1}, VectorStoreBeingRemovedError)],
+)
+@pytest.mark.asyncio
+async def test_a_store_lost_between_two_pages_of_files_is_refused_uncharged(
+    monkeypatch: pytest.MonkeyPatch, store: dict[str, Any], raised: type[Exception]
+) -> None:
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    world, client = _many(5)
+    embedder = _Embedder()
+    real = _World.live_among
+
+    async def then_lost(self: _World, file_ids: Collection[str], *, workspace_id: uuid.UUID) -> set[str]:
+        found = await real(self, file_ids, workspace_id=workspace_id)
+        self.store = store
+        return found
+
+    monkeypatch.setattr(_World, "live_among", then_lost)
+    with pytest.raises(raised):
+        await _search(client, world).search(_caller(), _STORE, "q", _DOCS, embedder)
+    assert (world.pages, client.opened, embedder.calls) == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_error_from_the_database_client_names_only_its_kind(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    embedder = _Embedder()
+    client = _Client(capabilities_fail_with=RuntimeError("https://secret.example refused"))
+    with pytest.raises(VectorDatabaseUnavailableError) as caught:
+        await _search(client).search(_caller(), _STORE, "q", SearchOptions(), embedder)
+    assert "secret.example" not in str(caught.value) + caplog.text
+    assert "RuntimeError" in caplog.text
+    assert embedder.calls == 0

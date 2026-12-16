@@ -51,11 +51,13 @@ from any_vector.providers.qdrant import PREFETCH_FACTOR, PREFETCH_MIN
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.api.routes import _passthrough
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.files import FileObject, new_file_id
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
+from gateway.models.users import User
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
@@ -1214,7 +1216,7 @@ def test_a_store_the_key_does_not_reach_answers_byte_for_byte_as_a_missing_one(
     fake_db.state.opened.clear()
     fake_db.state.searches.clear()
     # Nothing past the one query for the store may run, or the time taken would tell the two apart.
-    for later in ("_live", "_run"):
+    for later in ("_page", "_run"):
         monkeypatch.setattr(_search_module.VectorStoreSearch, later, None)
     billed = len(_usage_rows(test_db))
 
@@ -1480,6 +1482,38 @@ def test_a_throttled_key_gets_the_429_before_any_database_is_opened_and_each_sea
     assert throttled.json() == direct.json()
     assert fake_db.state.opened == []
     assert len(embeddings.inputs) == embedded
+
+
+@pytest.mark.parametrize("where", ["open", "capabilities", "ensure_indexes"])
+def test_an_unexpected_database_error_is_not_counted_against_the_embedding_model(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    """The database is opened inside the embeddings call, which blames what it does not know on the model."""
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    attempts: list[Any] = []
+    monkeypatch.setattr(_passthrough, "record_attempt", lambda *args, **kwargs: attempts.append(args))
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(SearchFakeDatabases if where == "open" else SearchFakeDatabase, where, broken)
+
+    response = _search(client, api_key_header, store)
+
+    assert response.status_code == 502, response.text
+    assert "vector database" in response.json()["detail"]
+    assert "secret detail" not in response.text
+    assert embeddings.inputs == []
+    assert attempts == []
+    assert _usage_rows(test_db) == []
+    assert test_db.query(User).filter(User.reserved != 0).count() == 0
 
 
 # Filters and what changes after ingestion.

@@ -14,8 +14,9 @@ from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, Sear
 MAX_FILTER_DEPTH = 7
 MAX_FILTER_COMPARISONS = 64
 MAX_IN_VALUES = 100
-# Numbers are compared within what both databases hold exactly: past this SQLite reads an integer as a float.
-_NUMBER_BOUND = 2**63
+# Every whole number below this is exact as a float. From it on, SQLite rounds where PostgreSQL does not, so the two
+# would match different files.
+_NUMBER_BOUND = 2**53
 
 
 def check_filter(search_filter: SearchFilter) -> None:
@@ -57,4 +58,4 @@ def _check_comparison(node: ComparisonFilter, path: str) -> None:
         )
     values = node.value if isinstance(node.value, list) else [node.value]
     if any(isinstance(value, int | float) and abs(value) >= _NUMBER_BOUND for value in values):
-        raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^63 either side of 0")
+        raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^53 either side of 0")

@@ -14,8 +14,10 @@ from sqlalchemy import JSON, Column, MetaData, String, Table, insert, select, te
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from gateway.core.sql import readable_json
+from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
 from gateway.repositories.vector_stores.vector_store_file_repository import attributes_match
 from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
+from gateway.services.vector_stores._filters import check_filter
 
 _PROBE = Table("attribute_filter_probe", MetaData(), Column("id", String, primary_key=True), Column("attributes", JSON))
 
@@ -35,11 +37,9 @@ _SAME: list[list[Any]] = [
     [0.1],
     [0.1 + 0.2],
     [1e-7],
-    [10**16, 1e16],
-    [2**53, float(2**53)],
-    [2**53 + 1],
-    [2**63 - 1],
-    [1 - 2**63],
+    [10**15, 1e15],
+    [2**53 - 1, float(2**53 - 1)],
+    [1 - 2**53, float(1 - 2**53)],
     [True],
     [False],
     ["é"],
@@ -47,8 +47,28 @@ _SAME: list[list[Any]] = [
     ["back\\slash"],
     ["\U0001f600"],
     ["line\nbreak\t/"],
+    ["\x01"],
+    ["\x01\x01"],
+    ["\x01d83d\x01de00"],
+    [r"\ud83d\ude00"],
+    ["한글"],
 ]
-_KEYS = ["team", "has.dot", "two words", "é", 'q"uote', "back\\slash", "$dollar", "[0]", "0", "\U0001f600", "a[0]", "'"]
+_KEYS = [
+    "team",
+    "has.dot",
+    "two words",
+    "é",
+    'q"uote',
+    "back\\slash",
+    "$dollar",
+    "[0]",
+    "0",
+    "\U0001f600",
+    "a[0]",
+    "'",
+    "\x01",
+    "한",
+]
 
 
 class _Written(str):
@@ -209,10 +229,35 @@ def test_a_value_is_compared_as_it_decodes_however_it_was_spelled(database: str)
     }
 
 
-def test_numbers_past_64_bits_stored_on_a_file_match_no_filter_and_break_none(database: str) -> None:
-    rows = {"above": {"k": 2**63 + 1}, "below": {"k": -(2**63) - 1}, "huge": {"k": 10**400}, "fits": {"k": 2**63 - 1}}
-    found = _select(database, rows, {"top": _eq("k", 2**63 - 1), "bottom": _eq("k", 1 - 2**63)})
-    assert found == {"top": ["fits"], "bottom": []}
+def test_a_stored_number_no_filter_may_name_matches_nothing_on_either_database(database: str) -> None:
+    """From 2**53 on, SQLite and PostgreSQL round and compare a number differently."""
+    largest = 2**53 - 1
+    beyond = [
+        largest + 1,
+        largest + 2,
+        float(2**53),
+        2**60,
+        1.152921504606847e18,
+        1152921504606847000,
+        2**63 - 1,
+        2**63 + 1,
+        10**400,
+    ]
+    rows = {f"{sign * value}": {"k": sign * value} for value in beyond for sign in (1, -1)}
+    rows |= {"largest": {"k": largest}, "smallest": {"k": -largest}}
+    refused = [value["k"] for name, value in rows.items() if name not in ("largest", "smallest")]
+    for value in refused:
+        with pytest.raises(VectorStoreSearchRefusedError, match="too large"):
+            check_filter(_eq("k", value))
+
+    asked: dict[str, SearchFilter] = {
+        "largest": _eq("k", largest),
+        "smallest": _eq("k", float(-largest)),
+        "near": _eq("k", largest - 1),
+    }
+    for search_filter in asked.values():
+        check_filter(search_filter)
+    assert _select(database, rows, asked) == {"largest": ["largest"], "smallest": ["smallest"], "near": []}
 
 
 def test_a_stored_half_surrogate_breaks_no_filter(database: str) -> None:
@@ -231,9 +276,16 @@ def test_a_stored_half_surrogate_breaks_no_filter(database: str) -> None:
         "spelled out, then low": _Written(r'{"k": "\\ud83d\ude00", "team": "docs"}'),
     }
     found = _select(
-        database, rows, {"team": _eq("team", "docs"), "pair": _eq("k", "\U0001f600"), "spelled": _eq("k", r"\ud83d")}
+        database,
+        rows,
+        {
+            "team": _eq("team", "docs"),
+            "shown": _eq("k", "\ufffd"),
+            "pair": _eq("k", "\U0001f600"),
+            "spelled": _eq("k", r"\ud83d"),
+        },
     )
-    assert found == {"team": sorted(rows), "pair": ["pair"], "spelled": ["spelled out"]}
+    assert found == {"team": sorted(rows), "shown": [], "pair": ["pair"], "spelled": ["spelled out"]}
 
 
 def test_the_largest_filter_search_accepts_runs(database: str) -> None:

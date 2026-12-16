@@ -205,6 +205,7 @@ async def delete_vector_store(
                 "query's vector cannot serve this search (dimension or keyword index)."
             )
         },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
         502: {
             "description": (
                 "The vector database is no longer configured or has changed, refused the request, could not be "

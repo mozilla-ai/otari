@@ -69,7 +69,7 @@ from gateway.exceptions.vector_stores_exceptions import (
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter, Histogram
 from gateway.models.vector_stores import VectorStore
-from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.repositories.vector_stores import PublishedFile, VectorStoreRepositories
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.vector_stores._database import (
     CLOSE_SECONDS,
@@ -287,6 +287,10 @@ class _CallRefusedError(AnyVectorError):
     """any-vector refused a search call's arguments before sending it."""
 
 
+class _UnexpectedError(AnyVectorError):
+    """Opening or readying the database failed in a way any-vector does not name."""
+
+
 class _DeadlineError(AnyVectorError):
     """The database part of a search used up its time."""
 
@@ -461,8 +465,7 @@ class VectorStoreSearch:
         if not caller.may_run_inference:
             raise InferenceRequiredError("Searching a vector store")
         await embedder.admit()
-        async with self._uow:
-            target = await self._target(caller, store_id, options.filters)
+        target = await self._target(caller, store_id, options.filters)
         if target is None:
             SEARCHES.labels(outcome="empty", mode="none").inc()
             return StoreSearchResult(hits=[], mode=None, usage=None)
@@ -562,6 +565,10 @@ class VectorStoreSearch:
             raise
         except (AnyVectorError, ValueError) as exc:
             raise _failed(span, exc, mode=None, usage=None) from None
+        except Exception as exc:
+            # This runs inside the embedding call, which would take anything else for the model's own failure.
+            logger.error("Opening a vector database for a search failed: %s", type(exc).__name__)
+            raise _failed(span, _UnexpectedError(), mode=None, usage=None) from None
         opened.mode = mode
 
     @staticmethod
@@ -580,14 +587,51 @@ class VectorStoreSearch:
         return store
 
     async def _target(self, caller: StoreCaller, store_id: str, matching: SearchFilter | None) -> _Target | None:
-        """What to search, read inside a block; None where the store holds nothing to find."""
-        store = await self._reached(caller, store_id)
-        # The pin is written before the first chunk is, so a store without one holds none.
-        if not store.collection_created or store.embedding_target is None:
-            return None
-        generations = await self._live(store, matching)
-        if generations == ():
-            return None
+        """What to search; None where the store holds nothing to find.
+
+        Each page of files is read in a block of its own, so a long read gives its
+        connection back between pages. A file that changes after its page was read is
+        treated as one that changes while the query is embedded: ``_served`` decides.
+        """
+        generations: list[str] = []
+        examined = 0
+        after: str | None = None
+        while True:
+            async with self._uow:
+                store = await self._reached(caller, store_id)
+                # The pin is written before the first chunk is, so a store without one holds none.
+                if not store.collection_created or store.embedding_target is None:
+                    return None
+                page, live = await self._page(store, matching, after)
+                generations.extend(live)
+                examined += len(page)
+                too_many = len(generations) > MAX_GENERATIONS
+                last = len(page) < _FILES_PAGE
+                if last and not generations:
+                    return None
+                if too_many or last or examined >= MAX_FILES_EXAMINED:
+                    named = tuple(generations) if last and not too_many else None
+                    return await self._target_of(store, store.embedding_target, named, matching)
+                after = page[-1].file_id
+
+    async def _page(
+        self, store: VectorStore, matching: SearchFilter | None, after: str | None
+    ) -> tuple[Sequence[PublishedFile], list[str]]:
+        """A page of the store's published files, and the live generations of those that match."""
+        page = await self._repos.files.published(
+            store.id, store.index_version, matching=matching, after=after, limit=_FILES_PAGE
+        )
+        matches = {row.file_id: str(row.published_generation) for row in page if row.matches}
+        live = await self._files.live_among(matches, workspace_id=store.workspace_id) if matches else set()
+        return page, [generation for file_id, generation in matches.items() if file_id in live]
+
+    async def _target_of(
+        self,
+        store: VectorStore,
+        embedding_target: str,
+        generations: tuple[str, ...] | None,
+        matching: SearchFilter | None,
+    ) -> _Target:
         connection = None
         if store.connection_id is not None:
             connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
@@ -596,34 +640,13 @@ class VectorStoreSearch:
             collection=store.collection_name,
             index_version=store.index_version,
             model_name=store.embedding_model,
-            embedding_target=store.embedding_target,
+            embedding_target=embedding_target,
             embedding_dimension=store.embedding_dimension,
             dimension_requested=store.embedding_dimension_requested,
             database=database_of_store(self._config, store, connection),
             generations=generations,
             matching=matching,
         )
-
-    async def _live(self, store: VectorStore, matching: SearchFilter | None) -> tuple[str, ...] | None:
-        """The live generations of the files that match, None past ``MAX_GENERATIONS`` or ``MAX_FILES_EXAMINED``."""
-        examined = 0
-        generations: list[str] = []
-        after: str | None = None
-        while True:
-            page = await self._repos.files.published(
-                store.id, store.index_version, matching=matching, after=after, limit=_FILES_PAGE
-            )
-            matches = {row.file_id: str(row.published_generation) for row in page if row.matches}
-            live = await self._files.live_among(matches, workspace_id=store.workspace_id) if matches else set()
-            generations.extend(generation for file_id, generation in matches.items() if file_id in live)
-            if len(generations) > MAX_GENERATIONS:
-                return None
-            if len(page) < _FILES_PAGE:
-                return tuple(generations)
-            examined += len(page)
-            if examined >= MAX_FILES_EXAMINED:
-                return None
-            after = page[-1].file_id
 
     @staticmethod
     async def _mode(client: AnyVector, options: SearchOptions) -> SearchMode:

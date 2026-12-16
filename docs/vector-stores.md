@@ -756,9 +756,11 @@ be, with the model the store is [pinned to](#the-embedding-model), and at the
 `embedding_dimension` the store was created with where one was asked for: the
 key's rate limit, budgets, model allowlist and the provider's country list apply, a refusal
 there is the search's answer with the same status, and one usage row is written
-under the `/v1/embeddings` label. Every search counts once against the rate
-limit, before the store is read, so one that finds nothing to search, or an
-unknown store, counts too. The budget is checked before your database is
+under the `/v1/embeddings` label. A search refused for what it asks or for
+the key's scopes (the 422s, 400s and 403s of [What is refused](#what-is-refused)
+and above) does not count against the rate limit. Any other counts once, before
+the store is read, so one that finds nothing to search, or names an unknown
+store, counts too. The budget is checked before your database is
 contacted. A search refused before the query is embedded
 costs nothing: the 400s and 403s on this page, an unknown store, a database
 that is no longer configured, a missing collection found before the query is
@@ -810,8 +812,9 @@ a search would read without it.
 
 Values are compared by type: the string `"1"`, the number `1` and `true` are
 three different values, and strings match exactly, case included. Numbers match
-by what they are worth, so `1` matches `1.0`. A number of 2^63 or more, either
-side of zero, is refused (400), and one stored on a file matches nothing. A file without the attribute
+by what they are worth, so `1` matches `1.0`. A number of 2^53 or more
+(9,007,199,254,740,992), either side of zero, is refused (400), and one stored
+on a file matches nothing: send a large id as a string. A file without the attribute
 matches no comparison on it, under `eq` and `in` alike: inside `or` it can still
 match another comparison, inside `and` it cannot match. A filter that matches no
 file answers an empty page, and the query is neither embedded nor billed.
