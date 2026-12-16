@@ -159,6 +159,13 @@ off answers 404 on all of them. Errors come back as `{"detail": "..."}`, as on
 the Files and Batches routes, rather than OpenAI's `{"error": {...}}`; OpenAI's
 SDKs still raise the matching exception from the status code.
 
+Text that cannot be stored is refused (422) wherever a request carries it: a
+store's `name`, the keys and values of its `metadata`, and the keys and values
+of a file's `attributes`, on create, attach and update alike. That is a NUL
+character, or half of a surrogate pair (what is left of an emoji cut in two, as
+`"\ud83d"`). Versions up to 0.76 took the half pair. Where one is already
+stored, answers show the replacement character (U+FFFD) in its place.
+
 ### Who reaches a store
 
 A new store is private to the person who created it: the user the creating key
@@ -747,9 +754,12 @@ file attached, including files another user attached. **The query's embedding
 is billed** to the key as the same request to `POST /api/v1/embeddings` would
 be, with the model the store is [pinned to](#the-embedding-model), and at the
 `embedding_dimension` the store was created with where one was asked for: the
-key's budgets, model allowlist and the provider's country list apply, a refusal
+key's rate limit, budgets, model allowlist and the provider's country list apply, a refusal
 there is the search's answer with the same status, and one usage row is written
-under the `/v1/embeddings` label. A search refused before the query is embedded
+under the `/v1/embeddings` label. Every search counts once against the rate
+limit, before the store is read, so one that finds nothing to search, or an
+unknown store, counts too. The budget is checked before your database is
+contacted. A search refused before the query is embedded
 costs nothing: the 400s and 403s on this page, an unknown store, a database
 that is no longer configured, a missing collection found before the query is
 embedded, a store with no completed file, and a filter that matches no file.
@@ -795,12 +805,13 @@ a search would read without it.
 | --- | --- |
 | `eq` | Yes: a string, a number or a boolean. |
 | `in` | Yes: a list of up to 100 strings and numbers. |
-| `and`, `or` | Yes, nested up to 8 levels and 64 comparisons. |
+| `and`, `or` | Yes: up to 7 of them one inside another, and 64 comparisons in all. |
 | `ne`, `gt`, `gte`, `lt`, `lte`, `nin` | No: 400, naming the operator. |
 
 Values are compared by type: the string `"1"`, the number `1` and `true` are
 three different values, and strings match exactly, case included. Numbers match
-by what they are worth, so `1` matches `1.0`. A file without the attribute
+by what they are worth, so `1` matches `1.0`. A number of 2^63 or more, either
+side of zero, is refused (400), and one stored on a file matches nothing. A file without the attribute
 matches no comparison on it, under `eq` and `in` alike: inside `or` it can still
 match another comparison, inside `and` it cannot match. A filter that matches no
 file answers an empty page, and the query is neither embedded nor billed.
@@ -813,6 +824,8 @@ file answers an empty page, and the query is neither embedded nor billed.
 | `query` longer than 8000 characters | 400. About 2,000 tokens of English, inside what OpenAI's embedding models take; a model with a smaller limit can still refuse a shorter query. |
 | `rewrite_query: true` | 400. Otari does not rewrite queries. |
 | `max_num_results` outside 1 to 50, `score_threshold` outside 0 to 1 | 422, as OpenAI's bounds. |
+| `query` holding a NUL character or half of a surrogate pair | 422. |
+| Any other field, in the body, in `ranking_options` or in a filter | 422. OpenAI's search takes none either; `hybrid_search` weights belong to its `file_search` tool. |
 
 `ranking_options.ranker` takes OpenAI's values (`auto`, `none`,
 `default-2024-11-15`) and each means the same: Otari does not re-rank, so
@@ -836,14 +849,22 @@ index for your attributes.
 
 **A search of more than 1,000 files is looser.** That many live files, after the
 filter, are too many to name in one request, so your database is asked without
-naming them and only the second check applies. To still return `max_num_results` when some chunks are skipped, Otari
+naming them and only the second check applies. The same goes for a store with
+10,000 completed files or more, filter or not: Otari reads its records of a
+store's files, 500 at a time, to find the ones that match, and stops there. A
+filter no file matches is then found out only after the query is embedded and
+billed. To still return `max_num_results` when some chunks are skipped, Otari
 asks your database for twice as many, then eight times as many, then 200,
 stopping as soon as it has enough or the database has no more. Results ranked
 below the first 200 are not reached, so such a search can return fewer than
 asked when many skipped chunks rank above the good ones. The page then says
 `incomplete: true`, an Otari addition: more chunks may match than it returned.
-Those it returned are still the best-ranked ones. A narrower filter that matches
-1,000 files or fewer avoids this.
+Those it returned are still the best-ranked ones. In a store of fewer than
+10,000 files, a narrower filter that matches 1,000 files or fewer avoids this.
+
+`incomplete` is also true when a file was ingested again while the search ran:
+its old chunks are dropped and its new ones were not looked for. Searching again
+finds them.
 
 ### Empty stores and errors
 
@@ -861,6 +882,7 @@ response does:
 | The key reaches no such store | 404 | No |
 | The store is being deleted | 409 | No |
 | The model the store is pinned to no longer resolves on the deployment | 409 | No |
+| The key is over its rate limit | 429 | No |
 | The embeddings call is refused (budget, model allowlist, country) | As `POST /api/v1/embeddings` answers | No |
 | The deployment's vector database is no longer configured or is another one now, or the database's key cannot be decrypted | 502 | No |
 | Your database is unreachable, refused the key, or no longer has the collection, found out before the query is embedded | 502 | No |
@@ -871,4 +893,4 @@ response does:
 | The store was deleted or turned private, or its deletion started, while the query was being embedded | 404 or 409 | Yes |
 
 The deadline covers every call the search makes to your database together,
-not each call.
+not each call. Time Otari spends on its own records is not counted.

@@ -81,11 +81,29 @@ def test_a_value_the_operator_does_not_take_is_a_400(filters: dict[str, Any], wo
     assert words in _refusal(filters)
 
 
-def test_nesting_is_bounded() -> None:
+def test_compounds_nest_up_to_their_bound() -> None:
     node: dict[str, Any] = {"type": "eq", "key": "a", "value": 1}
     for _ in range(MAX_FILTER_DEPTH):
         node = {"type": "and", "filters": [node]}
-    assert "nest" in _refusal(node)
+    _check(node)
+    assert "at most 7 levels" in _refusal({"type": "and", "filters": [node]})
+
+
+@pytest.mark.parametrize("value", [2**63, -(2**63), 10**400, 1e19, -1e300])
+def test_a_number_no_database_compares_exactly_is_refused(value: float) -> None:
+    assert "too large" in _refusal({"type": "eq", "key": "a", "value": value})
+    assert "too large" in _refusal({"type": "in", "key": "a", "value": [1, value]})
+
+
+@pytest.mark.parametrize("value", [2**63 - 1, 1 - 2**63, 1e18, 5e-324])
+def test_the_largest_and_smallest_numbers_pass(value: float) -> None:
+    _check({"type": "eq", "key": "a", "value": value})
+
+
+@pytest.mark.parametrize("query", ["a\ud800", "\ude00", ["a\ud800"], "a\x00"])
+def test_a_query_holding_text_that_cannot_be_encoded_is_refused(query: Any) -> None:
+    with pytest.raises(ValidationError):
+        VectorStoreSearchRequest.model_validate({"query": query})
 
 
 def test_comparisons_are_bounded() -> None:

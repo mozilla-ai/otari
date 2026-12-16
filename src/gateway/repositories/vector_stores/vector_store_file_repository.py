@@ -1,13 +1,14 @@
+import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
-from gateway.core.sql import dialect_name, json_member_in
+from gateway.core.sql import dialect_name, json_member_in, readable_json
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreFile, VectorStoreFileStatus
 from gateway.repositories.base_repository import BaseRepository
@@ -36,8 +37,15 @@ class FileTally:
     usage_bytes: int = 0
 
 
+@dataclass(frozen=True)
+class PublishedFile:
+    file_id: str
+    published_generation: uuid.UUID
+    matches: bool
+
+
 def attributes_match(dialect: str, attributes: Any, search_filter: SearchFilter) -> ColumnElement[bool]:
-    """Whether a file's ``attributes`` satisfy ``search_filter``, which ``check_filter`` has let through."""
+    """Whether ``attributes``, read by ``readable_json``, satisfy a filter ``check_filter`` has let through."""
     if isinstance(search_filter, CompoundFilter):
         clauses = [attributes_match(dialect, attributes, clause) for clause in search_filter.filters]
         return and_(*clauses) if search_filter.type == "and" else or_(*clauses)
@@ -45,19 +53,14 @@ def attributes_match(dialect: str, attributes: Any, search_filter: SearchFilter)
     return json_member_in(dialect, attributes, search_filter.key, value if isinstance(value, list) else [value])
 
 
-def _published(
-    dialect: str, vector_store_id: str, index_version: int, matching: SearchFilter | None
-) -> tuple[ColumnElement[bool], ...]:
-    live = (
+def _published(vector_store_id: str, index_version: int) -> tuple[ColumnElement[bool], ...]:
+    return (
         VectorStoreFile.vector_store_id == vector_store_id,
         VectorStoreFile.index_version == index_version,
         VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
         VectorStoreFile.published_generation.is_not(None),
         VectorStoreFile.removing_at.is_(None),
     )
-    if matching is None:
-        return live
-    return (*live, attributes_match(dialect, VectorStoreFile.attributes, matching))
 
 
 class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
@@ -193,17 +196,16 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     async def published_among(
         self, vector_store_id: str, file_ids: Collection[str], index_version: int, *, matching: SearchFilter | None
     ) -> dict[str, VectorStoreFile]:
-        """``published``, for these files only, by file id."""
+        """These files where a search may serve them and ``matching`` selects them, by file id."""
         if not file_ids:
             return {}
-        result = await self.db.execute(
-            select(VectorStoreFile)
-            .where(
-                *_published(dialect_name(self.db), vector_store_id, index_version, matching),
-                VectorStoreFile.file_id.in_(list(file_ids)),
-            )
-            .execution_options(populate_existing=True)
+        query = select(VectorStoreFile).where(
+            *_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(list(file_ids))
         )
+        if matching is not None:
+            dialect = dialect_name(self.db)
+            query = query.where(attributes_match(dialect, readable_json(dialect, VectorStoreFile.attributes), matching))
+        result = await self.db.execute(query.execution_options(populate_existing=True))
         return {row.file_id: row for row in result.scalars()}
 
     async def published(
@@ -214,17 +216,23 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         matching: SearchFilter | None,
         after: str | None,
         limit: int,
-    ) -> Sequence[VectorStoreFile]:
+    ) -> Sequence[PublishedFile]:
         """The files whose published generation a search may serve, ordered by file id, from just past ``after``.
 
-        ``matching`` narrows them to the files whose attributes, as they are now, satisfy it.
+        Each says whether its attributes, as they are now, satisfy ``matching``. One
+        that does not is returned too, so a caller can bound the files it reads.
         """
-        query = select(VectorStoreFile).where(
-            *_published(dialect_name(self.db), vector_store_id, index_version, matching)
-        )
+        dialect = dialect_name(self.db)
+        page = select(
+            VectorStoreFile.file_id,
+            VectorStoreFile.published_generation,
+            readable_json(dialect, VectorStoreFile.attributes).label("attributes"),
+        ).where(*_published(vector_store_id, index_version))
         if after is not None:
-            query = query.where(VectorStoreFile.file_id > after)
+            page = page.where(VectorStoreFile.file_id > after)
+        rows = page.order_by(VectorStoreFile.file_id).limit(limit).subquery()
+        matches = true() if matching is None else attributes_match(dialect, rows.c.attributes, matching)
         result = await self.db.execute(
-            query.order_by(VectorStoreFile.file_id).limit(limit).execution_options(populate_existing=True)
+            select(rows.c.file_id, rows.c.published_generation, matches.label("matches")).order_by(rows.c.file_id)
         )
-        return result.scalars().all()
+        return [PublishedFile(file_id, generation, bool(matched)) for file_id, generation, matched in result]

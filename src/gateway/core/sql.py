@@ -10,12 +10,25 @@ import json
 import uuid
 from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any, Literal, cast
 
-from sqlalchemy import ColumnElement, Select, Text, false, func, literal, text
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    and_,
+    exists,
+    false,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy import cast as sql_cast
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,41 +59,55 @@ def match_any(column: Any, value: str | list[str]) -> ColumnElement[bool]:
     return cast("ColumnElement[bool]", condition)
 
 
-def json_member_in(
-    dialect: str, column: Any, key: str, values: Iterable[str | bool | int | float]
-) -> ColumnElement[bool]:
-    """Whether the object in a ``JSON`` column has ``key`` with one of ``values``, compared by type.
+# Once every escaped backslash is spelled \u005c, each backslash left starts an escape of its own.
+_UNREADABLE_ESCAPES = (
+    r"\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})"
+    r"|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}"
+    r"|\\u0000"
+)
 
-    PostgreSQL and SQLite both answer ``->`` on a ``JSON`` column with the member
-    exactly as it was written, and what the ORM writes is ``json.dumps``'s. So the
-    texts ``json.dumps`` can give a value are what it is compared with: ``"1"``,
-    ``1`` and ``true`` stay apart, and a number neither database's own type holds
-    is still compared exactly. Numbers match by what they are worth, so ``1`` is
-    ``1.0``. An absent key reads as NULL and matches nothing.
+
+def readable_json(dialect: str, column: Any) -> Any:
+    """A ``JSON`` column in the form ``json_member_in`` reads.
+
+    PostgreSQL stores half a surrogate pair or a NUL in ``JSON`` and then fails
+    every read inside that value, so there each becomes the replacement character.
     """
-    # SQLite reads the right side as a path, where a name is quoted as JSON quotes it; PostgreSQL takes the name.
-    member = f"$.{json.dumps(key)}" if dialect == "sqlite" else key
-    written = sql_cast(column.op("->")(literal(member, Text)), Text)
-    return written.in_(sorted({form for value in values for form in _json_texts(value)}))
+    if dialect != "postgresql":
+        return column
+    escapes_apart = func.replace(sql_cast(column, Text), "\\\\", "\\u005c")
+    return sql_cast(func.regexp_replace(escapes_apart, _UNREADABLE_ESCAPES, r"\\ufffd", "gi"), JSONB)
 
 
-def _json_texts(value: str | bool | int | float) -> set[str]:
-    """Every text ``json.dumps`` gives ``value``, or a number worth the same: as an integer and as a float."""
-    if isinstance(value, str | bool):
-        return {json.dumps(value)}
-    worth = Decimal(repr(value))
-    if worth == 0:
-        return {"0", "0.0", "-0.0"}
-    texts = {json.dumps(value)}
-    if worth == worth.to_integral_value():
-        texts.add(str(int(worth)))
-    try:
-        as_float = float(worth)
-    except OverflowError:
-        return texts
-    if Decimal(repr(as_float)) == worth:
-        texts.add(json.dumps(as_float))
-    return texts
+def json_member_in(
+    dialect: str, members: Any, key: str, values: Iterable[str | bool | int | float]
+) -> ColumnElement[bool]:
+    """Whether an object read by ``readable_json`` has ``key`` with one of ``values``.
+
+    Decoded values are compared, by type: ``"1"``, ``1`` and ``true`` stay apart,
+    and ``1`` is ``1.0``. An absent key matches nothing. Numbers must lie strictly
+    between -(2**63) and 2**63, past which SQLite reads an integer as a float.
+    """
+    wanted = literal(json.dumps(list(values)), Text)
+    if dialect == "postgresql":
+        return cast(
+            "ColumnElement[bool]",
+            members.op("->", return_type=JSONB)(literal(key, Text)).in_(
+                select(func.jsonb_array_elements(sql_cast(wanted, JSONB), type_=JSONB))
+            ),
+        )
+    # A member is found by its decoded name: how a name is quoted in a JSON path depends on the SQLite version.
+    member = func.json_each(members).table_valued("key", "value", "type").alias("member")
+    value = func.json_each(wanted).table_valued("value", "type").alias("wanted")
+    numeric = ("integer", "real")
+    return exists(
+        select(literal_column("1"))
+        .select_from(member.join(value, member.c.value == value.c.value))
+        .where(
+            member.c.key == literal(key, Text),
+            or_(member.c.type == value.c.type, and_(member.c.type.in_(numeric), value.c.type.in_(numeric))),
+        )
+    )
 
 
 WorkspaceIds = Collection[uuid.UUID] | Select[uuid.UUID]

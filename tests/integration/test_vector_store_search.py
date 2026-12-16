@@ -49,6 +49,7 @@ from any_vector import (
 )
 from any_vector.providers.qdrant import PREFETCH_FACTOR, PREFETCH_MIN
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
@@ -56,6 +57,7 @@ from gateway.models.files import FileObject, new_file_id
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.secret_box import generate_secret_key
@@ -870,9 +872,11 @@ def test_a_budget_refusal_refuses_the_search_as_the_embeddings_route_would(
     )
     assert pinned.status_code == 200, pinned.text
 
+    fake_db.state.opened.clear()
     direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=api_key_header)
     response = _search(client, api_key_header, store)
 
+    assert fake_db.state.opened == []
     assert direct.status_code >= 400
     assert response.status_code == direct.status_code
     assert response.json()["detail"] == direct.json()["detail"]
@@ -1443,6 +1447,41 @@ def test_a_store_whose_pinned_model_no_longer_resolves_is_refused_before_anythin
     assert _usage_rows(test_db) == []
 
 
+# Limits.
+
+
+@pytest.mark.parametrize("files", [True, False], ids=["a store with a file", "a store with none"])
+def test_a_throttled_key_gets_the_429_before_any_database_is_opened_and_each_search_counts_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    files: bool,
+) -> None:
+    if files:
+        _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    monkeypatch.setattr(
+        cast(Any, client.app).state, "rate_limiter", UserRateLimiter(InMemoryRateLimitStore(), 2), raising=False
+    )
+    for left in ("1", "0"):
+        served = _search(client, api_key_header, store)
+        assert served.status_code == 200, served.text
+        assert served.headers["X-RateLimit-Remaining"] == left
+    fake_db.state.opened.clear()
+    embedded = len(embeddings.inputs)
+
+    throttled = _search(client, api_key_header, store)
+    direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=api_key_header)
+
+    assert throttled.status_code == direct.status_code == 429
+    assert throttled.json() == direct.json()
+    assert fake_db.state.opened == []
+    assert len(embeddings.inputs) == embedded
+
+
 # Filters and what changes after ingestion.
 
 
@@ -1545,6 +1584,85 @@ def test_text_the_database_cannot_hold_is_refused_as_an_attribute_and_in_a_filte
     assert post(f"/files/{file_id}", r'{"attributes": {"team": "\ud83d\ude00"}}') == 200
     page = _search(client, api_key_header, store, filters=_eq("team", "\U0001f600")).json()
     assert [r["file_id"] for r in page["data"]] == [file_id]
+
+
+def test_text_a_release_before_this_one_stored_is_read_searched_and_filtered_without_failing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """Half a surrogate pair cannot be encoded in an answer, so it is shown as the replacement character."""
+    attributes = {"team": "docs", "note": "cut \ud83d", "\ude00": 1}
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    attached = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
+    attached.attributes = attributes
+    row = test_db.get(VectorStore, store)
+    assert row is not None
+    row.metadata_ = {"owner": "cut \ud83d"}
+    test_db.commit()
+    shown = {"team": "docs", "note": "cut \ufffd", "\ufffd": 1}
+
+    for path in ("", "?limit=5"):
+        assert client.get(f"{_STORES}/{store}{path}", headers=api_key_header).json()["metadata"] == {
+            "owner": "cut \ufffd"
+        }
+    assert client.get(_STORES, headers=api_key_header).status_code == 200
+    one = client.get(f"{_STORES}/{store}/files/{file_id}", headers=api_key_header)
+    assert one.status_code == 200, one.text
+    assert one.json()["attributes"] == shown
+    listed = client.get(f"{_STORES}/{store}/files", headers=api_key_header)
+    assert [item["attributes"] for item in listed.json()["data"]] == [shown]
+    for filters in (None, _eq("team", "docs")):
+        found = _search(client, api_key_header, store, **({} if filters is None else {"filters": filters}))
+        assert found.status_code == 200, found.text
+        assert [result["attributes"] for result in found.json()["data"]] == [shown]
+
+
+def test_a_file_of_another_workspace_is_not_searched_even_if_it_was_attached(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """Attaching refuses such a file, so this stands in for a row that got there some other way."""
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("theirs", 0.9)])
+    home = test_db.query(Organization).first()
+    assert home is not None
+    elsewhere = Workspace(name="Elsewhere", organization_id=home.id)
+    test_db.add(elsewhere)
+    test_db.flush()
+    record = test_db.get(FileObject, file_id)
+    assert record is not None
+    record.workspace_id = elsewhere.id
+    test_db.commit()
+
+    response = _search(client, api_key_header, store)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert embeddings.inputs == []
+
+
+def test_a_query_that_cannot_be_encoded_is_refused_before_it_is_embedded(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    headers = {**api_key_header, "Content-Type": "application/json"}
+    for query in (r'"a\ud800"', r'["a\ud800"]'):
+        response = client.post(f"{_STORES}/{store}/search", content=f'{{"query": {query}}}', headers=headers)
+        assert response.status_code == 422, response.text
+    assert embeddings.inputs == []
+    assert _usage_rows(test_db) == []
 
 
 # Locks.

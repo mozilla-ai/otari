@@ -7,6 +7,7 @@ workspace reaches it. The connection and management shapes are Otari's own, and
 never carry the database's key.
 """
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
@@ -42,6 +43,9 @@ DEFAULT_MAX_CHUNK_SIZE_TOKENS = 400
 DEFAULT_CHUNK_OVERLAP_TOKENS = 60
 
 
+_HALF_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
@@ -75,7 +79,7 @@ def _storable[T](value: T) -> T:
         if "\x00" in value:
             msg = "must not contain a NUL character"
             raise ValueError(msg)
-        if any("\ud800" <= character <= "\udfff" for character in value):
+        if _HALF_SURROGATE.search(value):
             msg = "must not contain half of a surrogate pair"
             raise ValueError(msg)
     return value
@@ -92,6 +96,18 @@ Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
 DatabaseKey = Annotated[Text | None, BeforeValidator(lambda value: None if value == "" else value)]
 # Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
 Attributes = dict[Text, _StrictText | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
+
+
+def _encodable[T](value: T) -> T | str:
+    return _HALF_SURROGATE.sub("\ufffd", value) if isinstance(value, str) else value
+
+
+# Text an answer carries from a row or a database that may predate ``_storable``: half a surrogate pair has no UTF-8
+# form, so encoding it would fail the whole answer.
+ShownText = Annotated[str, BeforeValidator(_encodable)]
+ShownAttributes = dict[
+    ShownText, Annotated[StrictStr, BeforeValidator(_encodable)] | StrictInt | StrictFloat | StrictBool
+]
 
 
 class ExpiresAfter(BaseModel):
@@ -216,7 +232,7 @@ class VectorStoreObject(BaseModel):
     expires_after: ExpiresAfter | None
     expires_at: int | None
     last_active_at: int | None
-    metadata: dict[str, str]
+    metadata: dict[ShownText, ShownText]
     embedding_model: str
     embedding_dimension: int | None
     visibility: Visibility
@@ -305,7 +321,7 @@ class VectorStoreFileObject(BaseModel):
     status: Literal["in_progress", "completed", "failed", "cancelled"]
     last_error: LastError | None
     chunking_strategy: StaticChunkingStrategy
-    attributes: Attributes | None
+    attributes: ShownAttributes | None
 
     @classmethod
     def of(cls, row: VectorStoreFile) -> Self:
@@ -555,7 +571,7 @@ class VectorStoreSearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str | list[str] = Field(
+    query: Text | list[Text] = Field(
         description="The text to search for, at most 8000 characters. A list may hold one string only."
     )
     max_num_results: int = Field(default=10, ge=1, le=50)
@@ -576,16 +592,16 @@ class VectorStoreSearchRequest(BaseModel):
 
 class VectorStoreSearchContent(BaseModel):
     type: Literal["text"] = "text"
-    text: str
+    text: ShownText
 
 
 class VectorStoreSearchResult(BaseModel):
     """One matching chunk. A file with several matching chunks appears once per chunk."""
 
     file_id: str
-    filename: str
+    filename: ShownText
     score: float = Field(description="Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.")
-    attributes: Attributes | None
+    attributes: ShownAttributes | None
     content: list[VectorStoreSearchContent]
 
 
@@ -601,7 +617,7 @@ class VectorStoreSearchResultsPage(BaseModel):
     incomplete: bool = Field(
         default=False,
         description=(
-            "Otari's own: true when the search reached the 200 chunks it looks at before finding max_num_results, "
-            "so more chunks may match than are returned."
+            "Otari's own: true when more chunks may match than are returned, because the search reached the 200 "
+            "chunks it looks at before finding max_num_results, or a file was ingested again while it ran."
         ),
     )

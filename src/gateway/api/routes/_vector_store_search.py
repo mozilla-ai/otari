@@ -9,6 +9,7 @@ The usage row records the model and tokens, never the query.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from functools import partial
 
 from any_llm.exceptions import AnyLLMError
@@ -16,7 +17,7 @@ from any_llm.types.completion import CreateEmbeddingResponse
 from fastapi import HTTPException, Request, Response, status
 
 from gateway.api.deps import PortSessionDep
-from gateway.api.routes._passthrough import run_passthrough
+from gateway.api.routes._passthrough import admit_passthrough, run_passthrough
 from gateway.api.routes.embeddings import (
     USAGE_ENDPOINT,
     call_embedding_provider,
@@ -65,6 +66,9 @@ class PassthroughQueryEmbedder:
         self._log_writer = log_writer
         self._budgets = budgets
 
+    async def admit(self) -> None:
+        await admit_passthrough(raw_request=self._raw_request, response=self._response, api_key=self._api_key)
+
     async def resolves(self, target: str) -> bool:
         try:
             resolved = resolve_provider_selector(
@@ -74,13 +78,16 @@ class PassthroughQueryEmbedder:
             return False
         return _reached(resolved) == target
 
-    async def embed_query(self, target: str, text: str, *, dimensions: int | None) -> EmbeddedQuery:
+    async def embed_query(
+        self, target: str, text: str, *, dimensions: int | None, before_sending: Callable[[], Awaitable[None]]
+    ) -> EmbeddedQuery:
         inputs = [text]
 
         async def call(resolved: ResolvedProvider) -> CreateEmbeddingResponse:
             # The dispatch resolves the name again, so what it reached is checked where it is sent.
             if _reached(resolved) != target:
                 raise _TargetMoved
+            await before_sending()
             async with asyncio.timeout(self._config.provider_request_timeout_seconds):
                 return await call_embedding_provider(resolved, selector=target, inputs=inputs, dimensions=dimensions)
 
@@ -101,6 +108,7 @@ class PassthroughQueryEmbedder:
                 estimate=embedding_estimate(inputs),
                 enforce_require_pricing=True,
                 billing=EMBEDDINGS_BILLING,
+                rate_limit_checked=True,
             )
         except _TargetMoved:
             raise EmbeddingTargetMovedError from None

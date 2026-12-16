@@ -8,7 +8,7 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import SimpleNamespace
@@ -112,6 +112,7 @@ class _Client:
         self.searched = 0
         self.hybrid_calls = 0
         self.closed = False
+        self.opened = 0
 
     async def aclose(self) -> None:
         if self.stall_on_close:
@@ -156,6 +157,7 @@ class _Opener:
         self.client = client
 
     def open(self, database: Any) -> Any:
+        self.client.opened += 1
         return self.client
 
 
@@ -165,6 +167,10 @@ class _Embedder:
         self.fail_with = fail_with
         self.calls = 0
         self.resolvable = True
+        self.admitted = 0
+        self.throttled = False
+        # Raised before the query would be sent, as a spent budget is.
+        self.refuse_with: Exception | None = None
         self.asked: list[tuple[str, int | None]] = []
         # Runs while the query is being embedded: what changes in the meantime.
         self.meanwhile: Callable[[], None] | None = None
@@ -172,7 +178,17 @@ class _Embedder:
     async def resolves(self, target: str) -> bool:
         return self.resolvable
 
-    async def embed_query(self, target: str, text: str, *, dimensions: int | None) -> EmbeddedQuery:
+    async def admit(self) -> None:
+        self.admitted += 1
+        if self.throttled:
+            raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    async def embed_query(
+        self, target: str, text: str, *, dimensions: int | None, before_sending: Callable[[], Awaitable[None]]
+    ) -> EmbeddedQuery:
+        if self.refuse_with is not None:
+            raise self.refuse_with
+        await before_sending()
         self.calls += 1
         self.asked.append((target, dimensions))
         if self.meanwhile is not None:
@@ -194,14 +210,17 @@ class _World:
     )
     live: set[str] = field(default_factory=lambda: {"file-1"})
     index_version: int = 1
+    workspace_id: uuid.UUID = field(default_factory=uuid.uuid4)
     # Each file's attributes as Otari records them now; ``{"team": "docs"}`` for a file not named.
     attributes: dict[str, dict[str, Any]] = field(default_factory=dict)
     store: dict[str, Any] = field(default_factory=dict)
+    # How many pages of files a search read.
+    pages: int = 0
 
     def repositories(self) -> Any:
         fields = {
             "id": _STORE,
-            "workspace_id": uuid.uuid4(),
+            "workspace_id": self.workspace_id,
             "connection_id": None,
             "operator_database": operator_identity("qdrant", _URL),
             "collection_created": True,
@@ -221,28 +240,29 @@ class _World:
             )
 
         def rows(store_id: str, index_version: int, matching: SearchFilter | None) -> list[Any]:
-            found = [
+            return [
                 SimpleNamespace(
                     file_id=file_id,
                     published_generation=generation,
                     attributes=self.attributes.get(file_id, {"team": "docs"}),
+                    matches=_selects(matching, self.attributes.get(file_id, {"team": "docs"})),
                 )
                 for (owner, file_id), (version, generation) in sorted(self.published.items())
                 if owner == store_id and version == index_version
             ]
-            return [row for row in found if _selects(matching, row.attributes)]
 
         async def published(
             store_id: str, index_version: int, *, matching: SearchFilter | None, after: str | None, limit: int
         ) -> list[Any]:
-            return [row for row in rows(store_id, index_version, matching) if after is None or row.file_id > after][
-                :limit
-            ]
+            self.pages += 1
+            found = rows(store_id, index_version, matching)
+            return [row for row in found if after is None or row.file_id > after][:limit]
 
         async def published_among(
             store_id: str, file_ids: Any, index_version: int, *, matching: SearchFilter | None
         ) -> dict[str, Any]:
-            return {row.file_id: row for row in rows(store_id, index_version, matching) if row.file_id in file_ids}
+            found = rows(store_id, index_version, matching)
+            return {row.file_id: row for row in found if row.file_id in file_ids and row.matches}
 
         return SimpleNamespace(
             stores=SimpleNamespace(reachable=reachable),
@@ -250,7 +270,8 @@ class _World:
             connections=None,
         )
 
-    async def live_among(self, file_ids: Collection[str]) -> set[str]:
+    async def live_among(self, file_ids: Collection[str], *, workspace_id: uuid.UUID) -> set[str]:
+        assert workspace_id == self.workspace_id
         return set(file_ids) & self.live
 
 
@@ -594,10 +615,14 @@ def _searches(outcome: str, mode: str) -> float:
 @pytest.mark.asyncio
 async def test_an_embedder_refusal_is_counted() -> None:
     refusal = HTTPException(status_code=403, detail="model not allowed")
-    before = _searches("refused", "vector")
+    before = _searches("refused", "vector"), _searches("refused", "none")
     with pytest.raises(HTTPException):
         await _search(_Client()).search(_caller(), _STORE, "q", _VECTOR, _Embedder(fail_with=refusal))
-    assert _searches("refused", "vector") == before + 1
+    early = _Embedder()
+    early.refuse_with = refusal
+    with pytest.raises(HTTPException):
+        await _search(_Client()).search(_caller(), _STORE, "q", _VECTOR, early)
+    assert (_searches("refused", "vector"), _searches("refused", "none")) == (before[0] + 1, before[1] + 1)
 
 
 @pytest.mark.asyncio
@@ -717,6 +742,8 @@ async def test_a_file_republished_while_the_query_is_embedded_serves_no_old_chun
     result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
     assert result.hits == []
     assert result.usage == _USAGE
+    # The file has new chunks this search did not look for.
+    assert result.incomplete is True
 
 
 @pytest.mark.asyncio
@@ -726,3 +753,93 @@ async def test_a_file_the_files_api_deletes_while_the_query_is_embedded_is_dropp
     result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
     assert result.hits == []
     assert result.dropped == 1
+
+
+@pytest.mark.parametrize("live", [{"file-1"}, set()], ids=["a store with files", "a store with none"])
+@pytest.mark.asyncio
+async def test_a_throttled_caller_is_refused_before_the_store_or_its_database_is_read(live: set[str]) -> None:
+    world, client, embedder = _World(live=live), _Client(hits=[_hit()]), _Embedder()
+    embedder.throttled = True
+    for store_id in (_STORE, "vs_missing"):
+        with pytest.raises(HTTPException) as caught:
+            await _search(client, world).search(_caller(), store_id, "q", _VECTOR, embedder)
+        assert caught.value.status_code == 429
+    assert (world.pages, client.opened, embedder.calls) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_every_search_counts_once_against_the_callers_limit_an_empty_one_included() -> None:
+    embedder = _Embedder()
+    await _search(_Client(hits=[_hit()])).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    await _search(_Client(), _World(live=set())).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert embedder.admitted == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_made_before_the_query_is_sent_opens_no_database() -> None:
+    client, embedder = _Client(hits=[_hit()]), _Embedder()
+    embedder.refuse_with = HTTPException(status_code=402, detail="over budget")
+    with pytest.raises(HTTPException, match="over budget"):
+        await _search(client).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert client.opened == 0
+
+
+@pytest.mark.asyncio
+async def test_time_spent_on_otaris_own_records_is_not_the_databases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deadline is 0.2 seconds and the check of the hits takes longer, which is no fault of the database."""
+    real = _World.live_among
+
+    async def slow(self: _World, file_ids: Collection[str], *, workspace_id: uuid.UUID) -> set[str]:
+        await asyncio.sleep(0.3)
+        return await real(self, file_ids, workspace_id=workspace_id)
+
+    monkeypatch.setattr(_World, "live_among", slow)
+    result = await _search(_Client(hits=[_hit()]), timeout=0.2).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
+    assert [hit.file_id for hit in result.hits] == ["file-1"]
+
+
+def _many(count: int) -> tuple[_World, _Client]:
+    generations = {f"file-{n:05}": uuid.uuid4() for n in range(count)}
+    world = _World(
+        published={(_STORE, file_id): (1, generation) for file_id, generation in generations.items()},
+        live=set(generations),
+    )
+    return world, _Client(hits=[_hit(file_id, generation) for file_id, generation in list(generations.items())[:5]])
+
+
+@pytest.mark.parametrize(("over", "named"), [(0, True), (1, False)])
+@pytest.mark.asyncio
+async def test_files_are_named_up_to_the_limit_and_not_past_it(over: int, named: bool) -> None:
+    world, client = _many(search_module.MAX_GENERATIONS + over)
+    result = await _search(client, world).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert len(result.hits) == 5
+    (asked,) = client.filters
+    assert (asked is not None) == named
+    if named:
+        assert len(asked.values) == search_module.MAX_GENERATIONS
+
+
+@pytest.mark.parametrize(("examined", "named"), [(5, True), (6, False)])
+@pytest.mark.asyncio
+async def test_a_store_with_more_files_than_a_search_examines_is_searched_without_naming_them(
+    monkeypatch: pytest.MonkeyPatch, examined: int, named: bool
+) -> None:
+    """Counted over every file read, so files that do not match or are no longer served use it up too."""
+    monkeypatch.setattr(search_module, "MAX_FILES_EXAMINED", 6)
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    world, client = _many(examined)
+    world.live = {"file-00000", "file-00001"}
+    world.attributes = {"file-00001": {"team": "sales"}}
+    result = await _search(client, world).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert [hit.file_id for hit in result.hits] == ["file-00000"]
+    assert (client.filters[0] is not None) == named
+    assert world.pages == 3
+
+
+@pytest.mark.asyncio
+async def test_a_missing_model_is_not_logged_as_a_warning_on_every_search(caplog: pytest.LogCaptureFixture) -> None:
+    embedder = _Embedder()
+    embedder.resolvable = False
+    with pytest.raises(VectorStoreModelUnavailableError):
+        await _search(_Client()).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert [record for record in caplog.records if record.levelno >= logging.INFO] == []

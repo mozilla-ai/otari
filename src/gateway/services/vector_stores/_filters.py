@@ -9,11 +9,13 @@ refused with a message naming the operator and where it sits.
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
 from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
 
-# How deep compound filters may nest, how many comparisons one filter may hold, and the most values one ``in`` takes.
-# Every value is a bound parameter, three for a number, and PostgreSQL's protocol takes 32,767 in one statement.
-MAX_FILTER_DEPTH = 8
+# How many ``and`` and ``or`` may sit one inside another, how many comparisons one filter may hold, and the most
+# values one ``in`` takes.
+MAX_FILTER_DEPTH = 7
 MAX_FILTER_COMPARISONS = 64
 MAX_IN_VALUES = 100
+# Numbers are compared within what both databases hold exactly: past this SQLite reads an integer as a float.
+_NUMBER_BOUND = 2**63
 
 
 def check_filter(search_filter: SearchFilter) -> None:
@@ -29,9 +31,9 @@ def check_filter(search_filter: SearchFilter) -> None:
 
 def _check(node: SearchFilter, *, path: str, depth: int) -> int:
     """Check ``node`` and return how many comparisons it holds."""
-    if depth > MAX_FILTER_DEPTH:
-        raise VectorStoreSearchRefusedError(f"{path}: filters nest at most {MAX_FILTER_DEPTH} levels deep")
     if isinstance(node, CompoundFilter):
+        if depth > MAX_FILTER_DEPTH:
+            raise VectorStoreSearchRefusedError(f"{path}: 'and' and 'or' nest at most {MAX_FILTER_DEPTH} levels deep")
         return sum(
             _check(child, path=f"{path}.filters[{index}]", depth=depth + 1) for index, child in enumerate(node.filters)
         )
@@ -53,3 +55,6 @@ def _check_comparison(node: ComparisonFilter, path: str) -> None:
             f"{path}: the filter operator {node.type!r} is not supported; supported operators are eq and in, "
             "joined by and or or"
         )
+    values = node.value if isinstance(node.value, list) else [node.value]
+    if any(isinstance(value, int | float) and abs(value) >= _NUMBER_BOUND for value in values):
+        raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^63 either side of 0")
