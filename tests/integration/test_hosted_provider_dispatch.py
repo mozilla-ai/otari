@@ -9,7 +9,9 @@ switched off or never offered is not. Model discovery is stubbed; the provider c
 at the any-llm boundary and never made.
 """
 
-from collections.abc import Callable, Iterator
+import asyncio
+import concurrent.futures
+from collections.abc import Callable, Collection, Iterator
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -29,7 +31,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, DEPLOYMENT_PAID_HEADER, FALLBACK_HEADER, GatewayConfig
+from gateway.models.budgets import BudgetReservation
 from gateway.models.usage import UsageLog
+from gateway.repositories.providers import HostedProviderModelRepository
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
 
@@ -392,3 +396,54 @@ def test_a_configured_key_serves_an_embedding_missing_from_the_hosted_provider(
 
     assert response.status_code == 200, response.text
     assert called.call_args.kwargs["api_key"] == "sk-config-instance"
+
+
+def test_interrupted_hosted_listing_rollback_still_releases_the_embedding_budget(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 1}, headers=master_key_header)
+    assert budget.status_code == 200
+    user = client.post(
+        f"{API_ROOT}/users", json={"user_id": "u1", "budget_id": budget.json()["budget_id"]}, headers=master_key_header
+    )
+    assert user.status_code == 200
+    model = "openai:text-embedding-3-small"
+    _price(client, master_key_header, model)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+    list_models = HostedProviderModelRepository.enabled_models_for_providers
+    interrupted = False
+
+    async def interrupt_listing(repo: HostedProviderModelRepository, providers: Collection[str]) -> dict[str, set[str]]:
+        assert "openai" in providers
+        db = repo.db
+        rollback = db.rollback
+
+        async def interrupt_rollback() -> None:
+            nonlocal interrupted
+            monkeypatch.setattr(db, "rollback", rollback)
+            interrupted = True
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(db, "rollback", interrupt_rollback)
+        task = asyncio.current_task()
+        assert task is not None
+        asyncio.get_running_loop().call_soon(task.cancel)
+        return await list_models(repo, providers)
+
+    monkeypatch.setattr(HostedProviderModelRepository, "enabled_models_for_providers", interrupt_listing)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        client.post(
+            f"{API_ROOT}/embeddings", json={"model": model, "input": "hello", "user": "u1"}, headers=master_key_header
+        )
+
+    assert interrupted
+    with db_session_factory() as db:
+        reservation = db.scalars(select(BudgetReservation).where(BudgetReservation.user_id == "u1")).one()
+        assert reservation.user_reserved and reservation.estimate > 0
+        assert reservation.status == "released"
+    row = client.get(f"{API_ROOT}/users/u1", headers=master_key_header).json()
+    assert (row["spend"], row["reserved"]) == (0, 0)

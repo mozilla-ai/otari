@@ -857,7 +857,12 @@ async def run_passthrough(
                 model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
             )
         except asyncio.CancelledError:
-            await run_to_completion(refund_reservation(db, reservation))
+            # The disconnect can interrupt the listing's own rollback, leaving the session unusable.
+            async def recover_and_refund() -> None:
+                await db.rollback()
+                await refund_reservation(db, reservation)
+
+            await run_to_completion(recover_and_refund())
             raise
         if unoffered is not None:
             raise await run_to_completion(
