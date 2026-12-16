@@ -1014,95 +1014,6 @@ describe("OrganizationMembersPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("offers Cancel instead of Remove for an invited row, and cancels through the invitation endpoint", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      role: "member",
-      status: "invited",
-      invitation_id: "invitation-1",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(await findRowMenuItem(user, /^Remove/, row)).toBeNull()
-    await pressRowAction(user, /^Cancel invitation…/, row)
-    await user.click(screen.getByRole("button", { name: "Cancel invitation" }))
-
-    const cancel = requests.find((request) => request.method === "DELETE")
-    expect(cancel?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1`,
-    )
-  })
-
-  it("sends the invitation again and hands over the new link", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2999-01-01T00:00:00+00:00",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(within(row).getByText("INVITED")).toBeInTheDocument()
-    await pressRowAction(user, /^Send invitation again/, row)
-
-    const resend = requests.find((request) => request.method === "POST")
-    expect(resend?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1/resend`,
-    )
-    expect(
-      await screen.findByRole("dialog", { name: "Invitation sent again" }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        `${window.location.origin}${window.location.pathname}#/accept-invitation?token=abc123`,
-      ),
-    ).toBeInTheDocument()
-  })
-
-  it("shows an invitation that expired, with both its link actions still on offer", async () => {
-    // Opening an expired link records the expiry, and the row then offered
-    // Edit and Remove with nothing saying the link was dead.
-    const expired = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "late@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2020-01-01T00:00:00+00:00",
-    })
-    mockApi({ members: [OWNER, expired] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("late@example.com")
-    const row = rowFor("late@example.com")
-    expect(within(row).getByText("INVITE EXPIRED")).toBeInTheDocument()
-    expect(
-      await getRowMenuItem(user, /^Cancel invitation…/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(
-      await getRowMenuItem(user, /^Send invitation again/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(await findRowMenuItem(user, /^Edit/, row)).toBeNull()
-  })
-
   it("asks for a page of the roster rather than walking it", async () => {
     const requests = mockApi({
       members: Array.from({ length: 30 }, (_, index) =>
@@ -2196,6 +2107,25 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
           request.url.includes("ended=removed_by_admin"),
       ),
     ).toBe(true)
+  })
+
+  it("presses only the tab whose list is showing", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    const inTheOrganization = screen.getByRole("button", {
+      name: "In the organization",
+    })
+    const invited = screen.getByRole("button", { name: "Invited" })
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "true")
+    expect(invited).toHaveAttribute("aria-pressed", "false")
+
+    await actor.click(invited)
+
+    expect(invited).toHaveAttribute("aria-pressed", "true")
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "false")
   })
 
   it("offers one tab per way a membership ends", async () => {

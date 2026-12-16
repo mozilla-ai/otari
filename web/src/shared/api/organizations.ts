@@ -386,6 +386,7 @@ export function useOrganizationMembersPage(
   page: number,
   pageSize: number,
   endedReason: EndedReason | "" = "",
+  enabled = true,
 ) {
   const reason = endedReason ? `&ended=${encodeURIComponent(endedReason)}` : ""
   return useQuery({
@@ -394,6 +395,7 @@ export function useOrganizationMembersPage(
       apiFetch<OrganizationMembers>(
         `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}${reason}`,
       ),
+    enabled,
     staleTime: 60_000,
     placeholderData: keepPreviousData,
   })
