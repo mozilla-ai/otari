@@ -35,11 +35,13 @@ class OtariRerank(BaseDocumentCompressor):
     def __init__(self, *, model: str, top_n: int | None = None, **settings: Any) -> None:
         super().__init__(**gateway_settings({"model": model, "top_n": top_n, **settings}))
 
-    def _request(self, documents: Sequence[Document], query: str) -> httpx.Request:
+    def _request(
+        self, client: httpx.Client | httpx.AsyncClient, documents: Sequence[Document], query: str
+    ) -> httpx.Request:
         body: dict[str, Any] = {"model": self.model, "query": query, "documents": [d.page_content for d in documents]}
         if self.top_n is not None:
             body["top_n"] = min(self.top_n, len(documents))
-        return httpx.Request(
+        return client.build_request(
             "POST",
             f"{self.base_url.rstrip('/')}/rerank",
             headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}"},
@@ -68,7 +70,7 @@ class OtariRerank(BaseDocumentCompressor):
         if not documents:
             return []
         with httpx.Client(timeout=60) as client:
-            response = client.send(self._request(documents, query))
+            response = client.send(self._request(client, documents, query))
         return self._ranked(documents, response)
 
     async def acompress_documents(
@@ -79,5 +81,5 @@ class OtariRerank(BaseDocumentCompressor):
         if not documents:
             return []
         async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.send(self._request(documents, query))
+            response = await client.send(self._request(client, documents, query))
         return self._ranked(documents, response)

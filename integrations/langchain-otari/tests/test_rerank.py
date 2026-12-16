@@ -32,6 +32,7 @@ def test_rerank(use_async: bool) -> None:
             ranked = reranker.compress_documents(docs, "question")
     request = send.call_args.args[0]
     assert request.method == "POST"
+    assert request.extensions["timeout"] == httpx.Timeout(60).as_dict()
     assert request.url == "https://gateway.example/api/v1/rerank"
     assert request.headers["Authorization"] == "Bearer gateway-key"
     assert json.loads(request.content) == {
