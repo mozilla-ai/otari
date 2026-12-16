@@ -1650,12 +1650,13 @@ class OrganizationService:
         pending, _, organization, _ = await self._resolve_pending_invitation(token)
         if await blocked_addresses.blocked_among([pending.email]):
             raise BlockedEmailError(pending.email)
+        hashed_password = None if password is None else await hash_password_async(password)
         # Locked then re-resolved, or two concurrent accepts of one token would hit
         # ``uq_workspace_member_workspace_user`` as an uncaught ``IntegrityError``.
         await self.organizations.lock(organization.id)
         invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
         claimed_identity: User | None = None
-        if password is not None:
+        if hashed_password is not None:
             if not await self._invitee_is_claimable(invitee, organization.id):
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
             if sso_blocks_membership(
@@ -1678,7 +1679,7 @@ class OrganizationService:
             # commit as the membership.
             claimed = await self.users.claim_first_password(
                 invitee.id,
-                hashed_password=await hash_password_async(password),
+                hashed_password=hashed_password,
                 require_unverified=True,
                 values=values,
             )
