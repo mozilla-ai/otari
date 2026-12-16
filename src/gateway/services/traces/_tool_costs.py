@@ -1,26 +1,5 @@
-"""What each tool call an agent made cost, estimated from the model requests around it.
-
-A provider bills model requests, never tool calls, so a tool call's cost is read
-off the requests either side of it, in the context it ran in:
-
-- calling it: its share of the output of the request that asked for it, which
-  also paid for any text or thinking written alongside;
-- writing its result: the result enters the context on the next request, which
-  is how much that request's context grew beyond the previous request's context
-  and output, priced at what that request paid for new input (usually a cache
-  write);
-- re-reading it: every later request in the same context reads the result
-  again, at its cache-read rate, or at its cache-write rate when its cache had
-  expired, until the context is compacted.
-
-Calls made by one request share its output equally, and calls whose results one
-request carried share that growth equally: a request says how big its context
-grew, not how much of it each result was. A subagent has a context of its own,
-and the Agent call that ran it also carries what the subagent's own requests
-cost, which is exact.
-
-Only requests the usage ledger priced by the token carry the rates this needs,
-so a session recorded before they were kept has no estimates.
+"""A provider bills model requests, never tool calls, so a tool call's cost is estimated from the
+requests either side of it.
 """
 
 from bisect import bisect_left, bisect_right
@@ -59,14 +38,12 @@ class _Request:
         return tokens * self.rates[meter] / _PER_MILLION
 
     def new_input_rate(self) -> Decimal:
-        """What this request paid per new token of context: mostly a cache write."""
         new = self.fresh + self.written
         if new == 0:
             return self.rates["cache_write"]
         return (self.fresh * self.rates["input"] + self.written * self.rates["cache_write"]) / new
 
     def reread_rate(self) -> Decimal:
-        """What this request paid per token it already had: a cache read, or a write again once the cache expired."""
         return self.rates["cache_read"] if self.read else self.rates["cache_write"]
 
 
@@ -84,16 +61,13 @@ def _rates(span: SpanRecord) -> dict[str, Decimal] | None:
 
 
 def _context_of(span: SpanRecord, by_id: Mapping[str, SpanRecord]) -> str:
-    """The context a span ran in: a subagent's, under the run of the call that started it, or the main one."""
     parent = by_id.get(span.parent_span_id or "")
     return parent.span_id if parent is not None and parent.operation == _EXECUTION else _MAIN
 
 
 def _requests(spans: Sequence[SpanRecord], by_id: Mapping[str, SpanRecord]) -> dict[str, list[_Request]]:
-    """Each context's priced requests in order, on the model most of them used.
-
-    A context's side requests (a title, a summary) run on another model with a
-    context of their own, and would read as the context shrinking.
+    """A context's side requests (a title, a summary) run on another model and would read as the
+    context shrinking.
     """
     by_context: dict[str, list[_Request]] = defaultdict(list)
     for span in spans:
@@ -124,7 +98,6 @@ def _requests(spans: Sequence[SpanRecord], by_id: Mapping[str, SpanRecord]) -> d
 
 
 def _subagent_costs(spans: Sequence[SpanRecord], by_id: Mapping[str, SpanRecord]) -> dict[str, Decimal]:
-    """What the requests under each call's run cost, by the call: a subagent's exact cost."""
     costs: dict[str, Decimal] = defaultdict(Decimal)
     for span in spans:
         if span.kind != "llm" or span.cost_snapshot is None:
@@ -149,7 +122,6 @@ def _rereads(requests: Sequence[_Request], after: int, tokens: Decimal) -> tuple
 
 
 def tool_costs(spans: Sequence[SpanRecord]) -> tuple[ToolCost, ...]:
-    """An estimate for each tool call between two priced requests, in the order the calls were made."""
     by_id = {span.span_id: span for span in spans}
     contexts = _requests(spans, by_id)
     subagents = _subagent_costs(spans, by_id)
