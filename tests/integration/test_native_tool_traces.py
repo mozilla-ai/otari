@@ -1536,6 +1536,64 @@ def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_ch
     assert "discard-this-fixture" not in read.text
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("executor", ["auto", "provider"])
+def test_responses_forwards_anthropic_code_execution_and_traces_each_run_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+    executor: str,
+) -> None:
+    from anthropic.resources.messages import AsyncMessages
+    from anthropic.types import Message
+
+    from gateway.services.pricing_service import configure_default_pricing
+
+    configure_default_pricing(True)
+    tool = {"type": "code_execution_20250825", "name": "code_execution"}
+    reply = _anthropic_code_reply()
+    calls: list[dict[str, Any]] = []
+
+    async def create(_self: Any, **kwargs: Any) -> Message:
+        calls.append(kwargs)
+        return Message.model_validate(reply.model_dump())
+
+    @asynccontextmanager
+    async def stream_messages(_self: Any, **kwargs: Any) -> AsyncIterator[AsyncIterator[MessageStreamEvent]]:
+        calls.append(kwargs)
+
+        async def events() -> AsyncIterator[MessageStreamEvent]:
+            for event in _anthropic_events(reply):
+                yield event
+
+        yield events()
+
+    path, _, body = _FAILING_ENDPOINTS["responses"]
+    with (
+        patch.object(AsyncMessages, "create", new=create),
+        patch.object(AsyncMessages, "stream", new=stream_messages),
+    ):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed, "tools": [tool]},
+            headers={**api_key_header, "Otari-Code-Execution": executor},
+        )
+    assert response.status_code == 200, response.text
+    assert [call["tools"] for call in calls] == [[tool]]
+    if streamed:
+        assert "response.completed" in response.text
+    else:
+        assert response.json()["output"][0]["content"][0]["text"] == "hi"
+    assert "function_call" not in response.text
+    spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 5)
+    [model] = [span for span in spans if span.kind == "llm"]
+    runs = [span for span in spans if span.tool_type == "provider"]
+    assert sorted(span.tool_name or "" for span in runs) == ["bash_code_execution", *["text_editor_code_execution"] * 3]
+    assert all(span.parent_span_id == model.span_id and span.provider == "anthropic" for span in runs)
+
+
 def _openai_code_reply() -> Response:
     data = _responses_reply().model_dump()
     [native] = json.loads(
