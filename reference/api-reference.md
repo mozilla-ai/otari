@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/2b9083ec98c596d7ee84ec4341152926cacf6806/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/4379d1c941585777e54bb641fc7dac08d69ef3f5/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -217,7 +217,9 @@ A completion (Chat Completions, Messages, Responses) also carries
 `usage.tool_cost_usd` beside them, in the same format: the part of `cost_usd`
 that is per-call tool charges. That is every gateway-run tool call
 (`otari_web_search`, `otari_web_fetch`, `otari_code_execution`, MCP tools) plus
-the searches the model's own provider ran and billed per search, so
+the searches the model's own provider ran and billed per search, and the
+priced container sessions it ran code in
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)), so
 `cost_usd` less `tool_cost_usd` is what the model's tokens cost. It is
 `"0.000000"` when no tool was charged (a tool with no price is not charged), and
 left out when looking up the tools' prices failed during settlement, since the

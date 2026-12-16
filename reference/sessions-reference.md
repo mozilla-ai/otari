@@ -255,8 +255,11 @@ and output each stay within the trace content limit of 4,000 characters; a
 longer stdout, file, or log is cut from its end, so the result keeps its
 beginning. Produced file IDs and container IDs are never kept.
 
-These nodes show no charge, and the model request's search charges are
-unchanged.
+These nodes show no charge: the provider bills a container session, not a run.
+The model request lists the session under **Tool charges**, labeled
+`<provider>:code_execution` with its sessions marked as estimated, or as not
+priced where no price applies
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)).
 
 ### Search charge
 
@@ -266,8 +269,8 @@ a search the provider ran both can. The figure is the per-search rate of the
 charge line on its model request's usage, not a share of a total. It is never
 added to a span, turn, or session cost, and never to a tool-cost estimate,
 because the model request's cost already includes it. The model request lists
-its web search charges under **Search charges**, with each line's searches and
-cost.
+its web search charges under **Tool charges**, with each line's searches and
+cost, beside any container sessions its provider ran code in.
 
 A node shows a figure only when all of these hold:
 
