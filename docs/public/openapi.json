@@ -50964,7 +50964,7 @@
     },
     "/api/v1/organizations/me/automatic-fallbacks": {
       "get": {
-        "description": "The models the caller's organization sent requests to in the last 30 days, and the fallback each gets.\n\nA request that sends a model's catalog ID moves to the model's next offering\nwhen one fails, with no policy. Each model lists its offerings in the order\nsuch a request tries them before automatic selection reorders it, each with\nits input price for this organization and who runs the built-in tools on it,\nbeside its traffic: how many requests a backup served, and how many named one\noffering or a policy instead, by API key and provider. The traffic is the\nworkspaces the caller may see in their active organization, by the rule the\norganization's usage reads use.",
+        "description": "The models the caller's organization sent requests to in the last 30 days, and the fallback each gets.\n\nA request that sends a model's catalog ID moves to the model's next offering\nwhen one fails, with no policy. Each model lists its offerings in the order\nsuch a request tries them before automatic selection reorders it, each with\nits input price for this organization and who runs the built-in tools on it,\nbeside its traffic: how many requests a backup served, and how many named one\noffering or a policy instead, by API key and provider. The counts and keys\ncover the caller's own requests and all requests in workspaces they manage.",
         "operationId": "routing-list_automatic_fallbacks",
         "parameters": [
           {
@@ -59907,7 +59907,7 @@
     },
     "/api/v1/organizations/me/usage/summary": {
       "get": {
-        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nThe tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same\naggregation over a narrower row set: the same bounded window, the same\nbreakdowns, the same ``dimensions`` selector for paying only for the passes a\ncaller reads. The breakdown by user names the people inside the caller's own\nscope, which is the roster they can already read.",
+        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nOrganization owners and admins see all usage in the organization. Workspace\nowners and admins see all usage in the workspaces they manage. Members and\nviewers see only their own usage. The same scope applies to the log, count,\nseries and user and API key breakdowns.",
         "operationId": "organization-usage-organization_usage_summary",
         "parameters": [
           {

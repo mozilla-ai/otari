@@ -21,7 +21,7 @@ from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import TASK_BRANCH_MAX_LENGTH, TASK_REPO_MAX_LENGTH
 from gateway.schemas.usage_and_telemetry import ReceiptDetail, ReceiptList, TaskContextRecorded, TaskContextReport
-from gateway.services.usage_and_telemetry import TaskContextRetention, UsageScope
+from gateway.services.usage_and_telemetry import TaskContextRetention
 from gateway.types.key_scope import KeyScope
 
 _RETENTION_INTERVAL_S = 3600.0
@@ -89,7 +89,7 @@ async def list_receipts(
     are in no receipt, so the receipts need not add up to the spend. With no
     dates, the last 30 days. `has_more` says a further page follows this one.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     return await usage.receipts(
         scope, start_date=start_date, end_date=end_date, user_ids=user_id, workspace_id=None, skip=skip, limit=limit
     )
@@ -121,7 +121,7 @@ async def read_receipt(
     whether or not it exists elsewhere; a branch whose usage cost nothing is
     still answered.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     detail = await usage.receipt_detail(
         scope,
         repo=repo,

@@ -17,6 +17,7 @@ from gateway.api.deps import (
     PersonGrowthSignalPortDep,
     RoutingServiceDep,
     VisibleWorkspacesDep,
+    WorkspaceAccessDep,
     get_config,
     get_db,
     verify_master_key,
@@ -38,6 +39,7 @@ from gateway.api.routes.routing import (
     validated_spec,
 )
 from gateway.core.config import GatewayConfig
+from gateway.core.sql import UsageScope
 from gateway.log_config import logger
 from gateway.models.providers import ModelAlias
 from gateway.models.routing import PolicySpec, RoutingPolicy
@@ -464,6 +466,8 @@ async def delete_organization_alias(
 @fallbacks_router.get("")
 async def list_automatic_fallbacks(
     visible: VisibleWorkspacesDep,
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
     routing: RoutingServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
@@ -477,11 +481,18 @@ async def list_automatic_fallbacks(
     such a request tries them before automatic selection reorders it, each with
     its input price for this organization and who runs the built-in tools on it,
     beside its traffic: how many requests a backup served, and how many named one
-    offering or a policy instead, by API key and provider. The traffic is the
-    workspaces the caller may see in their active organization, by the rule the
-    organization's usage reads use.
+    offering or a policy instead, by API key and provider. The counts and keys
+    cover the caller's own requests and all requests in workspaces they manage.
     """
+    scope = (
+        UsageScope(workspaces=visible.workspace_ids)
+        if visible.whole_organization
+        else await access.member_usage(
+            user_id=identity.id, organization_id=visible.organization_id, workspaces=visible.workspace_ids
+        )
+    )
     fallbacks = await routing.automatic_fallbacks(
+        scope=scope,
         organization_id=visible.organization_id,
         workspace_ids=visible.workspace_ids,
         serving_workspace_id=workspace_id,

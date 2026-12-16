@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from gateway.core.config import GatewayConfig
+from gateway.core.sql import UsageScope
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.repositories.routing import RoutingPolicyRepository
@@ -100,6 +101,7 @@ class RoutingService:
         *,
         organization_id: uuid.UUID,
         workspace_ids: Collection[uuid.UUID],
+        scope: UsageScope,
         serving_workspace_id: uuid.UUID | None = None,
     ) -> list[AutomaticFallback]:
         """A row is matched to a model by its catalog ID, else by the offering it reached, so
@@ -107,9 +109,7 @@ class RoutingService:
         """
         if serving_workspace_id is not None and serving_workspace_id not in workspace_ids:
             raise WorkspaceNotFoundError(serving_workspace_id)
-        traffic = await self._usage.served_traffic(
-            workspace_ids=workspace_ids, since=datetime.now(UTC) - FALLBACK_WINDOW
-        )
+        traffic = await self._usage.served_traffic(scope=scope, since=datetime.now(UTC) - FALLBACK_WINDOW)
         models = {model.id: model for model in catalog_models(organization_id=organization_id)}
         model_of = {selector: model.id for model in models.values() for selector in model.offerings}
         tallies: dict[str, _Tally] = {}

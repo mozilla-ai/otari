@@ -227,9 +227,9 @@ class UsageService:
         async with self._uow:
             return await self._task_contexts.delete_expired_sessions(observed_before)
 
-    async def served_traffic(self, *, workspace_ids: Collection[uuid.UUID], since: datetime) -> list[ServedTraffic]:
+    async def served_traffic(self, *, scope: UsageScope, since: datetime) -> list[ServedTraffic]:
         async with self._uow:
-            return await self._usage_logs.served_traffic(workspace_ids=workspace_ids, since=since)
+            return await self._usage_logs.served_traffic(scope=scope, since=since)
 
     async def offering_speed(
         self, *, workspace_ids: Collection[uuid.UUID], offerings: Collection[tuple[str, str, str]]

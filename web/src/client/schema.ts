@@ -3945,9 +3945,8 @@ export interface paths {
          *     such a request tries them before automatic selection reorders it, each with
          *     its input price for this organization and who runs the built-in tools on it,
          *     beside its traffic: how many requests a backup served, and how many named one
-         *     offering or a policy instead, by API key and provider. The traffic is the
-         *     workspaces the caller may see in their active organization, by the rule the
-         *     organization's usage reads use.
+         *     offering or a policy instead, by API key and provider. The counts and keys
+         *     cover the caller's own requests and all requests in workspaces they manage.
          */
         get: operations["routing-list_automatic_fallbacks"];
         put?: never;
@@ -6215,11 +6214,10 @@ export interface paths {
          * Organization Usage Summary
          * @description Aggregate spend, tokens and request volume for the caller's organization.
          *
-         *     The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-         *     aggregation over a narrower row set: the same bounded window, the same
-         *     breakdowns, the same ``dimensions`` selector for paying only for the passes a
-         *     caller reads. The breakdown by user names the people inside the caller's own
-         *     scope, which is the roster they can already read.
+         *     Organization owners and admins see all usage in the organization. Workspace
+         *     owners and admins see all usage in the workspaces they manage. Members and
+         *     viewers see only their own usage. The same scope applies to the log, count,
+         *     series and user and API key breakdowns.
          */
         get: operations["organization-usage-organization_usage_summary"];
         put?: never;

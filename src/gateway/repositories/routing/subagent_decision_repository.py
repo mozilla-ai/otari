@@ -9,11 +9,10 @@ from sqlalchemy import case, func, select
 
 from gateway.core.sql import (
     BucketGrain,
-    WorkspaceIds,
+    UsageScope,
     bucket_expr,
     canonical_bucket,
     dialect_name,
-    in_workspaces,
     utc_bound,
 )
 from gateway.core.unit_of_work import UnitOfWork
@@ -23,9 +22,7 @@ from gateway.repositories.base_repository import BaseRepository
 
 @dataclass(frozen=True)
 class DecisionWindow:
-    """workspaces comes from the caller's scope, never from a client filter."""
-
-    workspaces: WorkspaceIds
+    scope: UsageScope
     start: datetime
     end: datetime
     user_ids: Sequence[str] | None = None
@@ -123,7 +120,9 @@ class SubagentDecisionRepository(BaseRepository[SubagentDecision, Never, Never])
         self, window: DecisionWindow, *groups: Any, where: Any = None, limit: int | None = None
     ) -> list[DecisionSums]:
         statement = select(*groups, *_SUMS).where(
-            in_workspaces(SubagentDecision.workspace_id, window.workspaces),
+            *window.scope.conditions(
+                SubagentDecision.workspace_id, SubagentDecision.user_id, SubagentDecision.api_key_id
+            ),
             SubagentDecision.created_at >= utc_bound(window.start),
             SubagentDecision.created_at < utc_bound(window.end),
         )

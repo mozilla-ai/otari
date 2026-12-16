@@ -44,7 +44,7 @@ from gateway.schemas.usage_and_telemetry import (
     UsageGroupedSeries,
     UsageSummary,
 )
-from gateway.services.usage_and_telemetry import UsageFilters, UsageScope, parse_tag_filters
+from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters
 
 router = APIRouter(
     prefix="/organizations/me/usage",
@@ -91,7 +91,7 @@ async def list_organization_usage(
     JSON array, same separate ``/count`` for a paginator's total, confined to
     what the caller's membership lets them see. Scope is never a parameter here.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -152,7 +152,7 @@ async def count_organization_usage(
     is not narrowed to imported rows here: that narrowing sizes the bulk mutations, and
     this surface has none. So this total keeps matching the list beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -206,13 +206,12 @@ async def organization_usage_summary(
 ) -> UsageSummary:
     """Aggregate spend, tokens and request volume for the caller's organization.
 
-    The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-    aggregation over a narrower row set: the same bounded window, the same
-    breakdowns, the same ``dimensions`` selector for paying only for the passes a
-    caller reads. The breakdown by user names the people inside the caller's own
-    scope, which is the roster they can already read.
+    Organization owners and admins see all usage in the organization. Workspace
+    owners and admins see all usage in the workspaces they manage. Members and
+    viewers see only their own usage. The same scope applies to the log, count,
+    series and user and API key breakdowns.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -269,7 +268,7 @@ async def organization_usage_series(
     dashboard serializes one filter object for both, so a filter one of them
     ignored would make the stacked chart disagree with the tiles beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
