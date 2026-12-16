@@ -51,6 +51,7 @@ from gateway.api.routes._pipeline import (
     ToolContext,
     claim_deferred_sponsorship,
     domain_error,
+    names_stored_provider_state,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -600,6 +601,13 @@ async def create_response(
         model_provider=model_provider,
         billing=billing,
         defer_sponsorship_claim=True,
+        stored_state=names_stored_provider_state(
+            {
+                "previous_response_id": request_body.previous_response_id,
+                "conversation": request_body.conversation,
+                "input_data": strip_gateway_minted_items(request_body.input),
+            }
+        ),
     )
     provider, model = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs
