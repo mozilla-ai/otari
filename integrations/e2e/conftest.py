@@ -103,6 +103,11 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
             # The mock's models have no rates, and pricing is fail-closed by default.
             "require_pricing": False,
             "providers": {
+                "cohere": {
+                    "provider_type": "cohere",
+                    "api_base": provider.base_url.removesuffix("/v1"),
+                    "api_key": "mock-provider-key",
+                },
                 "openai": {"provider_type": "openai", "api_key": LIVE_OPENAI_KEY}
                 if LIVE_OPENAI_KEY
                 else {"provider_type": "openai", "api_base": provider.base_url, "api_key": "mock-provider-key"},
@@ -121,20 +126,21 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         env["OTARI_SECRET_KEY"] = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()  # a Fernet key
         env["OTARI_PROVIDER_ACCOUNT_PEPPER"] = secrets.token_urlsafe(32)
 
-        # From the repository root: `otari migrate` runs alembic, which reads ./alembic.ini.
+        # The gateway loads .env from its working directory, which can override the test database.
+        env["ALEMBIC_CONFIG"] = str(REPO_ROOT / "alembic.ini")
         command = _otari_command()
         with log_path.open("wb") as log:
             subprocess.run(
                 [*command, "migrate", "--config", str(config_path)],
                 env=env,
-                cwd=REPO_ROOT,
+                cwd=workdir,
                 stdout=log,
                 stderr=log,
                 check=True,
             )
         with log_path.open("ab") as log:
             process = subprocess.Popen(
-                [*command, "serve", "--config", str(config_path)], env=env, cwd=REPO_ROOT, stdout=log, stderr=log
+                [*command, "serve", "--config", str(config_path)], env=env, cwd=workdir, stdout=log, stderr=log
             )
         try:
             deadline = time.monotonic() + HEALTH_TIMEOUT_SECONDS

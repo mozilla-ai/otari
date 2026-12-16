@@ -1,4 +1,4 @@
-"""LangChain models and web tools served through Otari."""
+"""LangChain integrations for the Otari gateway."""
 
 from __future__ import annotations
 
@@ -11,9 +11,22 @@ from pydantic import model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from .embeddings import OtariEmbeddings
+from .profiles import OtariCatalog, OtariModel
+from .rerank import OtariRerank
+from .routing import routing_headers
 from .tools import OtariWebFetch, OtariWebSearch
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings", "OtariWebFetch", "OtariWebSearch"]
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "ChatOtari",
+    "OtariCatalog",
+    "OtariEmbeddings",
+    "OtariModel",
+    "OtariRerank",
+    "OtariWebFetch",
+    "OtariWebSearch",
+    "routing_headers",
+]
 
 
 class ChatOtari(ChatOpenAI):
@@ -34,6 +47,12 @@ class ChatOtari(ChatOpenAI):
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values
+
+    @model_validator(mode="after")
+    def _set_model_profile(self) -> ChatOtari:
+        # Older langchain-openai versions infer profiles here without calling _resolve_model_profile.
+        # An Otari alias can share an OpenAI model name.
+        return self
 
     @property
     def _llm_type(self) -> str:
