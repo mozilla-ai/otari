@@ -13,6 +13,7 @@ const LINE = {
   units: 2,
   cost: 0.02,
   per: "search" as const,
+  estimate: false,
 }
 const CHARGE = {
   amount: 0.01,
@@ -147,7 +148,13 @@ describe("search charges", () => {
       <SearchChargeLinesCard
         lines={[
           LINE,
-          { label: "gemini:web_search", units: 1, cost: 0.035, per: "request" },
+          {
+            label: "gemini:web_search",
+            units: 1,
+            cost: 0.035,
+            per: "request",
+            estimate: false,
+          },
         ]}
       />,
     )
@@ -155,5 +162,29 @@ describe("search charges", () => {
     expect(screen.getByText("2 searches")).toBeInTheDocument()
     expect(screen.getByText("once per request")).toBeInTheDocument()
     expect(screen.getByText("$0.035")).toBeInTheDocument()
+  })
+
+  it("lists the container sessions a provider ran code in as an estimate", () => {
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          LINE,
+          {
+            label: "anthropic:code_execution",
+            units: 1,
+            cost: 0.004167,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByRole("heading", { name: "Tool charges" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("1 container session, estimated"),
+    ).toBeInTheDocument()
   })
 })

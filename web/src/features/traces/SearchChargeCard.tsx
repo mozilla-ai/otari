@@ -30,14 +30,18 @@ export function SearchChargeCard({ charge }: { charge: TraceSearchCharge }) {
 }
 
 function billed(line: TraceSearchChargeLine) {
-  return line.per === "request"
-    ? "once per request"
-    : `${formatNumber(line.units)} ${line.units === 1 ? "search" : "searches"}`
+  if (line.per === "request") return "once per request"
+  const units = formatNumber(line.units)
+  if (line.per === "session") {
+    const sessions = `${units} container ${line.units === 1 ? "session" : "sessions"}`
+    return line.estimate ? `${sessions}, estimated` : sessions
+  }
+  return `${units} ${line.units === 1 ? "search" : "searches"}`
 }
 
-// The web search lines a model request's usage row settled, which carry a
-// charge no search node can: one billed per request, or units the nodes do not
-// add up to.
+// The web search and provider code lines a model request's usage row settled,
+// which carry a charge no node can: one billed per request or per container
+// session, or units the nodes do not add up to.
 export function SearchChargeLinesCard({
   lines,
 }: {
@@ -45,7 +49,7 @@ export function SearchChargeLinesCard({
 }) {
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="text-overline">Search charges</h3>
+      <h3 className="text-overline">Tool charges</h3>
       <dl className="grid grid-cols-[auto_auto_1fr] items-baseline gap-x-4 gap-y-1.5">
         {lines.map((line) => (
           <div key={line.label} className="contents">

@@ -23696,7 +23696,7 @@ export interface components {
         };
         /**
          * SearchChargeLinePublic
-         * @description One web search charge line settled on a model request's usage row.
+         * @description One web search or provider code execution charge line settled on a model request's usage row.
          */
         SearchChargeLinePublic: {
             /**
@@ -23704,16 +23704,21 @@ export interface components {
              * @description USD the line charged.
              */
             cost: number;
+            /**
+             * Estimate
+             * @description True when the provider reports nothing the line could price exactly, as for a container session priced at its minimum charge.
+             */
+            estimate: boolean;
             /** Label */
             label: string;
             /**
              * Per
-             * @description Whether the provider bills each search or once per request. Null on a row settled before lines said.
+             * @description Whether the provider bills each search, once per request, or, for code it ran, each container session. Null on a row settled before lines said.
              */
-            per: ("search" | "request") | null;
+            per: ("search" | "request" | "session") | null;
             /**
              * Units
-             * @description Searches the line bills, which may differ from the search nodes observed.
+             * @description Searches, or container sessions, the line bills, which may differ from the nodes observed.
              */
             units: number;
         };
@@ -24489,7 +24494,7 @@ export interface components {
             search_charge: components["schemas"]["SearchChargePublic"] | null;
             /**
              * Search Charge Lines
-             * @description On a model request, the web search lines settlement charged on its usage row. Empty otherwise.
+             * @description On a model request, the web search and provider code execution lines settlement charged on its usage row. Empty otherwise.
              */
             search_charge_lines: components["schemas"]["SearchChargeLinePublic"][];
             /** Span Id */

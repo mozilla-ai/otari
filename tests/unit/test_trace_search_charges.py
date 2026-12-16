@@ -396,6 +396,37 @@ def test_malformed_lines_are_left_out() -> None:
     )
 
 
+def _code_line(label: str) -> dict[str, object]:
+    return {
+        "meter": "code_execution_calls",
+        "label": label,
+        "units": 1,
+        "unit_rate": 0.004167,
+        "cost": 0.004167,
+        "deployment_paid": False,
+        "rate_priced": True,
+        "per": "session",
+        "estimate": True,
+    }
+
+
+def test_the_model_request_lists_its_providers_code_sessions_but_no_code_node_takes_a_charge() -> None:
+    """The provider bills a container session, not a call, so no node can carry a share of it."""
+    lines = search_charge_lines([_code_line("anthropic:code_execution")])
+    spans = [_attempt(), _native("n-1", tool_name="code_execution"), _native("n-2", tool_name="bash_code_execution")]
+
+    charges, shown = search_charges(spans, {"att-1": lines})
+
+    [line] = lines
+    assert (line.label, line.units, line.per, line.estimate) == ("anthropic:code_execution", 1, "session", True)
+    assert charges == {}
+    assert shown == {"att-1": lines}
+
+
+def test_the_gateways_own_code_execution_lines_are_not_listed() -> None:
+    assert search_charge_lines([{**_code_line("otari:code_execution"), "per": None, "estimate": None}]) == ()
+
+
 # ---------------------------------------------------------------------------
 # Display only
 # ---------------------------------------------------------------------------

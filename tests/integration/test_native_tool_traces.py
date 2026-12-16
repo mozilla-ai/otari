@@ -476,7 +476,13 @@ def test_a_trace_read_shows_each_billed_search_its_settled_rate(
     spans = read.json()["spans"]
     [model] = [span for span in spans if span["kind"] == "llm"]
     assert model["search_charge_lines"] == [
-        {"label": f"{provider_case}:web_search", "units": 2, "cost": pytest.approx(0.02), "per": "search"}
+        {
+            "label": f"{provider_case}:web_search",
+            "units": 2,
+            "cost": pytest.approx(0.02),
+            "per": "search",
+            "estimate": False,
+        }
     ]
     expected = (
         {"amount": pytest.approx(0.01), "label": "anthropic:web_search", "basis": "settled_rate"}
@@ -718,7 +724,8 @@ def _anthropic_reply(identity: str, *, gateway: bool = False) -> MessageResponse
 def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
     adapter: TypeAdapter[MessageStreamEvent] = TypeAdapter(MessageStreamEvent)
     start = reply.model_dump()
-    start.update(content=[], stop_reason=None)
+    # Anthropic names the container on message_delta, never on message_start.
+    start.update(content=[], stop_reason=None, container=None)
     start["usage"]["output_tokens"] = 0
     events: list[dict[str, Any]] = [{"type": "message_start", "message": start}]
     for index, block in enumerate(reply.content):
@@ -750,7 +757,11 @@ def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
         [
             {
                 "type": "message_delta",
-                "delta": {"stop_reason": reply.stop_reason, "stop_sequence": None},
+                "delta": {
+                    "stop_reason": reply.stop_reason,
+                    "stop_sequence": None,
+                    "container": reply.container.model_dump() if reply.container is not None else None,
+                },
                 "usage": {"output_tokens": 5},
             },
             {"type": "message_stop", "message": reply.model_dump()},
@@ -1473,6 +1484,7 @@ def _anthropic_code_reply() -> MessageResponse:
         for block in json.loads((fixtures / name).read_text())["content"]
     ]
     data["content"] = [*content, {"type": "text", "text": "hi"}]
+    data["container"] = {"id": "container_fixture", "expires_at": "2026-12-16T14:00:00Z"}
     return MessageResponse.model_validate(data)
 
 
@@ -1487,7 +1499,7 @@ def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_ch
     model_name = "anthropic:claude-3-5-sonnet"
     for model_key, rates in (
         (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
-        ("anthropic:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+        ("anthropic:code_execution", {"rates": {"text": {"input": {"price": 0.004, "unit": "request"}}}}),
     ):
         priced = client.post(
             f"{API_ROOT}/pricing",
@@ -1531,8 +1543,17 @@ def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_ch
         *[("text_editor_code_execution", "ok")] * 3,
     ]
     assert all(span["provider"] == "anthropic" and span["parent_span_id"] == model["span_id"] for span in runs)
+    # The container session is billed once, on the model request, never shared out over the runs.
     assert all(span["search_charge"] is None for span in runs)
-    assert model["search_charge_lines"] == []
+    assert model["search_charge_lines"] == [
+        {
+            "label": "anthropic:code_execution",
+            "units": 1,
+            "cost": pytest.approx(0.004),
+            "per": "session",
+            "estimate": True,
+        }
+    ]
     assert "discard-this-fixture" not in read.text
 
 
