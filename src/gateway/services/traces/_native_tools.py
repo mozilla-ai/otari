@@ -109,8 +109,7 @@ class NativeToolCapture:
                 self._extractor.extract(response), loop_round=loop_round if loop_round is not None else self._loop_round
             )
         except Exception as exc:  # noqa: BLE001
-            self._trace.dropped += 1
-            logger.debug("Trace span not recorded (%s)", type(exc).__name__)
+            self._failed(exc)
 
     def _keep(self, observations: Sequence[NativeToolObservation], *, loop_round: int | None) -> None:
         for observation in observations:

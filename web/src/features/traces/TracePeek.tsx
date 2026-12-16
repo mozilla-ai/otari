@@ -23,8 +23,10 @@ import { ExplainCard } from "./ExplainCard"
 import type { NoInput } from "./explain"
 import {
   formatDuration,
+  formatObservationDuration,
   formatRelativeTime,
   formatTraceTimestamp,
+  observationDurationMs,
 } from "./format"
 import { GateCard, VERDICT } from "./GateCard"
 import { GatesView, stoppedBy } from "./GatesView"
@@ -197,12 +199,7 @@ function Attributes({
         ? undefined
         : formatRelativeTime(observation.startMs, true),
     ],
-    [
-      "Duration",
-      observation.timing === "unavailable"
-        ? "Timing unavailable"
-        : formatDuration(observation.endMs - observation.startMs),
-    ],
+    ["Duration", formatObservationDuration(observation)],
     ["ID", observation.id],
     ["Trace ID", trace.id],
     ...Object.entries(observation.metadata ?? {}),
@@ -477,10 +474,7 @@ export function TracePeek({
             : new Date(
                 Date.parse(trace.timestamp) + observation.startMs,
               ).toISOString(),
-        latencyMs:
-          observation.timing === "unavailable"
-            ? undefined
-            : observation.endMs - observation.startMs,
+        latencyMs: observationDurationMs(observation),
         totalCost: observation.cost ?? 0,
         promptTokens: observation.promptTokens ?? 0,
         completionTokens: observation.completionTokens ?? 0,

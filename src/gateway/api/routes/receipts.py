@@ -100,7 +100,7 @@ async def list_receipts(
     """
     scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
     return await usage.receipts(
-        scope, start_date=start_date, end_date=end_date, user_ids=user_id, workspace_id=None, skip=skip, limit=limit
+        scope, start_date=start_date, end_date=end_date, user_ids=user_id, skip=skip, limit=limit
     )
 
 
@@ -138,7 +138,6 @@ async def read_receipt(
         start_date=start_date,
         end_date=end_date,
         user_ids=user_id,
-        workspace_id=None,
     )
     if detail is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No receipt for this branch.")

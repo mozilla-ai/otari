@@ -173,7 +173,6 @@ class UsageService:
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
-        workspace_id: uuid.UUID | None,
         skip: int = 0,
         limit: int,
     ) -> ReceiptList:
@@ -183,7 +182,7 @@ class UsageService:
         was working is counted, so the receipts need not add up to the window's spend.
         """
         start, end = _utc_window(start_date, end_date)
-        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         async with self._uow:
             # One row past the page says whether another page follows.
             rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
@@ -215,11 +214,10 @@ class UsageService:
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
-        workspace_id: uuid.UUID | None,
     ) -> ReceiptDetail | None:
         """One branch's cost in a bounded window by model and by session, or None when nothing was spent on it."""
         start, end = _utc_window(start_date, end_date)
-        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         async with self._uow:
             # Read apart from the two lists: each is capped, and a total of a capped list is short.
             totals = await self._task_contexts.receipt_totals(filters, scope, repo=repo, branch=branch)
