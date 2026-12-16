@@ -36,6 +36,7 @@ from gateway.core.settings.routing import RoutingSettings
 from gateway.core.settings.tools import ToolSettings
 from gateway.core.settings.traces import TraceSettings
 from gateway.core.settings.update_check import UpdateCheckSettings
+from gateway.core.settings.vector_stores import VectorStoreSettings
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 from gateway.models.routing import RoutingConfig
@@ -97,6 +98,8 @@ MODEL_HEADER = "Otari-Model"
 ATTEMPT_COUNT_HEADER = "Otari-Attempt-Count"
 FALLBACK_HEADER = "Otari-Fallback"
 DEPLOYMENT_PAID_HEADER = "Otari-Deployment-Paid"
+# Sent as ``true`` only on a request the billing port put on sponsored terms (a free first request).
+SPONSORED_HEADER = "Otari-Sponsored"
 RESPONSE_DURATION_HEADER = "Otari-Response-Duration-Ms"
 # The same duration split into the gateway's own time and the provider's (W3C Server Timing).
 SERVER_TIMING_HEADER = "Server-Timing"
@@ -650,6 +653,7 @@ class GatewayConfig(
     ToolSettings,
     TraceSettings,
     UpdateCheckSettings,
+    VectorStoreSettings,
     BaseSettings,
 ):
     """Gateway configuration with support for YAML files and environment variables."""

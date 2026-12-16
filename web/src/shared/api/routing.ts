@@ -26,14 +26,9 @@ import {
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
-// Which of the two routing surfaces this caller may read, the `useKeysScope`
-// construction over the same pair of endpoints. `/routing/policies` and
-// `/aliases` are deployment-wide and refuse anyone who does not operate the
-// deployment; the `/organizations/me/*` two answer the same shapes for the
-// caller's own organization (otari-ai#1942, otari-ai#1969). The bases are part
-// of every query key they feed, so a demotion cannot serve the wider list from
-// cache, and an errored context takes the wider one, as every operator gate
-// does (`useDeploymentOperator`).
+// `/routing/policies` and `/aliases` are operator-only; the
+// `/organizations/me/*` pair serve the caller's organization. The bases are in
+// every query key, so a demotion cannot serve the wider list from cache.
 export function useRoutingScope(): {
   policies: string
   aliases: string
@@ -199,16 +194,9 @@ export function useDeleteRoutingPolicy() {
 }
 
 /**
- * The four tenant-scoped writers behind the Build pages' Edit for admins.
- *
- * Each is its operator sibling above with one difference the server insists on:
- * the workspace is named rather than defaulted, because the deployment's default
- * workspace is not the caller's organization's to write into (otari-ai#1969).
- * `user_id` has no counterpart here at all: an organization's entries are
- * workspace-wide.
- *
- * Both list keys carry their surface and their workspace as trailing segments,
- * so invalidating the head of each covers whichever one this caller is reading.
+ * The server makes a tenant writer name its workspace: the deployment's default
+ * is not the organization's to write into. Both list keys end in surface and
+ * workspace, so invalidating the head covers either.
  */
 function invalidateRoutingLists(
   queryClient: ReturnType<typeof useQueryClient>,

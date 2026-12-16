@@ -601,13 +601,10 @@ async def test_editing_a_budget_moves_every_ceiling_naming_it(async_db: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_removing_a_member_takes_their_workspace_ceiling_with_them(async_db: AsyncSession) -> None:
-    """An orphaned ceiling is not inert, so removal has to sweep it.
+async def test_a_member_added_back_gets_the_ceiling_they_left(async_db: AsyncSession) -> None:
+    """Removal keeps the membership's ceiling, and adding the person back returns the same membership to it.
 
-    ``scoped_budgets.scope_id`` is not a foreign key, so nothing cascades. A
-    ceiling naming a membership that no longer exists can never bind again, and
-    it holds a RESTRICT reference to its budget, so leaving one behind refuses
-    that budget's deletion forever with no page listing ceilings to find it on.
+    The policy therefore does not hand them a second, empty ceiling.
     """
     org = await create_organization(async_db, slug="acme-sweep")
     owner = await create_member(async_db, org, role="owner", full_name="Owner")
@@ -623,11 +620,18 @@ async def test_removing_a_member_takes_their_workspace_ceiling_with_them(async_d
 
     workspace_service = WorkspaceService(async_db, **membership_writes(async_db))
     added = await workspace_service.add_member(user=owner, workspace_id=workspace.id, user_id=leaver.id)
-    assert await _member_budget(async_db, added.id) is not None
+    first = await _member_budget(async_db, added.id)
+    assert first is not None
+    ceiling_id = first.id
 
     await workspace_service.remove_member(user=owner, workspace_id=workspace.id, user_id=leaver.id)
+    kept = await _member_budget(async_db, added.id)
+    assert kept is not None and kept.id == ceiling_id
 
-    assert await _member_budget(async_db, added.id) is None, "the ceiling must not outlive the membership"
+    back = await workspace_service.add_member(user=owner, workspace_id=workspace.id, user_id=leaver.id)
+    assert back.id == added.id
+    returned = await _member_budget(async_db, back.id)
+    assert returned is not None and returned.id == ceiling_id
 
 
 async def test_the_read_surface_reports_a_calendar_alignment(async_db: AsyncSession) -> None:

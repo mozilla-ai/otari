@@ -5,6 +5,7 @@ import type { OrganizationPricingOverride, RatesDocument } from "@/client"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import { isValidModelKey } from "@/features/models/modelKey"
 import {
@@ -26,7 +27,6 @@ import {
   useCreateOrganizationPricing,
   useReplaceOrganizationPricing,
 } from "@/shared/api/pricing"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 import {
   deploymentManagedSelectors,
   findOverlapping,
@@ -148,14 +148,8 @@ export function PricingOverrideDialog({
   // draft *and* its mutation).
   const create = useCreateOrganizationPricing()
   const replace = useReplaceOrganizationPricing()
-  // The catalog is readable by any signed-in caller, which is what makes it the
-  // source for this: the provider list that would answer the same question is
-  // withheld from an organization admin (#821).
-  //
-  // Gated on `isOpen` because the card renders this dialog whether or not it is
-  // showing, so an ungated read here would fire for a member or viewer and undo
-  // the card's own gate. The query key is shared, so an opener who may edit
-  // finds it already warm from the card.
+  // The provider list is refused to an organization admin. Gated on `isOpen`:
+  // the dialog also renders, closed, for members and viewers.
   const catalog = useModels(isOpen)
   const { isOperator } = useDeploymentOperator()
   const managed = deploymentManagedSelectors(catalog.data?.data)
@@ -378,9 +372,7 @@ export function PricingOverrideDialog({
           </span>
         </div>
       ) : (
-        // Over the catalog rather than discovery: this page answers to an
-        // organization admin, who is refused the deployment-operator read
-        // (#821) and would get an empty list from it.
+        // Discovery is operator-only.
         <ModelComboBox
           label="Model key"
           value={modelKey}

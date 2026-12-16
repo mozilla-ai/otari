@@ -156,16 +156,16 @@ async def update_password(
     the same password is refused rather than silently rehashed.
 
     NOTE: The password the caller proves must be the one the account holds now, so the account is
-    locked and read again before the proof below. Proved against a copy read earlier, a password an
-    operator has since replaced still passes, and the write that follows lands after that
-    replacement and undoes it.
+    read again before the proof below. Proved against a copy read earlier, a password an operator
+    has since replaced still passes, and the write that follows lands after that replacement and
+    undoes it.
 
-    NOTE: The lock does not reach the write, so the hash proved here is handed to ``set_password``
-    and asked again there. ``set_password`` asks an organization's own sign-in enforcement first,
-    through a block that commits where no caller holds one, and a commit releases every row lock the
-    transaction holds, so a replacement can land between this proof and the write.
+    NOTE: The hash proved here is handed to ``set_password``, which holds the row to it under a
+    lock of its own, so a password replaced between this proof and the write is refused there. No
+    lock is taken for the proof: the KDF is slow by design, and on SQLite a row lock is the engine's
+    one write lock, so proving under it would hold every other writer in the deployment off for the
+    proof's duration and refuse them once their busy timeout elapsed.
     """
-    await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
     if identity.hashed_password is None:
         raise PasswordNotSetError
@@ -528,6 +528,10 @@ async def create_user_for_signup(
         if identity.is_active and identity.email_verified_at is not None:
             _schedule_account_exists_notice(mailer, identity, background_tasks=background_tasks, to=address)
         return None
+    # Hashed above the block, because on SQLite the identity's row lock it takes is the engine's
+    # one write lock and the KDF is slow by design. Below the refusals above, so each of those
+    # still answers in one KDF, and this is the one every path through the block pays.
+    hashed_password = await hash_password_async(password)
     try:
         async with uow:
             invited = submission.invite_token is not None and await invites.allows_an_account(
@@ -575,15 +579,15 @@ async def create_user_for_signup(
             # The condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
                 account.id,
-                hashed_password=await hash_password_async(password),
+                hashed_password=hashed_password,
                 require_unverified=True,
                 values=values,
             )
             if not claimed:
                 raise _SignupRaceLostError
     except _SignupRefused:
-        # Every refusal here hashes a password it will not store, so it takes about as long as a claim.
-        await verify_absent_password_async(password)
+        # The hash above was paid for a password this will not store, which is what makes a
+        # refusal here take about as long as a claim. Paying a second KDF would make it longer.
         return None
     except _SignupRaceLostError:
         return None
@@ -657,6 +661,20 @@ async def verify_email(
     # Before the lock: the check reads through its own block, whose commit would release the lock.
     if identity.email is not None and await blocked_addresses.blocked_among([identity.email]):
         raise VerificationTokenInvalidError
+    # Before the proof, so a lapsed token is refused without paying for one. The read under the
+    # lock below is the authoritative one, and asks this again.
+    if identity.email_verification_token_expires_at < datetime.now(UTC):
+        raise VerificationTokenInvalidError
+    # Also before the lock, for a different reason: the KDF is slow by design, and on SQLite a row
+    # lock is the engine's one write lock, so proving under it would hold every other writer in the
+    # deployment off for the proof's duration. The answer is held to its place below, so the order a
+    # caller learns refusals in does not change, and the hash it was proved against is held to again
+    # under the lock, so a password replaced in between is refused.
+    #
+    # NOTE: A token that reaches this line pays for the proof even where a check below refuses it,
+    # so a refusal that can be decided from the row alone belongs above this line.
+    proved_hash = identity.hashed_password
+    proved = proved_hash is not None and await verify_password_async(password, proved_hash)
     await users.lock(identity.id)
     identity = await users.get_by_verification_token_hash(hash_token(token))
     if identity is None or identity.email_verification_token_expires_at is None or not identity.is_active:
@@ -665,7 +683,7 @@ async def verify_email(
         raise VerificationTokenInvalidError
     if not await unverified_identity_is_claimable(organizations, identity, open_signup=open_signup):
         raise VerificationTokenInvalidError
-    if identity.hashed_password is None or not await verify_password_async(password, identity.hashed_password):
+    if not proved or identity.hashed_password != proved_hash:
         raise VerificationPasswordIncorrectError
     if await organizations.provision_tenancy_for_claim(identity, open_signup=open_signup, full_name=None):
         # That block committed, which released the lock, so the token is resolved again under a new one.
@@ -878,12 +896,17 @@ async def reset_password(
     users = UserRepository(db)
     # Before the lock: the check reads through its own block, whose commit would release the lock.
     pending = await users.get_by_reset_token_hash(hash_token(token))
-    if pending is not None and pending.email is not None and await blocked_addresses.blocked_among([pending.email]):
+    if pending is None:
         raise ResetTokenInvalidError
-    if pending is not None and await sso_enforcement.refuses_every_membership(user=pending):
+    if pending.email is not None and await blocked_addresses.blocked_among([pending.email]):
         raise ResetTokenInvalidError
-    identity = await _locked_reset_identity(users, organizations, token=token, open_signup=config.open_signup)
+    if await sso_enforcement.refuses_every_membership(user=pending):
+        raise ResetTokenInvalidError
     validate_new_password(new_password)
+    # Hashed before the lock, because it is slow by design and on SQLite the identity's row lock is
+    # the engine's one write lock. Below the refusals above, so a token nobody minted costs none.
+    hashed_password = await hash_password_async(new_password)
+    identity = await _locked_reset_identity(users, organizations, token=token, open_signup=config.open_signup)
     needs_terms = identity.terms_accepted_at is None and config.terms_url is not None
     if needs_terms and not terms_accepted:
         raise TermsNotAcceptedError
@@ -905,7 +928,7 @@ async def reset_password(
         await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
-    identity.hashed_password = await hash_password_async(new_password)
+    identity.hashed_password = hashed_password
     identity.password_reset_token_hash = None
     identity.password_reset_token_expires_at = None
     unverified = identity.email_verified_at is None

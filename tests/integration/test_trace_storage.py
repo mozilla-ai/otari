@@ -48,6 +48,7 @@ from gateway.types.traces import (
     TraceWrite,
     WorkspaceContent,
 )
+from native_tool_storage_cases import native
 from otari_agent.domain.definitions import GateDefinition, definition_digest
 
 
@@ -674,6 +675,26 @@ async def test_what_a_span_was_about_is_stored_encrypted_and_reads_back(
     detail = await store.get(TraceScope.deployment(), "session-1", span_limit=10)
     assert detail is not None
     assert dict(detail.spans[0].content) == {"command": command}
+
+
+async def test_native_orphan_filter_preserves_content_alignment_and_truncation(
+    store: TraceService, tenants: tuple[uuid.UUID, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    workspace, _ = tenants
+    parent = _span("model", kind="llm", parent_span_id="step")
+    orphan = dataclasses.replace(native("a-orphan", parent="missing"), content={"tool.input": "orphan query"})
+    kept = dataclasses.replace(native("b-kept"), content={"tool.input": "retained query"})
+    tail = native("c-tail")
+    await store.write((_write(workspace, "native-content", _span("step"), parent, orphan, kept, tail),))
+    detail = await store.get(TraceScope.deployment(), "native-content", span_limit=4)
+    assert detail is not None and detail.truncated
+    assert [span.span_id for span in detail.spans] == ["model", "step", "b-kept"]
+    assert dict(detail.spans[-1].content) == {"tool.input": "retained query"}
+    private = await store.get(TraceScope.workspaces(frozenset({workspace})), "native-content", span_limit=4)
+    assert private is not None and private.truncated
+    assert private.spans[-1].content_private
+    assert not private.spans[-1].content
 
 
 async def test_without_a_key_what_a_span_was_about_is_not_stored(

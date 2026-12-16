@@ -72,6 +72,7 @@ from gateway.services.tools._web_tool_failure import (
 from gateway.services.traces import ToolSpans
 from gateway.services.web_retrieval_network import truncate_utf8
 from gateway.services.web_retrieval_policy import DomainPolicy, WebURLValidationError, canonicalize_web_url
+from gateway.types.tool_charges import gateway_tool_pricing_key
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -246,6 +247,7 @@ class WebSearchBackend:
             ok=not is_tool_error(searched.text),
             arguments=arguments,
             result=searched.text,
+            charge_label=self._search.label or gateway_tool_pricing_key(WEB_SEARCH_TOOL_NAME),
             **(failure.as_span_error() if failure is not None else {}),
         )
         return searched.text

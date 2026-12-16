@@ -1,0 +1,204 @@
+"""An in-memory vector database behind any-vector's interface, for the vector store routes' tests.
+
+The opener hands every request a client over one shared state, so a test reads
+what the routes did to "the tenant's database" and can make it fail.
+"""
+
+import asyncio
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from any_vector import (
+    AnyVector,
+    Capability,
+    CollectionInfo,
+    DimensionMismatchError,
+    Distance,
+    DistanceMismatchError,
+    Eq,
+    Filter,
+    Hit,
+    NotFoundError,
+    Point,
+    ProviderError,
+    ProviderMetadata,
+    Record,
+    WriteNotConfirmedError,
+)
+from gateway.services.vector_stores import ResolvedDatabase
+
+
+@dataclass
+class FakeState:
+    collections: dict[str, dict[str, Point]] = field(default_factory=dict)
+    dimensions: dict[str, int] = field(default_factory=dict)
+    distances: dict[str, Distance] = field(default_factory=dict)
+    capabilities: frozenset[Capability] = frozenset(Capability)
+    unreachable: bool = False
+    # Writes land but are answered unconfirmed, as Qdrant does when it only queued one.
+    unconfirmed_writes: bool = False
+    opened: list[ResolvedDatabase] = field(default_factory=list)
+    deleted_by_id: list[list[str]] = field(default_factory=list)
+    # Runs once a collection is created, so a test can act inside the window before the store's row is written.
+    after_create: Callable[[], None] | None = None
+    # Runs while the database is asked what it can do, so a test can change the connection mid-test.
+    while_probing: Callable[[], None] | None = None
+    # Runs once a file's chunks are deleted, so a test can act before the attachment's row is removed.
+    after_delete: Callable[[], None] | None = None
+    # Asking what the database can do answers 404, as a server whose root or listing moved does.
+    discovery_not_found: bool = False
+    # Asking what the database can do never answers, so only the gateway's own deadline ends the call.
+    discovery_hangs: bool = False
+    # Closing a client never returns, as a teardown stuck on a dead connection does.
+    close_hangs: bool = False
+    # When set, a probe signals ``probe_started`` and then waits, without blocking the event loop, until this is
+    # set, so a test can send other requests while one probe is paused.
+    probe_gate: threading.Event | None = None
+    probe_started: threading.Event = field(default_factory=threading.Event)
+
+
+class FakeVectorDatabase(AnyVector):
+    METADATA: ClassVar[ProviderMetadata] = ProviderMetadata(
+        name="fake",
+        description="In-memory test database",
+        doc_url="https://example.com",
+        requires_api_key=False,
+        tier="test",
+        capabilities=frozenset(Capability),
+    )
+
+    def __init__(self, state: FakeState, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._state = state
+
+    async def aclose(self) -> None:
+        if self._state.close_hangs:
+            await asyncio.Event().wait()
+        await super().aclose()
+
+    def _reach(self) -> None:
+        if self._state.unreachable:
+            raise ProviderError("fake", None, "network")
+
+    def _confirm(self) -> None:
+        """Called after a write has landed: an unconfirmed one still lands, as it may on Qdrant."""
+        if self._state.unconfirmed_writes:
+            raise WriteNotConfirmedError("fake", "acknowledged")
+
+    def _collection(self, name: str) -> dict[str, Point]:
+        self._reach()
+        if name not in self._state.collections:
+            raise NotFoundError("fake", 404)
+        return self._state.collections[name]
+
+    async def _discover_capabilities(self) -> frozenset[Capability]:
+        self._reach()
+        if self._state.discovery_not_found:
+            raise NotFoundError("fake", 404)
+        if self._state.discovery_hangs:
+            await asyncio.Event().wait()
+        if (gate := self._state.probe_gate) is not None:
+            self._state.probe_started.set()
+            while not gate.is_set():
+                await asyncio.sleep(0.01)
+        if self._state.while_probing is not None:
+            self._state.while_probing()
+        return self._state.capabilities
+
+    async def _create_collection(
+        self, name: str, dimension: int, distance: Distance, keyword_language: str | None, indexed_keys: list[str]
+    ) -> CollectionInfo:
+        self._reach()
+        existing = self._state.dimensions.get(name)
+        # As any-vector does when the collection is already there with another shape.
+        if existing is not None and existing != dimension:
+            raise DimensionMismatchError("fake", None, expected=existing, actual=dimension)
+        found_distance = self._state.distances.get(name, Distance.COSINE)
+        if existing is not None and found_distance != distance:
+            raise DistanceMismatchError("fake", expected=found_distance.value, actual=distance.value)
+        self._state.collections.setdefault(name, {})
+        self._state.dimensions[name] = dimension
+        self._state.distances[name] = distance
+        if self._state.after_create is not None:
+            self._state.after_create()
+        self._confirm()
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
+
+    async def _describe_collection(self, name: str) -> CollectionInfo:
+        points = self._collection(name)
+        return CollectionInfo(
+            name=name,
+            dimension=self._state.dimensions[name],
+            distance=self._state.distances.get(name, Distance.COSINE),
+            count=len(points),
+        )
+
+    async def _drop_collection(self, name: str) -> bool:
+        self._reach()
+        self._state.dimensions.pop(name, None)
+        self._state.distances.pop(name, None)
+        dropped = self._state.collections.pop(name, None) is not None
+        self._confirm()
+        return dropped
+
+    async def _upsert(self, collection: str, points: list[Point]) -> None:
+        stored = self._collection(collection)
+        for point in points:
+            stored[point.id] = point
+        self._confirm()
+
+    async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
+        stored = self._collection(collection)
+        return [
+            Record(id=i, text=stored[i].text, metadata=stored[i].metadata, vector=stored[i].vector)
+            for i in ids
+            if i in stored
+        ]
+
+    async def _delete(self, collection: str, ids: list[str]) -> None:
+        stored = self._collection(collection)
+        self._state.deleted_by_id.append(list(ids))
+        for point_id in ids:
+            stored.pop(point_id, None)
+        self._confirm()
+        if self._state.after_delete is not None:
+            self._state.after_delete()
+
+    async def _delete_where(self, collection: str, filter: Filter) -> None:
+        stored = self._collection(collection)
+        assert isinstance(filter, Eq)
+        for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
+            del stored[point_id]
+        self._confirm()
+        if self._state.after_delete is not None:
+            self._state.after_delete()
+
+    async def _count(self, collection: str, filter: Filter | None) -> int:
+        return len(self._collection(collection))
+
+    async def _search(self, collection: str, vector: list[float], limit: int, filter: Filter | None) -> list[Hit]:
+        return []
+
+    async def _keyword_search(self, collection: str, query: str, limit: int, filter: Filter | None) -> list[Hit]:
+        return []
+
+    async def _hybrid_search(
+        self, collection: str, vector: list[float], query: str, limit: int, filter: Filter | None
+    ) -> list[Hit]:
+        return []
+
+
+@dataclass
+class FakeDatabases:
+    """The opener the routes get in a test: every client shares ``state``."""
+
+    state: FakeState = field(default_factory=FakeState)
+
+    def open(self, database: ResolvedDatabase) -> AnyVector:
+        self.state.opened.append(database)
+        capabilities = None if database.capabilities is None else list(database.capabilities)
+        return FakeVectorDatabase(
+            self.state, api_base=database.api_base, api_key=database.api_key, capabilities=capabilities
+        )

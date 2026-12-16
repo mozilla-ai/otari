@@ -341,6 +341,10 @@ or turn it checked.
 - `OTARI_HOOK_REPORT_CONTENT=1` also sends the command or paths a gate checked,
   kept only where the workspace keeps content (see
   [Keeping what a span was about](../../docs/sessions.md#keep-what-a-session-was-about)).
+- `OTARI_HOOK_REPORT_TASK=1` also sends the repository name and the branch
+  checked out, when either changes, so Otari can add up what each branch cost.
+  `otari receipts on` sets it for you (see
+  [See what each branch cost](../../docs/receipts.md)).
 - `OTARI_HOOK_REPORT=off` turns reporting off.
 
 What a report carries, and the server's limits, are under

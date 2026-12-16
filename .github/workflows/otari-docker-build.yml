@@ -40,6 +40,8 @@ on:
       - 'any-search/src/**'
       - 'any-fetch/pyproject.toml'
       - 'any-fetch/src/**'
+      - 'any-vector/pyproject.toml'
+      - 'any-vector/src/**'
       - 'uv.lock'
       - 'scripts/docker_liveness_check.sh'
       - 'scripts/oss_edition_smoke.py'

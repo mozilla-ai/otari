@@ -161,6 +161,7 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "search.router": _DATA_PLANE,
     # Its attestation relay is public, as Tinfoil's SDKs fetch the bundle with no credential.
     "tinfoil.router": _DATA_PLANE,
+    "vector_stores.router": _DATA_PLANE,
     "videos.router": _DATA_PLANE,
     "auth_oauth.router": _PUBLIC_AUTH,
     "auth_password_reset.router": _PUBLIC_AUTH,

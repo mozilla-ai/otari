@@ -5,21 +5,8 @@ import { Button } from "@/design-system/actions/Button"
 import { CopyButton } from "@/design-system/actions/CopyButton"
 import { copyToClipboard } from "@/design-system/helpers/clipboard"
 
-// An identifier the operator needs verbatim (a model id, an alias target, a
-// request id), rendered so it can be taken either way: highlighted with the mouse
-// like ordinary text, or copied in one press.
-//
-// Highlighting is what needs the help. Inside a react-aria table the row is a
-// press target, and a press on it both toggles the row's selection and sets
-// `user-select: none` on the row for the duration; the re-render that selection
-// causes lands mid-drag and discards the selection the browser had started, so
-// dragging across an id would otherwise select nothing at all (issue #478). Keeping the
-// press from starting on the value itself is the fix: the pointer sequence stays
-// with the browser, which selects text with it. `select-text` then beats the
-// inherited `none` from any press elsewhere in the row (an own declaration
-// outranks inheritance, so no `!important` is needed). The rest of the row keeps
-// its behavior: DataTable still opens a drill-in for a plain click, including one
-// on this value, and skips it for the click that ends a drag.
+// In a react-aria table a row press sets `user-select: none` and re-renders on
+// pointer down, discarding a drag's selection, so the press never starts here.
 export function CopyableValue({
   value,
   label,
@@ -121,17 +108,8 @@ type CopyFieldProps = {
   | {
       isMultiline?: boolean
       /**
-       * What the field shows until the operator asks for the value, for a value
-       * that carries a credential: the plaintext reaches the DOM only once it
-       * has been asked for, while Copy copies the real value either way, so a
-       * key can be handed over without being read off the screen (otari-ai#2111).
-       *
-       * A whole-value field passes `CONCEALED_SECRET`, or
-       * `concealedFingerprint` where the operator has to tell one credential
-       * from another. A snippet passes the same snippet built around whichever
-       * of those the field beside it shows, so what is hidden is the key rather
-       * than the request that explains it, and one credential does not wear two
-       * stand-ins on one screen.
+       * Shown until revealed: the plaintext reaches the DOM only on request, while
+       * Copy copies the real value either way.
        */
       concealed?: string
       /**
@@ -297,12 +275,8 @@ export function CopyField({
       setSelectHintFor(copying)
       return
     }
-    // The same helper the concealed path above uses, rather than
-    // `navigator.clipboard` alone: the async Clipboard API is gated on a secure
-    // context and this dashboard is routinely served from a plain-HTTP LAN
-    // address, where it is undefined. The helper falls back to an offscreen
-    // textarea and `execCommand`, which is the only clipboard write such an
-    // origin has (otari#957).
+    // Not `navigator.clipboard` alone: it is undefined on a plain-HTTP origin,
+    // where the helper's `execCommand` fallback is the only write there is.
     if (await copyToClipboard(value)) {
       acknowledgeCopy()
       return

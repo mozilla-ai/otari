@@ -35,16 +35,8 @@ export function parseRate(value: string): number | undefined {
 }
 
 /**
- * What this deployment holds the credential for: whole instance prefixes, and
- * single `prefix:model` keys.
- *
- * Read off the catalog rather than off the provider list, which an organization
- * admin is refused (#821). A prefix every listed model of which the deployment
- * serves is kept whole, so a model the catalog has not listed (a key typed by
- * hand, one behind a `?provider=` filter) is still judged by the instance it
- * names, as the server judges a configured instance. A prefix the organization
- * also serves on its own key is mixed, and the server judges its models one by
- * one, so only the deployment's own keys are kept for it (#2899).
+ * Matches the server: a prefix the deployment alone serves is judged by its
+ * instance, and a prefix the organization also serves is judged per model.
  */
 export function deploymentManagedSelectors(
   models: readonly ModelObject[] | undefined,

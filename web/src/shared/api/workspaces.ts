@@ -25,7 +25,9 @@ import { fetchAllPaged } from "@/shared/api/paging"
 import {
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  KEYS,
   MODELS,
+  ORGANIZATION_MEMBERS,
   ORGANIZATIONS,
   TRACES,
   WORKSPACES,
@@ -149,6 +151,8 @@ export function useAddWorkspaceMember() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
     },
   })
 }
@@ -175,6 +179,11 @@ export function useUpdateWorkspaceMemberRole() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }
@@ -226,6 +235,9 @@ export function useAllWorkspaceBudgetDefaults(workspaceIds: string[]) {
           default: row,
         })),
       ),
+      // The workspaces whose read succeeded, which tells one with no default
+      // from one not heard from yet.
+      loaded: workspaceIds.filter((_, index) => results[index]?.isSuccess),
       isLoading: results.some((result) => result.isLoading),
       // The first failure, surfaced rather than swallowed: a rejected read
       // contributes nothing to `data`, so without this the caller cannot tell a
@@ -333,18 +345,6 @@ export function useWorkspaceProviderKeys(workspaceId: string | null) {
   })
 }
 
-/**
- * Every workspace's view of its organization's provider keys, as one map.
- *
- * A fan-out for the reason `useAllWorkspaceBudgetDefaults` is: the view is only
- * served per workspace, and a deployment has few of them, so N small cached
- * reads beat adding a route. Each shares the cache entry
- * `useWorkspaceProviderKeys` uses, so opening a workspace afterwards costs
- * nothing.
- *
- * This is what lets the workspaces list say a workspace departs from what its
- * organization holds without the operator opening each one in turn (#2106).
- */
 export function useAllWorkspaceProviderKeys(workspaceIds: string[]) {
   return useQueries({
     queries: workspaceIds.map((workspaceId) => ({
@@ -647,6 +647,11 @@ export function useRemoveWorkspaceMember() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }

@@ -14,6 +14,9 @@ it serves, so you can see what an agent did, not only what one call did.
 
    ![A session open in its side panel, with the agent's turn and its search_docs tool call.](assets/screenshots/sessions-panel.png)
 
+When a session uses multiple models, hover over or focus its model cell to see
+the full list.
+
 Where Otari has a logo for the agent that ran a session, it shows it beside the
 session's name, in the list and at the top of its panel. A session sent by an SDK
 or a plain HTTP library instead shows the logo of the language it was written in
@@ -26,6 +29,14 @@ key, model and status filters. A session opens on **At a glance**, which splits
 its time and cost, and shows what filled the model's context window. Pick a span
 to see its details, or switch to the timeline or the flat log. From the
 **Requests** view, **View trace** on a request opens its session on that call.
+
+Select a `web_search` node marked `provider-run` beneath its model request to
+inspect a search the provider ran. In the timeline, select its `Timing
+unavailable` row, which has no timing bar.
+[Which native searches appear](sessions-reference.md#provider-run-web-search)
+describes the supported requests. A search node can also show what that one
+search was charged; [Search charge](sessions-reference.md#search-charge) says
+when.
 
 ## Collect sessions
 
@@ -65,7 +76,7 @@ Every signal that groups requests into a session is in
 
 ## Keep what a session was about
 
-By default a session keeps no prompt, command or file path. A workspace owner or
+By default a session keeps no prompt, command, file path, or search query. A workspace owner or
 admin, or an organization owner or admin, can turn that on where the deployment
 allows it:
 

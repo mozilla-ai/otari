@@ -33,6 +33,8 @@ class KeyScope(StrEnum):
     FILES_WRITE = "files:write"
     BATCHES_READ = "batches:read"
     BATCHES_WRITE = "batches:write"
+    VECTOR_STORES_READ = "vector-stores:read"
+    VECTOR_STORES_WRITE = "vector-stores:write"
     WEB_SEARCH = "web:search"
     WEB_FETCH = "web:fetch"
     CODE_EXECUTE = "code:execute"

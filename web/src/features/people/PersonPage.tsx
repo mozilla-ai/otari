@@ -1,16 +1,22 @@
-import { Link } from "@tanstack/react-router"
-import { useState } from "react"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { Button } from "@/design-system/actions/Button"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
-import { Chip } from "@/design-system/indicators/Chip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
 import { KpiStrip } from "@/design-system/metrics/KpiStrip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
-import { membershipLabel } from "@/features/organization/roles"
-import { ChangeRoleDialog } from "@/features/people/ChangeRoleDialog"
+import {
+  canManageWorkspace,
+  membershipLabel,
+} from "@/features/organization/roles"
+import {
+  organizationManagerLabel,
+  orgRoleNote,
+  workspaceRoleOf,
+} from "@/features/people/addPeople"
+import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
 import { PersonSessions } from "@/features/people/PersonSessions"
@@ -18,11 +24,10 @@ import { activeKeysOf } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
+import { useWorkspaceAction } from "@/features/people/useWorkspaceAction"
+import { WorkspaceRoleSelect } from "@/features/people/WorkspaceRoleSelect"
 import { useKeys } from "@/shared/api/apiKeys"
-import {
-  useOrganizationContext,
-  useOrganizationMembers,
-} from "@/shared/api/organizations"
+import { useOrganizationContext } from "@/shared/api/organizations"
 import { BackLink } from "@/shared/components/BackLink"
 import {
   formatNumber,
@@ -30,7 +35,9 @@ import {
   formatTokens,
   formatUsd,
 } from "@/shared/helpers/format"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 
 /**
  * One person: their month as Home reads it (spend, tokens, sessions,
@@ -39,15 +46,18 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
  * records no sessions shows none of them.
  */
 export function PersonPage({ personId }: { personId: string }) {
+  const navigate = useNavigate()
+  const toast = useToast()
   const hasSessions = useSurfaces()("traces")
   const { window, now } = useMonth()
   const people = usePeople(window, now, { personId })
   const context = useOrganizationContext().data
-  const members = useOrganizationMembers().data ?? []
+  const { selected } = useSelectedWorkspace()
   // The list `usePeople` counts from, for when a key was last used.
   const keys = useKeys()
-  const [isRemoveOpen, setRemoveOpen] = useState(false)
-  const [isRoleOpen, setRoleOpen] = useState(false)
+  const [isRemoveOpen, openRemove, closeRemove] = useWorkspaceAction<true>(
+    selected?.workspace_id,
+  )
   const person = people.rows.find((row) => row.id === personId)
 
   if (people.isLoading) return <PageLoading />
@@ -68,10 +78,20 @@ export function PersonPage({ personId }: { personId: string }) {
     )
   }
 
-  const actions = personActions({ member: person.member, context, members })
-  const canChangeRole =
-    actions.changeRole !== undefined && !actions.changeRole.blocked
-  const canRemove = actions.remove !== undefined && !actions.remove.blocked
+  // The row actions of the workspace selected in the rail, as People offers them.
+  const actions = personActions({
+    member: person.member,
+    workspaceId: selected?.workspace_id,
+    canManageWorkspace: canManageWorkspace(context, selected?.role),
+    callerOrgRole: context?.role,
+    callerMemberId: context?.organization_member_id,
+  })
+  const workspaceRole = selected
+    ? workspaceRoleOf(person.member, selected.workspace_id)
+    : undefined
+  const viewerLimit = person.isInvited
+    ? undefined
+    : orgRoleNote(person.role, workspaceRole)
   // Usage and sessions reach a member or viewer for their own workspaces only.
   const hidden = person.isOutsideView ? "—" : undefined
   const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
@@ -88,14 +108,28 @@ export function PersonPage({ personId }: { personId: string }) {
       <PageIntro
         title={person.name}
         action={
-          canChangeRole || canRemove ? (
+          actions.changeRole || actions.remove || actions.revoke ? (
             <span className="flex flex-wrap gap-2">
-              {canChangeRole ? (
-                <Button onPress={() => setRoleOpen(true)}>Change role</Button>
+              {actions.changeRole && selected && person.member.user_id ? (
+                <WorkspaceRoleSelect
+                  key={person.member.user_id}
+                  label={`Role in ${selected.name}`}
+                  name={person.name}
+                  userId={person.member.user_id}
+                  orgRole={person.role}
+                  currentRole={workspaceRole ?? "member"}
+                  workspaceId={selected.workspace_id}
+                  workspaceName={selected.name}
+                />
               ) : null}
-              {canRemove ? (
-                <Button variant="danger" onPress={() => setRemoveOpen(true)}>
-                  Remove from organization
+              {actions.remove ? (
+                <Button variant="danger" onPress={() => openRemove(true)}>
+                  Remove from workspace
+                </Button>
+              ) : null}
+              {actions.revoke ? (
+                <Button variant="danger" onPress={() => openRemove(true)}>
+                  Revoke invitation
                 </Button>
               ) : null}
             </span>
@@ -108,7 +142,10 @@ export function PersonPage({ personId }: { personId: string }) {
               face={person.member.avatar_face}
             />
             {[
-              membershipLabel(person.role),
+              organizationManagerLabel(person.role) ??
+                (selected && workspaceRole
+                  ? `${membershipLabel(workspaceRole)} in ${selected.name}`
+                  : ""),
               teams
                 ? `${teams} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
                 : "",
@@ -116,7 +153,14 @@ export function PersonPage({ personId }: { personId: string }) {
             ]
               .filter(Boolean)
               .join(" · ")}
-            {person.isInvited ? <Chip tone="accent">Invited</Chip> : null}
+            {person.isInvited ? (
+              <InvitationChip isExpired={person.isInvitationExpired} />
+            ) : null}
+            {viewerLimit ? (
+              <span className="basis-full text-caption">
+                {viewerLimit.sentence}
+              </span>
+            ) : null}
           </span>
         }
       />
@@ -229,14 +273,29 @@ export function PersonPage({ personId }: { personId: string }) {
         </p>
       )}
 
-      {isRoleOpen ? (
-        <ChangeRoleDialog person={person} onClose={() => setRoleOpen(false)} />
+      {selected && isRemoveOpen ? (
+        <RemovePersonDialog
+          person={person}
+          workspaceId={selected.workspace_id}
+          workspaceName={selected.name}
+          isOpen
+          onOpenChange={(open) => {
+            if (!open) closeRemove()
+          }}
+          // An invitation revoked leaves nobody at this link.
+          onDone={
+            person.isInvited
+              ? () => {
+                  void navigate({ to: "/people" })
+                  toast.show({
+                    title: "Invitation revoked",
+                    description: person.name,
+                  })
+                }
+              : undefined
+          }
+        />
       ) : null}
-      <RemovePersonDialog
-        person={person}
-        isOpen={isRemoveOpen}
-        onOpenChange={setRemoveOpen}
-      />
     </>
   )
 }

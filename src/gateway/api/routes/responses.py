@@ -32,6 +32,7 @@ from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
     InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -100,7 +101,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_web_searches,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -112,6 +113,11 @@ router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 USAGE_ENDPOINT = "/v1/responses"
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
+
+# What a Responses request carries beside its input that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("instructions", "tools", "tool_choice", "text", "response_format")
+# The fields that make the provider read input it stored rather than input the request carries.
+_STORED_INPUT_FIELDS = ("previous_response_id", "conversation", "prompt")
 _CODEX_CLIENT_METADATA_FIELD = "client_metadata"
 _CODEX_INPUT_METADATA_FIELD = "internal_chat_message_metadata_passthrough"
 _CODEX_EXTRA_BODY_FIELD = "_codex_extra_body"
@@ -357,11 +363,20 @@ class _ResponsesAdapter:
             and getattr(response_obj, "usage", None) is not None
         )
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResponsesResponse:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResponsesResponse:
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        result = await call_responses(aresponses, _with_upstream_user(kwargs), **options)
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ResponseStreamEvent]:
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await call_responses(aresponses, _with_upstream_user(kwargs), **options)  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         kwargs["stream"] = True
@@ -377,22 +392,17 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResponsesResponse:
-        # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return await responses_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -406,23 +416,18 @@ class _ResponsesAdapter:
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return responses_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def inject_hints(
@@ -506,6 +511,9 @@ async def create_response(
     sandbox_inputs: list[StagedFile] = []
     interpreter_inputs: list[StagedFile] = []
 
+    def _prompt_chars() -> int:
+        return prompt_chars(request_body.input) + billed_input_chars(request_body, _BILLED_INPUT_FIELDS)
+
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         interpreter_inputs.extend(
             await resolve_interpreter_files(
@@ -538,8 +546,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
-        return chars, stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request_body.guardrails,
@@ -567,9 +574,10 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=prompt_chars(request_body.input)
-            + len(str(getattr(request_body, "instructions", "") or "")),
+            estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=max_output_tokens,
+            # The provider bills a stored conversation or prompt as input, which the request does not carry.
+            estimate_stored_context=any(getattr(request_body, name, None) for name in _STORED_INPUT_FIELDS),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
@@ -600,6 +608,7 @@ async def create_response(
                 request_body.model_dump(exclude_none=True),
                 operation=_ADAPTER.endpoint,
                 declares_tools=declared.declares_any(),
+                dialect="responses",
             ),
         )
     except IdempotentReplay as replay:

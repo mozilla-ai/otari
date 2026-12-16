@@ -124,6 +124,9 @@ the corresponding startup value after the database is available.
 | `update_check` | Check otari.ai daily for new releases and security fixes, sending the version and a random install id. Unset (the default) asks an operator in the dashboard, except that `DO_NOT_TRACK` (`1`, `true` or `yes`) or a non-empty `CI` then answers `false` and nothing is asked; `true` or `false` answers for them and wins over both. See [Update check](update-check.md). |
 | `health_checks_enabled` | Offer the Health page and its scheduled checks of the hosted providers' models. Defaults to `true`; startup setting. See [Health checks](health-checks.md). |
 | `mcp_catalog_enabled` | Offer the MCP server catalog. Defaults to `true`; startup setting. See [MCP server catalog](mcp-catalog.md). |
+| `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](vector-stores.md). |
+| `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](vector-stores.md#the-deployments-database). |
+| `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](vector-stores.md). |
 | `mcp_catalog_sync` | Whether Otari copies the MCP Registry into the catalog: `off`, `manual` (the default, loaded from **Browse catalog**), or `scheduled`. `off` suits a deployment with no outbound access. |
 | `mcp_catalog_sync_interval_hours` | Hours between syncs when `mcp_catalog_sync` is `scheduled`, from 1 to 720. Defaults to 24. |
 | `organization_oidc_enabled` | Offer organizations their own OIDC sign-in connection: the **Single sign-on** page and its routes. Defaults to `true`; startup setting. `false` removes both, so no organization can configure a connection or sign in through one. Stored connections are kept. See [Single sign-on](sso.md). |
@@ -532,8 +535,10 @@ These settings govern how [budgets](budgets.md) are enforced:
 | --- | --- |
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
-| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit, where the catalog does not know the model's own output limit (a request on a model it knows holds that limit). Defaults to 1024. |
+| `budget_estimate_stored_context_tokens` | The input tokens a hold assumes for the stored conversation a Responses turn continues (`previous_response_id`, `conversation` or a stored `prompt`), where the catalog does not know the model's context window. Defaults to 128000. |
 | `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
+| `stream_abandoned_usage_wait_seconds` | How long Otari keeps reading a reasoning model's stream after its client leaves, so the request is billed the usage the provider reports last, hidden reasoning included; a model models.dev does not describe counts as a reasoning model. Stopping such a stream therefore bills the whole answer the provider reports. Nothing read is sent anywhere. When the usage does not arrive in time, `estimate` and `fail` bill the request's hold, its prompt and whole output limit, rather than a measured answer. A model that does not reason is closed at once. Defaults to 60, at most 600, and never past the request's hold: the wait ends 30 seconds (a quarter of a shorter `budget_reservation_ttl_sec`) before the hold expires, counting the time the request has already run, so a request that leaves 840 seconds into a 900-second hold is read on for about 30 seconds; `0` does not read on, so `estimate` and `fail` settle at the hold at once. See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves). |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
 `rate_limit_store`, so with Redis they hold across replicas; see
@@ -1559,8 +1564,8 @@ Such a model is charged its price for each successful call, streamed or not:
 
 - Token counts are recorded and count toward a token budget, but are not
   priced.
-- A failed call (including a stream that errors or is abandoned) costs
-  nothing.
+- A failed call (including a stream that errors) costs nothing. A stream the
+  client abandons costs the flat amount, since the provider was answering it.
 - The budget reservation holds the flat amount, not a token estimate.
 - An answer that completes without usage, streamed or not, is charged the
   flat amount, so `stream_missing_usage_policy` does not apply.

@@ -409,6 +409,12 @@ async def test_two_values_that_are_not_addresses_never_match() -> None:
         _require_the_invited_address("not an address", AcceptingPerson(email="not an address", user_id=uuid.uuid4()))
 
 
+async def test_an_account_with_no_address_cannot_accept() -> None:
+    """A master-key operator and a connection-provisioned account sign in holding no address."""
+    with pytest.raises(InvitationAddressMismatchError, match="ada@example.com"):
+        _require_the_invited_address("ada@example.com", AcceptingPerson(email=None, user_id=uuid.uuid4()))
+
+
 async def test_accept_admits_the_person_on_the_terms_the_invitation_offers(store: _Store) -> None:
     organization = await store.organization(name="Acme")
     workspace_id = uuid.uuid4()

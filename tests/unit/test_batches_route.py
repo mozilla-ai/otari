@@ -17,8 +17,10 @@ from gateway.api.routes.batches import (
     _authorize_legacy_batch,
     _authorize_record,
     _lifecycle_workspace_id,
+    batch_estimate,
 )
 from gateway.log_config import logger as gateway_logger
+from gateway.models.pricing import ModelPricing
 from gateway.services.batch_service import record_batch
 
 
@@ -309,3 +311,40 @@ class TestRecordBatch:
         assert all(record.exc_info is None and record.exc_text is None for record in attempts)
         assert "sk-leak" not in caplog.text
         assert "Traceback" not in caplog.text
+
+
+def _per_token_pricing() -> ModelPricing:
+    return ModelPricing(
+        model_key="openai:gpt-4o", input_price_per_million=1_000_000.0, output_price_per_million=1_000_000.0
+    )
+
+
+def test_a_batch_line_holds_its_tool_definitions_as_input() -> None:
+    """A line's tools are billed as input with its messages, so the estimate counts them."""
+    bare = BatchRequestItem(custom_id="a", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 0})
+    with_tools = BatchRequestItem(
+        custom_id="b",
+        body={
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 0,
+            "tools": [{"description": "d" * 4_000}],
+        },
+    )
+
+    pricing = _per_token_pricing()
+    assert (
+        batch_estimate(pricing, [with_tools], default_output_tokens=0)
+        - batch_estimate(pricing, [bare], default_output_tokens=0)
+        >= 1_000
+    )
+
+
+def test_a_batch_line_with_no_output_cap_holds_the_models_output_limit() -> None:
+    """A line that sets no limit may write up to the model's own, which the default stands in for only when unknown."""
+    line = BatchRequestItem(custom_id="a", body={"messages": []})
+    pricing = _per_token_pricing()
+
+    known = batch_estimate(pricing, [line], default_output_tokens=10, model_output_limit=5_000)
+    unknown = batch_estimate(pricing, [line], default_output_tokens=10)
+
+    assert known - unknown == 5_000 - 10

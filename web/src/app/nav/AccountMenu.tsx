@@ -40,23 +40,6 @@ import {
   navRowClass,
 } from "./rowStyles"
 
-// The control that ends the sidebar, and the menu it opens: account settings,
-// appearance, the legal pages, and the way out. The design's account-menu
-// artboard is the order and the geometry. Who you
-// are signed in as is the trigger's own line, not a row inside the menu: the
-// menu repeated it under an avatar the trigger already draws, so that block is
-// gone and /account is where an identity is actually read.
-//
-// Three of these are real in this build. Appearance drives the dark
-// token block globals.css has carried since the design foundation was rehomed,
-// logging out ends the session, and Account settings opens the page that owns
-// the credential it was minted from (otari#653): a session is per-identity
-// since otari#647, and the identity holds a password of its own since otari#649,
-// so the row this menu carried disabled from the start now has a destination.
-// Data & Privacy stays a disabled row when unset rather than vanishing: the
-// settings surface it will become is coming, and a menu that silently lacks it
-// reads as a menu that never will.
-
 // 36px rows at 13.5px, which is the menu's own scale rather than the rail's,
 // because a menu row is read once on the way to a decision rather than scanned
 // as a standing list.
@@ -74,24 +57,6 @@ const MENU_ROW_DISABLED = "cursor-not-allowed text-muted opacity-60"
 const MENU_ICON_CLASS = `${NAV_ICON_CLASS} text-muted`
 const MENU_DIVIDER = "h-px shrink-0 bg-border"
 
-// Whose session this is, as the trigger at the foot of the rail names it: the
-// person, not their standing (#832).
-// `OrganizationMembershipContextPublic.caller` is the identity itself, on the
-// read `AppShellChrome` already makes, so naming the person costs no request.
-//
-// The operator reads "Operator" because that *is* their name: first boot provisions the identity with it (`OPERATOR_FULL_NAME`), and
-// the roster shows the same word in the same place.
-//
-// Three answers, each for a real identity this deployment can hold. A member
-// invited by address has no name until they claim it, so the
-// address stands in and is a better answer than a role. An identity with
-// neither, and a context that has not landed or could not be read, get
-// "Signed in": naming nobody is the honest answer, and it is what the trigger
-// showed before the first paint anyway. A caller with no organization, whom
-// the context answers with a 404, is named from the profile read instead.
-//
-// The mark beside the name is the person's avatar: see
-// `overlayAccountBadge`.
 function sessionIdentity(caller: OrganizationContext["caller"]): {
   name: string
 } {

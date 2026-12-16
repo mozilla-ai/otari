@@ -209,17 +209,21 @@ class ScopedBudgetRepository(BaseRepository[ScopedBudget, Never, Never]):
         result = await self.db.execute(select(func.count()).select_from(ScopedBudget).where(_in_scopes(scopes)))
         return result.scalar_one()
 
-    async def delete_for_member(self, member_id: uuid.UUID) -> None:
-        """Delete every ceiling keyed on this membership.
+    async def delete_for_members(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Delete every ceiling keyed on one of these memberships.
 
         ``scope_id`` is not a foreign key, so nothing cascades, and a ceiling left
         behind would refuse its budget's deletion.
         """
+        if not member_ids:
+            return
         await self.db.execute(
-            delete(ScopedBudget).where(
+            delete(ScopedBudget)
+            .where(
                 ScopedBudget.scope_type == SCOPE_WORKSPACE_MEMBER,
-                ScopedBudget.scope_id == str(member_id),
+                ScopedBudget.scope_id.in_(_member_scope_ids(member_ids)),
             )
+            .execution_options(synchronize_session=False)
         )
 
     async def delete_for_workspace(self, workspace_id: uuid.UUID, member_ids: Sequence[uuid.UUID]) -> None:

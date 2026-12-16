@@ -14,10 +14,12 @@ import uuid
 from typing import Any, Literal, cast
 
 import httpx
+import httpx2
 import pytest
 from any_llm import LLMProvider
 from any_llm.exceptions import ContextLengthExceededError, UnsupportedParameterError
 from fastapi import HTTPException
+from openai import APIError as OpenAIAPIError
 
 from _unavailable_model_support import reporter_with_null_listener
 from gateway.api.routes._attempts import (
@@ -53,6 +55,11 @@ from gateway.types.attempt import Attempt
 def _http_error(status: int) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://upstream")
     return httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
+
+
+def _openai_stream_error(message: str = "provider reported an error") -> OpenAIAPIError:
+    """The shape the OpenAI SDK raises for an error event on a stream that opened with a 200: no status."""
+    return OpenAIAPIError(message, httpx2.Request("POST", "http://upstream"), body=None)
 
 
 def _attempt(position: int, model: str, *, instance: str = "openai", **overrides: Any) -> Attempt:
@@ -1209,6 +1216,16 @@ async def test_a_failed_attempt_never_logs_echoed_request_text(
 
 
 @pytest.mark.asyncio
+async def test_a_provider_reported_stream_error_falls_through_to_the_next_candidate() -> None:
+    """A 200 stream the provider then failed is still the provider's answer: retried, then a 502."""
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_openai_stream_error(), _openai_stream_error()])
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail == ALL_ATTEMPTS_FAILED_DETAIL
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failures", "expected_level"),
     [
@@ -1216,6 +1233,8 @@ async def test_a_failed_attempt_never_logs_echoed_request_text(
         ([_http_error(503), httpx.ConnectError("refused")], logging.WARNING),
         ([_http_error(503), RuntimeError("unclassified")], logging.ERROR),
         ([UnsupportedParameterError("reasoning_effort", "bedrock"), _http_error(429)], logging.WARNING),
+        ([_openai_stream_error(), _http_error(429)], logging.WARNING),
+        ([_openai_stream_error(), RuntimeError("unclassified")], logging.ERROR),
     ],
 )
 async def test_exhaustion_is_logged_as_an_error_only_when_a_failure_is_unclassified(

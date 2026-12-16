@@ -82,6 +82,8 @@ class InvocationFacts:
     """How many completions the request asks for."""
     declares_tools: bool = False
     """Whether the request declares a tool, server, or tool header the gateway or the provider would run."""
+    continues_tool_call: bool = False
+    """Whether the newest input is the result of a tool call the model made: the request carries on a turn."""
 
 
 UNKNOWN_INVOCATION = InvocationFacts()
@@ -135,6 +137,15 @@ class InsufficientFundsError(Exception):
         self.public_message = message if action_url is None else f"{message} Add funds at {action_url}."
         super().__init__(self.public_message)
         self.action_url = action_url
+
+    def with_note(self, note: str) -> "InsufficientFundsError":
+        """This refusal with ``note`` in front of its message, keeping its type, amount and ``action_url``."""
+        # Rebuilt without ``__init__``: a copy would call it with the message in place of ``available``.
+        noted = type(self).__new__(type(self))
+        noted.__dict__.update(self.__dict__)
+        noted.public_message = f"{note} {self.public_message}"
+        Exception.__init__(noted, noted.public_message)
+        return noted
 
 
 class BillingPort(Protocol):
@@ -336,10 +347,34 @@ class BillingPort(Protocol):
         Claims nothing: several concurrent requests may be offered the same
         terms, and :meth:`claim_sponsorship` decides which one is served. The
         gateway accepts the terms only for a request it can serve on them,
-        so a port answers from the organization alone and never from the
-        request's body. It asks only for a request whose own model the
+        so a port answers from the organization and the request's
+        :class:`InvocationFacts`, never from its body. A port may read
+        ``invocation.continues_tool_call`` to cover the follow-up to a tool call
+        it served on terms. It asks only for a request whose own model the
         deployment would pay for: one its caller's own credential serves is
         never put on terms.
+
+        A request that continues a tool call and is offered no terms carries the
+        rule ``continuation_not_covered`` onward. It matters only if the request
+        is then refused for funds, which a funded organization's is not: it
+        proceeds as any request does, and the rule is never read.
+        """
+        return None
+
+    async def explain_declined_sponsorship(self, *, organization_id: uuid.UUID, rule: str, reason: str) -> str | None:
+        """What to tell a caller refused for funds whose request did not get :meth:`sponsor_request`'s terms.
+
+        Asked only when such a request is refused for funds, never on the serving path.
+        ``rule`` is the stable name of the rule that kept it off, and ``reason`` finishes
+        the sentence "this request ...", as in "this request asks for a tool the gateway would run". Return a sentence
+        for an organization that holds terms it did not get to use, and ``None`` for one
+        that holds none, so a refusal does not mention terms it never had. The sentence is
+        shown to the caller, so it carries nothing the port would not show them.
+
+        The rule ``continuation_not_covered`` marks a request that continues a tool call
+        and was offered no terms, so it reaches a port that offered none, and only once the
+        request is refused for funds: say the organization's turn is over if it held
+        terms, and ``None`` if it never did.
         """
         return None
 

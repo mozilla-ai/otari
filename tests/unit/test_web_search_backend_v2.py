@@ -769,6 +769,24 @@ async def test_each_search_is_one_span_on_the_requests_trace() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_search_span_names_the_label_settlement_bills_it_under() -> None:
+    trace = RequestTrace(
+        request_id="req-1",
+        workspace_id=uuid.uuid4(),
+        user_id="alice",
+        api_key_id="key-1",
+        endpoint="/v1/chat/completions",
+        started_at=datetime.now(UTC),
+        max_spans=10,
+    )
+
+    await _search_once(_backend(enrich=False, trace=trace))
+
+    [span] = [span for span in trace.spans if span.kind == "tool"]
+    assert span.attributes["otari.tool.charge_label"] == _LABEL
+
+
+@pytest.mark.asyncio
 async def test_each_search_emits_an_otel_span_with_counts_and_no_query(monkeypatch: pytest.MonkeyPatch) -> None:
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor

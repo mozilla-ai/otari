@@ -1,0 +1,1 @@
+{"content":[{"type":"server_tool_use","id":"search-fixture","name":"web_search","input":{"query":"fixture query"}},{"type":"web_search_tool_result","tool_use_id":"search-fixture","content":[{"type":"web_search_result","title":"Fixture","url":"https://example.test","page_age":"1 day","encrypted_content":"discard-this-fixture"}]}]}

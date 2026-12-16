@@ -5,7 +5,7 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, func, or_, select, update
+from sqlalchemy import CursorResult, delete, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -273,24 +273,18 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         return bool(taken.rowcount)
 
     async def lock(self, user_id: uuid.UUID) -> None:
-        """Take a row lock on the identity, held to the end of the transaction.
+        """Hold the identity's row until the transaction ends, so one write to it decides at a time.
 
-        Same shape as ``OrganizationRepository.lock``. A read-then-write on this
-        row belongs to whichever caller holds the lock: without it two callers
-        can each read the row live and each write, and the later write lands on
-        a decision the earlier one has already changed. Taking the lock and then
-        reading the row again is what makes the second caller through it see the
-        first caller's write. A token-hash column has no unique index to lose
-        to, and a credential column has none either, so nothing else decides.
-
-        PostgreSQL only. ``FOR NO KEY UPDATE`` is a no-op on SQLite, which has
-        no row locks, and its driver opens no transaction for a bare ``SELECT``,
-        so both callers read the live row before either writes and both writes
-        land. A deployment that needs this guarantee runs PostgreSQL.
+        ``FOR NO KEY UPDATE`` rather than ``FOR UPDATE``: an identity's ID never changes, so this
+        serializes the status, credential and token writes while still admitting an insert that
+        references the identity. SQLite has no row locks, so this takes the one write lock there
+        with a write that matches no row, and a caller that waits out the driver's busy timeout is
+        refused rather than ordered behind the holder.
         """
-        # Identity IDs never change. NO KEY UPDATE still serializes status and
-        # token writes while allowing foreign keys to reference this identity.
-        await self.db.execute(select(col(User.id)).where(col(User.id) == user_id).with_for_update(key_share=True))
+        if dialect_name(self.db) == "postgresql":
+            await self.db.execute(select(col(User.id)).where(col(User.id) == user_id).with_for_update(key_share=True))
+        else:
+            await self.db.execute(delete(User).where(false()))
 
     async def record_sign_in(self, user_id: uuid.UUID, *, at: datetime) -> None:
         """Stage ``at`` as the identity's last sign-in, unless a later one is already recorded."""

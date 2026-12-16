@@ -97,6 +97,7 @@ class _LabelTotals:
     calls: int = 0
     unreported_calls: int = 0
     reported_cost: Decimal = Decimal(0)
+    per_request: bool = False
 
 
 class ToolUsageTally:
@@ -190,14 +191,18 @@ class ToolUsageTally:
         else:
             totals.reported_cost += reported
 
-    def record_provider_searches(self, provider: str, searches: int, *, deployment_paid: bool) -> None:
+    def record_provider_searches(
+        self, provider: str, searches: int, *, deployment_paid: bool, per_request: bool = False
+    ) -> None:
         """Record searches a model's provider ran itself and bills per search, as Anthropic's search does.
 
         They are counted under ``web_search`` beside the gateway's own searches and
         priced under the ``<provider>:web_search`` label, at an operator's rate or,
         with default pricing, the provider's list price. ``deployment_paid`` is the
         model call's own, so whose overrides price them follows the credential that
-        ran the call, as it does for the call's tokens.
+        ran the call, as it does for the call's tokens. ``per_request`` marks a provider
+        that bills the request once however many searches it ran, so ``searches`` is
+        already that one.
         """
         if searches <= 0:
             return
@@ -207,6 +212,7 @@ class ToolUsageTally:
         totals = self._labels.setdefault((key, label, (label,), deployment_paid), _LabelTotals())
         totals.calls += searches
         totals.unreported_calls += searches
+        totals.per_request = totals.per_request or per_request
 
     def copy(self) -> ToolUsageTally:
         """An independent tally holding the same calls, under the same spend gate."""
@@ -260,6 +266,7 @@ class ToolUsageTally:
                 unreported_calls=totals.unreported_calls,
                 reported_cost=totals.reported_cost,
                 deployment_paid=deployment_paid,
+                per_request=totals.per_request,
             )
             for (tool, label, rate_keys, deployment_paid), totals in self._labels.items()
         ]

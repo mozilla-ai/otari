@@ -22,14 +22,21 @@ way out.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
 from gateway.models.money import as_float
-from gateway.models.usage import SERVED_HERE_SLUG, StreamCutBy, UsageLog
+from gateway.models.usage import (
+    SERVED_HERE_SLUG,
+    TASK_BRANCH_MAX_LENGTH,
+    TASK_REPO_MAX_LENGTH,
+    StreamCutBy,
+    UsageLog,
+)
 
 # The meter namespace inside ``UsageLog.billing_meters``. Tool meters are nested
 # under one reserved key rather than sitting flat next to the token meters:
@@ -643,3 +650,91 @@ class UsageGroupedSeries(BaseModel):
     group_by: SeriesGroupBy
     groups: list[UsageGroupRow]
     points: list[UsageGroupedSeriesPoint]
+
+
+# A name Git could have written: at least one visible character and no control character.
+# PostgreSQL stores no NUL, and a name of spaces or line breaks is a row nobody can read.
+_CONTROL = r"\x00-\x1f\x7f-\x9f"
+_GIT_NAME = rf"^[^{_CONTROL}]*[^\s{_CONTROL}][^{_CONTROL}]*$"
+
+
+class TaskContextReport(BaseModel):
+    """Where an agent's session is working, as the `otari hook` on its machine read it from Git."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Trimmed as the session header of a request is, so both name one session.
+    session_id: Annotated[str, StringConstraints(strip_whitespace=True)] = Field(
+        min_length=1, max_length=512, description="The harness's own id for the session, the one its requests carry."
+    )
+    harness: str = Field(min_length=1, max_length=64, description="The coding agent that ran the hook.")
+    repo: str = Field(
+        min_length=1,
+        max_length=TASK_REPO_MAX_LENGTH,
+        pattern=_GIT_NAME,
+        description="The repository's name: `owner/name` from its origin remote, else its directory's name.",
+    )
+    branch: str = Field(
+        min_length=1, max_length=TASK_BRANCH_MAX_LENGTH, pattern=_GIT_NAME, description="The branch checked out."
+    )
+    observed_at: datetime = Field(description="When the hook read it. A time in the future is read as now.")
+
+
+class TaskContextRecorded(BaseModel):
+    recorded: bool = Field(description="False when the session already reported this repository and branch.")
+
+
+class Receipt(BaseModel):
+    """What one branch of one repository cost in the window."""
+
+    repo: str
+    branch: str
+    cost: float
+    tokens: int = Field(description="Billed tokens: input including both cache buckets, plus output.")
+    requests: int
+    sessions: int = Field(description="How many agent sessions spent on this branch.")
+    first_activity: str
+    last_activity: str
+
+
+class ReceiptList(BaseModel):
+    """The window's branches, dearest first."""
+
+    items: list[Receipt]
+    has_more: bool = Field(description="Whether the window holds branches past this page.")
+    start: str
+    end: str
+
+
+class ReceiptModel(BaseModel):
+    model: str
+    cost: float
+    tokens: int
+    requests: int
+
+
+class ReceiptSession(BaseModel):
+    """One agent session's share of a branch's cost."""
+
+    trace_id: str = Field(description="The session's trace id, as the traces API names it.")
+    user_id: str | None
+    user_alias: str | None = None
+    cost: float
+    tokens: int
+    requests: int
+    first_activity: str
+    last_activity: str
+
+
+class ReceiptDetail(BaseModel):
+    """One branch's cost in the window, by model and by session."""
+
+    repo: str
+    branch: str
+    cost: float
+    tokens: int
+    requests: int
+    by_model: list[ReceiptModel] = Field(
+        description="Dearest first, at most 100. Past that, the models listed add up to less than `cost`."
+    )
+    sessions: list[ReceiptSession] = Field(description="Newest first, at most 200.")

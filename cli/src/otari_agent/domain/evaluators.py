@@ -94,18 +94,9 @@ def _segment_matches(pattern: str, text: str) -> bool:
     implements string search with the two-way algorithm, bounded at
     O(len(haystack) + len(needle)), so one call here costs
     O(len(pattern) + len(text)) regardless of how many `*` the pattern has
-    or how close `text` comes to matching without succeeding. A prior
-    two-pointer version of this function looked linear but wasn't: on a
-    mismatch it rewound to just after the last `*` and rescanned the literal
-    that followed from scratch, which is O(len(pattern) * len(text)) in the
-    adversarial case (a pattern like `"*" + "a" * 2000 + "b"` against text
-    with no trailing `b` measured in the seconds against a handful of paths).
-    It also had a correctness bug in the same code path: it consumed a text
-    character the instant it saw `*`, so `*a` failed to match the single
-    character `a` (a false negative that would have let a forbidden path
-    through undetected). Splitting into chunks up front avoids both: each
-    chunk is found once, matching zero-or-more is just an empty chunk
-    contributing nothing, and nothing is ever rescanned.
+    or how close `text` comes to matching without succeeding. Each chunk is
+    found once, matching zero-or-more is an empty chunk contributing nothing,
+    and nothing is ever rescanned.
     """
     chunks = pattern.split("*")
     if len(chunks) == 1:
@@ -201,7 +192,7 @@ def matched_changed_paths(patterns: tuple[str, ...], changed_paths: tuple[str, .
 
     `patterns` is the same repo-relative POSIX glob grammar `PathGate.forbidden`/
     `CommandIfChangedGate.when_changed` use. Shared, rather than reimplemented, by
-    `evaluate_judge`'s own `when_changed` applicability check and by `cli.py`'s local
+    `evaluate_judge`'s own `when_changed` applicability check and by `hook.py`'s local
     judge-gate filtering (skipping a `claude -p` call for a gate that plainly does not
     apply yet), so a path is judged against the same grammar wherever it's checked.
     """
@@ -354,19 +345,21 @@ class _HeredocTerminators:
                 self._continuations.append(position + len(line))
             position += len(line) + 1
 
-    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> int:
-        """Return the index past the bodies of `heredocs`, which follow each other from the line at `start`.
+    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> tuple[int, list[_Heredoc]]:
+        """Return the index past the bodies of `heredocs`, and the ones whose terminators were found.
 
         Stop at the start of a body with no certain terminator line, so that body stays command text.
         A body that Bash would join across a line continuation has no certain terminator line.
         """
         position = start
+        closed: list[_Heredoc] = []
         for heredoc in heredocs:
             body_end = self._body_end(heredoc, position)
             if body_end is None:
-                return position
+                return position, closed
+            closed.append(heredoc)
             position = body_end
-        return position
+        return position, closed
 
     def _body_end(self, heredoc: _Heredoc, start: int) -> int | None:
         """Return the index past the body of `heredoc` from the line at `start`, or None if its end is not certain."""
@@ -385,7 +378,7 @@ class _HeredocTerminators:
         return len(self._command) if line_end == -1 else line_end + 1
 
 
-def _strip_comments_and_heredoc_bodies(command: str) -> str:
+def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators: bool = False) -> str:
     """Remove the text Bash does not read as command words: comments and heredoc bodies.
 
     A `#` starts a comment only where it begins an unquoted word, after whitespace or one of `_METACHARACTERS`.
@@ -471,7 +464,9 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
             if pending_heredocs:
                 if terminators is None:
                     terminators = _HeredocTerminators(command)
-                index = terminators.bodies_end(index, pending_heredocs)
+                index, closed = terminators.bodies_end(index, pending_heredocs)
+                if keep_heredoc_terminators:
+                    result.extend(f"{closed_heredoc.delimiter}\n" for closed_heredoc in closed)
                 pending_heredocs = []
             at_word_start = True
             continue
@@ -508,6 +503,13 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
         result.append(char)
         index += 1
     return "".join(result)
+
+
+def strip_heredoc_bodies(command: str) -> str:
+    """Collapse parser-confirmed heredoc bodies to empty heredocs while keeping their terminators."""
+    if "<<" not in command:
+        return command
+    return _strip_comments_and_heredoc_bodies(command, keep_heredoc_terminators=True)
 
 
 def _operator_at(command: str, index: int) -> str | None:

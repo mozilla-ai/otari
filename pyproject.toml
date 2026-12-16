@@ -14,11 +14,12 @@ version = "0.0.0"
 description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
-    "any-llm-sdk[all]>=1.58.0",
-    # The web search and web fetch libraries, workspace members at any-search/
-    # and any-fetch/. Each may not import the gateway back.
+    "any-llm-sdk[all]>=1.59.1",
+    # The web search, web fetch and vector database libraries, workspace members
+    # at any-search/, any-fetch/ and any-vector/. Each may not import the gateway back.
     "any-fetch",
     "any-search",
+    "any-vector",
     # The built-in guardrail catalog (`services/guardrail_catalog.py`) and the
     # runner that builds an organization's definitions from it
     # (`services/tenancy/organization_guardrail_runner.py`). The extras are the
@@ -178,6 +179,11 @@ geoip = []
 
 [dependency-groups]
 dev = [
+    # The vector database library, a workspace member at any-vector/. Nothing in
+    # the gateway imports it yet, so it is installed for its own tests and type
+    # check only; it moves to [project.dependencies], with a COPY in the
+    # Dockerfile, in the change that first imports it.
+    "any-vector",
     "boto3-stubs[s3]",
     # The metrics extra, which the dev group installs unconditionally: the tests
     # that pin the exposed metric families need the real library, and mypy checks
@@ -291,18 +297,35 @@ constraint-dependencies = [
 # context manager. That API is the same in 4.3. A constraint cannot lift the
 # cap. 4.3.2 is the newest release outside the 7-day publish window. 4.3.0 is
 # the first release that closes the open advisories.
+# orjson has no release outside the four advisories OSV reports for it, and the
+# gateway does not need it. FastAPI is the only locked dependency that imports
+# it, in a try/except ModuleNotFoundError that leaves ORJSONResponse to assert,
+# and the gateway serves no ORJSONResponse. The false marker drops it from the
+# lock instead of holding a version, since no version clears the advisories.
+# voyageai -> langchain-text-splitters -> langchain-core -> langsmith also
+# requires it; langsmith falls back to json, and none of that chain is on a
+# gateway path that serializes. The scan cannot say when this can go, because
+# the override keeps the package out of every lockfile it reads, so check PyPI
+# instead. The newest version:
+#   uv pip show orjson || curl -s https://pypi.org/pypi/orjson/json | jq -r .info.version
+# Whether it clears the advisories, which answers "{}" when it does:
+#   curl -s -d '{"package":{"name":"orjson","ecosystem":"PyPI"},"version":"<new>"}' \
+#     https://api.osv.dev/v1/query | jq .vulns
+# Until a version answers "{}", the override has nothing to name but the marker.
 override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
+    "orjson; python_version < '0'",
 ]
 
 [tool.uv.workspace]
-members = ["cli", "any-search", "any-fetch"]
+members = ["cli", "any-search", "any-fetch", "any-vector"]
 
 [tool.uv.sources]
 otari-cli = { workspace = true }
 any-search = { workspace = true }
 any-fetch = { workspace = true }
+any-vector = { workspace = true }
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -339,7 +362,7 @@ gateway = [
 [tool.ruff]
 target-version = "py313"
 line-length = 120
-src = ["src", "cli/src", "any-search/src", "any-fetch/src", "tests", "scripts"]
+src = ["src", "cli/src", "any-search/src", "any-fetch/src", "any-vector/src", "tests", "scripts"]
 # `demo/` is shell scripts; nothing for ruff to do there.
 extend-exclude = ["demo/"]
 
@@ -354,8 +377,8 @@ select = ["E", "F", "I", "PERF"]
 python_version = "3.13"
 strict = true
 # The libraries' tests and scripts are checked one library at a time (Makefile,
-# typecheck-python), because the two have files of the same names.
-files = ["src", "cli/src", "any-search/src", "any-fetch/src", "tests", "scripts"]
+# typecheck-python), because they have files of the same names.
+files = ["src", "cli/src", "any-search/src", "any-fetch/src", "any-vector/src", "tests", "scripts"]
 # Standalone web-search adapters are independent services (own Dockerfile +
 # requirements), not part of the gateway package. They each ship a top-level
 # `app.py`, so type-checking them together trips mypy's duplicate-module guard.

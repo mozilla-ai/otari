@@ -23,7 +23,7 @@ from gateway.api.trace_capture import TRACE_SCOPE_KEY, TraceCaptureMiddleware, m
 from gateway.models.usage import UsageLog
 from gateway.services.log_writer import TracingLogWriter, _llm_call
 from gateway.services.tools import WEB_FETCH_TOOL_NAME, WebFetchBackend, builtin_fetch_resolved
-from gateway.services.traces import RequestTrace, RequestTraces, TraceWriter
+from gateway.services.traces import NativeToolObservation, RequestTrace, RequestTraces, TraceWriter
 from gateway.services.traces._writer import SPANS_DROPPED
 from gateway.services.web_fetch_service import WebFetchResult, WebFetchService
 from gateway.services.web_retrieval_policy import DomainPolicy, canonicalize_web_url
@@ -89,6 +89,18 @@ def _dropped(reason: str) -> float:
 # ---------------------------------------------------------------------------
 # The collector
 # ---------------------------------------------------------------------------
+
+
+def test_a_malformed_native_observation_is_dropped_without_logging_content() -> None:
+    trace = _trace()
+    observation = NativeToolObservation("opaque", "anthropic", "web_search", 0, input="private fixture query")
+    with patch("gateway.services.traces._collector.logger.debug") as debug:
+        trace.record_native_tool(attempt_id="invalid/parent", observation=observation)
+    assert trace.dropped == 1
+    assert not trace._native_pending
+    assert "private fixture query" not in repr(debug.call_args_list)
+    assert "invalid/parent" not in repr(debug.call_args_list)
+    debug.assert_called_once_with("Trace span not recorded (%s)", "InvalidSpanError")
 
 
 def test_a_usage_row_becomes_an_llm_span_with_what_billing_recorded() -> None:

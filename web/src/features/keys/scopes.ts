@@ -5,6 +5,7 @@ export type ScopeGroupKey =
   | "models"
   | "files"
   | "batches"
+  | "vectorStores"
   | "tools"
   | "mcp"
   | "agents"
@@ -43,6 +44,16 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     label: "Create and cancel batches",
     group: "batches",
     risk: "Can queue spend that runs after the key is revoked",
+  },
+  "vector-stores:read": {
+    label: "List vector stores and their files",
+    group: "vectorStores",
+  },
+  "vector-stores:write": {
+    label:
+      "Create and delete vector stores, attach and remove files (attaching also needs files:read)",
+    group: "vectorStores",
+    risk: "Can delete documents from the workspace's vector database",
   },
   "web:search": { label: "Search the web", group: "tools" },
   "web:fetch": { label: "Fetch a web page", group: "tools" },
@@ -110,6 +121,7 @@ const GROUP_HEADINGS: Record<
   mcp: { label: "MCP" },
   files: { label: "Files", isAdvanced: true },
   batches: { label: "Batches", isAdvanced: true },
+  vectorStores: { label: "Vector stores", isAdvanced: true },
   agents: { label: "Coding agents", isAdvanced: true },
   usage: { label: "Usage", isAdvanced: true },
   metrics: { label: "Metrics", operatorOnly: true, isAdvanced: true },

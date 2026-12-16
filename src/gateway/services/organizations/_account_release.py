@@ -9,6 +9,7 @@ from gateway.exceptions.organizations_exceptions import (
     AccountDeletionMembershipsChangedError,
 )
 from gateway.repositories.organizations import OrganizationRepositories
+from gateway.services.organizations._membership_listener import MembershipListener
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,9 @@ class ReleasedOrganizations:
 class AccountRelease:
     """Release an account's organizations ahead of its deletion. Runs in the caller's Unit of Work block."""
 
-    def __init__(self, repositories: OrganizationRepositories) -> None:
+    def __init__(self, repositories: OrganizationRepositories, membership_listener: MembershipListener) -> None:
+        self._membership_listener = membership_listener
+        self._workspace_members = repositories.workspace_members
         self._bootstrap_marker = repositories.bootstrap_marker
         self._members = repositories.members
         self._organizations = repositories.organizations
@@ -63,10 +66,12 @@ class AccountRelease:
         """Anonymize every organization only this account is active in, and return them.
 
         An organization other people are active in keeps its name and loses only this membership,
-        which goes with the account. Refused as ``ensure_releasable`` refuses.
+        which goes with the account, as do its workspace memberships, including those kept for it on a removal.
+        Refused as ``ensure_releasable`` refuses.
         The caller holds ``lock_memberships`` and the identity lock in this transaction.
         """
         released = await self._abandoned(identity_id, locked_organization_ids=locked_organization_ids)
+        await self._membership_listener.account_deleted(await self._workspace_members.ids_for_user(identity_id))
         workspace_ids: list[uuid.UUID] = []
         for organization_id in released:
             await self._organizations.anonymize(organization_id)

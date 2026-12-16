@@ -61,16 +61,6 @@ import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
 import { providerModelId } from "./modelKey"
 
-// One model, on a page of its own: the header with its facts, then every
-// offering of the model this viewer may call, cheapest first, with the price
-// they would be charged and where it came from. "Use this model" opens a
-// drawer beside the table with the request to send; ahead of a session, where
-// there is no key to send it with, it starts an account instead.
-//
-// Read-only for everyone (otari-ai#2095, #2096): a rate is edited on
-// Providers, which an offering's Set your rate… opens, so the page that
-// compares prices never becomes the page that changes them.
-
 function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex flex-col gap-1 border border-border bg-surface px-4 py-3">
@@ -438,13 +428,7 @@ function offeringColumns({
     },
   ]
   if (canOverride || isOperator) {
-    // An organization admin cannot touch the deployment's price, but may set
-    // what their own organization is billed for a model it supplies the key
-    // for. An offering on one of the deployment's own instances is not one of
-    // those: the deployment settles that upstream bill, and the gateway refuses
-    // an override for it (otari#1164), so no action is offered rather than one
-    // that ends in a disabled dialog. The details follow the same line: the
-    // organization's for its own keys, the operator's for everything else.
+    // The gateway refuses a rate override on a deployment instance.
     columns.push({
       id: "actions",
       header: "Actions",

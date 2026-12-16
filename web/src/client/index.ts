@@ -61,15 +61,9 @@ export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
 
 // ---------------------------------------------------------------------------
-// The public auth flows (otari#650): signup, email verification, and password
-// recovery. Every one of them answers a caller who holds neither the master key
-// nor a session, so the address or the token in the request is the whole of
-// what the gateway has to go on, and each response is deliberately the same
-// whether or not there was anything to act on.
-//
-// `terms_accepted` carries a schema default, which the generator emits as
-// required; the signup form omits it when this deployment publishes no terms,
-// so `Defaulted` puts that back.
+// Public auth flows. Each response is the same whether or not there was
+// anything to act on. The generator emits `terms_accepted`'s schema default as
+// required; `Defaulted` undoes that.
 // ---------------------------------------------------------------------------
 export type SignupRequest = Defaulted<
   Schemas["SignupRequest"],
@@ -89,13 +83,8 @@ export type MailedLinkStatus = Schemas["MailedLinkStatusResponse"]["status"]
 export type MailedLinkStatusResponse = Schemas["MailedLinkStatusResponse"]
 
 // ---------------------------------------------------------------------------
-// Passkeys (otari#652)
-//
-// The two ceremony payloads are deliberately absent. A ceremony's options and
-// the browser's answer are W3C shapes the gateway passes through as free-form
-// objects, and the only consumer is `navigator.credentials`, which types them
-// itself through the DOM lib. Naming a second, looser copy of them here would
-// make it possible to pass the wrong one.
+// Passkeys. The ceremony payloads are W3C shapes `navigator.credentials` types
+// through the DOM lib; a looser copy here could be passed in their place.
 // ---------------------------------------------------------------------------
 export type Passkey = Schemas["WebAuthnCredentialPublic"]
 export type PasskeysResponse = Schemas["WebAuthnCredentialsPublic"]
@@ -130,6 +119,8 @@ export type TraceSpan = Schemas["SpanPublic"]
 export type TraceTurn = Schemas["TurnPublic"]
 export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
+export type TraceSearchCharge = Schemas["SearchChargePublic"]
+export type TraceSearchChargeLine = Schemas["SearchChargeLinePublic"]
 export type UsageCount = Schemas["UsageCount"]
 export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
@@ -231,8 +222,8 @@ export type KeyScope = Schemas["KeyScope"]
 export type CreateKeyRequest = Schemas["CreateKeyRequest"]
 export type CreateKeyResponse = Schemas["CreateKeyResponse"]
 export type UpdateKeyRequest = Schemas["UpdateKeyRequest"]
-// The member surface's bodies (otari-ai#1941): the operator shapes minus the
-// owner and the budget exemption, which that surface derives or refuses.
+// The member surface's bodies: the operator shapes minus the owner and the
+// budget exemption, which that surface derives or refuses.
 export type CreateOwnKeyRequest = Schemas["CreateOwnKeyRequest"]
 export type UpdateOwnKeyRequest = Schemas["UpdateOwnKeyRequest"]
 export type FederationRule = Schemas["FederationRulePublic"]
@@ -450,6 +441,14 @@ export type SubagentSavingsTotals = Schemas["SubagentSavingsTotals"]
 export type SubagentSavingsPoint = Schemas["SubagentSavingsPoint"]
 export type SavingsByAgentType = Schemas["SavingsByAgentType"]
 export type SavingsBySwap = Schemas["SavingsBySwap"]
+
+// What each Git branch cost: the usage of the agent sessions that reported
+// working on it.
+export type Receipt = Schemas["Receipt"]
+export type ReceiptList = Schemas["ReceiptList"]
+export type ReceiptDetail = Schemas["ReceiptDetail"]
+export type ReceiptModel = Schemas["ReceiptModel"]
+export type ReceiptSession = Schemas["ReceiptSession"]
 export type HostedModels = Schemas["HostedModelsPublic"]
 export type CreateHostedModelRequest = Schemas["HostedModelCreateRequest"]
 export type UpdateHostedModelRequest = Schemas["HostedModelUpdateRequest"]
@@ -616,16 +615,11 @@ export type UpdateOrganizationMemberRequest =
 // the server, and `Defaulted` is for the fields the dashboard actually omits.
 export type WorkspaceAssignment = Schemas["WorkspaceAssignmentRequest"]
 
-// The role and status vocabularies, taken from the requests that *set* one
-// rather than restated as literal unions. The gateway publishes them as enums
-// now, so a value this edition refuses cannot reach a picker: the two that
-// matter are that "invited" is a status a membership may hold and not one it may
-// be given, and that a workspace role travels as a query parameter, so its
-// vocabulary is pinned to the operation rather than to a body schema.
+// The role vocabularies, taken from the requests that *set* one rather than
+// restated as literal unions, so a value this edition refuses cannot reach a
+// picker. A workspace role travels as a query parameter, so its vocabulary is
+// pinned to the operation rather than to a body schema.
 export type MembershipRole = Schemas["InviteOrganizationMemberRequest"]["role"]
-export type SettableMemberStatus = NonNullable<
-  Schemas["ActiveOrganizationMemberUpdateRequest"]["status"]
->
 export type WorkspaceMemberRole = NonNullable<
   NonNullable<
     operations["workspaces-add_workspace_member"]["parameters"]["query"]
@@ -684,10 +678,7 @@ export type AcceptInvitationResult = Schemas["AcceptInvitationResultPublic"]
 // caller is already signed in, so there is no next step to carry.
 export type AcceptedMembership = Schemas["AcceptedMembershipPublic"]
 
-// The invitee's side of the same flow: what is waiting on the signed-in
-// identity, rather than what this organization has sent out. Addressed by
-// `organization_member_id`, not by token, because the caller is already the
-// addressee (otari-ai#1999).
+// Addressed by `organization_member_id`, not a token: the caller is the addressee.
 export type PendingOrganizationInvitation =
   Schemas["PendingOrganizationInvitationPublic"]
 

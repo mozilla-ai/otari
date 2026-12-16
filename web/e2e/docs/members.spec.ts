@@ -37,6 +37,39 @@ test("invite a member", async ({ page }) => {
   await docScreenshot(dialog, "invite-member")
 })
 
+// docs/members.md, "Add people to a workspace". Captured filled in and never
+// submitted, so nobody is added or invited.
+test("add people to a workspace", async ({ page }) => {
+  await login(page)
+  await nav(page).getByRole("link", { name: "People" }).click()
+
+  await page.getByRole("button", { name: "Add people" }).click()
+  const dialog = page.getByRole("dialog")
+  // Pasted, the way a list of addresses usually arrives: each becomes a chip.
+  const field = dialog.getByRole("combobox", { name: "People" })
+  await field.focus()
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLInputElement
+    const data = new DataTransfer()
+    data.setData("text", "sam@example.com, priya@example.com")
+    input.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true }),
+    )
+  })
+  await expect(
+    dialog
+      .getByRole("list", { name: "People, selected" })
+      .getByRole("listitem"),
+  ).toHaveCount(2)
+  await dialog.getByRole("button", { name: /Workspace role$/ }).click()
+  await page.getByRole("option", { name: /^Admin/ }).click()
+  await expect(dialog.getByText(/2 people are not in .* yet/)).toBeVisible()
+  await expect(
+    dialog.getByRole("button", { name: "Invite 2 people" }),
+  ).toBeEnabled()
+  await docScreenshot(dialog, "add-people")
+})
+
 // docs/members.md, "Let colleagues join by email domain". The claim is made and
 // then removed: no DNS record is published, so it is never verified.
 test("claim an email domain", async ({ page }) => {

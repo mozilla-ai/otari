@@ -18,6 +18,7 @@ on:
       - 'src/gateway/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'tests/integration/test_path_parity.py'
       - 'tests/integration/parity_provider.py'
       - 'tests/integration/conftest.py'

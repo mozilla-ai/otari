@@ -28,10 +28,8 @@ step, so leave time for validation and the PR.
 
 1. Look at recent commits and merged PRs (`git log --oneline --since="<window start>"`
    and `gh pr list --state merged --search "merged:>=<window start>"`).
-2. Read the guidance for the area you are in: [ARCHITECTURE.md](../../ARCHITECTURE.md)
-   and [DOMAINS.md](../../DOMAINS.md) for where code belongs,
-   `.github/skills/backend-standards/SKILL.md` for the gateway and
-   `.github/skills/frontend-standards/SKILL.md` for the dashboard.
+2. Read the guidance for the area you are in: `AGENTS.md`,
+   [ARCHITECTURE.md](../../ARCHITECTURE.md), and [DOMAINS.md](../../DOMAINS.md).
 3. Identify concrete improvement opportunities:
    - over-complex logic
    - duplicated patterns

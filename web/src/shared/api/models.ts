@@ -57,20 +57,8 @@ export function useCatalog(
 }
 
 /**
- * The catalog narrowed to a search term, for a picker.
- *
- * The term goes to the server, so what comes back is the matches out of the
- * whole catalog rather than the matches out of whatever page was fetched
- * (otari#1380). Bounded because a picker shows a handful of rows: the popover
- * cannot render a thousand, and `count` is what tells the reader how many more
- * there are.
- *
- * Debounce the term before it gets here (`useDebounced`), or every keystroke is
- * a request and the answers race.
- *
- * `workspaceId` narrows the matches to what a request billed to that workspace
- * may call; empty is the caller's whole reach, and `null` holds the read until
- * the workspace is known (`useNarrowingWorkspace`).
+ * Debounce the term first (`useDebounced`), or the answers race. An empty
+ * `workspaceId` is the caller's whole reach; `null` holds the read.
  */
 export function useCatalogSearch(
   search: string,

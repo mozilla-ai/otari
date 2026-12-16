@@ -41,10 +41,6 @@ that divided by a million whatever tokens it reported (:func:`price_request`).
 ``pricing`` is read structurally (``getattr``) rather than through a declared
 type, so a stored ``ModelPricing``, a transient rate row, and a test double all
 work without this module importing the ORM.
-
-Adopted from the platform's reconciled core (``app/core/metered_pricing.py`` in
-mozilla-ai/otari-ai), which is where the two conventions were reconciled;
-mozilla-ai/otari#661.
 """
 
 import re
