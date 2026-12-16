@@ -79,62 +79,42 @@ from pathlib import Path
 from typing import Any, Literal
 
 MASTER_KEY = "oss-edition-smoke-master-key"
-# One header carries both credentials the smoke presents: the master key on the
-# admin calls, and the created API key on the completion.
 KEY_HEADER = "Otari-Key"
 MODEL = "oss-edition-smoke-model"
 REPLY = "oss-edition-smoke-ok"
 
-# Where the mock provider serves each behavior. The failing prefix is what the
-# policy's default candidate points at, the working prefix what its on_failure
-# candidate points at.
-# The root the packaged app serves its API at. Spelled here rather than imported,
-# so this gate stays standard-library only and keeps catching an import that
-# should not reach an OSS code path. A unit test pins it against the app's own
-# constant, so the two cannot drift.
+# Spelled here, not imported, so this gate stays standard-library only; a unit test pins it against
+# the app's own constant.
 API_ROOT = "/api/v1"
 FAILING_PREFIX = "/failing"
 WORKING_PREFIX = "/working"
 
-# Everything the gateway reads from the environment is cleared before it starts,
-# so the config file this script writes is the only thing that decides what boots.
-# OTARI_DATABASE_URL or the CLI's DATABASE_URL would otherwise point the run at
-# a database nobody meant to smoke. OTARI_BOOTSTRAP, the overlay
-# selector, is covered by the same sweep, which is what keeps this a gate on the
-# plain build rather than on whatever overlay a developer had exported.
+# Everything the gateway reads from the environment is cleared, so the config file this script
+# writes is the only thing that decides what boots.
 SCRUBBED_ENV_PREFIXES = ("OTARI_",)
 SCRUBBED_ENV_VARS = frozenset({"DATABASE_URL"})
 
 HEALTH_TIMEOUT_SECONDS = 90
-# A bound on each docker call, so a daemon that stops answering cannot hang the smoke.
 DOCKER_TIMEOUT_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 60
 
-# Where the mock provider binds, and the host the gateway reaches it on. They
-# differ only for a container run, whose loopback is its own.
+# They differ only for a container run, whose loopback is its own.
 LOOPBACK = "127.0.0.1"
 ALL_INTERFACES = ""
 CONTAINER_HOST_ALIAS = "host.docker.internal"
-# The image pins OTARI_HOST and OTARI_PORT as environment variables, which beat
-# a config file, so a container listens here whatever the mounted config says.
+# The image pins OTARI_HOST and OTARI_PORT as environment variables, which beat a config file.
 CONTAINER_PORT = 8000
 CONTAINER_CONFIG_PATH = "/tmp/oss-edition.yml"
-# Inside the container's own filesystem, so the run needs no database service.
 CONTAINER_DATABASE_URL = "sqlite:////tmp/oss-edition.db"
 
 
-class SmokeFailure(Exception):
-    """A smoke step did not do what the OSS edition is supposed to do."""
+class SmokeFailure(Exception): ...
 
 
 @dataclass(frozen=True)
 class Names:
-    """The identifiers one run creates, all suffixed with a per-run id.
-
-    Nothing here is cleaned up: CI runs against an empty database and throws it
-    away. The suffix is what keeps a local re-run against a database that kept
-    the last run's rows from failing on a 409 that says nothing about the OSS
-    edition.
+    """The suffix keeps a re-run against a database that kept the last run's rows from failing on a
+    409.
     """
 
     user_id: str
@@ -157,23 +137,10 @@ class Names:
 
 
 def log(message: str) -> None:
-    """Print a progress line, unbuffered so it interleaves correctly in CI logs."""
     print(message, flush=True)
 
 
-# --------------------------------------------------------------------------- #
-# Mock provider
-# --------------------------------------------------------------------------- #
-
-
 class _MockProviderServer(ThreadingHTTPServer):
-    """An OpenAI-compatible provider that fails on one path and answers on another.
-
-    Records what it was asked for so the smoke can assert *how* a request was
-    served: a completion that never touched the failing path was not routed
-    through the fallback chain, and would pass a weaker assertion.
-    """
-
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], expected_api_key: str) -> None:
@@ -195,11 +162,7 @@ class _MockProviderServer(ThreadingHTTPServer):
 
 
 class _MockProviderHandler(BaseHTTPRequestHandler):
-    """Serve ``POST <prefix>/v1/chat/completions`` for the two mock instances."""
-
     protocol_version = "HTTP/1.1"
-    # Narrowed from the base class's socketserver.BaseServer so the recorder and
-    # the expected key below are typed.
     server: _MockProviderServer
 
     # do_POST, log_message: http.server dictates both spellings.
@@ -212,9 +175,8 @@ class _MockProviderHandler(BaseHTTPRequestHandler):
 
         if self.path.startswith(FAILING_PREFIX):
             self.server.record("failing")
-            # 500 rather than a 4xx: a caller-fault status is the one class the
-            # gateway is right not to fail over on, so it would make the
-            # fallback assertion below untestable.
+            # 500 rather than a 4xx: the gateway rightly does not fail over on a caller-fault
+            # status.
             self._respond(500, {"error": {"message": "mock provider is deliberately down"}})
             return
 
@@ -223,9 +185,8 @@ class _MockProviderHandler(BaseHTTPRequestHandler):
             return
 
         if self.headers.get("Authorization") != f"Bearer {self.server.expected_api_key}":
-            # The gateway only has this key because it decrypted the credential
-            # stored in step 4, so rejecting anything else is what makes the
-            # completion prove the BYO credential was resolved and used.
+            # The gateway has this key only by decrypting the stored credential, so rejecting
+            # anything else proves the BYO credential was used.
             self.server.record("unauthorized")
             self._respond(401, {"error": {"message": "mock provider was not presented the stored BYO key"}})
             return
@@ -234,7 +195,7 @@ class _MockProviderHandler(BaseHTTPRequestHandler):
         self._respond(200, _completion_payload())
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        """Stay quiet: the gateway's own log is the interesting one on a failure."""
+        ...
 
     def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
@@ -250,7 +211,6 @@ class _MockProviderHandler(BaseHTTPRequestHandler):
 
 
 def _completion_payload() -> dict[str, Any]:
-    """A minimally complete chat completion, shaped as the OpenAI SDK expects."""
     return {
         "id": "chatcmpl-oss-edition-smoke",
         "object": "chat.completion",
@@ -268,14 +228,12 @@ def _completion_payload() -> dict[str, Any]:
 
 
 def peer_base_url(server: _MockProviderServer, bind_host: str) -> str:
-    """The URL the gateway dials to reach the mock provider bound on ``bind_host``."""
     host = CONTAINER_HOST_ALIAS if bind_host == ALL_INTERFACES else LOOPBACK
     return f"http://{host}:{server.server_address[1]}"
 
 
 @contextmanager
 def mock_provider(expected_api_key: str, bind_host: str = LOOPBACK) -> Iterator[_MockProviderServer]:
-    """Run the mock provider on a free port for the duration of the block."""
     server = _MockProviderServer((bind_host, 0), expected_api_key)
     thread = threading.Thread(target=server.serve_forever, name="mock-provider", daemon=True)
     thread.start()
@@ -287,47 +245,28 @@ def mock_provider(expected_api_key: str, bind_host: str = LOOPBACK) -> Iterator[
         thread.join(timeout=5)
 
 
-# --------------------------------------------------------------------------- #
-# OSS-edition configuration and environment
-# --------------------------------------------------------------------------- #
-
-
 def oss_edition_env(base_env: dict[str, str], secret_key: str, pepper: str) -> dict[str, str]:
-    """Return the environment the OSS edition boots in.
-
-    Settings are dropped rather than overridden with a benign value: an override
-    still leaves the variable present, and a future setting that reads "present"
-    as "on" would flip the edition without changing this function.
+    """Settings are dropped, not overridden with a benign value: a future setting that reads
+    "present" as "on" would flip the edition.
     """
     env = {
         name: value
         for name, value in base_env.items()
         if name not in SCRUBBED_ENV_VARS and not name.startswith(SCRUBBED_ENV_PREFIXES)
     }
-    # Provider credentials are encrypted at rest, so storing one (step 4) needs a
-    # secret key. Generated per run and thrown away with the database.
     env["OTARI_SECRET_KEY"] = secret_key
-    # Provider copies are on by default, and the edition refuses to boot without
-    # the pepper that names a provider account. Generated per run, like the key.
+    # Provider copies are on by default, and the edition refuses to boot without the pepper that
+    # names a provider account.
     env["OTARI_PROVIDER_ACCOUNT_PEPPER"] = pepper
     return env
 
 
 def oss_edition_config(*, database_url: str, port: int | None, mock_base_url: str, names: Names) -> dict[str, Any]:
-    """Return the config file contents for the OSS edition under smoke.
-
-    No provider anyone has to hold a key for: this is the config
-    a self-hoster could write on day one. A ``port`` of ``None`` leaves out
-    ``host`` and ``port``, for a container whose environment sets its listen
-    address, as the published image does.
-    """
     config: dict[str, Any] = {
         "database_url": database_url,
         "master_key": MASTER_KEY,
-        # The mock's model has no real rates, and pricing is fail-closed by
-        # default (402 for an unpriced model), which would reject the completion
-        # for a reason that has nothing to do with the OSS boot this gate is
-        # about. Pricing has its own tests.
+        # Pricing is fail-closed by default (402 for an unpriced model), which would reject the
+        # mock's unpriced model.
         "require_pricing": False,
         "providers": {
             names.failing_instance: {
@@ -344,17 +283,8 @@ def oss_edition_config(*, database_url: str, port: int | None, mock_base_url: st
 
 
 def write_config(path: Path, config: dict[str, Any]) -> None:
-    """Write the config file.
-
-    Serialized as JSON, which the loader's ``yaml.safe_load`` accepts (YAML is a
-    superset), so nothing here has to hand-quote YAML.
-    """
+    """Serialized as JSON, which ``yaml.safe_load`` accepts since YAML is a superset."""
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-
-
-# --------------------------------------------------------------------------- #
-# HTTP helpers
-# --------------------------------------------------------------------------- #
 
 
 def _request(
@@ -364,7 +294,6 @@ def _request(
     headers: dict[str, str] | None = None,
     payload: dict[str, Any] | None = None,
 ) -> tuple[int, Any]:
-    """Send one request and return its status and decoded body (None if not JSON)."""
     body = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(url, data=body, method=method)
     request.add_header("Accept", "application/json")
@@ -395,11 +324,6 @@ def _free_port() -> int:
     return port
 
 
-# --------------------------------------------------------------------------- #
-# Gateway process
-# --------------------------------------------------------------------------- #
-
-
 def _otari_executable() -> str:
     executable = shutil.which("otari")
     if executable is None:
@@ -412,7 +336,6 @@ def _otari_executable() -> str:
 
 @contextmanager
 def gateway(config_path: Path, env: dict[str, str], base_url: str, log_path: Path) -> Iterator[None]:
-    """Migrate the database, serve the OSS edition, and wait for it to be healthy."""
     otari = _otari_executable()
 
     log("Migrating the database")
@@ -451,14 +374,7 @@ def gateway(config_path: Path, env: dict[str, str], base_url: str, log_path: Pat
 def gateway_container(
     image: str, config_path: Path, port: int, base_url: str, log_path: Path, secrets_env: dict[str, str]
 ) -> Iterator[None]:
-    """Run the image as the OSS edition and wait for it to be healthy.
-
-    ``port`` is the host port published to :data:`CONTAINER_PORT`. The image's
-    own ``otari serve`` migrates on start (``auto_migrate``), which is the path a
-    deployment takes. ``host-gateway`` maps ``host.docker.internal`` on a Linux
-    runner as Docker Desktop already does. ``secrets_env`` is passed by name, so
-    its values never appear on the ``docker`` command line.
-    """
+    """``secrets_env`` is passed by name, so its values never appear on the ``docker`` command line."""
     if shutil.which("docker") is None:
         raise SmokeFailure("--image needs docker on PATH")
     name = f"otari-oss-smoke-{secrets.token_hex(4)}"
@@ -503,7 +419,6 @@ def gateway_container(
 
 
 def _docker(args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str] | None:
-    """Run one docker command, or return ``None`` if it does not finish within the bound."""
     try:
         return subprocess.run(
             ["docker", *args],
@@ -553,16 +468,10 @@ def _await_health(process: subprocess.Popen[bytes], base_url: str) -> None:
 
 
 def _tail(log_path: Path, lines: int = 80) -> str:
-    """Return the end of the gateway log, which is where the reason for a failure is."""
     if not log_path.exists():
         return "=== no gateway log ==="
     tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
     return "=== gateway log (tail) ===\n" + "\n".join(tail)
-
-
-# --------------------------------------------------------------------------- #
-# Smoke steps
-# --------------------------------------------------------------------------- #
 
 
 def _expect(status: int, expected: int, what: str, body: Any) -> None:
@@ -571,7 +480,6 @@ def _expect(status: int, expected: int, what: str, body: Any) -> None:
 
 
 def check_health(base_url: str) -> None:
-    """Assert the three probes answer, and readiness reports a connected database."""
     status, body = _request("GET", f"{base_url}{API_ROOT}/health")
     _expect(status, 200, f"GET {API_ROOT}/health", body)
     if not isinstance(body, dict) or body.get("status") != "healthy":
@@ -588,11 +496,6 @@ def check_health(base_url: str) -> None:
 
 
 def check_bootstrap(base_url: str) -> None:
-    """Assert the deployment bootstrap answers, uncredentialed, with its surfaces.
-
-    This is the first request any browser makes, before it holds a credential, so
-    it is checked without one.
-    """
     status, body = _request("GET", f"{base_url}{API_ROOT}/bootstrap")
     _expect(status, 200, f"GET {API_ROOT}/bootstrap", body)
     if not isinstance(body, dict):
@@ -603,14 +506,6 @@ def check_bootstrap(base_url: str) -> None:
 
 
 def check_mail_is_honestly_unavailable(base_url: str, admin: dict[str, str]) -> None:
-    """Assert a deployment with no mail says so, and refuses instead of dropping a send.
-
-    Mail is optional (otari#648), and this smoke configures none, so this is the
-    self-hoster's default state rather than an edge case. Two things have to
-    hold in it: the surface reports what is missing, and a send is refused up
-    front. A 200 here would mean the deployment accepted a message nobody would
-    ever receive.
-    """
     status, body = _request("GET", f"{base_url}{API_ROOT}/settings/mail", headers=admin)
     _expect(status, 200, f"GET {API_ROOT}/settings/mail", body)
     if not isinstance(body, dict):
@@ -629,10 +524,8 @@ def check_mail_is_honestly_unavailable(base_url: str, admin: dict[str, str]) -> 
     )
     if status != 503:
         raise SmokeFailure(f"POST {API_ROOT}/settings/mail/test returned {status}, expected a 503 refusal: {body!r}")
-    # The status alone is not the property worth gating on: any 503 would pass
-    # that, including one from an unrelated outage. What this design promises is
-    # that the refusal *names what to set*, so the refusal is checked against
-    # the settings the status endpoint just reported as missing.
+    # A bare 503 would pass the status check; the refusal must name what to set, so it is checked
+    # against the settings reported missing.
     detail = body.get("detail", "") if isinstance(body, dict) else ""
     unnamed = [setting for setting in missing if setting not in detail]
     if unnamed:
@@ -641,7 +534,6 @@ def check_mail_is_honestly_unavailable(base_url: str, admin: dict[str, str]) -> 
 
 
 def create_key(base_url: str, admin: dict[str, str], names: Names) -> str:
-    """Create a calendar-day budget, a user on it and an API key for it, and return the raw key."""
     status, body = _request(
         "POST",
         f"{base_url}{API_ROOT}/budgets",
@@ -676,7 +568,6 @@ def create_key(base_url: str, admin: dict[str, str], names: Names) -> str:
 
 
 def register_byo_provider(base_url: str, admin: dict[str, str], names: Names, *, mock_base_url: str) -> None:
-    """Add a hosted provider at runtime, the way an operator would."""
     status, body = _request(
         "POST",
         f"{base_url}{API_ROOT}/hosted-providers",
@@ -686,7 +577,6 @@ def register_byo_provider(base_url: str, admin: dict[str, str], names: Names, *,
             "name": names.byo_instance,
             "api_base": f"{mock_base_url}{WORKING_PREFIX}/v1",
             "api_key": names.byo_key,
-            # The mock lists no models, and the policy names one anyway.
             "serves_unlisted_models": True,
         },
     )
@@ -695,7 +585,6 @@ def register_byo_provider(base_url: str, admin: dict[str, str], names: Names, *,
 
 
 def create_fallback_policy(base_url: str, admin: dict[str, str], names: Names) -> None:
-    """Create a policy whose default candidate is down and whose fallback is the BYO one."""
     status, body = _request(
         "POST",
         f"{base_url}{API_ROOT}/routing/policies",
@@ -713,7 +602,6 @@ def create_fallback_policy(base_url: str, admin: dict[str, str], names: Names) -
 
 
 def run_completion(base_url: str, key: str, provider: _MockProviderServer, names: Names) -> None:
-    """Send one completion at the policy and assert it was served by the fallback."""
     status, body = _request(
         "POST",
         f"{base_url}{API_ROOT}/chat/completions",
@@ -748,7 +636,6 @@ def run_completion(base_url: str, key: str, provider: _MockProviderServer, names
 
 
 def check_usage_recorded(base_url: str, admin: dict[str, str], names: Names) -> None:
-    """Assert the completion left a usage row."""
     status, rows = _request("GET", f"{base_url}{API_ROOT}/usage?limit=10", headers=admin)
     _expect(status, 200, f"GET {API_ROOT}/usage", rows)
     if not isinstance(rows, list) or not rows:
@@ -771,7 +658,6 @@ def check_usage_recorded(base_url: str, admin: dict[str, str], names: Names) -> 
 
 
 def check_mcp_server(base_url: str, admin: dict[str, str], names: Names) -> None:
-    """Mint an access token, read this run's usage back through ``/mcp`` with it, and delete it."""
     status, created = _request(
         "POST", f"{base_url}{API_ROOT}/auth/access-tokens", headers=admin, payload={"name": "smoke"}
     )
@@ -781,8 +667,8 @@ def check_mcp_server(base_url: str, admin: dict[str, str], names: Names) -> None
         "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-06-18",
     }
-    # Narrowed to the identity this run minted, so a summary that reads back is this run's usage
-    # rather than a total that would be non-zero on any deployment that had ever served a request.
+    # Narrowed to this run's identity, so a summary that reads back is this run's usage, not a total
+    # non-zero on any deployment that served a request.
     call = {"name": "get_usage_summary", "arguments": {"user_id": [names.user_id], "dimensions": ["none"]}}
     status, answer = _request(
         "POST",
@@ -817,11 +703,6 @@ def smoke(base_url: str, provider: _MockProviderServer, mock_base_url: str, name
     check_usage_recorded(base_url, admin, names)
     check_mail_is_honestly_unavailable(base_url, admin)
     check_mcp_server(base_url, admin, names)
-
-
-# --------------------------------------------------------------------------- #
-# Entry point
-# --------------------------------------------------------------------------- #
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -872,8 +753,8 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                 )
                 if args.image:
-                    # World-readable: the container runs as its own user and has
-                    # to read the mount. The file holds this run's fixtures.
+                    # World-readable because the container runs as its own user and has to read the
+                    # mount.
                     config_path.chmod(0o644)
                     secrets_env = {"OTARI_SECRET_KEY": secret_key, "OTARI_PROVIDER_ACCOUNT_PEPPER": pepper}
                     run_gateway = gateway_container(args.image, config_path, port, base_url, log_path, secrets_env)
@@ -883,9 +764,6 @@ def main(argv: list[str] | None = None) -> int:
                 with run_gateway:
                     smoke(base_url, provider, mock_base_url, names)
         except SmokeFailure as failure:
-            # Every failure prints the gateway's own log, not just the ones raised
-            # while starting it: a step that fails against a running gateway is
-            # exactly when its traceback is the thing worth reading.
             log(f"\nOSS-edition smoke FAILED: {failure}\n\n{_tail(log_path)}")
             return 1
         except Exception as error:
