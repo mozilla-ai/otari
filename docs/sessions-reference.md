@@ -225,8 +225,7 @@ no charge and the model request's search charges are unchanged.
 
 Code that Anthropic runs in its own sandbox appears for Anthropic's dated
 `code_execution_<date>` declaration on the Messages and Chat Completions
-endpoints, and for Responses requests to Anthropic, which Otari serves as chat
-completions. Code that OpenAI runs appears for `code_interpreter` on the
+endpoints. Code that OpenAI runs appears for `code_interpreter` on the
 Responses endpoint. These nodes appear only when the provider runs the code:
 the [code-execution executor](tools.md#code-execution-executor) decides who
 does. Under `auto`, Otari forwards Anthropic's declaration on Messages, and on
