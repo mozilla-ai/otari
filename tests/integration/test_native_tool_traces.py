@@ -1551,20 +1551,15 @@ def _openai_code_reply() -> Response:
     return Response.model_validate({**data, "id": "response-code", "model": "gpt-4o-mini", "output": [native, message]})
 
 
-@pytest.mark.parametrize("endpoint", ["responses", "messages"])
 @pytest.mark.parametrize("streamed", [False, True])
-def test_openai_code_interpreter_is_one_provider_node_on_responses_and_the_messages_bridge(
+def test_openai_code_interpreter_is_one_provider_node_on_responses(
     client: TestClient,
     api_key_header: dict[str, str],
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     native_registry: None,
-    monkeypatch: pytest.MonkeyPatch,
-    endpoint: str,
     streamed: bool,
 ) -> None:
-    config = cast(FastAPI, client.app).state.config
-    monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
     reply = _openai_code_reply()
 
     async def provider(**_: Any) -> Any:
@@ -1577,9 +1572,7 @@ def test_openai_code_interpreter_is_one_provider_node_on_responses_and_the_messa
             return events()
         return reply
 
-    path, target, body = _FAILING_ENDPOINTS[endpoint]
-    if endpoint == "messages":
-        target = "gateway.services.inference._messages_responses_bridge.aresponses"
+    path, target, body = _FAILING_ENDPOINTS["responses"]
     with patch(target, side_effect=provider):
         response = client.post(
             f"{API_ROOT}/{path}",

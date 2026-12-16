@@ -223,13 +223,17 @@ no charge and the model request's search charges are unchanged.
 
 ### Provider-run code execution
 
-Code that Anthropic or OpenAI runs in its own sandbox appears for Anthropic's
-dated `code_execution_<date>` declaration on the Messages endpoint, and for
-OpenAI's `code_interpreter` on the Responses endpoint. These are the pairings
-where the provider runs code natively; the
-[code-execution executor](tools.md#code-execution-executor) decides who runs
-it. Code Otari runs in its own sandbox is a timed tool span instead, never also
-a `provider-run` node.
+Code that Anthropic runs in its own sandbox appears for Anthropic's dated
+`code_execution_<date>` declaration on the Messages and Chat Completions
+endpoints, and for Responses requests to Anthropic, which Otari serves as chat
+completions. Code that OpenAI runs appears for `code_interpreter` on the
+Responses endpoint. These nodes appear only when the provider runs the code:
+the [code-execution executor](tools.md#code-execution-executor) decides who
+does. Under `auto`, Otari forwards Anthropic's declaration on Messages, and on
+Chat Completions only when no sandbox is configured; send
+`Otari-Code-Execution: provider` to forward it there where the workspace has
+not pinned an executor. Code Otari runs in its own sandbox is a timed tool
+span instead, never also a `provider-run` node.
 
 Each call is one node marked `provider-run` under the model attempt that made
 it, with the same timing, ordering, and outcome rules as a
