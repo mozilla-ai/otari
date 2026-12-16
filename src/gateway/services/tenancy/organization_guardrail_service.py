@@ -1,50 +1,5 @@
-"""Organization-scoped guardrail configuration: CRUD, and the request-path resolve.
-
-The fourth and last of the config planes #655 asked about, and the only one whose
-rows sit *above* the deployment rather than below it. ``guardrails_url`` stays a
-deployment concern in ``runtime_settings`` (``routes/tool_settings.py``), request
-handlers still run whatever a caller asks for, and a deployment that configures
-no organization guardrails behaves exactly as it did (otari#654).
-
-**What a row is.** One guardrail an organization mandates: a profile on the
-guardrails service, an optional endpoint and credential of its own, the two
-failure-handling modes a request-body entry already carries, and the switch that
-decides whether it runs in every workspace of the organization or only in the
-ones its scope names. At admission the rows in scope for the request's workspace
-are merged into the effective guardrail list, exactly as a routing policy's
-mandate already is, with the stricter setting winning on every axis.
-
-**Why this stays inside the #655/#678 rule** even though it is a layer adding
-configuration rather than narrowing one: a mandated guardrail can only make
-fewer requests succeed, never more. That is also why an entry may carry a URL
-and a credential where a workspace code execution policy may not. A
-sandbox is a capability the tenant would be acquiring; a guardrail is a
-restriction the tenant is accepting, and a caller can already point a
-request-body guardrail at an endpoint of their own
-(``models/guardrails.GuardrailConfig.url``), so nothing here is reachable that
-was not reachable before.
-
-**Composition with the layer below is org-controlled only.** There is no
-workspace opt-in and no workspace opt-out: a veto would widen what succeeds
-beyond what the organization permitted, which is the one thing #678 forbids.
-otari-ai's ``organization_guardrail_key_access`` row, with its three states
-two of which mean off, therefore reduces here to plain membership.
-
-**Deliberate divergences from otari-ai's ``OrganizationGuardrailKeyService``:**
-
-- ``profile`` is unique per organization, where otari-ai keys on a
-  ``nickname`` so one profile may be configured twice. This request path merges
-  guardrails by profile and always has, so a second row of one profile could
-  never run; refusing it at the write beats losing it at admission.
-- No ``key_source``. Platform-managed and platform-generated guardrail sources
-  are commercial depth (otari-ai#1699); bring-your-own is the whole of the
-  open-core shape, so the credential column is either set or it is not.
-- An ``enabled`` flag on the row, which otari-ai's model has no equivalent of:
-  an organization can stop a guardrail without losing the credential and the
-  workspace list it took to set up.
-- ``extra_kwargs_for_creation`` is dropped. This repository's guardrails service
-  builds its guardrails at boot from the operator's own YAML, so creation kwargs
-  are not ours to send; ``validate_kwargs`` is what ``POST /validate`` accepts.
+"""A mandated guardrail can only make fewer requests succeed, so an entry may carry a URL and
+credential; composition is organization-controlled only.
 """
 
 from __future__ import annotations
@@ -114,42 +69,19 @@ from gateway.services.secret_box import (
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.services.url_safety import UnsafeURLError, validate_mcp_url
 
-# What one organization may mandate. Every guardrail in scope for a workspace is
-# one more call the request waits on before the provider is reached, and
-# `run_input_guardrails` awaits them one after another, so the number is a
-# fan-out bound and *not* the latency bound an earlier comment here claimed:
-# entries that fail open (monitor, or block with `on_unavailable="monitor"`)
-# each spend their whole deadline before the next one starts. A fail-closed
-# entry raises on the first failure, so the bad case needs a scope full of
-# observing entries pointed at something unreachable.
-#
-# How long that deadline is depends on the shape of the row, which is why no
-# single number belongs in the sentence above. A remote entry gets the
-# guardrails service's 30 seconds. A definition this gateway builds and runs
-# itself gets the runner's 10, and spends them holding one of
-# `guardrail_thread_pool_size` threads, a second bound that is across the
-# worker rather than within one request.
-#
-# Chosen to sit near the 8 a single request may carry in its own `guardrails`
-# field, since that is the fan-out this path was already built to absorb. The
-# real fix for the worst case is one admission deadline across the whole set,
-# which would change the shared execution path rather than this plane, so it is
-# deliberately not in otari#654.
+# A fan-out bound, not a latency bound: guardrails run sequentially and each fail-open entry spends
+# its whole deadline.
 MAX_GUARDRAILS_PER_ORGANIZATION = 10
 
-# The scope list is written whole on every create and update, so without a bound
-# it is the one way to put an unbounded value in this surface's request body.
-# Well above any plausible organization; a larger one uses
-# ``applies_to_all_workspaces``, which is what it is for.
+# The scope list is written whole on every write, so it needs a bound; a larger organization uses
+# ``applies_to_all_workspaces``.
 MAX_SCOPED_WORKSPACES = 500
 
 _MAX_LIST_LIMIT = 1000
 
-# A test is one request's worth of text, as a definition's test is.
 _MAX_TEST_TEXT = 10_000
 
-# Sentinel for "this PATCH did not mention the field", which is not the same as
-# "this PATCH cleared it": see `OrganizationGuardrailUpdate`.
+# Sentinel for "this PATCH did not mention the field", which differs from "cleared it".
 _UNSET = object()
 
 
@@ -171,11 +103,8 @@ class OrganizationGuardrailCreate(BaseModel):
     `_require_url_for_credential`.
     """
 
-    # A body that would actually be accepted, which the derived one is not: the
-    # generator fills every string with "string", and this schema refuses that
-    # for `url` (`CreateSearchToolRequest` carries one for the same reason).
-    # Generated samples reach a reader through the OpenAPI spec, so an example
-    # that fails validation teaches the wrong shape.
+    # The generator fills every string with "string", which this schema refuses for `url`, and
+    # generated samples reach readers through the OpenAPI spec.
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -255,11 +184,8 @@ class OrganizationGuardrailCreate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_redundant_scope(self) -> OrganizationGuardrailCreate:
-        """Refuse a workspace list alongside ``applies_to_all_workspaces``.
-
-        The two say different things about the same guardrail, and the flag
-        wins at resolve time, so accepting both would store a list that never
-        decides anything while reading as though it does.
+        """The flag wins at resolve time, so storing both would keep a workspace list that never
+        decides anything.
         """
         if self.applies_to_all_workspaces and self.workspace_ids:
             raise ValueError("workspace_ids must be empty when applies_to_all_workspaces is true")
@@ -288,8 +214,6 @@ class OrganizationGuardrailUpdate(BaseModel):
     the link alone.
     """
 
-    # Same reason as the create body above: a credential requires an https
-    # endpoint, so the derived `"url": "string"` sample would be refused.
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -300,11 +224,8 @@ class OrganizationGuardrailUpdate(BaseModel):
         }
     )
 
-    # ``SkipJsonSchema[None]`` on the fields backing NOT NULL columns: ``None``
-    # is this schema's "not sent" marker and the validator below refuses it as a
-    # value, so the published schema must not advertise ``null`` as accepted.
-    # Without it the OpenAPI spec and the generated TypeScript client tell a
-    # client that ``{"profile": null}`` is valid and the server answers 422.
+    # ``None`` is this schema's not-sent marker and the validator refuses it, so
+    # ``SkipJsonSchema[None]`` keeps the spec from advertising ``null``.
     profile: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)] | SkipJsonSchema[None]
     ) = None
@@ -336,12 +257,8 @@ class OrganizationGuardrailUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_explicit_nulls(self) -> OrganizationGuardrailUpdate:
-        """Refuse an explicit ``null`` for a column that cannot hold one.
-
-        Caught here rather than at the flush, for the reason
-        `WorkspaceMcpServerUpdate` catches it: a ``NOT NULL`` violation arrives
-        as the same ``IntegrityError`` the unique index raises, and the service
-        would report a profile collision that never happened.
+        """A ``NOT NULL`` violation arrives as the same ``IntegrityError`` the unique index raises,
+        so it would be reported as a profile collision.
         """
         nulled = [
             field
@@ -370,8 +287,7 @@ class OrganizationGuardrailPublic(BaseModel):
     profile: str
     url: str | None
     has_credential: bool
-    # Returned in clear, which is what makes an explicit null on the update
-    # schema a clear rather than the "leave it alone" the fields above it mean.
+    # Returned in clear, which is what makes an explicit null on the update schema a clear.
     definition_id: uuid.UUID | None
     mode: str
     on: list[GuardrailDirection]
@@ -386,9 +302,7 @@ class OrganizationGuardrailPublic(BaseModel):
     )
     enabled: bool
     applies_to_all_workspaces: bool
-    # Empty for an entry that applies to every workspace, where the scope rows
-    # are not consulted at all: reporting a list there would invite a client to
-    # edit one that decides nothing.
+    # Empty for an entry that applies to every workspace, where the scope rows are not consulted.
     workspace_ids: list[uuid.UUID]
     created_at: str
     updated_at: str
@@ -401,7 +315,6 @@ class OrganizationGuardrailPublic(BaseModel):
         validate_kwargs: dict[str, Any] | None,
         workspace_ids: list[uuid.UUID],
     ) -> OrganizationGuardrailPublic:
-        """``validate_kwargs`` is passed in decrypted, because the row holds it sealed."""
         return cls(
             id=guardrail.id,
             organization_id=guardrail.organization_id,
@@ -453,23 +366,8 @@ class OrganizationGuardrailTestResult(BaseModel):
 
 @dataclass(frozen=True)
 class ResolvedOrganizationGuardrail:
-    """One organization guardrail as the request path reads it.
-
-    A value type rather than the ORM row, for the reason
-    `ResolvedCodeExecutionPolicy` is one: the admission check must not lazily
-    touch the session after the request has moved on, and nothing ORM-identified
-    should ride into a streaming response that outlives the handler.
-
-    The credential is carried beside the config rather than on it because
-    :class:`GuardrailConfig` is a *request body* model, whose ``credential`` is
-    the caller's own. Keeping a stored secret off it means no merge can leave
-    one on an entry whose URL the caller chose.
-
-    ``definition_id`` is set when this organization runs the guardrail itself,
-    and it is the whole of what the request path needs: the runner holds the
-    built guardrail under that id, so nothing here reads the definition row or
-    decrypts anything it stores. An entry that names one carries no ``url`` and
-    no credential, which the write path enforces.
+    """A value type, not the ORM row, so admission does not lazily touch the session and no secret
+    rides on the request-body model :class:`GuardrailConfig`.
     """
 
     config: GuardrailConfig
@@ -483,26 +381,8 @@ async def resolve_organization_guardrails(
     organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> list[ResolvedOrganizationGuardrail]:
-    """The organization's guardrails that are in effect for one workspace.
-
-    One indexed read, on every request that reaches a completion endpoint,
-    which is inherent rather than incidental: a mandate nobody
-    looked for is not a mandate. It is deliberately not cached and not overlaid
-    onto the config object, per the seam #678 settled: an organization that turns
-    a guardrail on expects the next request to run it, not the next process.
-
-    No authorization check, and none is missing: both ids come off the key that
-    authenticated the request (`services/workspace_scope.py`), never off a
-    header.
-
-    Ordered by profile so a request's guardrails run in a stable order and a
-    test can assert one.
-
-    Raises `secret_box.SecretDecryptionError` when a stored credential will not
-    decrypt. Running the check unauthenticated instead would send the request to
-    an endpoint the organization configured a credential for and take whatever
-    it said, which for a ``block`` guardrail is an enforcement decision made on
-    a call that was never authorized.
+    """One uncached indexed read per completion request; both ids come off the authenticating key,
+    and an undecryptable credential raises, never runs open.
     """
     stmt = (
         select(OrganizationGuardrail)
@@ -542,59 +422,29 @@ async def resolve_organization_guardrails(
 
 
 def _stored_directions(value: object) -> list[GuardrailDirection]:
-    """Narrow a stored ``on``, keeping the directions it names and falling back to the default.
-
-    Its writers are the request schemas, so anything else is a row written
-    around them, and the input is what every mandate read before ``on`` existed.
-    """
     known = get_args(GuardrailDirection)
     directions = [d for d in value if d in known] if isinstance(value, list) else []
     return cast("list[GuardrailDirection]", directions) or list(DEFAULT_DIRECTIONS)
 
 
 def _stored_mode(value: str) -> Literal["block", "monitor"]:
-    """Narrow a stored mode string, resolving anything unexpected to ``block``.
-
-    The column is a plain string and the two request schemas, whose fields are
-    already ``Literal["block", "monitor"]``, are its only writers, so this is
-    unreachable through the API. It resolves to the enforcing side rather than
-    the observing one because the alternative is a guardrail that silently stops
-    enforcing when something writes around those schemas, which is the failure
-    a security control must not have.
+    """Unreachable through the API, and resolves to ``block`` because a security control must not
+    silently stop enforcing when something writes around the schemas.
     """
     return "monitor" if value == "monitor" else "block"
 
 
 def _require_url_for_credential(url: str | None, has_credential: bool) -> None:
-    """Refuse a credential on an entry that names no endpoint of its own.
-
-    The entry would then be sent to the deployment's ``guardrails_url``, which
-    may be plain ``http``, so the bearer could cross the wire in clear. Naming the endpoint is what routes
-    it through :func:`_validate_url`, whose ``has_authorization_token`` arm
-    refuses ``http`` outright; requiring one here is what makes the field's
-    "sent over https" contract true rather than conditional on how the operator
-    happened to configure a setting this row cannot see.
-
-    The cost is that an operator wanting to authenticate to the deployment's own
-    guardrails service has to name it here as well. That is a URL they already
-    have, and it has to be https either way, so nothing reachable is lost.
+    """Without a URL the entry goes to the deployment's ``guardrails_url``, possibly plain ``http``,
+    sending the bearer in clear.
     """
     if has_credential and url is None:
         raise OrganizationGuardrailCredentialNeedsUrlError()
 
 
 def _require_single_backend(url: str | None, has_credential: bool, definition_id: uuid.UUID | None) -> None:
-    """Refuse a mandate that names both a guardrails service and a definition.
-
-    Both unset stays the ordinary row, the one falling back to the deployment's
-    ``guardrails_url``, which is why ``ck_organization_guardrails_single_backend``
-    is not an XOR either.
-
-    The credential arm has no counterpart in that constraint, and is the reason
-    this is checked before :func:`_require_url_for_credential` rather than after:
-    a credential sent beside a definition would otherwise be answered "a
-    credential needs a url", sending the caller to add the very field that makes
-    the contradiction explicit.
+    """Checked before :func:`_require_url_for_credential`, or a credential beside a definition would
+    get a misleading error.
     """
     if definition_id is not None and (url is not None or has_credential):
         raise OrganizationGuardrailSingleBackendError()
@@ -607,12 +457,6 @@ async def _require_declared_arguments(
     arguments: dict[str, Any] | None,
     deployment_url: str | None,
 ) -> None:
-    """Refuse arguments a mandate would send the operator's guardrails service beyond what it admits.
-
-    Only a mandate with no definition, and no ``url`` or one naming that service (`reaches_service`),
-    goes there, and `tenant_arguments` says what it admits. Arguments that cannot be read are not
-    checked: nothing can send them either.
-    """
     if definition_id is not None or not arguments or not deployment_url:
         return
     if not reaches_service(url, deployment_url):
@@ -623,11 +467,6 @@ async def _require_declared_arguments(
 
 
 def _keeps_stored_arguments(stored: dict[str, Any] | None, request: OrganizationGuardrailUpdate) -> bool:
-    """Whether an edit leaves a readable stored secret argument in place that its caller did not enter.
-
-    Arguments that cannot be read are not counted: an edit that moves the check drops them instead
-    (`update_guardrail`), since a key that opened them again would send them to the new destination.
-    """
     if stored is None:
         return False
     sent = "validate_kwargs" in request.model_fields_set
@@ -635,13 +474,8 @@ def _keeps_stored_arguments(stored: dict[str, Any] | None, request: Organization
 
 
 def _changes_beside_secrets(stored: dict[str, Any] | None, submitted: dict[str, Any] | None) -> bool:
-    """Whether submitted arguments change what a restored secret rides with, as `changes_beside_secrets` reads it.
-
-    A guardrails service may let any text among the arguments decide where the secret goes: an
-    ``api_base``, a host written without a scheme, the provider in a ``model_id``. Compared once the
-    masks are put back, so only a mask sent where a value is stored counts as no change: what sits
-    under a secret-shaped name can be a destination too (a ``token_url``, an address nested in a
-    ``credentials`` object). Nothing read back is a change.
+    """Any text argument can decide where a secret goes, so only a mask sent where a value is stored
+    counts as no change.
     """
     if stored is None:
         return True
@@ -649,13 +483,8 @@ def _changes_beside_secrets(stored: dict[str, Any] | None, submitted: dict[str, 
 
 
 async def _validate_url(url: str, *, has_credential: bool) -> None:
-    """Run the same SSRF/TLS check a request-body guardrail URL faces, at write time.
-
-    Checked here as well as on the request path
-    (`services.guardrails.run_input_guardrails` validates every entry's URL)
-    rather than instead of it: this catches an operator's mistake at the moment
-    they make it, and the request-path check is what still holds when DNS moves
-    under a URL that was safe when it was stored.
+    """Checked at write to catch a mistake when it is made, and again on the request path, which
+    still holds when DNS moves under a URL that was safe when stored.
     """
     try:
         require_base_url(url)
@@ -665,7 +494,6 @@ async def _validate_url(url: str, *, has_credential: bool) -> None:
 
 
 def _encrypted_kwargs(validate_kwargs: dict[str, Any] | None) -> str | None:
-    """Encrypt a mandate's per-check arguments for storage. Nothing to store stays None."""
     try:
         return encrypt_mapping(validate_kwargs or None)
     except SecretBoxUnavailableError:
@@ -680,22 +508,13 @@ def _encrypted(credential: str) -> str:
 
 
 class OrganizationGuardrailService:
-    """CRUD for the caller's organization's guardrails. Writes are management-gated."""
-
     def __init__(self, db: AsyncSession):
         self.db = db
         self.organizations = OrganizationService(db, membership_listener=None)
 
     async def _manageable_organization_id(self, user: User) -> uuid.UUID:
-        """The caller's organization, having checked they may manage its guardrails.
-
-        One gate for reads and writes alike, unlike
-        `organization_pricing_service` next door, which opens its list to any
-        member. A row here names an external endpoint this gateway connects to
-        and says which of them carry a credential, which is
-        `workspace_mcp_server_service`'s reason for gating its list too. Rates
-        are not a secret from the people billed at them; an organization's
-        guardrail topology is not something every member needs.
+        """One gate for reads and writes: a row names an external endpoint this gateway connects to
+        and which carry a credential, which not every member needs.
         """
         organization = await self.organizations.get_active_organization_for_user(user)
         await self.organizations.require_active_organization_management_access(
@@ -711,18 +530,8 @@ class OrganizationGuardrailService:
         return guardrail
 
     async def _require_definition_in_organization(self, organization_id: uuid.UUID, definition_id: uuid.UUID) -> None:
-        """Refuse a mandate naming a definition this organization does not hold.
-
-        Not the isolation control: ``fk_organization_guardrails_definition``
-        carries ``organization_id`` into the reference, so another
-        organization's definition is unreachable whatever this checks. This is
-        the *answer*. A foreign key violation arrives as the same
-        ``IntegrityError`` the profile index raises, and the write path reports
-        one of those as a profile collision, so without this a caller who
-        mistyped an id is told something false about a field they got right.
-
-        A definition in another organization reads as not found, as everywhere
-        else, so this is not an existence oracle across tenants.
+        """Not the isolation control (the composite foreign key is); another organization's
+        definition reads as not found, so there is no existence oracle.
         """
         found = (
             await self.db.execute(
@@ -736,11 +545,6 @@ class OrganizationGuardrailService:
             raise OrganizationGuardrailDefinitionNotFoundError(definition_id)
 
     async def _scope_ids(self, guardrail_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[uuid.UUID]]:
-        """The scoped workspace ids for a page of guardrails, in one query.
-
-        One read for the whole page rather than one per row: the list endpoint
-        would otherwise be an N+1 over a table an organization edits by hand.
-        """
         if not guardrail_ids:
             return {}
         rows = (
@@ -767,13 +571,8 @@ class OrganizationGuardrailService:
     async def _require_workspaces_in_organization(
         self, organization_id: uuid.UUID, workspace_ids: list[uuid.UUID]
     ) -> list[uuid.UUID]:
-        """Refuse the whole write if a scope entry names a workspace elsewhere.
-
-        Checked before anything is written, so a foreign or unknown workspace id
-        fails the request rather than silently dropping that one from the scope
-        and leaving a guardrail narrower than the operator believes.
-        A workspace in another organization is reported as not found, like
-        everywhere else, so this is not an existence oracle across tenants.
+        """Checked before any write so a foreign workspace id fails instead of silently narrowing
+        the scope; reported as not found, so there is no cross-tenant existence oracle.
         """
         requested = list(dict.fromkeys(workspace_ids))
         if not requested:
@@ -789,7 +588,6 @@ class OrganizationGuardrailService:
         return requested
 
     async def _replace_scope(self, guardrail_id: uuid.UUID, workspace_ids: list[uuid.UUID]) -> None:
-        """Set the guardrail's scope to exactly ``workspace_ids``."""
         await self.db.execute(
             delete(OrganizationGuardrailWorkspace).where(
                 OrganizationGuardrailWorkspace.organization_guardrail_id == guardrail_id
@@ -807,7 +605,6 @@ class OrganizationGuardrailService:
         skip: int = 0,
         limit: int = 100,
     ) -> OrganizationGuardrailsPublic:
-        """One page of the organization's guardrails, and the total."""
         organization_id = await self._manageable_organization_id(user)
         limit = min(limit, _MAX_LIST_LIMIT)
         total = (
@@ -852,15 +649,8 @@ class OrganizationGuardrailService:
         background_tasks: BackgroundTasks | None = None,
         deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
-        """Mandate a guardrail, encrypting its credential before it is stored.
-
-        ``deployment_url`` is the operator's guardrails service, which a mandate with no ``url`` of
-        its own is sent to and whose catalog holds what it may send there.
-
-        With ``growth``, the guardrail is reported as ``GUARDRAIL_CREATED``, and
-        the organization's first as ``FIRST_GUARDRAIL_CONFIGURED`` for ``user``
-        too, derived as the first key is: a read of current state, so deleting
-        every guardrail re-arms it.
+        """``deployment_url`` is the operator's guardrails service, which a mandate with no ``url``
+        is sent to; the first-guardrail event reads current state.
         """
         organization_id = await self._manageable_organization_id(user)
 
@@ -898,10 +688,6 @@ class OrganizationGuardrailService:
             mode=request.mode,
             on=list(request.on),
             on_unavailable=request.on_unavailable,
-            # Nothing stored to restore from, so this keeps whatever was sent:
-            # a ``***`` on a create is a literal the caller typed. Written as
-            # the restore anyway, so the column's rule is visible at both writes
-            # rather than only at the one where it has an effect.
             encrypted_validate_kwargs=_encrypted_kwargs(restore_redacted_values(request.validate_kwargs, None)),
             enabled=request.enabled,
             applies_to_all_workspaces=request.applies_to_all_workspaces,
@@ -941,21 +727,15 @@ class OrganizationGuardrailService:
         request: OrganizationGuardrailUpdate,
         deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
-        """Apply the fields this request set, leaving the rest as they were.
-
-        ``deployment_url`` is as for `create_guardrail`.
-        """
         organization_id = await self._manageable_organization_id(user)
         guardrail = await self._get_or_404(organization_id, guardrail_id)
-        # Locked and read again: an edit that moved the endpoint meanwhile must be what this one decides
+        # Locked and re-read: an edit that moved the endpoint meanwhile must be what this decides
         # against, or a secret restored from the old row would land on the new endpoint.
         await self.db.refresh(guardrail, with_for_update=True)
 
         fields = request.model_fields_set
-        # Resolved before anything is written, because the URL check and the
-        # credential together decide whether an http endpoint is admissible: a
-        # request that adds a credential to a stored http URL must be refused
-        # even though it never mentioned the URL.
+        # Resolved before writing because URL and credential together decide whether an http
+        # endpoint is admissible, even if the request never names the URL.
         new_credential: Any = _UNSET
         if "credential" in fields and request.credential is not None:
             new_credential = _blank_to_none(request.credential)
@@ -966,22 +746,15 @@ class OrganizationGuardrailService:
         if "url" in fields and request.url is not None:
             new_url = _blank_to_none(request.url)
         effective_url = new_url if new_url is not _UNSET else guardrail.url
-        # Read through `model_fields_set` rather than against None, because
-        # here a sent null is the clear: see this request model's docstring.
+        # Read through ``model_fields_set`` because a sent null is the clear.
         new_definition_id: Any = request.definition_id if "definition_id" in fields else _UNSET
         effective_definition_id = new_definition_id if new_definition_id is not _UNSET else guardrail.definition_id
-        # Checked against the *pair* rather than either half, so the two ways in
-        # are both closed: adding a credential to an entry that has no endpoint,
-        # and clearing the endpoint from one that keeps its credential. Same for
-        # the backends: a request naming one of them is refused against the one
-        # already stored, which the request alone cannot see.
+        # Checked against the pair so both ways in are closed: adding a credential to an entry with
+        # no endpoint, and clearing the endpoint of one that keeps its credential.
         _require_single_backend(effective_url, effective_has_credential, effective_definition_id)
         _require_url_for_credential(effective_url, effective_has_credential)
-        # The credential and the secret arguments were entered for where the check went, and nobody is
-        # shown them, so a move does not carry them along: the edit enters them again or clears them.
-        # Nor does a secret argument stay through a change of the profile or of the arguments beside it,
-        # any of which a guardrails service may let decide where it goes. Refused before the new host
-        # is looked up.
+        # Credentials are never shown, so moving the endpoint or definition, or changing the profile
+        # or arguments, requires re-entering or clearing them.
         moves = (effective_url, effective_definition_id) != (guardrail.url, guardrail.definition_id)
         keeps_credential = new_credential is _UNSET and guardrail.encrypted_credential is not None
         reprofiles = request.profile is not None and request.profile != guardrail.profile
@@ -994,10 +767,8 @@ class OrganizationGuardrailService:
         ):
             logger.warning("Organization guardrail edit refused reason=stored_secrets_elsewhere id=%s", guardrail.id)
             raise OrganizationGuardrailCredentialRequiredError
-        # Arguments nobody can read now were entered for where the check went, and a key that opened them
-        # again would send them wherever it goes by then. Dropping them would lose them for good on a
-        # replica whose secret key is wrong or unset, and an edit never overwrites ciphertext it cannot
-        # read, so a move or a rename waits until they can be read.
+        # Unreadable arguments were entered for the old destination, and an edit never overwrites
+        # ciphertext it cannot read, so a move or rename waits until they can be read.
         if (moves or reprofiles) and stored_arguments is None and guardrail.encrypted_validate_kwargs is not None:
             logger.warning("Organization guardrail edit refused reason=arguments_unreadable id=%s", guardrail.id)
             raise OrganizationGuardrailArgumentsUnreadableError
@@ -1005,8 +776,6 @@ class OrganizationGuardrailService:
             await _validate_url(effective_url, has_credential=effective_has_credential)
         if new_definition_id is not _UNSET and new_definition_id is not None:
             await self._require_definition_in_organization(organization_id, new_definition_id)
-        # Checked when the edit sends arguments, renames the profile, or brings the entry to the
-        # operator's service; an edit of anything else (pausing it in an outage, say) is let through.
         reaches_the_service = bool(deployment_url) and (
             effective_definition_id is None
             and reaches_service(effective_url, deployment_url or "")
@@ -1030,11 +799,8 @@ class OrganizationGuardrailService:
         if applies_to_all:
             if request.workspace_ids:
                 raise OrganizationGuardrailScopeConflictError()
-            # Cleared rather than left inert. The resolver ignores these rows
-            # while the flag is set, so keeping them would change nothing today
-            # and reinstate a workspace set nobody had looked at the moment
-            # somebody switched the flag back off. Empty is the conservative
-            # direction: the entry then runs nowhere until a workspace is chosen.
+            # Cleared rather than left inert, or they would reinstate an unreviewed workspace set
+            # when the flag is switched off.
             scope_change = []
         elif request.workspace_ids is not None:
             scope_change = await self._require_workspaces_in_organization(organization_id, request.workspace_ids)
@@ -1054,9 +820,8 @@ class OrganizationGuardrailService:
         if request.on_unavailable is not None:
             guardrail.on_unavailable = request.on_unavailable
         if "validate_kwargs" in fields:
-            # ``from_model`` masks a credential-shaped entry, so an editor
-            # resubmitting the whole set sends ``***`` for the ones it was never
-            # shown; those keep their stored value.
+            # ``from_model`` masks credential-shaped entries, so a resubmitted ``***`` keeps the
+            # stored value.
             stored_kwargs = readable_mapping(guardrail.encrypted_validate_kwargs)
             if restore_is_unsafe(
                 stored_kwargs, request.validate_kwargs, sealed=guardrail.encrypted_validate_kwargs is not None
@@ -1069,16 +834,8 @@ class OrganizationGuardrailService:
         if request.applies_to_all_workspaces is not None:
             guardrail.applies_to_all_workspaces = request.applies_to_all_workspaces
 
-        # Flushed here rather than left to the commit, and *before* the scope is
-        # rewritten, for the reason `workspace_mcp_server_service.update_server`
-        # flushes: `_replace_scope` issues a DELETE, and the autoflush that
-        # statement triggers is what would emit this row's UPDATE. A profile
-        # collision would then escape from inside that helper as a raw
-        # `IntegrityError`, with the session left unrolled-back, instead of the
-        # conflict the caller is owed. Read the profile off the row first: the
-        # rollback expires every instance in the session, so reading
-        # `guardrail.profile` afterwards would be a lazy load in a place that
-        # cannot await one.
+        # Flushed first because `_replace_scope`'s DELETE autoflushes this UPDATE, letting a profile
+        # collision escape as a raw ``IntegrityError``.
         attempted_profile = guardrail.profile
         try:
             await self.db.flush()
@@ -1104,13 +861,8 @@ class OrganizationGuardrailService:
         request: OrganizationGuardrailTest,
         default_url: str | None,
     ) -> OrganizationGuardrailTestResult:
-        """Post some text to the service a mandate names and return its verdict.
-
-        The endpoint, credential and safety check a request would use, but run
-        as ``block`` with ``on_unavailable="block"`` whatever is stored, so a
-        failure is reported rather than recorded as inconclusive. An answer with
-        no verdict comes back as it is. Works on a paused mandate too: pausing
-        stops it running, not being checked.
+        """Runs as ``block`` with ``on_unavailable="block"`` whatever is stored, so a failure is
+        reported rather than recorded as inconclusive. Works on a paused mandate too.
         """
         organization_id = await self._manageable_organization_id(user)
         guardrail = await self._get_or_404(organization_id, guardrail_id)
@@ -1134,9 +886,8 @@ class OrganizationGuardrailService:
             if "validate_kwargs" in request.model_fields_set
             else stored_kwargs
         ) or {}
-        # Ends the read, so no transaction idles over a call of up to 30 seconds.
+        # Ends the read so no transaction idles over a call of up to 30 seconds.
         await self.db.rollback()
-        # After the read has ended, since the catalog may be fetched from the service.
         await _require_declared_arguments(profile, url, None, validate_kwargs, default_url)
 
         config = GuardrailConfig(
@@ -1166,21 +917,14 @@ class OrganizationGuardrailService:
         )
 
     async def delete_guardrail(self, *, user: User, guardrail_id: uuid.UUID) -> None:
-        """Drop the guardrail and its scope rows, which cascade with it."""
         organization_id = await self._manageable_organization_id(user)
         guardrail = await self._get_or_404(organization_id, guardrail_id)
         await self.db.delete(guardrail)
         await self._commit()
 
     async def _commit(self) -> None:
-        """Commit, rolling back before any failure escapes.
-
-        Required rather than tidy: SQLAlchemy leaves a session with a failed
-        flush unusable, so a caller that skips the rollback gets
-        ``PendingRollbackError`` from the next statement instead of the error
-        that actually happened. Everything is re-raised after the
-        rollback, ``IntegrityError`` included, which is what the unique-profile
-        handling above catches.
+        """A failed flush leaves the session unusable, so skipping the rollback raises
+        ``PendingRollbackError`` instead of the real error.
         """
         try:
             await self.db.commit()
@@ -1190,11 +934,8 @@ class OrganizationGuardrailService:
 
 
 def _blank_to_none(value: str | None) -> str | None:
-    """Treat a whitespace-only value as absent.
-
-    A cleared text input arrives as ``""``, which is how this surface's
-    three-state fields say "clear it"; storing the empty string instead would
-    read as configured while carrying nothing.
+    """A cleared text input arrives as ``""``, which is how the three-state fields say "clear it";
+    storing it would read as configured while carrying nothing.
     """
     if value is None:
         return None
