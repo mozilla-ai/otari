@@ -39,12 +39,13 @@ a query; £3 on Business, up to 40; Enterprise by arrangement, up to 100.
 """
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError
+from any_search._response import read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchError, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 10
@@ -208,7 +209,8 @@ class MojeekProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/search"
         response = await self._http.request("GET", endpoint, params=params)
-        body = _body(response)
+        # Mojeek's failures carry a plain body and no code, so the tag is always http_error.
+        body = read_json_object(self.METADATA.name, response)
         answer = body.get("response")
         if not isinstance(answer, dict) or not isinstance(answer.get("status"), str):
             raise _unexpected(response)
@@ -232,32 +234,13 @@ def _since(time_range: TimeRange) -> str:
     return time_range
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Mojeek answered with, or raise the HTTP failure.
-
-    Mojeek's failures carry a plain body and no code, so the tag is always
-    ``http_error``.
-    """
-    if response.status_code >= 400:
-        raise ProviderError(MojeekProvider.METADATA.name, response.status_code, "http_error")
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise ProviderError(MojeekProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
-
-
 def _status_tag(status: str) -> str:
     """The tag for a status other than ``OK``, from how it starts, so none of Mojeek's text reaches an error."""
     lowered = status.lower()
     return next((tag for start, tag in _STATUS_TAGS if lowered.startswith(start)), "error")
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Mojeek documents, or carries one of the wrong type."""
-    return ProviderError(MojeekProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, MojeekProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:

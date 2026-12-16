@@ -153,6 +153,7 @@ def test_a_playground_completion_is_not_integration_traffic(
     assert usage.workspace_id == world.workspaces["alpha_one"]
     assert usage.endpoint == PLAYGROUND_USAGE_ENDPOINT
     assert usage.integration_traffic is False
+    assert usage.harness == "otari-playground"
 
 
 # What Claude Code sends, which names it as the harness without any session header.

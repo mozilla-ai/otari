@@ -30,13 +30,14 @@ Pricing, read 2026-11-14, https://brave.com/search/api/: $5 per 1,000
 requests, with $5 of free credit a month. Only successful requests are billed.
 """
 
-from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._errors import safe_tag
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 20
@@ -150,7 +151,7 @@ class BraveProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/res/v1/web/search"
         response = await self._http.request("GET", endpoint, params=params, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         hits: list[SearchHit] = []
         # Brave leaves ``web`` out, or sends it as null, when it found nothing.
         web = body.get("web")
@@ -163,25 +164,14 @@ class BraveProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Brave answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        error = body.get("error") if isinstance(body, dict) else None
-        code = safe_tag(error.get("code")) if isinstance(error, dict) else None
-        tag = code.lower() if code else "http_error"
-        raise ProviderError(BraveProvider.METADATA.name, response.status_code, tag)
-    if not isinstance(body, dict):
-        raise ProviderError(BraveProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """Brave's ``error.code``, lowercased."""
+    error = body.get("error")
+    code = safe_tag(error.get("code")) if isinstance(error, dict) else None
+    return code.lower() if code else None
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """The error for a successful answer with a required field missing, or a field of the wrong type."""
-    return ProviderError(BraveProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, BraveProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
@@ -190,18 +180,10 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
     url, title, description = item.get("url"), item.get("title"), item.get("description") or ""
     if not isinstance(url, str) or not url or not isinstance(title, str) or not isinstance(description, str):
         raise _unexpected(response)
-    return SearchHit(url=url, title=title, snippet=description, published=_published(item, response), raw=item)
-
-
-def _published(item: dict[str, Any], response: httpx.Response) -> datetime | None:
-    """``page_age`` as an aware datetime, or ``None`` when Brave sends none or one that does not parse."""
-    value = item.get("page_age")
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise _unexpected(response)
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return published if published.tzinfo is not None else published.replace(tzinfo=UTC)
+    return SearchHit(
+        url=url,
+        title=title,
+        snippet=description,
+        published=parse_iso_datetime(item.get("page_age"), provider=BraveProvider.METADATA.name, response=response),
+        raw=item,
+    )

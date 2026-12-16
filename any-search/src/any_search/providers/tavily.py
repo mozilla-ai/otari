@@ -36,12 +36,13 @@ $0.008 a credit pay-as-you-go, $0.005 to $0.0075 on a monthly plan.
 
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError
+from any_search._response import read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 20
@@ -137,7 +138,7 @@ class TavilyProvider(AnySearch):
         response = await self._http.request(
             "POST", endpoint, json=payload, headers={"Authorization": f"Bearer {self._api_key or ''}"}
         )
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -146,23 +147,12 @@ class TavilyProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Tavily answered with, or raise the error it signaled."""
-    if response.status_code >= 400:
-        tag = _STATUS_TAGS.get(response.status_code, "http_error")
-        raise ProviderError(TavilyProvider.METADATA.name, response.status_code, tag)
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise ProviderError(TavilyProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status; Tavily's error body is a sentence."""
+    return _STATUS_TAGS.get(status)
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """The error for a successful answer with a required field missing, or a field of the wrong type."""
-    return ProviderError(TavilyProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, TavilyProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:

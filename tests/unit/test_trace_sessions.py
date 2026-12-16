@@ -588,3 +588,14 @@ def test_client_tool_spans_count_against_the_span_budget() -> None:
 
     assert len([span for span in write.spans if span.kind == "tool"]) == 2
     assert trace.dropped == 18
+
+
+@pytest.mark.parametrize("agent", ["otari-playground/1.0", "Otari-Playground/2.0 (browser)", "otari-playground"])
+def test_a_client_cannot_name_itself_the_playground(agent: str) -> None:
+    assert harness_of({"user-agent": agent}) is None
+    assert RequestClient.of({"user-agent": agent}).harness is None
+
+
+def test_only_the_playground_route_names_the_playground() -> None:
+    assert RequestClient.playground() == RequestClient("otari-playground", None, None)
+    assert RequestClient.of({"user-agent": "Mozilla/5.0 (Macintosh)"}).harness == "mozilla"
