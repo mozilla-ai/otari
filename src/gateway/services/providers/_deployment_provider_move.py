@@ -1,12 +1,3 @@
-"""How a deployment provider the retired dashboard page stored moves onto a hosted provider.
-
-A ``provider_credentials`` row becomes a hosted provider of the same name, so
-an ``instance:model`` selector keeps reaching it, served by the implementation
-the row declares. Every model the provider lists is offered and switched on,
-priced or not, as the row served them. This module plans one row; the service
-creates the hosted provider and removes the row.
-"""
-
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,8 +21,6 @@ from gateway.services.secret_box import (
 
 @dataclass
 class PlannedMove:
-    """One row's plan: what the preview shows, and the create that moves it when there is one."""
-
     row: DeploymentProviderMigrationRowPublic
     create: HostedProviderCreateRequest | None = field(default=None, repr=False)
     name: str | None = None
@@ -39,12 +28,6 @@ class PlannedMove:
 
 
 def plan_move(credential: ProviderCredential, *, hosted_names: set[str], configured_instances: set[str]) -> PlannedMove:
-    """Plan the move of one stored deployment provider.
-
-    ``hosted_names`` are the stored hosted providers, whose names are taken;
-    ``configured_instances`` the ``providers:`` instances config.yml declares,
-    which keep being served ahead of every hosted provider.
-    """
     instance = credential.instance
     declared = credential.provider_type or instance
     public = DeploymentProviderMigrationRowPublic(
