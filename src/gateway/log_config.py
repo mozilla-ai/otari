@@ -77,6 +77,31 @@ class ProbeAccessFilter(logging.Filter):
         return status >= 400 or path.partition("?")[0] not in self._paths
 
 
+# uvicorn's access record: ``(client, method, path with query, HTTP version, status)``.
+_ACCESS_MESSAGE = '%s - "%s %s HTTP/%s" %d'
+# ``%.0s`` takes the emptied client argument and prints nothing, so the tuple keeps its five items.
+_ACCESS_MESSAGE_WITHOUT_CLIENT = '%.0s"%s %s HTTP/%s" %d'
+_ACCESS_FORMAT_WITHOUT_CLIENT = '%(levelprefix)s "%(request_line)s" %(status_code)s'
+
+
+class ClientAddressFilter(logging.Filter):
+    """Empty the caller's address in uvicorn's access record, which keeps its five arguments.
+
+    A person's IP address is stored only with their consent, and a log line is
+    stored too. Set on the ``uvicorn.access`` logger, not on a handler, because
+    a logger's filter runs before every handler: one attached later, such as an
+    OpenTelemetry exporter that reads the formatted message, never sees the
+    address either.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.msg == _ACCESS_MESSAGE and isinstance(args, tuple) and len(args) == 5:
+            record.msg = _ACCESS_MESSAGE_WITHOUT_CLIENT
+            record.args = ("", *args[1:])
+        return True
+
+
 def uvicorn_log_config(level: int = logging.INFO, probe_paths: tuple[str, ...] = ()) -> dict[str, Any]:
     """uvicorn's own logging config, with its handlers masking credentials as the gateway's does.
 
@@ -88,12 +113,15 @@ def uvicorn_log_config(level: int = logging.INFO, probe_paths: tuple[str, ...] =
     complete") repeat what the gateway says itself at startup, so they print
     only when ``level`` is DEBUG, and so do the access lines of successful
     requests to ``probe_paths``. Its warnings, errors and every other access
-    line are unchanged.
+    line are unchanged, except that no access line carries the caller's address.
     """
     from uvicorn.config import LOGGING_CONFIG
 
     config = copy.deepcopy(LOGGING_CONFIG)
     config.setdefault("filters", {})["mask_credentials"] = {"()": CredentialMaskingFilter}
+    config["filters"]["no_client_address"] = {"()": ClientAddressFilter}
+    config["loggers"]["uvicorn.access"].setdefault("filters", []).append("no_client_address")
+    config["formatters"]["access"]["fmt"] = _ACCESS_FORMAT_WITHOUT_CLIENT
     for handler in config["handlers"].values():
         handler.setdefault("filters", []).append("mask_credentials")
     if level > logging.DEBUG:

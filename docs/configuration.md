@@ -1089,7 +1089,8 @@ provider to it and offers no checkbox.
 
 Each person agrees through an optional checkbox at signup or on the account
 page, and can withdraw it there. Only that checkbox stores an address; see
-[Sign-in](sign-in.md) for what it stores. The agreement is each person's own:
+[Sign-in](sign-in.md) for what it stores. The access log and the gateway's own
+log lines leave the caller's address out. The agreement is each person's own:
 
 - A key or dashboard session that bills to a person's account, whoever issued
   it, is held to that person's agreement: the listed providers are closed to it
