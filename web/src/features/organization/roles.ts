@@ -62,9 +62,8 @@ export const MEMBERSHIP_ROLE_OPTIONS = MEMBERSHIP_ROLES.map((role) => ({
 export const MEMBERSHIP_ROLE_DESCRIPTIONS: Readonly<
   Record<MembershipRole, string>
 > = {
-  member:
-    "Creates their own API keys. Sees their workspace’s sessions and spend.",
-  viewer: "Sees their workspace’s sessions and spend. Cannot create API keys.",
+  member: "Creates their own API keys. Sees their own sessions and spend.",
+  viewer: "Sees their own sessions and spend. Cannot create API keys.",
   admin:
     "A member of every workspace. Manages people, limits, providers and billing.",
   owner: "Everything an admin can do, and can make other people owners.",

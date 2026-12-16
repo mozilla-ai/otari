@@ -69,6 +69,11 @@ operations, a separately scoped endpoint serves it to the caller's own
 organization: `/api/v1/organizations/me/usage` for usage, and
 `/api/v1/organizations/me/keys` for a member's own API keys.
 
+The organization usage log, count, summary and series follow the
+[visibility rules for requests](review-usage-and-requests.md#requests).
+The server applies them before filtering or grouping rows. The same rules
+apply to receipts and subagent savings.
+
 An API key reaches the routes its [scopes](api-keys.md#scopes) name, and is
 refused the others with `403` naming the scope it lacks (the MCP routes answer
 with a fixed `forbidden` error that names none):

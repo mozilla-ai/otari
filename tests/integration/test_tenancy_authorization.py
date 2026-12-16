@@ -932,10 +932,10 @@ async def test_an_owner_may_read_every_workspace_in_their_organization(async_db:
     second = await _workspace(async_db, organization, name="Second")
     elsewhere = await _workspace(async_db, await _organization(async_db, slug="other"), name="Elsewhere")
 
-    workspaces = await _access(async_db).readable_workspaces(user=owner, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=owner, workspace_id=None)
 
-    assert isinstance(workspaces, Select)
-    covered = set((await async_db.execute(workspaces)).scalars())
+    assert isinstance(scope.workspaces, Select)
+    covered = set((await async_db.execute(scope.workspaces)).scalars())
     assert {first.id, second.id} <= covered
     assert elsewhere.id not in covered
 
@@ -946,9 +946,10 @@ async def test_a_member_may_read_the_workspaces_they_belong_to(async_db: AsyncSe
     theirs = await _workspace(async_db, organization, name="Theirs", owner=member)
     await _workspace(async_db, organization, name="Not theirs")
 
-    workspaces = await _access(async_db).readable_workspaces(user=member, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=member, workspace_id=None)
 
-    assert workspaces == [theirs.id]
+    assert scope.workspaces == [theirs.id]
+    assert scope.managed_workspaces == {theirs.id}
 
 
 async def test_a_member_of_no_workspace_may_read_none_rather_than_being_refused(async_db: AsyncSession) -> None:
@@ -956,9 +957,9 @@ async def test_a_member_of_no_workspace_may_read_none_rather_than_being_refused(
     member = await _member(async_db, organization, role="member", full_name="Member")
     await _workspace(async_db, organization, name="Not theirs")
 
-    workspaces = await _access(async_db).readable_workspaces(user=member, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=member, workspace_id=None)
 
-    assert workspaces == []
+    assert scope.workspaces == []
 
 
 async def test_a_readable_workspace_narrows_what_may_be_read(async_db: AsyncSession) -> None:
@@ -966,9 +967,9 @@ async def test_a_readable_workspace_narrows_what_may_be_read(async_db: AsyncSess
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     workspace = await _workspace(async_db, organization, name="Narrowed")
 
-    workspaces = await _access(async_db).readable_workspaces(user=owner, workspace_id=workspace.id)
+    scope = await _access(async_db).readable_usage(user=owner, workspace_id=workspace.id)
 
-    assert workspaces == [workspace.id]
+    assert scope.workspaces == [workspace.id]
 
 
 async def test_a_workspace_the_caller_may_not_read_is_not_found(async_db: AsyncSession) -> None:
@@ -979,7 +980,7 @@ async def test_a_workspace_the_caller_may_not_read_is_not_found(async_db: AsyncS
 
     for workspace in (not_theirs, other_organization):
         with pytest.raises(WorkspaceNotFoundError):
-            await _access(async_db).readable_workspaces(user=member, workspace_id=workspace.id)
+            await _access(async_db).readable_usage(user=member, workspace_id=workspace.id)
 
 
 # =============================================================================

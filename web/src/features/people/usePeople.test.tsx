@@ -64,6 +64,7 @@ async function renderFailing(
     role?: "owner" | "member"
     /** Their role in both workspaces; the same unless said. */
     workspaceRole?: "admin"
+    dataRole?: "admin"
   } = {},
 ) {
   if (!answers.noWorkspace) {
@@ -98,7 +99,11 @@ async function renderFailing(
                   {
                     workspace_id: "ws-data",
                     name: "Data",
-                    role: answers.workspaceRole ?? answers.role ?? "owner",
+                    role:
+                      answers.dataRole ??
+                      answers.workspaceRole ??
+                      answers.role ??
+                      "owner",
                   },
                 ],
           }),
@@ -412,6 +417,35 @@ describe("People, in a workspace", () => {
     },
   )
 
+  it("keeps a coworker’s usage private in a workspace the reader does not manage", async () => {
+    await renderFailing(<PeoplePage />, "/people", undefined, [ADA], {
+      ...ADAS,
+      role: "member",
+      dataRole: "admin",
+    })
+    const row = await screen.findByRole("row", { name: /Ada Lovelace/ })
+    expect(within(row).getByText("Private")).toBeVisible()
+    expect(within(row).queryByText("$12.50")).toBeNull()
+  })
+
+  it("shows historical spend with no counted requests after a teammate leaves the managed workspace", async () => {
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [{ ...ADA, role: "member", workspaces: WEI.workspaces }],
+      {
+        usageGroups: [usedBy("user-ada", { cost: 12.5 })],
+        role: "member",
+        dataRole: "admin",
+      },
+    )
+    expect(
+      await screen.findByText("Usage includes only the workspaces you manage."),
+    ).toBeVisible()
+    expect(screen.getByText("$12.50")).toBeVisible()
+  })
+
   it("reads an organization admin's page for them alone, added to no workspace", async () => {
     const seen: string[] = []
     await renderFailing(
@@ -534,6 +568,21 @@ describe("A person's page, read by a member", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
+  })
+
+  it("keeps a teammate’s models and sessions off their profile", async () => {
+    await renderFailing(
+      <PersonPage personId="om-wei" />,
+      "/people/om-wei",
+      undefined,
+      [WEI],
+      { role: "member" },
+    )
+    expect(
+      await screen.findByText(/only see another person’s usage/),
+    ).toBeVisible()
+    expect(screen.queryByText("Models this month")).toBeNull()
+    expect(screen.queryByRole("link", { name: "All sessions" })).toBeNull()
   })
 
   it("names the roster's amount the workspace's limit for each person, not the person's", async () => {

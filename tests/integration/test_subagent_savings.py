@@ -67,7 +67,13 @@ def decided(world: _World, db_session_factory: Callable[[], Session]) -> Iterato
             [
                 _decision(one, "Explore", "0.01", **_reported("estimated", "1.00", "0.20")),
                 # The cheaper model cost more: a loss.
-                _decision(one, "Plan", "0.01", **_reported("estimated", "0.10", "0.30")),
+                _decision(
+                    one,
+                    "Plan",
+                    "0.01",
+                    user_id=str(world.users["alpha_member"]),
+                    **_reported("estimated", "0.10", "0.30"),
+                ),
                 _decision(one, "Explore", "0.02"),
                 _decision(
                     one,
@@ -139,12 +145,12 @@ def test_measured_and_estimated_are_told_apart(client: TestClient, decided: _Wor
     assert (estimated["baseline_cost"], estimated["actual_cost"]) == (pytest.approx(6.1), pytest.approx(1.5))
 
 
-def test_a_member_reads_only_the_workspaces_they_belong_to(client: TestClient, decided: _World) -> None:
-    totals = _savings(client, decided, "alpha_member")["totals"]
-
-    assert totals["decisions"] == 5
-    assert (totals["baseline_cost"], totals["router_cost"]) == (pytest.approx(3.1), pytest.approx(0.05))
-    assert totals["net_saved"] == pytest.approx(3.1 - 1.5 - 0.05)
+def test_a_member_reads_only_their_own_decisions_and_failures(client: TestClient, decided: _World) -> None:
+    body = _savings(client, decided, "alpha_member")
+    assert body["totals"]["decisions"] == 1
+    assert body["totals"]["router_unanswered"] == 0
+    assert body["totals"]["net_saved"] == pytest.approx(-0.21)
+    assert [row["agent_type"] for row in body["by_agent_type"]] == ["Plan"]
 
 
 def test_someone_in_no_workspace_reads_nothing(client: TestClient, decided: _World) -> None:
