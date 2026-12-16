@@ -369,6 +369,11 @@ def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
     with ThreadPoolExecutor(len(ranges)) as pool:
         list(pool.map(lambda r: _insert_usage(variant, tenant, *r), ranges))
     with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
+        # Written past the hourly rollup, into hours its worker may already have built; emptied,
+        # the rollup is built again from them.
+        if conn.execute("SELECT to_regclass('usage_hourly')").fetchone()[0] is not None:
+            conn.execute("DELETE FROM usage_hourly")
+            conn.execute("DELETE FROM usage_hourly_coverage")
         conn.execute("VACUUM ANALYZE usage_logs")
         size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
     marker.touch()
