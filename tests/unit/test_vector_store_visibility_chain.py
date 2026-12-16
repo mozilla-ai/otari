@@ -13,6 +13,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.exc import OperationalError
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 
@@ -241,3 +242,33 @@ def test_a_private_store_holds_the_downgrade(sqlite_before: tuple[Config, Engine
         command.downgrade(config, target)
 
     assert _read(engine, store_id) == ("private", None)
+
+
+def test_no_store_is_written_between_the_downgrades_check_and_its_changes(
+    sqlite_before: tuple[Config, Engine],
+) -> None:
+    """The driver opens a transaction at the first row written, so the check alone would hold nothing."""
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    workspace_id = _workspace(engine)
+    attempts: list[str] = []
+
+    def write_a_private_store(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if attempts or not statement.lstrip().startswith("DROP INDEX"):
+            return
+        attempts.append("written")
+        late = create_engine(engine.url, connect_args={"timeout": 0})
+        try:
+            _store(late, workspace_id)
+        except OperationalError as exc:
+            attempts[0] = str(exc.orig)
+        finally:
+            late.dispose()
+
+    event.listen(Engine, "before_cursor_execute", write_a_private_store)
+    try:
+        command.downgrade(config, _BEFORE)
+    finally:
+        event.remove(Engine, "before_cursor_execute", write_a_private_store)
+
+    assert attempts == ["database is locked"]

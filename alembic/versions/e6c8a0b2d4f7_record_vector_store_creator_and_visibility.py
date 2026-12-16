@@ -95,7 +95,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema, refused before any change while a store or a forgotten store's record is private."""
-    if op.get_bind().dialect.name == "postgresql":
+    if op.get_bind().dialect.name == "sqlite":
+        # The driver begins a transaction only at the first row written, which would leave the check outside it.
+        op.execute("BEGIN IMMEDIATE")
+    else:
         # Held from before the check, so an instance still running commits no private row between it and the drops.
         # The mode the drops need anyway: raised from a weaker one, two waiters could deadlock.
         op.execute("LOCK TABLE vector_stores, vector_store_files, forgotten_vector_stores IN ACCESS EXCLUSIVE MODE")
