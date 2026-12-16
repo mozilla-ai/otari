@@ -279,6 +279,26 @@ async def throttle_early_rejection(*args: Any, **kwargs: Any) -> bool:
     return await fn(*args, **kwargs)
 
 
+async def refuse_stored_state_on_hosted_credential(
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
+) -> None:
+    """Paying cannot make this request servable, so it is refused before anything is admitted,
+    claimed or held.
+    """
+    refusal = ctx.stored_state_refusal
+    if refusal is None or not served.deployment_paid or _walks_candidates(ctx):
+        return
+    await _record_refusal(
+        ctx,
+        served,
+        adapter=adapter,
+        detail=str(refusal.detail),
+        status_code=refusal.status_code,
+        error_code=error_code_of(refusal.headers),
+    )
+    raise refusal
+
+
 async def _hold_at_deployment_paid_rate(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
 ) -> None:
@@ -425,7 +445,7 @@ async def _admit_or_refuse(
         )
         exc = await _explained_refusal(ctx, refusal, billing=billing)
         detail = exc.public_message
-        await _record_funding_refusal(
+        await _record_refusal(
             ctx,
             resolved,
             adapter=adapter,
@@ -461,7 +481,7 @@ async def _admit_or_refuse(
         )
     except HTTPException as exc:
         detail = str(exc.detail)
-        await _record_funding_refusal(ctx, resolved, adapter=adapter, detail=detail, status_code=exc.status_code)
+        await _record_refusal(ctx, resolved, adapter=adapter, detail=detail, status_code=exc.status_code)
         raise adapter.error(exc.status_code, detail, ErrorKind.RATE_LIMIT, headers=dict(exc.headers or {})) from exc
     except asyncio.CancelledError:
         await release_reservation(ctx)
@@ -564,7 +584,7 @@ async def _take_sponsorship_claim(
             ctx.request_id,
         )
         detail = exc.public_message
-        await _record_funding_refusal(
+        await _record_refusal(
             ctx,
             served,
             adapter=adapter,
@@ -644,7 +664,7 @@ async def _funding_unavailable(
     *,
     adapter: FormatAdapter[Any, Any],
 ) -> HTTPException:
-    await _record_funding_refusal(
+    await _record_refusal(
         ctx,
         resolved,
         adapter=adapter,
@@ -654,7 +674,7 @@ async def _funding_unavailable(
     return adapter.error(503, FUNDS_CHECK_UNAVAILABLE_DETAIL, ErrorKind.API)
 
 
-async def _record_funding_refusal(
+async def _record_refusal(
     ctx: RequestContext,
     resolved: ResolvedProvider,
     *,
@@ -807,6 +827,10 @@ def _hosted_candidate(
             raise CandidateCannotServe(
                 HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
             ) from exc
+        if served is not None and ctx.stored_state_refusal is not None:
+            if ctx.plan is not None and ctx.plan.automatic is not None:
+                ctx.plan.automatic.forget(attempt)
+            raise CandidateCannotServe(ctx.stored_state_refusal)
         if served is None:
             if _terms_of(ctx) is not None and ctx.organization_id is not None:
                 # Terms are served only on a credential the deployment pays for; a candidate on any other
