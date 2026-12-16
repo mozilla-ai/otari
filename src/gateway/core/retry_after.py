@@ -1,16 +1,11 @@
-"""The ``Retry-After`` value a deployment relays from a peer it called."""
-
 import math
 
 MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60
 
 
 def bounded_retry_after(raw: object) -> str | None:
-    """Return ``raw`` as whole seconds capped at one day, or ``None`` when it is not a usable delay.
-
-    The result is a re-serialized number, so no text a peer chooses reaches a response header.
-    Fractional seconds round up, so a client does not retry before the delay the peer named.
-    An HTTP date is dropped, because a value that cannot be bounded is not safe to relay.
+    """The result is a re-serialized number, so no peer-chosen text reaches a response header; an
+    HTTP date is dropped as unbounded.
     """
     if not isinstance(raw, str):
         return None
