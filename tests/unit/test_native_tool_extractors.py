@@ -1376,10 +1376,13 @@ def test_openai_code_interpreter_stream_matches_the_response_without_keeping_cod
     assert extractor is not None
     accumulator = extractor.accumulator()
     events = json.loads((FIXTURES / "openai" / "code_interpreter_events.json").read_text())
-    for event in events[:-2]:
+    done = next(
+        index for index, event in enumerate(events) if event["type"] == "response.code_interpreter_call_code.done"
+    )
+    for event in events[:done]:
         accumulator.feed(event)
-        assert "range(100" not in repr(vars(accumulator))
-    for event in events[-2:]:
+        assert "range(100" not in repr(vars(accumulator)["state"].rows)
+    for event in events[done:]:
         accumulator.feed(event)
     expected = extractor.extract(_openai_code_response())
     assert expected
@@ -1500,3 +1503,23 @@ def test_anthropic_python_execution_accepts_the_sdk_and_any_llm_shapes() -> None
     message = _anthropic_code_message("code_execution_20250522_response.json")
     assert extractor.extract(MessageResponse.model_validate(message.model_dump())) == expected
     assert extractor.extract(_convert_response(message)) == expected
+
+
+@pytest.mark.parametrize(
+    ("stop_before", "code"),
+    [
+        ("response.output_item.done", "print(sum(i * i for i in range(100)))"),
+        ("response.code_interpreter_call_code.done", None),
+    ],
+)
+def test_openai_interrupted_code_interpreter_stream_keeps_only_complete_code(
+    stop_before: str, code: str | None
+) -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    accumulator = extractor.accumulator()
+    events = json.loads((FIXTURES / "openai" / "code_interpreter_events.json").read_text())
+    for event in events[: next(index for index, event in enumerate(events) if event["type"] == stop_before)]:
+        accumulator.feed(event)
+    [observation] = accumulator.finalize()
+    assert (json.loads(observation.input)["code"] if observation.input else None) == code

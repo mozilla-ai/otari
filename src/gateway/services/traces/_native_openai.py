@@ -43,12 +43,17 @@ class _OpenAIAccumulator:
             self.state.conclude(identity, "ok")
         elif status == "failed":
             self.state.conclude(identity, "error")
-        self.state.arguments(identity, {"type": "python", "code": field(item, "code")}, ("type", "code"))
+        self._code_input(identity, field(item, "code"))
         outputs = field(item, "outputs")
         if isinstance(outputs, list):
             logs = [field(output, "logs") for output in outputs if field(output, "type") == "logs"]
             images = [field(output, "url") for output in outputs if field(output, "type") == "image"]
             self.state.record(identity, {"images": images, "logs": logs}, ("images", "logs"))
+
+    def _code_input(self, identity: str | None, code: object) -> None:
+        # The added item carries an empty placeholder until the code is streamed.
+        if isinstance(code, str) and code:
+            self.state.arguments(identity, {"type": "python", "code": code}, ("type", "code"))
 
     def _search(self, item: object, *, new: bool) -> None:
         identity = self.state.invoke(field(item, "id"), new=new)
@@ -81,6 +86,12 @@ class _OpenAIAccumulator:
                 identity = self.state.invoke(field(event, "item_id"), _PROGRESS[kind], new=new)
                 if kind.endswith(".completed"):
                     self.state.conclude(identity, "ok")
+        elif kind == "response.code_interpreter_call_code.done":
+            new = self._new(field(event, "output_index"))
+            if new is not None:
+                self._code_input(
+                    self.state.invoke(field(event, "item_id"), "code_interpreter", new=new), field(event, "code")
+                )
         elif kind in ("response.completed", "response.incomplete", "response.failed"):
             output = field(field(event, "response"), "output")
             if isinstance(output, list):
