@@ -120,7 +120,7 @@ def reset_policy_cache() -> None:
 def effective_policies(
     config: GatewayConfig, user_id: str | None = None, *, workspace_id: uuid.UUID | None = None
 ) -> dict[str, PolicySpec]:
-    """Precedence, most specific last: user-scoped stored, then config.yml, then workspace-wide
+    """On a name clash, user-scoped stored wins over config.yml, which wins over workspace-wide
     stored.
     """
     if not config.routing.enabled:

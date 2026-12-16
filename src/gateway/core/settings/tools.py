@@ -232,8 +232,8 @@ def _validate_tool_entry(kind: ToolKind, name: str, entry: Any) -> str:
 
 
 def validate_search_tool_entry(name: str, entry: Any) -> None:
-    """A missing backend URL is not fatal at load; an entry that breaks the other name or option
-    rules loads with a warning.
+    """An empty name, a name with ``/`` or a non-mapping entry raises; a missing backend URL and the
+    other name and option rules only warn at startup.
     """
     _validate_tool_entry("search", name, entry)
     fetch_tool = entry.get("fetch_tool")
@@ -491,8 +491,8 @@ class ToolSettings(BaseModel):
         ]
 
     def warn_about_half_configured_web_search(self) -> None:
-        """A provider named without a key falls through to web_search_url and answers every
-        otari_web_search with a silent not-configured 400.
+        """A provider named without a key falls through to ``web_search_url``; with no usable backend
+        left, every otari_web_search answers a silent not-configured 400.
         """
         if bool(self.web_search_provider) == bool(self.web_search_provider_api_key):
             return
