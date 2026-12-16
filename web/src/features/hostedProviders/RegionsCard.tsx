@@ -13,6 +13,7 @@ import {
   useRemoveHostedProviderRegion,
   useUpdateHostedProviderRegion,
 } from "@/shared/api/hostedProviders"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { dataLocationLabel, orderedRegions } from "./dataLocations"
 import { RegionFormDialog } from "./RegionFormDialog"
@@ -68,6 +69,7 @@ export function RegionsCard({
 }) {
   const update = useUpdateHostedProviderRegion(provider.name)
   const remove = useRemoveHostedProviderRegion(provider.name)
+  const toast = useToast()
   const [editingSlug, setEditingSlug] = useState("")
   const [editOpening, setEditOpening] = useState(0)
   const [removingSlug, setRemovingSlug] = useState("")
@@ -279,12 +281,25 @@ export function RegionsCard({
         confirmLabel="Switch off"
         isPending={update.isPending}
         error={update.error}
-        onConfirm={() =>
+        onConfirm={() => {
+          const slug = switchingOffSlug
+          const label = switchingOff?.label ?? slug
           update.mutate(
-            { slug: switchingOffSlug, body: { enabled: false } },
-            { onSuccess: () => setSwitchingOffSlug("") },
+            { slug, body: { enabled: false } },
+            {
+              onSuccess: () => {
+                setSwitchingOffSlug("")
+                toast.show({
+                  title: "Region switched off",
+                  description: label,
+                  actionLabel: "Undo",
+                  onAction: () =>
+                    update.mutate({ slug, body: { enabled: true } }),
+                })
+              },
+            },
           )
-        }
+        }}
       />
       <ConfirmDialog
         isOpen={removing !== undefined}

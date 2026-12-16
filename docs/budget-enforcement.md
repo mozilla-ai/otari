@@ -132,6 +132,34 @@ all of its end users' in-flight requests together.
 A hold left by a crashed request is returned after `budget_reservation_ttl_sec`
 (15 minutes by default); see [Budget enforcement](configuration.md#budget-enforcement).
 
+### A stream the client leaves
+
+What a stream the client leaves is billed depends on the model, as models.dev
+describes it:
+
+- **A reasoning model, or a model models.dev does not describe.** The provider
+  bills reasoning it never streams, and reports what it billed only in the
+  stream's last chunk. So Otari keeps reading the stream after the client
+  leaves, for up to `stream_abandoned_usage_wait_seconds` (60 by default),
+  sends nothing it reads anywhere, and bills the usage the provider reports.
+  Stopping such a stream therefore costs the whole answer the provider wrote,
+  not just the part the client saw. When that usage does not arrive in time,
+  the request settles at its hold under the `estimate` and `fail` policies: its
+  prompt and its whole output limit, priced as admission priced it, or what the
+  provider reported where that costs more. The usage row records only the
+  tokens the provider reported. Until it settles, the request keeps its hold
+  and its concurrency slot.
+- **A model that does not reason.** Otari closes the stream at once and bills
+  the provider's reported usage or an estimate from the prompt and the text
+  already streamed.
+- **A request that runs Otari's tools.** The stream is closed at once, since
+  reading on would run tools for a client that has gone, and under `estimate`
+  and `fail` the request settles at its hold, or at the rounds the provider
+  answered where they cost more.
+
+A model priced per request is charged its rate in every case. See
+[Cost of a failed or interrupted request](api-reference.md#cost-of-a-failed-or-interrupted-request).
+
 ## Per-minute limits
 
 `rpm_limit` and `tpm_limit` count what each request used: a request is admitted

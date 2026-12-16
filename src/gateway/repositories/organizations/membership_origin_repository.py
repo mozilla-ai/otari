@@ -1,5 +1,3 @@
-"""Data access for the audit record of who invited each member."""
-
 import uuid
 from datetime import datetime
 from typing import Never
@@ -13,8 +11,6 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class MembershipOriginRepository(BaseRepository[OrganizationMembershipOrigin, Never, Never]):
-    """Saves the audit record of who invited a member, when they were invited, and when they joined."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, OrganizationMembershipOrigin)
 
@@ -26,9 +22,8 @@ class MembershipOriginRepository(BaseRepository[OrganizationMembershipOrigin, Ne
         invited_at: datetime,
         joined_at: datetime,
     ) -> None:
-        """Save one member's audit record in the current transaction.
-
-        A member who left and was invited again keeps one record, naming the invitation they accepted last.
+        """A member who left and was invited again keeps one record, naming the invitation they
+        accepted last.
         """
         await insert_replacing_duplicates(
             self.db,

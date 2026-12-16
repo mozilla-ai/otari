@@ -1,15 +1,3 @@
-"""The caller's organization's own OIDC sign-in connection.
-
-Thin composition over `gateway.services.identity.OIDCConnectionService`: resolve the
-caller's identity, call the service, and return its typed result. The role gate and
-the domain errors the service raises carry their own statuses (see
-`gateway.exceptions.identity_exceptions`), so nothing here catches them.
-
-Scoped to ``/me`` for the reason `routes/organization_guardrails.py` is: a deployment
-with no overlay has exactly one organization and the caller's identity already points
-at it.
-"""
-
 from fastapi import APIRouter, Depends, status
 
 from gateway.api.deps import CurrentIdentity, OIDCConnectionServiceDep, verify_master_key
@@ -24,9 +12,6 @@ from gateway.schemas.identity import (
     OrganizationSsoPublic,
 )
 
-# Master key on the router, as the rest of the ``/api/v1/organizations/me`` surface
-# declares it. What the caller may change is decided per request by the service's own
-# role gate, which is why the deployment operator gate does not belong here.
 router = APIRouter(
     prefix="/organizations/me/sso",
     tags=["organization-sso"],
@@ -136,8 +121,6 @@ async def put_organization_sso_enforcement(
     )
 
 
-# One entry carries both routers, so configuring a connection and signing in through one
-# are switched together.
 FEATURE = CoreFeature(
     name="organization_sso",
     surface=Surface("organization_sso"),

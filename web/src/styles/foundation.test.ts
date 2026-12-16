@@ -942,11 +942,6 @@ describe("semantic tokens only", () => {
   })
 })
 
-// A bare heading is not unstyled: the `@layer base` rule in globals.css hands
-// `h1`-`h6` the display face, so a heading that skips the type scale renders in
-// Mozilla Headline at whatever size its hand-rolled classes say. otari#810
-// migrated 35 sites and still left six behind (otari-ai#1933), which is what a
-// rule without a test does.
 describe("headings wear a type role", () => {
   const SRC = join(WEB, "src")
   const sources = walk(SRC).filter(
@@ -1825,17 +1820,8 @@ describe("the rail's band controls keep their own lane", () => {
   })
 })
 
-// Every prop of every design-system component is passed by some story.
-//
-// The catalog's claim is that it shows a component's variants and options, and
-// an optional prop is the one thing that can quietly fall outside it: `tsc` is
-// happy, the smoke run renders every story clean, and the story simply never
-// mentions the prop. #970 hit that three times in one rebase (`bounded`, and
-// `docsHref` on two components), each found by reading rather than by a check.
-//
-// Coverage is measured across the WHOLE catalog rather than per file. `Field`'s
-// `isInvalid` is exercised by `FieldMessages.stories.tsx`, which is the right
-// place for it, and a per-file rule would call that a gap.
+// Measured across the whole catalog, not per file: `Field`'s `isInvalid` is
+// exercised by `FieldMessages.stories.tsx`.
 describe("the catalog shows every prop", () => {
   const DS = join(WEB, "src", "design-system")
 

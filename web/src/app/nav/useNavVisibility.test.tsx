@@ -169,11 +169,6 @@ describe("useNavVisibility", () => {
   })
 
   it("hides both kinds of operator-only entry while the answer is in flight", async () => {
-    // The bug this shape fixes (#836): neither value may paint a row on the
-    // strength of an answer still coming, because taking it back afterwards
-    // tells a member a destination was theirs and then that it was not. Held
-    // open by the gate, so this is the in-flight window itself and not the race
-    // to observe it.
     let answer = (_: unknown) => {}
     mockCaller(true, new Promise((resolve) => (answer = resolve)))
     const inFlight = visibility(["admin"])
@@ -195,8 +190,6 @@ describe("useNavVisibility", () => {
       ),
     ).toBe(true)
 
-    // Then the yes lands and both appear. A row that appears late never told
-    // anyone it was missing, which is the trade #836 settled.
     answer(undefined)
     await settled(inFlight)
     for (const value of ["unlisted", "refused"] as const) {

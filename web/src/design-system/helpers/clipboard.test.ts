@@ -40,8 +40,6 @@ describe("copyToClipboard", () => {
   })
 
   it("copies on a non-secure origin, where there is no Clipboard API at all", async () => {
-    // The dashboard is routinely served over plain HTTP on a LAN address, where
-    // navigator.clipboard is undefined; the copy still has to work (#478).
     const execCommand = stubExecCommand(true)
 
     expect(
@@ -100,7 +98,7 @@ describe("copyToClipboard", () => {
     expect(await copyToClipboard("openai:gpt-4o", undefined)).toBe(false)
   })
 
-  it("removes the scratch textarea even when select() throws (#1149)", async () => {
+  it("removes the scratch textarea even when select() throws", async () => {
     // The textarea holds the plaintext, often a one-time API key, so a throw
     // between the append and the removal leaves a credential in the DOM.
     vi.spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(() => {

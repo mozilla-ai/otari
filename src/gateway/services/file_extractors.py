@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import io
 import mimetypes
 import posixpath
 import re
+import sys
 import threading
 import zipfile
 from collections import Counter
@@ -29,6 +31,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import IO, Literal
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from gateway.log_config import logger
 
@@ -47,6 +50,19 @@ _MAX_ARCHIVE_XML_BYTES = 256 * 1024 * 1024
 # outright, one paragraph or row when it is streamed. Bytes alone do not bound
 # memory, since each tiny element costs far more parsed than it does as text.
 _MAX_HELD_ELEMENTS = 1_000_000
+# The most memory those elements' attributes take, values and bookkeeping.
+_MAX_HELD_ATTRIBUTE_BYTES = 64 * 1024 * 1024
+# The most memory one part's distinct element and attribute names take, counted
+# over the whole part since the parser keeps them until it ends.
+_MAX_NAME_BYTES = 16 * 1024 * 1024
+# The longest single tag, comment or processing instruction, each of which the
+# parser buffers whole. Word writes a shape's embedded data as one attribute.
+_MAX_MARKUP_BYTES = 16 * 1024 * 1024
+# The most attributes one tag may carry, counted by their "=" signs in the bytes
+# handed to the parser, which reports a tag only once it is whole.
+_MAX_TAG_ATTRIBUTES = 65_536
+# How much of a part is parsed at a time.
+_CHUNK_BYTES = 8 * 1024
 # What one kept string or row costs in memory beyond its text, counted against
 # ``_MAX_TEXT_BYTES`` so that millions of tiny ones cannot pass for little.
 _HELD_OBJECT_BYTES = 64
@@ -61,6 +77,9 @@ _MAX_PDF_PAGES = 1_000
 _MAIN_CONTENT_SHARE = 0.25
 # Column XFD, the last one a spreadsheet may address.
 _MAX_SHEET_COLUMNS = 16_384
+
+# The longest number format read. Excel allows 255 characters.
+_MAX_NUMBER_FORMAT_CHARS = 1024
 
 # The number formats a spreadsheet application builds in for dates and times
 # (ECMA-376 Part 1, 18.8.30); a workbook's own formats it declares in full.
@@ -99,6 +118,13 @@ _HTML_EXTENSIONS = frozenset({".html", ".htm"})
 # tabs, and phonetic runs annotate East Asian spreadsheet text.
 _SKIPPED = frozenset({"Fallback", "pPr", "rPr", "rPh"})
 
+# The elements whose text, and the attributes whose values, the readers below
+# use. Nothing else is kept in a parsed element.
+_TEXT_ELEMENTS = frozenset({"t", "v"})
+_READ_ATTRIBUTES = frozenset(
+    {"Id", "Type", "Target", "TargetMode", "id", "val", "name", "r", "s", "t", "numFmtId", "formatCode", "date1904"}
+)
+
 
 @dataclass(frozen=True)
 class ExtractionResult:
@@ -107,6 +133,9 @@ class ExtractionResult:
     text: str
     ok: bool
     detail: str
+    # For a truncated result, the ceiling it reached: ``text`` (the text one file yields), ``pages`` (a PDF's
+    # pages read) or ``workbook`` (a spreadsheet's cells, counted with what each costs to hold).
+    limit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +145,8 @@ class BoundedPDFExtractionResult:
     text: str
     ok: bool
     truncated: bool = False
+    # Whether pages past ``max_pages`` were left unread, of the truncations ``truncated`` reports.
+    past_pages: bool = False
 
 
 def _resolve_extension(mime_type: str, filename: str | None) -> str:
@@ -127,8 +158,23 @@ def _resolve_extension(mime_type: str, filename: str | None) -> str:
     return mimetypes.guess_extension(mime) or ".bin"
 
 
+class _DoctypeDeclared(Exception):
+    """A part of an office file carries a document type declaration."""
+
+
 class _ExtractionTooLarge(Exception):
-    """An office file inflated past ``_MAX_ARCHIVE_XML_BYTES``."""
+    """An office file's XML passed one of the ceilings on what is read or held of it."""
+
+
+# The first ceiling a reader stopped at with text still to come. Per thread, since an extraction runs on one thread
+# from start to end and several run at once; ``_extract_sync`` clears it first and reports it as truncated.
+_CUT = threading.local()
+
+
+def _note_cut(limit: str = "text") -> None:
+    # A workbook's cells also cut the text they hold at what is left of the budget, so their ceiling names the cut.
+    if getattr(_CUT, "limit", None) in (None, "text"):
+        _CUT.limit = limit
 
 
 class _TextSink:
@@ -140,10 +186,17 @@ class _TextSink:
         self.full = False
 
     def add(self, line: str) -> bool:
-        """Append ``line``, cutting it at the ceiling; False once the ceiling is reached."""
+        """Append ``line``, cutting it at the ceiling; False once the ceiling is reached.
+
+        Only text cut counts: the newline after a line that fills the ceiling exactly is dropped, not a cut.
+        """
         if self.full:
             return False
-        self._remaining, self.full = _append_text_with_byte_limit(self._parts, line + "\n", self._remaining)
+        self._remaining, self.full = _append_text_with_byte_limit(self._parts, line, self._remaining)
+        if not self.full:
+            self._remaining, _ = _append_text_with_byte_limit(self._parts, "\n", self._remaining)
+            # A line its reader had already cut can fill the ceiling exactly: no more fits, and the cut is known.
+            self.full = self._remaining == 0 and getattr(_CUT, "limit", None) is not None
         return not self.full
 
     def text(self) -> str:
@@ -162,63 +215,196 @@ class _Archive:
         return name in self._names
 
     def parse(self, name: str) -> ElementTree.Element:
-        root: ElementTree.Element | None = None
-        with self._zip.open(name) as raw:
-            for held, (_, element) in enumerate(ElementTree.iterparse(_CappedReader(raw, self), events=("start",))):
-                if held >= _MAX_HELD_ELEMENTS:
-                    raise _ExtractionTooLarge
-                root = element if root is None else root
-        if root is None:
-            raise ValueError(f"{name} is empty")
+        (root,) = self.iter_at_depth(name, 0)
         return root
 
     def iter_at_depth(self, name: str, depth: int) -> Iterator[ElementTree.Element]:
         """Yield each element ``depth`` levels below the root once it is complete, then free it.
 
         Streams the member, so a long document or sheet holds one paragraph or
-        row in memory at a time rather than its whole tree.
+        row in memory at a time rather than its whole tree. What was complete
+        before an error is yielded before the error is raised.
         """
-        stack: list[ElementTree.Element] = []
-        held = 0
-        with self._zip.open(name) as raw:
-            for event, element in ElementTree.iterparse(_CappedReader(raw, self), events=("start", "end")):
-                if event == "start":
-                    stack.append(element)
-                    held += 1
-                    if held > _MAX_HELD_ELEMENTS:
-                        raise _ExtractionTooLarge
-                    continue
-                stack.pop()
-                if len(stack) == depth:
-                    yield element
-                    stack[-1].remove(element)
-                    held = len(stack)
+        with self._zip.open(name) as raw, contextlib.closing(_PartParser(depth)) as parser:
+            more = True
+            while more:
+                error: Exception | None = None
+                try:
+                    more = parser.feed(lambda size: self._read(raw, size))
+                except (expat.ExpatError, _ExtractionTooLarge) as exc:
+                    error = exc
+                yield from parser.drain()
+                if error is not None:
+                    raise error
 
-
-class _CappedReader:
-    """A zip member's stream, drawing on its archive's budget."""
-
-    def __init__(self, raw: IO[bytes], archive: _Archive) -> None:
-        self._raw = raw
-        self._archive = archive
-
-    def read(self, size: int = -1, /) -> bytes:
-        limit = self._archive.remaining + 1
-        chunk = self._raw.read(limit if size < 0 else min(size, limit))
-        self._archive.remaining -= len(chunk)
-        if self._archive.remaining < 0:
+    def _read(self, raw: IO[bytes], size: int) -> bytes:
+        chunk = raw.read(min(size, self.remaining + 1))
+        self.remaining -= len(chunk)
+        if self.remaining < 0:
             raise _ExtractionTooLarge
         return chunk
 
 
+class _PartParser:
+    """Builds the elements ``depth`` levels below a part's root, bounding all that parsing it holds.
+
+    Names keep their prefix, as written, so each is held once at its own length.
+    A document type declaration, which office parts never carry, is refused.
+    """
+
+    def __init__(self, depth: int) -> None:
+        self._depth = depth
+        # Every distinct name, filled by the parser.
+        self._names: dict[str, str] = {}
+        self._known_names = 0
+        self._name_bytes = 0
+        self._open: list[ElementTree.Element] = []
+        self._complete: list[ElementTree.Element] = []
+        # Held by the elements above and the one still open, and the share of the ones complete.
+        self._held_elements = 0
+        self._held_attribute_bytes = 0
+        self._complete_elements = 0
+        self._complete_attribute_bytes = 0
+        # The element whose text is being read, the pieces of it so far, and the
+        # characters the element being streamed may still hold.
+        self._text_of: ElementTree.Element | None = None
+        self._text: list[str] = []
+        self._text_left = _MAX_TEXT_BYTES
+        # How many open elements are within a subtree no reader takes text from.
+        self._skipping = 0
+        # Bytes parsed, and how many of the last of them are markup still
+        # unfinished, with the "=" signs in those.
+        self._parsed = 0
+        self._unfinished = 0
+        self._unfinished_equals = 0
+
+        self._parser = expat.ParserCreate(intern=self._names)
+        # Merges the text between two tags, which is otherwise reported a line or a character reference at a time.
+        self._parser.buffer_text = True
+        # ``feed`` already grows its reads with an unfinished piece of markup, and needs each one parsed at once.
+        self._parser.SetReparseDeferralEnabled(False)
+        self._parser.StartDoctypeDeclHandler = self._refuse_doctype
+        self._parser.StartElementHandler = self._start
+        self._parser.EndElementHandler = self._end
+        self._parser.CharacterDataHandler = self._characters
+
+    def feed(self, read: Callable[[int], bytes]) -> bool:
+        """Parse the next stretch of the part; False once it has ended.
+
+        Markup the last stretch left unfinished is scanned again from its start,
+        so the next one is as long as it, unless it may hold too many attributes.
+        """
+        # As long as the unfinished markup, short of its ceiling, and at least a chunk so each call moves on.
+        wanted = max(_CHUNK_BYTES, min(self._unfinished, _MAX_MARKUP_BYTES - self._unfinished))
+        data = bytearray()
+        equals = 0
+        ended = False
+        while len(data) < wanted and self._unfinished_equals + equals <= _MAX_TAG_ATTRIBUTES:
+            chunk = read(min(_CHUNK_BYTES, wanted - len(data)))
+            if not chunk:
+                ended = True
+                break
+            data += chunk
+            equals += chunk.count(b"=")
+        self._parser.Parse(data, ended)
+        self._parsed += len(data)
+        unfinished = self._parsed - self._parser.CurrentByteIndex
+        if unfinished > len(data):
+            self._unfinished_equals += equals
+        else:
+            self._unfinished_equals = data.count(b"=", len(data) - unfinished)
+        self._unfinished = unfinished
+        if unfinished > _MAX_MARKUP_BYTES or self._unfinished_equals > _MAX_TAG_ATTRIBUTES:
+            raise _ExtractionTooLarge
+        return not ended
+
+    def drain(self) -> Iterator[ElementTree.Element]:
+        """The elements completed since the last call, which the parser then no longer holds."""
+        complete, self._complete = self._complete, []
+        self._held_elements -= self._complete_elements
+        self._held_attribute_bytes -= self._complete_attribute_bytes
+        self._complete_elements = self._complete_attribute_bytes = 0
+        yield from complete
+
+    def close(self) -> None:
+        # The handlers are bound to this object, which holds the parser: a cycle would keep both until a collection.
+        del self._parser
+
+    def _refuse_doctype(self, *_: object) -> None:
+        raise _DoctypeDeclared
+
+    def _start(self, name: str, attributes: dict[str, str]) -> None:
+        self._finish_text()
+        if len(self._names) != self._known_names:
+            self._known_names = len(self._names)
+            self._name_bytes += sum(_HELD_OBJECT_BYTES + sys.getsizeof(known) for known in (name, *attributes))
+        kept = {
+            key: value
+            for key, value in attributes.items()
+            if _local(key) in _READ_ATTRIBUTES and not key.startswith("xmlns:")
+        }
+        self._held_elements += 1
+        self._held_attribute_bytes += sum(_HELD_OBJECT_BYTES + sys.getsizeof(value) for value in kept.values())
+        if (
+            len(attributes) > _MAX_TAG_ATTRIBUTES
+            or self._name_bytes > _MAX_NAME_BYTES
+            or self._held_elements > _MAX_HELD_ELEMENTS
+            or self._held_attribute_bytes > _MAX_HELD_ATTRIBUTE_BYTES
+        ):
+            raise _ExtractionTooLarge
+        element = ElementTree.Element(name, kept)
+        # An element above the streamed ones keeps no children, which would otherwise add up over the whole part.
+        if len(self._open) > self._depth:
+            self._open[-1].append(element)
+        self._open.append(element)
+        local = _local(name)
+        if self._skipping or local in _SKIPPED:
+            self._skipping += 1
+        elif local in _TEXT_ELEMENTS:
+            self._text_of = element
+
+    def _end(self, _: str) -> None:
+        self._finish_text()
+        element = self._open.pop()
+        if self._skipping:
+            self._skipping -= 1
+        if len(self._open) == self._depth:
+            self._complete.append(element)
+            self._complete_elements = self._held_elements
+            self._complete_attribute_bytes = self._held_attribute_bytes
+            self._text_left = _MAX_TEXT_BYTES
+
+    def _characters(self, data: str) -> None:
+        if self._text_of is None:
+            return
+        if len(data) > self._text_left:
+            _note_cut()
+            # A cell's stored value may be an index, which a cut would turn into another one.
+            if _local(self._text_of.tag) == "v":
+                self._text_left += sum(map(len, self._text))
+                self._text.clear()
+                self._text_of = None
+                return
+            data = data[: self._text_left]
+        if data:
+            self._text.append(data)
+            self._text_left -= len(data)
+
+    def _finish_text(self) -> None:
+        if self._text_of is not None and self._text:
+            self._text_of.text = "".join(self._text)
+            self._text.clear()
+        self._text_of = None
+
+
 def _local(tag: str) -> str:
-    """``tag`` without its namespace, so transitional and strict OOXML read alike."""
-    return tag.rpartition("}")[2]
+    """``tag`` without its namespace or prefix, so transitional and strict OOXML read alike."""
+    return tag.rpartition("}")[2].rpartition(":")[2]
 
 
 def _relationship_id(element: ElementTree.Element) -> str | None:
     """The namespaced ``r:id`` attribute, which a slide or sheet entry carries beside a plain ``id``."""
-    return next((value for key, value in element.attrib.items() if key.startswith("{") and _local(key) == "id"), None)
+    return next((value for key, value in element.attrib.items() if ":" in key and _local(key) == "id"), None)
 
 
 def _relationships(archive: _Archive, part: str) -> list[tuple[str, str, str]]:
@@ -243,24 +429,34 @@ def _main_part(archive: _Archive, default: str) -> str:
     )
 
 
-def _inline_text(element: ElementTree.Element, limit: int | None = None) -> str:
+def _inline_text(element: ElementTree.Element, limit: int | None = None, cut: str = "text") -> str:
     """The text of ``element``'s runs, each nested paragraph on a line of its own.
 
     Collection stops at ``limit`` characters (``_MAX_TEXT_BYTES`` by default),
-    so a run too long to keep is never copied whole.
+    so a run too long to keep is never copied whole; text left past it is
+    noted as a cut of ``cut``, the ceiling ``limit`` is what is left of. A
+    nested paragraph's line break is added only once it holds text, so an
+    empty one after an exact fit is no cut.
     """
     remaining = _MAX_TEXT_BYTES if limit is None else limit
     parts: list[str] = []
+    paragraph_pending = False
 
     def add(text: str) -> None:
-        nonlocal remaining
-        parts.append(text[:remaining])
+        nonlocal remaining, paragraph_pending
+        if not text:
+            return
+        if paragraph_pending:
+            paragraph_pending = False
+            add("\n")
+        if len(text) > remaining:
+            _note_cut(cut)
+        parts.append(text[: max(remaining, 0)])
         remaining -= len(parts[-1])
 
     def visit(node: ElementTree.Element) -> None:
+        nonlocal paragraph_pending
         for child in node:
-            if remaining <= 0:
-                return
             name = _local(child.tag)
             if name in _SKIPPED:
                 continue
@@ -272,7 +468,7 @@ def _inline_text(element: ElementTree.Element, limit: int | None = None) -> str:
                 add("\n")
             else:
                 if name == "p" and parts:
-                    add("\n")
+                    paragraph_pending = True
                 visit(child)
 
     visit(element)
@@ -367,7 +563,10 @@ class _Workbook:
 
 def _is_date_format(code: str) -> bool:
     """Whether a custom number format shows a date or time, ignoring its literals, colors and locales."""
-    bare = re.sub(r'"[^"]*"|\[[^\]]*\]|[\\_*].', "", code).lower()
+    if len(code) > _MAX_NUMBER_FORMAT_CHARS:
+        return False
+    # A quote or bracket left open runs to the end, so the scan never goes back.
+    bare = re.sub(r'"[^"]*"?|\[[^\]]*\]?|[\\_*].', "", code).lower()
     return re.search(r"[dyhs]", bare) is not None
 
 
@@ -376,12 +575,12 @@ def _date_styles(archive: _Archive, styles: str | None) -> frozenset[int]:
         return frozenset()
     root = archive.parse(styles)
     custom = {e.get("numFmtId"): e.get("formatCode") or "" for e in root.iter() if _local(e.tag) == "numFmt"}
+    custom_dates = {format_id: _is_date_format(code) for format_id, code in custom.items()}
     cell_formats = next((child for child in root if _local(child.tag) == "cellXfs"), None)
     dates = set()
     for index, cell_format in enumerate(cell_formats if cell_formats is not None else ()):
         format_id = cell_format.get("numFmtId") or "0"
-        code = custom.get(format_id)
-        if _is_date_format(code) if code is not None else format_id in _BUILTIN_DATE_FORMATS:
+        if custom_dates.get(format_id, format_id in _BUILTIN_DATE_FORMATS):
             dates.add(index)
     return frozenset(dates)
 
@@ -400,17 +599,19 @@ def _serial_date(value: str, date1904: bool) -> str:
     return moment.isoformat(sep=" ")
 
 
-def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
+def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int, cut: str = "text") -> str:
     """The cell's text, at most ``limit`` characters of it.
 
     The limit applies to the resolved text, never to the stored value, which
     for a shared string is an index that a cut would turn into another one.
+    A cell longer than that is noted as a cut. Only text is shortened: part of
+    a number, a date or a boolean is a wrong value, so it is left out.
     """
     limit = max(0, limit)
     kind = cell.get("t")
     if kind == "inlineStr":
         inline = next((child for child in cell if _local(child.tag) == "is"), None)
-        return "" if inline is None else _inline_text(inline, limit)
+        return "" if inline is None else _inline_text(inline, limit, cut)
     value = next((child.text or "" for child in cell if _local(child.tag) == "v"), "")
     style = cell.get("s") or ""
     if kind == "s":
@@ -419,7 +620,10 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
         value = {"0": "FALSE", "1": "TRUE"}.get(value, value)
     elif value and kind in (None, "n") and style.isdecimal() and int(style) in book.date_styles:
         value = _serial_date(value, book.date1904)
-    return value[:limit]
+    if len(value) > limit:
+        _note_cut(cut)
+        return value[:limit] if kind in ("s", "str") else ""
+    return value
 
 
 def _column_index(reference: str | None, default: int) -> int:
@@ -433,7 +637,10 @@ def _column_index(reference: str | None, default: int) -> int:
 
 
 def _shared_strings(archive: _Archive, member: str) -> list[str]:
-    """The workbook's string table, up to ``_MAX_TEXT_BYTES``; a cell naming an index past it reads as empty."""
+    """The workbook's string table, up to ``_MAX_TEXT_BYTES``; a cell naming an index past it reads as empty.
+
+    Stopping there is noted as a cut, since those cells' text is then missing.
+    """
     shared: list[str] = []
     size = 0
     # sst > si
@@ -441,12 +648,14 @@ def _shared_strings(archive: _Archive, member: str) -> list[str]:
         text = _inline_text(item, _MAX_TEXT_BYTES - size)
         size += _HELD_OBJECT_BYTES + len(text)
         if size > _MAX_TEXT_BYTES:
+            _note_cut("workbook")
             break
         shared.append(text)
     return shared
 
 
 def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[str]]:
+    """The sheet's rows, held up to ``_MAX_TEXT_BYTES`` of text and slots; stopping there is noted as a cut."""
     rows: list[list[str]] = []
     size = 0
     # worksheet > sheetData > row
@@ -459,13 +668,15 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             if _local(cell.tag) != "c":
                 continue
             column = _column_index(cell.get("r"), len(cells))
-            value = _cell_value(cell, book, _MAX_TEXT_BYTES - size)
+            # What is left of the workbook's budget, slots and rows included: a cell clipped by it is a workbook cut.
+            value = _cell_value(cell, book, _MAX_TEXT_BYTES - size, "workbook")
             if not value or column >= _MAX_SHEET_COLUMNS:
                 continue
             # A cell far to the right pads the row with every slot before it,
             # so each slot is charged, not only the ones holding text.
             size += max(0, column + 1 - len(cells)) * _CELL_SLOT_BYTES + len(value)
             if size > _MAX_TEXT_BYTES:
+                _note_cut("workbook")
                 break
             if column >= len(cells):
                 cells.extend([""] * (column - len(cells) + 1))
@@ -476,6 +687,7 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             size -= _HELD_OBJECT_BYTES
             continue
         if size > _MAX_TEXT_BYTES:
+            _note_cut("workbook")
             break
         rows.append(cells)
     return rows
@@ -674,35 +886,41 @@ def _decode_text(data: bytes, *, lenient: bool) -> str | None:
 
     ``lenient`` falls back to Windows-1252 for a format known to be text.
     The decoders are incremental so a character the cut splits is held back
-    rather than failing the decode.
+    rather than failing the decode. Uncut, the decode is final: a last byte
+    that starts no complete character is an error (or replaced), not held back.
     """
     head = data[:_MAX_TEXT_INPUT_BYTES]
+    final = len(data) <= _MAX_TEXT_INPUT_BYTES
     if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return codecs.getincrementaldecoder("utf-16")(errors="replace").decode(head)
+        return codecs.getincrementaldecoder("utf-16")(errors="replace").decode(head, final=final)
     if b"\x00" in head[:8192]:
         return None
     try:
-        return codecs.getincrementaldecoder("utf-8-sig")().decode(head)
+        return codecs.getincrementaldecoder("utf-8-sig")().decode(head, final=final)
     except UnicodeDecodeError:
         return head.decode("cp1252", errors="replace") if lenient else None
 
 
 def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
     sink = _TextSink()
-    truncated = False
+    _CUT.limit = None
     try:
         if extension == ".pdf":
             pdf = extract_bounded_pdf_text_sync(
                 data, max_pages=_MAX_PDF_PAGES, max_text_bytes=_MAX_TEXT_BYTES, past_max_pages="truncate"
             )
             sink.add(pdf.text.replace("\r\n", "\n"))
-            truncated = pdf.truncated
+            if pdf.truncated:
+                _note_cut("pages" if pdf.past_pages else "text")
         elif reader := _OFFICE_READERS.get(extension):
             reader(_Archive(data), sink)
         else:
             text = _decode_text(data, lenient=extension in _TEXT_EXTENSIONS or extension in _HTML_EXTENSIONS)
             if text is None:
                 return ExtractionResult("", False, f"unsupported format {extension}")
+            # Only the start is decoded; markup can render to less than the text ceiling, so say so here.
+            if len(data) > _MAX_TEXT_INPUT_BYTES:
+                _note_cut()
             if extension in _HTML_EXTENSIONS:
                 parser = _HTMLText()
                 parser.feed(text)
@@ -711,14 +929,27 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
             sink.add(text)
     except _ExtractionTooLarge:
         return ExtractionResult("", False, "document inflates past the extraction limit")
+    except _DoctypeDeclared:
+        return ExtractionResult("", False, "document declares a DTD, which an Office file may not")
     except Exception as exc:  # noqa: BLE001 - surface as a failed extraction, not a 500
         logger.warning("text extraction failed for %s: %s", extension, exc)
         return ExtractionResult("", False, f"extraction error: {type(exc).__name__}")
 
+    if sink.full:
+        _note_cut()
+    limit = getattr(_CUT, "limit", None)
     text = sink.text()
-    if not text:
+    if not text and limit is None:
         return ExtractionResult("", False, "no extractable text")
-    return ExtractionResult(text, True, "truncated" if truncated or sink.full else "ok")
+    if not text:
+        # Nothing read before the ceiling, a PDF's first pages all scans say: the text may lie past it.
+        return ExtractionResult("", False, "truncated", limit)
+    return ExtractionResult(text, True, "truncated" if limit else "ok", limit)
+
+
+def extract_text_sync(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:
+    """``extract_text_from_file`` on the calling thread, for a caller that runs it on threads of its own."""
+    return _extract_sync(data, _resolve_extension(mime_type, filename))
 
 
 async def extract_text_from_file(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:
@@ -727,8 +958,7 @@ async def extract_text_from_file(data: bytes, mime_type: str, filename: str | No
     Returns ``ok=False`` (with bytes intact for a possible vision fallback) when
     the format is unsupported, the document is too large, or no text could be read.
     """
-    extension = _resolve_extension(mime_type, filename)
-    return await asyncio.to_thread(_extract_sync, data, extension)
+    return await asyncio.to_thread(extract_text_sync, data, mime_type, filename)
 
 
 def _append_text_with_byte_limit(parts: list[str], value: str, remaining: int) -> tuple[int, bool]:
@@ -767,10 +997,12 @@ def extract_bounded_pdf_text_sync(
             if len(pdf) > max_pages and past_max_pages == "refuse":
                 return BoundedPDFExtractionResult("", False)
 
-            pages = min(len(pdf), max_pages)
+            total = len(pdf)
+            pages = min(total, max_pages)
             parts: list[str] = []
             remaining = max_text_bytes
-            truncated = pages < len(pdf)
+            truncated = pages < total
+            text_cut = False
             for index in range(pages):
                 page = pdf[index]
                 try:
@@ -783,22 +1015,27 @@ def extract_bounded_pdf_text_sync(
                     page.close()
                 if not page_text:
                     continue
+                if remaining == 0:
+                    # Text after an exact fit, within the pages read: that is the cut. Blank pages are not.
+                    truncated = text_cut = True
+                    break
                 prefix = "\n\n" if parts else ""
                 remaining, prefix_truncated = _append_text_with_byte_limit(parts, prefix, remaining)
                 if prefix_truncated or remaining == 0:
-                    truncated = index < len(pdf) - 1 or bool(page_text)
+                    truncated = text_cut = True
                     break
                 remaining, page_truncated = _append_text_with_byte_limit(parts, page_text, remaining)
-                if page_truncated or remaining == 0:
-                    truncated = page_truncated or index < len(pdf) - 1
+                if page_truncated:
+                    truncated = text_cut = True
                     break
         finally:
             pdf.close()
 
     text = "".join(parts).strip()
+    past_pages = pages < total
     if not text:
-        return BoundedPDFExtractionResult("", False)
-    return BoundedPDFExtractionResult(text, True, truncated)
+        return BoundedPDFExtractionResult("", False, past_pages, past_pages)
+    return BoundedPDFExtractionResult(text, True, truncated, past_pages and not text_cut)
 
 
 def _rasterize_sync(data: bytes, max_pages: int) -> list[bytes]:

@@ -1633,3 +1633,84 @@ async def test_a_client_leaving_while_the_error_event_is_sent_settles_the_failur
 
     assert len(settled) == 1
     assert isinstance(settled[0], _StatusCodeError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keepalive_interval", [0.0, _KEEPALIVE_INTERVAL], ids=["direct", "keepalive"])
+async def test_a_stream_the_client_leaves_is_read_on_for_its_usage_before_it_settles(
+    keepalive_interval: float,
+) -> None:
+    """The usage the provider reports after the client left still reaches ``extract_usage``, and nothing else."""
+    finishing = asyncio.Event()
+
+    async def upstream() -> AsyncIterator[str]:
+        yield "answer"
+        await finishing.wait()
+        yield "rest of the answer"
+        yield "usage"
+
+    seen: list[str] = []
+    settled_after: list[list[str]] = []
+
+    def extract(chunk: str) -> CompletionUsage | None:
+        seen.append(chunk)
+        return _extract_usage(chunk)
+
+    async def on_incomplete() -> None:
+        settled_after.append(list(seen))
+
+    gen = streaming_generator(
+        stream=upstream(),
+        format_chunk=_format_chunk,
+        extract_usage=extract,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=on_incomplete,
+        keepalive_interval_seconds=keepalive_interval,
+        abandoned_wait_seconds=lambda: 5.0,
+    )
+
+    def leaves(received: list[str]) -> bool:
+        if received != ["data: answer\n\n"]:
+            return False
+        # The provider finishes only after the client is gone.
+        asyncio.get_running_loop().call_later(0.05, finishing.set)
+        return True
+
+    observed = await _read_until_the_client_leaves(gen, leaves)
+
+    assert settled_after == [["answer", "rest of the answer", "usage"]]
+    assert observed == [asyncio.CancelledError]
+
+
+@pytest.mark.asyncio
+async def test_reading_on_after_the_client_leaves_stops_at_its_limit() -> None:
+    started = asyncio.get_running_loop().time()
+    settled_at: list[float] = []
+
+    async def on_incomplete() -> None:
+        settled_at.append(asyncio.get_running_loop().time() - started)
+
+    async def slow_after_the_first() -> AsyncIterator[str]:
+        yield "chunk"
+        await asyncio.sleep(60)
+        yield "never"
+
+    gen = streaming_generator(
+        stream=slow_after_the_first(),
+        format_chunk=_format_chunk,
+        extract_usage=lambda _: None,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=_fail_on_error,
+        label="test:model",
+        on_incomplete=on_incomplete,
+        abandoned_wait_seconds=lambda: 0.1,
+    )
+
+    await _read_until_the_client_leaves(gen, lambda received: len(received) == 1)
+
+    assert len(settled_at) == 1
+    assert 0.1 <= settled_at[0] < 5

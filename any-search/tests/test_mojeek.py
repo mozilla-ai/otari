@@ -341,12 +341,23 @@ async def test_a_failure_raises_with_its_status_and_no_body_text() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer",
-    [httpx.Response(200, text="<response><status>OK</status></response>"), httpx.Response(200, json=[])],
+    [
+        httpx.Response(200, text="<response><status>OK</status></response>"),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, text="[" * 100_000 + "]" * 100_000),
+    ],
 )
 async def test_a_body_that_is_not_a_search_answer_is_refused(answer: httpx.Response) -> None:
     with pytest.raises(ProviderError) as raised:
         await _search(answer)
     assert (raised.value.status, raised.value.tag) == (200, "invalid_response")
+
+
+@pytest.mark.asyncio
+async def test_a_failure_too_deeply_nested_to_decode_is_still_an_http_error() -> None:
+    with pytest.raises(ProviderError) as raised:
+        await _search(httpx.Response(503, text="[" * 100_000 + "]" * 100_000))
+    assert (raised.value.status, raised.value.tag) == (503, "http_error")
 
 
 def test_a_key_is_required(monkeypatch: pytest.MonkeyPatch) -> None:

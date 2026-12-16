@@ -1,9 +1,3 @@
-"""Data access for ``workspace_mcp_server_grants``: a stored MCP server's exceptions for keys and users.
-
-The only module that constructs or queries the table. Writes flush and leave
-the commit to the caller.
-"""
-
 import uuid
 from collections.abc import Collection
 from typing import Never
@@ -18,8 +12,6 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, Never, Never]):
-    """Read and stage grant rows."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, WorkspaceMcpServerGrant)
 
@@ -31,11 +23,8 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
         *,
         workspace_id: uuid.UUID | None = None,
     ) -> list[WorkspaceMcpServerGrant]:
-        """Every grant naming this key or user, on these servers, applying in ``workspace_id``; a session passes no key.
-
-        A request passes its workspace's servers, so a user every keyless key shares (``default``) holding grants in
-        many workspaces costs a request in one of them only that one's grants. ``None`` reads every server. An
-        organization's server holds a grant per workspace, so one read for a workspace passes it.
+        """A request passes its workspace's servers so a user shared by every keyless key (default)
+        costs only that workspace's grants.
         """
         subjects = []
         if api_key_id is not None:
@@ -54,7 +43,6 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
     async def for_server(
         self, server_id: uuid.UUID, workspace_id: uuid.UUID | None = None
     ) -> list[WorkspaceMcpServerGrant]:
-        """A server's grants, oldest first; with ``workspace_id`` only those applying there."""
         query = select(WorkspaceMcpServerGrant).where(WorkspaceMcpServerGrant.server_id == server_id)
         if workspace_id is not None:
             query = query.where(WorkspaceMcpServerGrant.workspace_id == workspace_id)
@@ -64,7 +52,6 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
     async def get_on_server(
         self, server_id: uuid.UUID, grant_id: uuid.UUID, workspace_id: uuid.UUID | None = None
     ) -> WorkspaceMcpServerGrant | None:
-        """One grant of a server, applying in ``workspace_id`` when given, or ``None`` when the id names none."""
         query = select(WorkspaceMcpServerGrant).where(
             WorkspaceMcpServerGrant.id == grant_id, WorkspaceMcpServerGrant.server_id == server_id
         )
@@ -81,15 +68,8 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
         user_ids: Collection[str],
         tools: list[str],
     ) -> None:
-        """Stage one grant in ``workspace_id`` per key and per user with ``tools``, replacing any they hold there.
-
-        A workspace's own server takes grants in that workspace only. On an organization's server the caller
-        has checked that the workspace is one of the organization's.
-
-        A concurrent put can insert a grant for the same key or user between this one's read and its insert,
-        where nothing locks the server (SQLite), and the unique constraint refuses the second. The write runs
-        in a SAVEPOINT, so losing rolls back this write alone, and it runs once more, now updating the
-        winner's row instead.
+        """Where nothing locks the server (SQLite), a concurrent put can race the insert; a
+        SAVEPOINT rolls back the loser, which retries as an update.
         """
         if server.workspace_id is not None and server.workspace_id != workspace_id:
             raise ValueError(f"MCP server {server.id} takes grants in its own workspace only")
@@ -107,7 +87,6 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
     async def _existing(
         self, server_id: uuid.UUID, workspace_id: uuid.UUID, api_key_ids: Collection[str], user_ids: Collection[str]
     ) -> dict[tuple[str | None, str | None], WorkspaceMcpServerGrant]:
-        """The grants these keys and users already hold on a server in a workspace, by ``(api_key_id, user_id)``."""
         subjects = []
         if api_key_ids:
             subjects.append(WorkspaceMcpServerGrant.api_key_id.in_(list(api_key_ids)))
@@ -152,25 +131,20 @@ class WorkspaceMcpServerGrantRepository(BaseRepository[WorkspaceMcpServerGrant, 
         await self.db.flush()
 
     async def set_tools(self, grant: WorkspaceMcpServerGrant, tools: list[str]) -> None:
-        """Stage new tools on a grant."""
         grant.tools = tools
         await self.db.flush()
 
     async def remove(self, grant: WorkspaceMcpServerGrant) -> None:
-        """Stage a grant's removal."""
         await self.db.delete(grant)
         await self.db.flush()
 
     async def remove_for_user(self, user_id: str) -> None:
-        """Stage the removal of every grant naming a user, on any server.
-
-        A user is soft-deleted, so the foreign key's cascade never fires; a user recreated under the same ID must
-        not find the deleted one's grants waiting for it.
+        """A user is soft-deleted, so the foreign key's cascade never fires; a user recreated under
+        the same ID must not find the old grants.
         """
         await self.db.execute(delete(WorkspaceMcpServerGrant).where(WorkspaceMcpServerGrant.user_id == user_id))
 
     async def remove_for_user_in_workspaces(self, user_id: str, workspace_ids: Collection[uuid.UUID]) -> None:
-        """Stage the removal of a user's grants that apply in these workspaces, on any server."""
         if not workspace_ids:
             return
         await self.db.execute(

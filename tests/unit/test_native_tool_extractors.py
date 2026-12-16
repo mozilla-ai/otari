@@ -623,10 +623,12 @@ def test_registered_unusable_and_gateway_identities_do_not_consume_capacity(prov
         },
         {
             "content": [
-                {"type": "server_tool_use", "id": "fetch", "name": "web_fetch"},
+                {"type": "server_tool_use", "id": "other", "name": "unrecognized_tool"},
                 {"type": "tool_use", "id": "function", "name": "web_search"},
+                {"type": "tool_use", "id": "client-fetch", "name": "web_fetch"},
             ]
         },
+        {"content": [{"type": "server_tool_use", "id": "x", "name": ["web_fetch"]}, {"type": {}, "tool_use_id": "x"}]},
     ],
 )
 def test_anthropic_never_infers_an_invocation(response: object) -> None:
@@ -947,3 +949,186 @@ def test_anthropic_chat_client_tool_calls_are_never_native_searches() -> None:
         }
     )
     assert extractor.extract(_convert_response(message)) == ()
+
+
+def _anthropic_fetch_response() -> Any:
+    return json.loads((FIXTURES / "anthropic" / "web_fetch_response.json").read_text())
+
+
+def test_anthropic_records_a_fetch_by_its_url_without_the_page_body() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(_anthropic_fetch_response())
+    assert (
+        observation.identity,
+        observation.provider,
+        observation.tool_name,
+        observation.ordinal,
+        observation.outcome,
+    ) == ("fetch-fixture", "anthropic", "web_fetch", 0, "ok")
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "fetch", "url": "https://example.test/page"}
+    assert observation.output is not None
+    assert json.loads(observation.output) == [
+        {"url": "https://example.test/page", "title": "Fixture page", "retrieved_at": "2026-01-01T00:00:00+00:00"}
+    ]
+    assert "discard-this-fixture" not in repr(observation)
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome", "code"),
+    [
+        ({"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}, "error", "url_not_accessible"),
+        ({"type": "web_fetch_tool_result_error", "error_code": "private error prose"}, "error", None),
+        (None, "unknown", None),
+        ({"type": "unknown_result"}, "unknown", None),
+    ],
+)
+def test_anthropic_fetch_outcome_comes_only_from_structured_results(
+    result: object, outcome: str, code: str | None
+) -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10))
+    assert extractor is not None
+    response = {
+        "content": [
+            {"type": "server_tool_use", "name": "web_fetch", "id": "fetch"},
+            {"type": "web_fetch_tool_result", "tool_use_id": "fetch", "content": result},
+        ]
+    }
+    [observation] = extractor.extract(response)
+    assert observation.outcome == outcome
+    assert observation.error_code == code
+
+
+def test_anthropic_fetch_stream_matches_the_response_without_keeping_partial_input_or_the_page_body() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    accumulator = extractor.accumulator()
+    events = json.loads((FIXTURES / "anthropic" / "web_fetch_events.json").read_text())
+    for event in [*events, events[-2], events[-1]]:
+        accumulator.feed(event)
+        assert "partial_json" not in repr(vars(accumulator))
+        assert "discard-this-fixture" not in repr(vars(accumulator))
+    expected = extractor.extract(_anthropic_fetch_response())
+    assert expected
+    assert accumulator.finalize() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [0, 3])
+async def test_saturated_anthropic_fetch_stream_counts_repeated_start_and_stop_once(capacity: int) -> None:
+    collector = trace(capacity=capacity)
+    capture = NativeToolCapture.for_provider("anthropic", trace=collector)
+    assert capture is not None
+
+    async def events() -> AsyncIterator[object]:
+        for index in range(10):
+            block = {"type": "server_tool_use", "name": "web_fetch", "id": f"fetch-{index}"}
+            for _ in range(10):
+                yield {"type": "content_block_start", "index": index, "content_block": block}
+                yield {"type": "content_block_stop", "index": index, "content_block": block}
+
+    async for _ in capture.stream(events()):
+        pass
+    assert len(capture._pending) == capacity
+    assert collector.dropped == 10 - capacity
+
+
+def _anthropic_fetch_message() -> Any:
+    from anthropic.types import Message
+
+    return Message.model_validate(
+        {
+            "id": "message-fixture",
+            "type": "message",
+            "role": "assistant",
+            "model": "fixture",
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 1},
+            },
+            "stop_reason": "end_turn",
+            "content": [*_anthropic_fetch_response()["content"], {"type": "text", "text": "hi"}],
+        }
+    )
+
+
+def test_anthropic_fetch_accepts_the_sdk_native_shapes() -> None:
+    from any_llm.types.messages import MessageResponse, MessageStreamEvent
+    from pydantic import TypeAdapter
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    expected = extractor.extract(_anthropic_fetch_response())
+    assert expected
+    typed = MessageResponse.model_validate(_anthropic_fetch_message().model_dump())
+    adapter = TypeAdapter(MessageStreamEvent)
+    accumulator = extractor.accumulator()
+    for event in json.loads((FIXTURES / "anthropic" / "web_fetch_events.json").read_text()):
+        accumulator.feed(adapter.validate_python(event))
+    assert accumulator.finalize() == extractor.extract(typed) == expected
+
+
+def test_anthropic_reads_fetch_blocks_any_llm_keeps_on_chat_completions() -> None:
+    from anthropic.types import RawMessageStreamEvent
+    from any_llm.providers.anthropic.utils import _convert_response, _create_openai_chunk_from_anthropic_chunk
+    from pydantic import TypeAdapter
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    expected = extractor.extract(_anthropic_fetch_response())
+    assert expected
+    completion = _convert_response(_anthropic_fetch_message())
+    assert extractor.extract(completion) == extractor.extract(completion.model_dump()) == expected
+    adapter: TypeAdapter[Any] = TypeAdapter(RawMessageStreamEvent)
+    open_blocks: dict[int, Any] = {}
+    accumulator = extractor.accumulator()
+    for event in json.loads((FIXTURES / "anthropic" / "web_fetch_events.json").read_text()):
+        chunk = _create_openai_chunk_from_anthropic_chunk(adapter.validate_python(event), "fixture", open_blocks)
+        assert not chunk.choices or chunk.choices[0].delta.tool_calls is None
+        accumulator.feed(chunk)
+        assert "discard-this-fixture" not in repr(vars(accumulator))
+    assert accumulator.finalize() == expected
+
+
+@pytest.mark.parametrize(("keep_input", "keep_output"), [(False, False), (True, False), (True, True)])
+def test_anthropic_fetch_retains_only_permitted_content(keep_input: bool, keep_output: bool) -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, keep_input, keep_output))
+    assert extractor is not None
+    [observation] = extractor.extract(_anthropic_fetch_response())
+    assert (observation.input is not None) == keep_input
+    assert (observation.output is not None) == keep_output
+    if not keep_input and not keep_output:
+        assert "example.test" not in repr(observation)
+
+
+def test_anthropic_fetches_otari_ran_are_not_provider_fetches() -> None:
+    collector = trace(capacity=2)
+    capture = NativeToolCapture.for_provider("anthropic", trace=collector)
+    assert capture is not None
+    response = _anthropic_fetch_response()
+    gateway = json.loads(json.dumps(response["content"]))
+    gateway[0]["id"] = gateway[1]["tool_use_id"] = "otari_srvtoolu_fixture"
+    capture.observe({"content": [*gateway, *response["content"]]})
+    [observation] = capture._pending
+    assert (observation.identity, observation.tool_name, observation.ordinal) == ("fetch-fixture", "web_fetch", 0)
+    capture.bind("attempt")
+    model(collector)
+    assert len([span for span in finish(collector) if span.tool_type == "provider"]) == 1
+    assert collector.dropped == 0
+
+
+def test_anthropic_fetch_error_keeps_its_code_and_url_but_no_output() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "web_fetch_error_response.json").read_text())
+    [observation] = extractor.extract(response)
+    assert (observation.tool_name, observation.outcome, observation.error_code) == (
+        "web_fetch",
+        "error",
+        "url_not_accessible",
+    )
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "fetch", "url": "https://example.test/missing"}
+    assert observation.output is None

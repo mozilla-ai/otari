@@ -1,6 +1,6 @@
-"""OpenAI-compatible embeddings endpoint."""
-
+from collections.abc import Callable
 from decimal import Decimal
+from functools import partial
 from typing import Annotated, Any
 
 from any_llm import aembedding
@@ -33,7 +33,6 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(tags=["embeddings"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/embeddings"
 
 
@@ -55,6 +54,47 @@ class EmbeddingRequest(BaseModel):
             "answers 400, rather than embedding the input as if the field were absent."
         ),
     )
+
+
+def embedding_estimate(inputs: str | list[str]) -> Callable[[ModelPricing | None], Decimal]:
+    prompt_chars = sum(len(s) for s in inputs) if isinstance(inputs, list) else len(inputs)
+
+    def estimate(pricing: ModelPricing | None) -> Decimal:
+        return estimate_cost(pricing, prompt_chars=prompt_chars, max_output_tokens=None, default_output_tokens=0)
+
+    return estimate
+
+
+def refuse_non_embedding(selector: str, resolved: ResolvedProvider) -> HTTPException | None:
+    wrong_type = not_embedding_detail(resolved.instance, resolved.model, selector)
+    if wrong_type is None:
+        return None
+    return HTTPException(status.HTTP_400_BAD_REQUEST, detail=wrong_type, headers=error_headers(WRONG_MODEL_TYPE))
+
+
+async def call_embedding_provider(
+    resolved: ResolvedProvider,
+    *,
+    selector: str,
+    inputs: str | list[str],
+    encoding_format: str | None = None,
+    dimensions: int | None = None,
+    input_type: str | None = None,
+) -> CreateEmbeddingResponse:
+    embedding_kwargs: dict[str, Any] = {
+        "model": resolved.model,
+        "inputs": inputs,
+        "provider": resolved.provider,
+        **resolved.kwargs,
+    }
+    if encoding_format is not None:
+        embedding_kwargs["encoding_format"] = encoding_format
+    if dimensions is not None:
+        embedding_kwargs["dimensions"] = dimensions
+    embedding_kwargs.update(
+        InferenceService.embedding_provider_options(resolved.provider, selector=selector, input_type=input_type)
+    )
+    return await aembedding(**embedding_kwargs)
 
 
 @router.post("/embeddings", openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
@@ -79,35 +119,14 @@ async def create_embedding(
     USD string) and `pricing_source`, as a chat completion does; an unpriced one
     carries neither.
     """
-    # Embeddings have no generated output, so only the prompt contributes cost.
-    prompt_chars = sum(len(s) for s in request.input) if isinstance(request.input, list) else len(request.input)
-
-    def estimate(pricing: ModelPricing | None) -> Decimal:
-        return estimate_cost(pricing, prompt_chars=prompt_chars, max_output_tokens=None, default_output_tokens=0)
-
-    def refuse_model(resolved: ResolvedProvider) -> HTTPException | None:
-        wrong_type = not_embedding_detail(resolved.instance, resolved.model, request.model)
-        if wrong_type is None:
-            return None
-        return HTTPException(status.HTTP_400_BAD_REQUEST, detail=wrong_type, headers=error_headers(WRONG_MODEL_TYPE))
-
-    async def call_provider(resolved: ResolvedProvider) -> CreateEmbeddingResponse:
-        embedding_kwargs: dict[str, Any] = {
-            "model": resolved.model,
-            "inputs": request.input,
-            "provider": resolved.provider,
-            **resolved.kwargs,
-        }
-        if request.encoding_format is not None:
-            embedding_kwargs["encoding_format"] = request.encoding_format
-        if request.dimensions is not None:
-            embedding_kwargs["dimensions"] = request.dimensions
-        embedding_kwargs.update(
-            InferenceService.embedding_provider_options(
-                resolved.provider, selector=request.model, input_type=request.input_type
-            )
-        )
-        return await aembedding(**embedding_kwargs)
+    call_provider = partial(
+        call_embedding_provider,
+        selector=request.model,
+        inputs=request.input,
+        encoding_format=request.encoding_format,
+        dimensions=request.dimensions,
+        input_type=request.input_type,
+    )
 
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
@@ -121,9 +140,9 @@ async def create_embedding(
         user=request.user,
         budgets=budgets,
         call_provider=call_provider,
-        refuse_model=refuse_model,
+        refuse_model=partial(refuse_non_embedding, request.model),
         request_params=request.model_fields_set,
-        estimate=estimate,
+        estimate=embedding_estimate(request.input),
         enforce_require_pricing=True,
         billing=EMBEDDINGS_BILLING,
     )

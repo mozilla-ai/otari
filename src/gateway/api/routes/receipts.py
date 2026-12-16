@@ -1,10 +1,3 @@
-"""Receipts: what each piece of work cost, where a piece of work is one branch of one repository.
-
-`otari hook` reports which repository and branch a coding agent's session is
-working in, and only where its user turned that on. The report is kept beside
-the usage the session's requests leave, never on a usage row.
-"""
-
 import uuid
 from datetime import datetime
 from typing import Annotated
@@ -66,8 +59,6 @@ async def report_task_context(
     return TaskContextRecorded(recorded=recorded)
 
 
-# Scoped like ``organization_usage``: the caller's membership decides which workspaces are read, ``workspace_id``
-# narrows that and cannot widen it, and a workspace outside it answers 404.
 router = APIRouter(prefix="/organizations/me/receipts", tags=["receipts"], dependencies=[Depends(verify_master_key)])
 
 SURFACE = Surface("receipts")
@@ -146,14 +137,12 @@ async def read_receipt(
 
 
 async def _retention(config: GatewayConfig) -> None:
-    # A context outlives no session it could belong to.
     await TaskContextRetention(
         get_usage_service, max_age_days=config.trace_session_max_age_days, interval=_RETENTION_INTERVAL_S
     ).run()
 
 
-# Always on: the report is opt-in on the machine that sends it, and a deployment
-# that stops taking reports still deletes the ones it holds.
+# Always on: a deployment that stops taking reports must still delete the ones it holds.
 RETENTION_FEATURE = CoreFeature(
     name="task_context_retention",
     surface=None,

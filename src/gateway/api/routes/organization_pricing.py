@@ -1,23 +1,3 @@
-"""The caller's organization's model rate overrides.
-
-Thin composition over `gateway.services.organization_pricing_service`: resolve
-the caller's identity, call the service, return its typed result. The overlap
-rule, the role gate, and the refusal to re-price a model the deployment supplies
-the credential for all live there, and the domain errors it raises carry their
-own statuses (see `gateway.exceptions.pricing_exceptions`), so nothing here
-catches them.
-
-Scoped to ``/me`` for the same reason `routes/organizations.py` is: a request
-cannot name an organization at all, because a deployment with no overlay has exactly
-one and the caller's identity already points at it. Multi-organization
-administration is the overlay's to contribute.
-
-These rates sit *above* ``/api/v1/pricing``, which stays the deployment price list.
-A model with no override here prices exactly as it did before, and the resolution
-order (override, deployment row, models.dev catalog) is
-`services.pricing_service.find_model_pricing`.
-"""
-
 import re
 import uuid
 from datetime import UTC, datetime
@@ -36,10 +16,8 @@ from gateway.core.settings.pricing import rates_shorthand, token_prices_not_requ
 from gateway.models.money import USDRate, as_float
 from gateway.models.pricing import MODEL_KIND, OrganizationModelPricing, PricingKind, rates_of
 
-# The tier shape comes from the deployment pricing route rather than a second
-# copy here. An override resolves into a transient ``ModelPricing`` and is read by
-# the same cost-math core, so a tier that meant something different on this
-# surface would be a silent mispricing.
+# The tier shape is shared with the deployment pricing route because an override feeds the same cost
+# core; a divergent tier would silently misprice.
 from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier, StoredPricingTier
 from gateway.services.organization_pricing_service import (
     OrganizationPricingService,
@@ -49,10 +27,6 @@ from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.types.price_rates import RATES_DESCRIPTION, RatesDocument, stored_rates
 from gateway.types.price_unit import AcceptedPriceUnit
 
-# Master key on the router, as every management router declares it.
-# The role gate is a separate question answered in the service: the credential
-# says a request is the operator's, the membership says whether that identity may
-# change what the organization is billed.
 router = APIRouter(
     prefix="/organizations/me/pricing",
     tags=["organization-pricing"],
@@ -64,11 +38,8 @@ _MODEL_KEY_DESCRIPTION = (
     "instance name is valid here ('home_lab:llama-3'), because pricing keys on the instance a "
     "request resolves to. For a search or fetch kind, the instance's name."
 )
-# A model's pricing row is only ever read back under a prefixed selector, so a
-# bare model name would store a rate nothing bills against: resolution builds
-# ``provider:model`` from the request and would never match it. Enforced on the
-# server, per kind, so the rule holds for every client. The legacy slash form is
-# accepted because the resolution chain still looks for it.
+# Pricing is read back only under a prefixed selector, so a bare name would store a rate nothing
+# bills; the legacy slash form still resolves.
 _MODEL_KEY_PATTERN = r"^[^\s:/]+[:/][^\s]+$"
 _EFFECTIVE_FROM_DESCRIPTION = "ISO 8601 datetime from which this rate applies, inclusive. Defaults to now."
 _EFFECTIVE_FROM_REQUIRED_DESCRIPTION = (
@@ -120,14 +91,8 @@ class OrganizationModelPricingRates(BaseModel):
 
     @model_validator(mode="after")
     def validate_unique_tier_thresholds(self) -> "OrganizationModelPricingRates":
-        """Refuse two tiers that share a threshold.
-
-        The same rule ``SetPricingRequest`` and ``GatewayConfig`` already carry,
-        and it has to be here too because the cost core resolves a tie by taking
-        the first applicable entry (``max(applicable, key=...)`` in
-        ``metered_pricing``), which makes the winning rate depend on JSON array
-        order. Two rates for one threshold is a question with no answer, so it is
-        refused rather than resolved arbitrarily.
+        """A tie is resolved by taking the first applicable entry, so the winning rate would depend
+        on JSON array order; duplicate thresholds are refused.
         """
         if self.pricing_tiers is not None:
             thresholds = [tier.min_input_tokens for tier in self.pricing_tiers]
@@ -143,7 +108,6 @@ class OrganizationModelPricingCreate(PricedKind, OrganizationModelPricingRates):
 
     @model_validator(mode="after")
     def validate_model_key(self) -> "OrganizationModelPricingCreate":
-        """A model key carries its provider (``PricedKind`` checks an instance's)."""
         if self.row_kind == MODEL_KIND and re.fullmatch(_MODEL_KEY_PATTERN, self.model_key) is None:
             raise ValueError("model_key must be 'provider:model'")
         return self
@@ -195,14 +159,12 @@ class OrganizationModelPricingPublic(BaseModel):
 
     @classmethod
     def from_model(cls, override: OrganizationModelPricing) -> "OrganizationModelPricingPublic":
-        """Build the response from a stored row."""
         return cls(
             id=override.id,
             organization_id=override.organization_id,
             kind=override.kind or MODEL_KIND,
             model_key=override.model_key,
-            # Narrowed for the wire only: the response contract is float and the
-            # stored rates stay exact. See ``models/money.as_float``.
+            # Narrowed to float for the wire only; stored rates stay exact.
             input_price_per_million=float(override.input_price_per_million),
             output_price_per_million=float(override.output_price_per_million),
             cache_read_price_per_million=as_float(override.cache_read_price_per_million),
@@ -235,7 +197,6 @@ def get_organization_pricing_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     model_provider: ModelProviderPortDep,
 ) -> OrganizationPricingService:
-    """Build the pricing service on the request's session, provider map, and hosted-credential port."""
     return OrganizationPricingService(db, config, model_provider=model_provider)
 
 
@@ -243,12 +204,6 @@ ServiceDep = Annotated[OrganizationPricingService, Depends(get_organization_pric
 
 
 def _to_input(body: OrganizationModelPricingRates) -> PricingOverrideInput:
-    """Translate a validated request body into the service's input.
-
-    ``effective_from`` defaults to now here rather than in the service, so the
-    instant a period starts is the one the request arrived at and is echoed back
-    in the response.
-    """
     return PricingOverrideInput(
         input_price_per_million=body.input_price_per_million,
         output_price_per_million=body.output_price_per_million,
@@ -263,17 +218,8 @@ def _to_input(body: OrganizationModelPricingRates) -> PricingOverrideInput:
 
 
 async def _commit(db: AsyncSession, operation: str) -> None:
-    """Commit the request's work, mapping a database failure to a status.
-
-    The services flush rather than commit (the house contract), so the route owns
-    the transaction boundary.
-
-    The write race is *not* handled here, and that is the point worth knowing: the
-    services flush before this runs, so the unique index refuses a racing duplicate
-    there and ``OrganizationPricingService._flush_or_conflict`` maps it, having read
-    back the row to prove which ``IntegrityError`` it was. What is left for this
-    handler is an integrity failure the flush did not already see, which is why it
-    answers with a generic conflict rather than naming a period it has not read.
+    """Services flush, not commit; a racing duplicate is refused at flush and mapped by
+    _flush_or_conflict, so only unseen integrity failures reach here.
     """
     try:
         await db.commit()

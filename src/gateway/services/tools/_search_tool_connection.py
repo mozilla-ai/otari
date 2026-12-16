@@ -1,13 +1,3 @@
-"""Connection tests for search and fetch instances: one search or one fetch, reported without its content.
-
-An instance is tested as the resolver will call it, through any-search or
-any-fetch on the app's web provider client; a ``searxng`` instance with what
-it inherits from the legacy settings (contract C8). ``builtin_fetch`` fetches as a fetch tool call
-does: through any-fetch, on the built-in fetcher's own retrieval client, with
-no domain policy and no private hosts. The answer says whether the call worked,
-the error's tag when it did not, and how many hits or characters came back.
-"""
-
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -40,11 +30,6 @@ from gateway.services.web_retrieval_policy import DomainPolicy
 
 
 def instance_to_test(config: GatewayConfig, name: str) -> tuple[ToolInstance, Mapping[str, Any]]:
-    """The configured or stored instance called ``name``, and its entry.
-
-    A search instance wins, as it does in the maps. ``builtin_fetch``, which no
-    entry declares, comes with an empty one.
-    """
     if (search := effective_search_instances(config).get(name)) is not None:
         return search, config.search_tools[name]
     if (fetch := effective_fetch_instances(config).get(name)) is not None:
@@ -55,11 +40,6 @@ def instance_to_test(config: GatewayConfig, name: str) -> tuple[ToolInstance, Ma
 def unsaved_instance_to_test(
     config: GatewayConfig, name: str, entry: Mapping[str, Any], *, kind: ToolKind
 ) -> ToolInstance:
-    """An instance not saved yet, held to the checks its create would meet.
-
-    So a test never passes what cannot be saved. Checked against the instances
-    this worker has loaded.
-    """
     check_tool_entry(name, entry, kind=kind, inherited_api_base=config.web_search_url)
     check_tool_write(
         config,
@@ -75,7 +55,6 @@ def unsaved_instance_to_test(
 
 
 def check_test_input(instance: ToolInstance, *, query: str | None, url: str | None) -> None:
-    """A search instance is tested with a query, a fetch instance with a URL."""
     if instance.kind == "search" and not query:
         raise SearchToolRefusedError("A search instance is tested with a 'query'.")
     if instance.kind == "fetch" and not url:
@@ -83,11 +62,8 @@ def check_test_input(instance: ToolInstance, *, query: str | None, url: str | No
 
 
 def _library_call(instance: ToolInstance) -> tuple[dict[str, Any], dict[str, Any]]:
-    """What a library provider is built and called with: the instance's settings and options as the resolver sends them.
-
-    The instance's own key and base URL, never the environment's: the libraries
-    read a provider's variable when none is passed, and an empty one counts as
-    passed. Options leave out the ones the rules drop.
+    """The instance's own key and base URL, never the environment's: the libraries read a provider's
+    variable when none is passed, and an empty one counts as passed.
     """
     default_timeout = any_search.DEFAULT_TIMEOUT if instance.kind == "search" else any_fetch.DEFAULT_TIMEOUT
     settings = {
@@ -102,7 +78,6 @@ def _library_call(instance: ToolInstance) -> tuple[dict[str, Any], dict[str, Any
 async def _test_with_library(
     instance: ToolInstance, *, query: str | None, url: str | None, client: httpx.AsyncClient
 ) -> SearchToolTestResponse:
-    """One search or fetch through any-search or any-fetch, on ``client``."""
     settings, options = _library_call(instance)
     try:
         if instance.kind == "search":
@@ -119,12 +94,10 @@ async def _test_with_library(
     except (any_search.ProviderError, any_fetch.ProviderError) as exc:
         return SearchToolTestResponse(ok=False, error=exc.tag)
     except (any_search.AnySearchError, any_fetch.AnyFetchError) as exc:
-        # A key or option the provider cannot run with: the instance's to fix.
         raise SearchToolRefusedError(str(exc)) from None
 
 
 async def _test_builtin_fetch(config: GatewayConfig, url: str) -> SearchToolTestResponse:
-    """One fetch through otari's own fetcher, on a retrieval client like a fetch tool call's, opened for it."""
     async with retrieval_client(trust_env_proxy=config.web_retrieval_trust_env_proxy) as client:
         try:
             async with any_fetch.AnyFetch.create(
@@ -139,7 +112,6 @@ async def _test_builtin_fetch(config: GatewayConfig, url: str) -> SearchToolTest
 async def _test_inheriting_search(
     config: GatewayConfig, instance: ToolInstance, entry: Mapping[str, Any], query: str, client: httpx.AsyncClient
 ) -> SearchToolTestResponse:
-    """One search on an instance that can inherit the legacy settings, with what it inherits."""
     name = instance.name
     try:
         # Resolved as the direct endpoint resolves it, against this entry alone,
@@ -149,7 +121,6 @@ async def _test_inheriting_search(
     except SearchToolMisconfiguredError as exc:
         raise SearchToolRefusedError(str(exc)) from None
     if resolved is None:
-        # Unreachable: a named instance resolves or raises.
         raise SearchToolRefusedError(f"Search tool '{name}' is not configured correctly.")
     count = {} if resolved.max_results is None else {"max_results": resolved.max_results}
     inherited = replace(instance, api_base=resolved.api_base, options={**resolved.options, **count})
@@ -165,11 +136,6 @@ async def run_connection_test(
     url: str | None,
     client: httpx.AsyncClient,
 ) -> SearchToolTestResponse:
-    """Run one search or one fetch on ``instance`` and say how it went, never what came back.
-
-    A provider is called through ``client``, the app's; ``builtin_fetch`` through its own retrieval client.
-    An instance whose cost tier, or whose own count, has a refused value is refused, since none of its calls runs.
-    """
     if (tier := refused_cost_tier(instance)) is not None:
         raise SearchToolRefusedError(
             f"{instance.kind.capitalize()} tool '{instance.name}' does not run: {instance.provider} does not take "

@@ -1,11 +1,3 @@
-"""How a request reaches the invitation flow.
-
-The flow spans three domains, so it belongs to none of their modules:
-organizations owns the invitation, identity answers whether a connection
-refuses a way in, and tenancy admits the member. The three builders share most
-of their collaborators and are kept together for that reason.
-"""
-
 from typing import Annotated
 
 from fastapi import Depends
@@ -37,7 +29,6 @@ from gateway.services.organizations import (
 
 
 def build_invitation_link(uow: UnitOfWork, *, config: GatewayConfig) -> InvitationLink:
-    """Build the reader of what one invitation token still opens, on ``uow``."""
     blocked = EmailBlocklist(uow, BlockedEmailRepository(uow))
     return InvitationLink(
         uow,
@@ -49,7 +40,6 @@ def build_invitation_link(uow: UnitOfWork, *, config: GatewayConfig) -> Invitati
 
 
 def get_invitation_link(uow: UnitOfWorkDep, config: Annotated[GatewayConfig, Depends(get_config)]) -> InvitationLink:
-    """Build the reader of what one invitation token still opens, on the request's Unit of Work."""
     return build_invitation_link(uow, config=config)
 
 
@@ -59,7 +49,6 @@ InvitationLinkDep = Annotated[InvitationLink, Depends(get_invitation_link)]
 def get_invitations(
     uow: UnitOfWorkDep, config: Annotated[GatewayConfig, Depends(get_config)], container: ContainerDep
 ) -> Invitations:
-    """Build the invitation service on the request's Unit of Work, held to this deployment's limits."""
     return Invitations(
         uow,
         OrganizationRepositories.on(uow),
@@ -79,15 +68,8 @@ def get_invitation_acceptance(
     organizations: MembershipOrganizationServiceDep,
     connections: OIDCConnectionServiceDep,
 ) -> InvitationAcceptance:
-    """Build the acceptor of one invitation on the request's Unit of Work.
-
-    ``organizations`` admits the member and ``connections`` answers whether an
-    organization refuses a way in outside its own connection. Each is named by
-    the protocol the service declares, so the service names neither.
-
-    NOTE: Admitting writes a membership, so the organization service must be the
-    pairing carrying a Unit of Work and the membership listener. The read-only
-    pairing satisfies the protocol and refuses at the first write.
+    """Admitting writes a membership, so the organization service needs a Unit of Work and the
+    listener; the read-only pairing refuses at the first write.
     """
     return InvitationAcceptance(
         uow,

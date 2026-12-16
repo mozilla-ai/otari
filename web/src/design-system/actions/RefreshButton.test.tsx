@@ -33,12 +33,7 @@ describe("RefreshButton", () => {
     expect(none.container.querySelector(".invisible")).not.toBeInTheDocument()
   })
 
-  // The layout fact being pinned: the button's box is 44x44 below `md` and
-  // drops back to 32x32 from `md` up. jsdom performs no layout and this control
-  // has no accessible expression of its own size, so the classes that cause the
-  // box are the only thing a unit test can see. It is worth a test at all
-  // because this is a design-system export: it carries its size onto four
-  // pages at once, and it shipped under the floor on all four (#1336).
+  // jsdom has no layout, so the sizing classes are what is pinned.
   it("keeps a 44px target on a phone and the toolbar's density on a pointer", () => {
     render(<RefreshButton onRefresh={vi.fn()} updatedAt={Date.now()} />)
     const button = screen.getByRole("button", { name: "Refresh" })

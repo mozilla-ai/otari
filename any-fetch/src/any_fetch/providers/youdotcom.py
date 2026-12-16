@@ -31,12 +31,14 @@ https://you.com/docs/administration/billing:
 $0.90 per 1,000 URLs; ``standard`` adds $0.50 per 1,000 PDF pages.
 """
 
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_fetch._api import AnyFetch
 from any_fetch._errors import ProviderError, safe_tag
+from any_fetch._response import read_json_object, unexpected_response
 from any_fetch._types import FetchedPage, FetchError, OptionSpec, ProviderMetadata
 
 DEFAULT_PARSE_EFFORT = "lite"
@@ -120,7 +122,7 @@ class YouDotComProvider(AnyFetch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/v1/extract"
         response = await self._http.request("POST", endpoint, json=payload, headers={"X-API-Key": self._api_key or ""})
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         final_url, title = body.get("url", url), body.get("title", "")
         if not isinstance(final_url, str) or not isinstance(title, str):
             raise _unexpected(response)
@@ -163,34 +165,23 @@ def _with_markdown(full_page: Any, provider: str) -> dict[str, Any]:
     return dict(full_page)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object You.com answered with, or raise the error it signaled.
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status, else You.com's ``error.code``.
 
     Only a code reaches the error: You.com's ``message`` can change wording and its ``details`` can
     name the URL's host.
     """
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        error = body.get("error") if isinstance(body, dict) else None
-        tag = _STATUS_TAGS.get(status)
-        if tag is None and isinstance(error, dict):
-            tag = safe_tag(error.get("code"))
-        if status == 402:
-            # The gateway in front of the API answers with a flat ``error`` of its own.
-            tag = tag or safe_tag(error) or "payment_required"
-        raise ProviderError(YouDotComProvider.METADATA.name, status, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(YouDotComProvider.METADATA.name, status, "invalid_response")
-    return body
+    error = body.get("error")
+    tag = _STATUS_TAGS.get(status)
+    if tag is None and isinstance(error, dict):
+        tag = safe_tag(error.get("code"))
+    if status == 402:
+        # The gateway in front of the API answers with a flat ``error`` of its own.
+        tag = tag or safe_tag(error) or "payment_required"
+    return tag
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(YouDotComProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, YouDotComProvider.METADATA.name)
 
 
 def _markdown(contents: Any, response: httpx.Response) -> str:

@@ -52,13 +52,14 @@ a key, 100,000 requests a month are free, then $4 per 1,000 from a prepaid
 balance, in ``pro`` and ``realtime`` mode alike.
 """
 
-from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._errors import safe_tag
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 50
@@ -222,7 +223,7 @@ class KeenableProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}{path}"
         response = await self._http.request("POST", endpoint, json=payload, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -231,25 +232,12 @@ class KeenableProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Keenable answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        code = safe_tag(body.get("code")) if isinstance(body, dict) else None
-        tag = code or ("rate_limited" if status == _TOO_MANY_REQUESTS else "http_error")
-        raise ProviderError(KeenableProvider.METADATA.name, status, tag)
-    if not isinstance(body, dict):
-        raise ProviderError(KeenableProvider.METADATA.name, status, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """Keenable's ``code``, else ``rate_limited`` for a 429."""
+    return safe_tag(body.get("code")) or ("rate_limited" if status == _TOO_MANY_REQUESTS else None)
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(KeenableProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, KeenableProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
@@ -265,19 +253,8 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
         url=url,
         title=title,
         snippet=snippet if snippet.strip() else description,
-        published=_published(item.get("published_at"), response),
+        published=parse_iso_datetime(
+            item.get("published_at"), provider=KeenableProvider.METADATA.name, response=response, invalid="raise"
+        ),
         raw=item,
     )
-
-
-def _published(value: Any, response: httpx.Response) -> datetime | None:
-    """``published_at`` as an aware datetime, UTC when it carries no zone; ``None`` when Keenable knows no date."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise _unexpected(response)
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        raise _unexpected(response) from None
-    return published if published.tzinfo is not None else published.replace(tzinfo=UTC)

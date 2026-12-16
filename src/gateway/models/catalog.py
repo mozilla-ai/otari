@@ -1,5 +1,3 @@
-"""ORM table for what a model server says about the models it serves."""
-
 import uuid
 from datetime import UTC, datetime
 
@@ -8,26 +6,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.models.base import Base
 
-# The inference engines whose model listing says how they serve a model.
 SERVED_ENGINES = ("vllm", "sglang")
 
 
 class ServedModel(Base):
-    """One model as the engine serving it last described it, under the provider name it is listed by.
-
-    The engine's word beats models.dev's, because it describes the model as this
-    server runs it: a server short of memory serves a 500k model at 256k. Every
-    successful listing of the provider replaces its rows, so a model the server
-    stopped serving goes with it.
-
-    A row reached through an organization's own provider key names that key and
-    its organization, because two organizations can each list a different server
-    under the same prefix. Every other row is the deployment's: a configured
-    instance or a hosted provider, whose names are the deployment's own.
-
-    ``settings_reported`` says whether the engine told how it was started.
-    Without it a ``None`` parser means unknown rather than switched off.
-    ``reasoning`` says the listing described the model's reasoning options.
+    """The engine's word beats models.dev's; ``settings_reported`` says whether the engine reported
+    how it was started, otherwise a ``None`` parser means unknown, not off.
     """
 
     __tablename__ = "served_models"
@@ -76,12 +60,8 @@ class ServedModel(Base):
 
 
 class ModelMetadataOverride(Base):
-    """What an operator or an organization says about a model, over what its server and models.dev say.
-
-    Keyed as ``ServedModel`` is, by the ``provider:model`` a caller names,
-    except that an organization's row belongs to the organization rather than
-    one key: every key it holds under a prefix serves the same selector. A null
-    field is not overridden.
+    """Keyed as ``ServedModel`` is, except an organization's row belongs to the organization rather
+    than one key. A null field is not overridden.
     """
 
     __tablename__ = "model_metadata_overrides"

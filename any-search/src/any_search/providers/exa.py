@@ -25,12 +25,13 @@ import copy
 import math
 from datetime import UTC, datetime, time
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import TIME_RANGE_SPANS, OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 100
@@ -151,7 +152,7 @@ class ExaProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/search"
         response = await self._http.request("POST", endpoint, json=payload, headers={"x-api-key": self._api_key or ""})
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -177,23 +178,12 @@ def _since(time_range: TimeRange) -> str:
     return start.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Exa answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        tag = body.get("tag") if isinstance(body, dict) else None
-        raise ProviderError(ExaProvider.METADATA.name, response.status_code, safe_tag(tag) or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(ExaProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """Exa's ``tag``."""
+    return body.get("tag")
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Exa documents, or carries one of the wrong type."""
-    return ProviderError(ExaProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, ExaProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
@@ -211,7 +201,9 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
         raise _unexpected(response)
     published = None
     if "publishedDate" in item:
-        published = _published(item["publishedDate"])
+        published = parse_iso_datetime(
+            item["publishedDate"], provider=ExaProvider.METADATA.name, response=response, invalid="raise"
+        )
         if published is None:
             raise _unexpected(response)
     return SearchHit(
@@ -222,17 +214,6 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
         published=published,
         raw=item,
     )
-
-
-def _published(value: Any) -> datetime | None:
-    """Exa's ``publishedDate``: a date, or a date-time. A value without a zone is taken as UTC."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _cost(body: dict[str, Any], response: httpx.Response) -> Decimal | None:

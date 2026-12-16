@@ -1,8 +1,5 @@
-"""``UsageSignalPort``: what an overlay is told about each usage row, and what it cannot break.
-
-The row is the billing record and the port is an overlay's, so the writer that
-tells the port hands the row over first and swallows whatever the port does.
-What crosses is a fixed set of facts: never the error text a row may carry.
+"""The writer hands the row over first and swallows whatever the port does; the error text a row may
+carry never crosses.
 """
 
 import asyncio
@@ -133,7 +130,6 @@ def test_a_float_cost_is_reported_as_an_exact_amount() -> None:
     ("overrides", "paid"), [({}, False), ({"deployment_paid": False}, False), ({"deployment_paid": True}, True)]
 )
 def test_deployment_paid_is_reported_and_false_when_unset(overrides: dict[str, Any], paid: bool) -> None:
-    """A row built without the flag reads as the column default, false."""
     assert recorded_usage(_usage_row(**overrides)).deployment_paid is paid
 
 
@@ -150,7 +146,6 @@ def test_deployment_paid_is_reported_and_false_when_unset(overrides: dict[str, A
 def test_integration_traffic_is_served_here_and_not_the_playground(
     overrides: dict[str, Any], integration: bool
 ) -> None:
-    """A row the request path built has no source until it is flushed, which means served here."""
     usage = recorded_usage(_usage_row(**overrides))
 
     assert usage.integration_traffic is integration
@@ -185,7 +180,6 @@ def test_a_row_written_outside_a_request_names_no_origin() -> None:
 
 
 def _in_a_request(origin: RequestOrigin | None, writer: SignalingLogWriter, row: UsageLog) -> None:
-    """Write ``row`` in a context of its own, as each request runs in, after noting ``origin`` there."""
 
     async def _request() -> None:
         if origin is not None:
@@ -302,7 +296,6 @@ def test_the_null_adapter_is_bound_by_default() -> None:
 
 @pytest.fixture
 def bootstrap_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Any]:
-    """Write a bootstrap module and take it back out of ``sys.modules`` afterwards."""
     written: list[str] = []
 
     def write(name: str, body: str) -> None:
@@ -339,7 +332,6 @@ def register(container):
 
 
 def test_an_overlay_adapter_of_the_wrong_shape_fails_at_build(bootstrap_module: Any) -> None:
-    """Resolved once at startup, so a stale adapter would otherwise only warn on every row."""
     bootstrap_module(
         "stale_usage_signal_bootstrap",
         """

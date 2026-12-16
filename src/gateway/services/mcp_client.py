@@ -27,7 +27,7 @@ import anyio.lowlevel
 import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ListToolsResult
+from mcp.types import ListToolsResult, PaginatedRequestParams
 
 from gateway.exceptions.tools_exceptions import (
     McpServerDeclarationError,
@@ -38,6 +38,7 @@ from gateway.log_config import logger
 from gateway.models.mcp import AttachedTimeBudget
 from gateway.services.mcp_stateless import (
     CODE_TOOL_NOT_ALLOWED,
+    DISCOVERY_MAX_PAGES,
     catalog_of,
     closed_with,
     failure_class,
@@ -214,6 +215,34 @@ class _DeniedTool:
     server_id: str | None = None
 
 
+async def _list_all_tools(session: ClientSession, server_name: str) -> ListToolsResult:
+    """Follow ``tools/list`` cursors, for at most ``DISCOVERY_MAX_PAGES`` pages.
+
+    A server that repeats a cursor or has more pages than that keeps the tools read so far, and the
+    result keeps its ``next_cursor`` so that it is not taken for the whole catalog.
+    """
+    listed = await session.list_tools()
+    cursor = getattr(listed, "next_cursor", None)
+    if cursor is None:
+        return listed
+    tools = list(listed.tools)
+    seen_cursors: set[str] = set()
+    for _ in range(DISCOVERY_MAX_PAGES - 1):
+        seen_cursors.add(cursor)
+        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+        tools.extend(page.tools)
+        cursor = page.next_cursor
+        if cursor is None or cursor in seen_cursors:
+            break
+    if cursor is not None:
+        logger.warning(
+            "MCP server %s tool list cut short at %d tools: too many pages or a repeated cursor",
+            server_name,
+            len(tools),
+        )
+    return ListToolsResult(tools=tools, next_cursor=cursor)
+
+
 class MCPClientPool:
     """Manages concurrent MCP sessions for one request lifetime.
 
@@ -229,6 +258,7 @@ class MCPClientPool:
         tally: ToolUsageTally | None = None,
         trace: RequestTrace | None = None,
         ceded_tool_names: Iterable[str] = (),
+        builtin_tool_names: Iterable[str] = (),
         contacts: ContactObserver | None = None,
     ):
         self._configs = configs
@@ -237,9 +267,13 @@ class MCPClientPool:
         self._tool_owner: dict[str, str] = {}
         # A server's tools the caller may not use. The pool claims a call to one and refuses it,
         # so it is never handed to the client as a call of its own, unless the request declares
-        # a tool of that name itself (``ceded_tool_names``).
+        # a tool of that name itself: one its client runs (``ceded_tool_names``), which no server's
+        # tool takes either, or a built-in (``builtin_tool_names``), which a granted server tool
+        # still takes so the request is refused for the clash, even when the client declares that name too.
         self._denied: dict[str, _DeniedTool] = {}
-        self._ceded = frozenset(ceded_tool_names)
+        builtins = frozenset(builtin_tool_names)
+        self._ceded = frozenset(ceded_tool_names) - builtins
+        self._declared = self._ceded | builtins
         # Per-request accounting, owned by the route and passed in. None when the
         # pool runs outside a billed request (tests, direct use).
         self._tally = tally
@@ -420,7 +454,7 @@ class MCPClientPool:
         # never answers is given up on quickly rather than holding each request for the read timeout.
         with anyio.fail_after(deadline) if deadline is not None else contextlib.nullcontext():
             await session.initialize()
-            return session, await session.list_tools()
+            return session, await _list_all_tools(session, cfg.name)
 
     def _report_failure(self, cfg: McpServerConfig, exc: BaseException, *, cut_short: bool = False) -> None:
         """Tell the observer a stored server could not be opened, unless the failure says nothing about the server.
@@ -465,6 +499,10 @@ class MCPClientPool:
         openai_tools: list[dict[str, Any]] = []
         not_granted: list[str] = []
         for tool in listed.tools:
+            if tool.name in self._ceded:
+                # The request declares a tool of this name for its own client, so a call to it is the client's,
+                # whichever server's catalog also names it.
+                continue
             if allowed is not None and tool.name not in allowed:
                 self._deny(tool.name, cfg.name, "mcp_server", cfg.stored_server_id)
                 continue
@@ -499,7 +537,7 @@ class MCPClientPool:
         )
 
     def _deny(self, name: str, server: str, decided_by: str, server_id: str | None) -> None:
-        if name not in self._ceded and name not in self._denied:
+        if name not in self._declared and name not in self._denied:
             self._denied[name] = _DeniedTool(server=server, decided_by=decided_by, server_id=server_id)
 
     @property
@@ -525,7 +563,7 @@ class MCPClientPool:
         withheld = [
             name
             for name in server.not_granted
-            if name not in self._tool_owner and name not in self._ceded and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
+            if name not in self._tool_owner and name not in self._declared and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
         ]
         if not withheld:
             return None

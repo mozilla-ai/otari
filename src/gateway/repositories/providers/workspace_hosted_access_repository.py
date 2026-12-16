@@ -1,8 +1,3 @@
-"""Data access for a workspace's narrowing of its providers: per hosted provider, and its policy over all of them.
-
-Built on the Unit of Work. Flushes, never commits.
-"""
-
 import uuid
 from collections.abc import Sequence
 from typing import Never
@@ -16,13 +11,10 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class WorkspaceHostedAccessRepository(BaseRepository[WorkspaceHostedProviderAccess, Never, Never]):
-    """Read and stage one workspace's hosted provider rows."""
-
     def __init__(self, db: UnitOfWork) -> None:
         super().__init__(db, WorkspaceHostedProviderAccess)
 
     async def list_for_workspace(self, workspace_id: uuid.UUID) -> Sequence[WorkspaceHostedProviderAccess]:
-        """Every row one workspace stores, by provider name."""
         result = await self.db.execute(
             select(WorkspaceHostedProviderAccess)
             .where(WorkspaceHostedProviderAccess.workspace_id == workspace_id)
@@ -31,18 +23,13 @@ class WorkspaceHostedAccessRepository(BaseRepository[WorkspaceHostedProviderAcce
         return result.scalars().all()
 
     async def list_all(self) -> Sequence[WorkspaceHostedProviderAccess]:
-        """Every row on the deployment, for the dispatch-path cache."""
         return (await self.db.execute(select(WorkspaceHostedProviderAccess))).scalars().all()
 
     async def put(
         self, workspace_id: uuid.UUID, provider: str, *, enabled: bool, models: list[str] | None
     ) -> WorkspaceHostedProviderAccess:
-        """Stage the workspace's row for ``provider``, creating it when there is none.
-
-        Two writers may both find no row and both insert, and the unique
-        constraint refuses the second. The write replaces the whole row, so the
-        loser applies its values over the winner's instead. The insert runs in
-        a SAVEPOINT, so losing rolls back that row alone.
+        """Two writers may both insert; the loser applies its values over the winner's in a
+        SAVEPOINT, so losing rolls back that row alone.
         """
         row = await self._get(workspace_id, provider)
         if row is None:
@@ -61,7 +48,6 @@ class WorkspaceHostedAccessRepository(BaseRepository[WorkspaceHostedProviderAcce
         return row
 
     async def delete_for(self, workspace_id: uuid.UUID, provider: str) -> None:
-        """Stage the removal of the workspace's row for ``provider``, if it has one."""
         await self.db.execute(
             delete(WorkspaceHostedProviderAccess).where(
                 WorkspaceHostedProviderAccess.workspace_id == workspace_id,
@@ -81,8 +67,6 @@ class WorkspaceHostedAccessRepository(BaseRepository[WorkspaceHostedProviderAcce
 
 
 class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, Never, Never]):
-    """Read and stage what each workspace requires of its providers, one row per workspace or none."""
-
     def __init__(self, db: UnitOfWork) -> None:
         super().__init__(db, WorkspaceProviderPolicy)
 
@@ -90,8 +74,6 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
         return await self.db.get(WorkspaceProviderPolicy, workspace_id)
 
     async def requirements(self) -> tuple[frozenset[uuid.UUID], dict[uuid.UUID, frozenset[str]]]:
-        """For the dispatch-path cache, in one read: the workspaces requiring zero data retention, and the
-        workspaces accepting only some data locations, with those locations."""
         result = await self.db.execute(
             select(
                 WorkspaceProviderPolicy.workspace_id,
@@ -119,10 +101,8 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
         allowed_data_locations: list[str] | None = None,
         set_locations: bool = False,
     ) -> WorkspaceProviderPolicy:
-        """Stage the workspace's policy, creating its row when it has none.
-
-        Two writers may both find no row; the primary key refuses the second,
-        which applies its value over the winner's instead, in a SAVEPOINT.
+        """Two writers may both find no row; the primary key refuses the second, which applies its
+        value over the winner's in a SAVEPOINT.
         """
         policy = await self.get_for(workspace_id)
         if policy is None:
@@ -134,12 +114,11 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
                 policy = await self.get_for(workspace_id)
                 if policy is None:
                     raise  # not the race: nothing is there to have collided with
-        # Each requirement is written only when the caller sent it, also on the
-        # row a concurrent writer inserted, so one never undoes the other's.
+        # Each requirement is written only when sent, also on a row a concurrent writer inserted, so
+        # neither undoes the other's.
         if require_zero_data_retention is not None:
             policy.require_zero_data_retention = require_zero_data_retention
         if set_locations:
-            # Left alone otherwise, also on the row a concurrent writer inserted.
             policy.allowed_data_locations = allowed_data_locations
         await self.db.flush()
         await self.db.refresh(policy)

@@ -1,10 +1,6 @@
-"""Unit tests for when a stream forwards an event that names a provider's file.
-
-The pipeline attempts to copy the files an event cites before it forwards the event.
-"""
-
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any, cast
@@ -85,3 +81,32 @@ async def test_a_responses_event_goes_on_only_after_its_files_are_copied(event: 
     order = await _order_of("responses", SimpleNamespace(type="response.output_text.delta"), event)
 
     assert order == ["sent response.output_text.delta", "copied cfile_1", f"sent {event.type}"]
+
+
+@pytest.mark.asyncio
+async def test_events_read_on_after_the_client_left_copy_and_store_nothing() -> None:
+    copied: list[str] = []
+
+    async def copy(files: list[ProviderFile]) -> None:
+        copied.extend(file.file_id for file in files)
+
+    async def store_inline_outputs(reply_dialect: str, reply: Any) -> None:
+        copied.append("stored")
+
+    result = {"type": "code_execution_result", "content": [], "inline_outputs": [{"mime_type": "image/png"}]}
+    event = SimpleNamespace(
+        type="content_block_start", index=0, content_block={"type": "code_execution_tool_result", "content": result}
+    )
+
+    async def upstream() -> AsyncIterator[Any]:
+        yield event
+
+    client_left = asyncio.Event()
+    client_left.set()
+    bridge = SimpleNamespace(store_inline_outputs=store_inline_outputs)
+    read = [
+        e async for e in _copying_produced_files(upstream(), "messages", copy, cast(Any, bridge), None, client_left)
+    ]
+
+    assert read == [event]
+    assert copied == []

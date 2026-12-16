@@ -116,8 +116,7 @@ from gateway.types.session_principal import SessionPrincipal
 
 router = APIRouter(prefix="/chat", tags=["chat"], route_class=InferenceBodyLimitRoute)
 
-# The label written to a usage-log row. An identifier, not a URL: it stays as
-# it is so new rows compare with old ones.
+# An identifier, not a URL: it stays as is so new usage rows compare with old ones.
 USAGE_ENDPOINT = "/v1/chat/completions"
 
 _ROLES_WITH_CONTENT = frozenset({"system", "developer", "user"})
@@ -132,6 +131,8 @@ __all__ = [
 
 
 class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ignore[misc]
+    # Extras stay off the model so model_dump never carries one (a caller's api_key would override
+    # the gateway's).
     """OpenAI-compatible chat completion request.
 
     The completion-param fields are derived from any-llm's ``CompletionParams``
@@ -145,22 +146,12 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     contract is not guessable from the field itself.
     """
 
-    # A field beyond the ones below is set aside here rather than kept on the
-    # model, so ``model_dump`` still never carries one (a caller's ``api_key``
-    # would otherwise override the gateway's). It reaches the provider only when
-    # its instance lists it in ``request_fields``; see ``with_request_fields``.
     _extra_fields: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     messages: list[dict[str, Any]] = Field(min_length=1)
-    # any-llm types this as ``dict | type | None``; the wire body only ever
-    # carries the dict form.
     response_format: dict[str, Any] | None = None
-    # any-llm types ``stream`` as ``bool | None``; keep the OpenAI wire contract
-    # (a non-nullable boolean defaulting to false) for stable SDK generation.
+    # any-llm types stream as bool | None; the OpenAI wire contract is a non-nullable boolean.
     stream: bool = False
-    # Redeclared only to carry a description: the field is derived, but the
-    # relationship between the two output-cap fields is the whole reason a caller
-    # gets a completion instead of a 502, and it is not guessable from the schema.
     max_completion_tokens: int | None = Field(
         default=None,
         description=(
@@ -172,12 +163,8 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     @field_validator("messages")
     @classmethod
     def validate_message_structure(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Refuse a message no provider would accept, as the caller's 422 rather than a provider failure.
-
-        A system, developer or user message needs ``content``, a string or a
-        list of parts, as OpenAI's contract says. Mistral's SDK checks that
-        before it sends anything, so without this a malformed message surfaced
-        as a 502 and an error log.
+        """Mistral's SDK validates message content before sending, so a malformed message surfaced
+        as a 502 without this.
         """
         for i, message in enumerate(v):
             if "role" not in message:
@@ -194,8 +181,7 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
         return v
 
     mcp_servers: list[McpServerConfig] | None = None
-    # Bounded on the list arm, not the union, so the ceiling caps the number of
-    # ids rather than the length of any one value (see `core/sql.MAX_FILTER_VALUES`).
+    # Bounded on the list arm so the ceiling caps the id count, not the length of one value.
     mcp_server_ids: Annotated[list[uuid.UUID], Field(max_length=MAX_MCP_SERVER_IDS)] | None = None
     guardrails: RequestedGuardrails | None = None
     tools_header: str | None = Field(
@@ -210,8 +196,8 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     )
     max_tool_iterations: int | None = Field(default=None, ge=1, le=MAX_TOOL_ITERATIONS_CAP)
     session_label: str | None = Field(default=None, max_length=SESSION_LABEL_MAX_LENGTH, description=SESSION_LABEL_DESC)
-    # OpenAI's chat field, absent from ``CompletionParams``. The provider gets a
-    # digest of it instead (see ``bind_upstream_user``), never the caller's value.
+    # Absent from CompletionParams; the provider gets a digest (bind_upstream_user), never the
+    # caller's value.
     safety_identifier: str | None = Field(
         default=None,
         description=(
@@ -220,8 +206,7 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
             "The dashboard's Playground ignores it."
         ),
     )
-    # OpenAI's chat field, absent from ``CompletionParams``: read for request tags
-    # and never forwarded, since a provider other than OpenAI would reject it.
+    # Read for request tags and never forwarded, since providers other than OpenAI would reject it.
     metadata: RequestMetadata = None
 
     @model_validator(mode="wrap")
@@ -234,18 +219,10 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
 
     @property
     def extra_fields(self) -> dict[str, Any]:
-        """The fields the request carried beyond its schema's."""
         return dict(self._extra_fields)
 
 
 def _every_choice_finishes() -> Callable[[ChatCompletionChunk], bool]:
-    """A predicate, for one stream, that holds while every choice seen so far has a ``finish_reason``.
-
-    Every complete chat stream reports one per choice, so with ``n`` above 1 a
-    stream that finishes one choice and cuts another is not complete, in
-    whichever order the choices arrive. A usage-only final chunk has no choices,
-    so it leaves the answer as it was.
-    """
     seen: set[int] = set()
     finished: set[int] = set()
 
@@ -260,11 +237,8 @@ def _every_choice_finishes() -> Callable[[ChatCompletionChunk], bool]:
 
 
 def _without_nulls(obj: ChatCompletion | ChatCompletionChunk) -> dict[str, Any]:
-    """Serialize a completion or chunk without its null fields, which strict clients reject.
-
-    The nulls the OpenAI spec requires as keys stay: ``finish_reason`` on every
-    choice, and ``logprobs``, ``message.content`` and ``message.refusal`` on a
-    completion's choices (``content`` is null on a tool-call-only answer).
+    """OpenAI-required nulls stay: finish_reason, logprobs, message.content and message.refusal on a
+    completion's choices.
     """
     body = surface_provider_fields(obj).model_dump(mode="json", exclude_none=True)
     for choice in body["choices"]:
@@ -277,11 +251,8 @@ def _without_nulls(obj: ChatCompletion | ChatCompletionChunk) -> dict[str, Any]:
 
 
 class _ChatAdapter:
-    """OpenAI Chat Completions edges of the shared pipeline.
-
-    Provider-call and tool-loop functions are resolved as module globals at
-    call time so tests can monkeypatch ``gateway.api.routes.chat.acompletion``
-    and friends.
+    """Provider-call and tool-loop functions are module globals at call time so tests can
+    monkeypatch gateway.api.routes.chat.
     """
 
     name = Dialect.CHAT
@@ -289,18 +260,11 @@ class _ChatAdapter:
     log_success_without_usage = True
 
     def __init__(self, endpoint: str = USAGE_ENDPOINT, *, forwards_usage_chunk: bool = True) -> None:
-        # What varies between instances: the Playground's rows carry their own
-        # label, and a stream whose caller turned include_usage off keeps the
-        # usage chunk off the wire. Everything else about the format is identical.
         self.endpoint = endpoint
         self.forwards_usage_chunk = forwards_usage_chunk
 
     def for_stream_options(self, stream_options: dict[str, Any] | None) -> "_ChatAdapter":
-        """This adapter, or one that drops the usage chunk when the caller set ``include_usage`` off.
-
-        The provider is asked for that chunk regardless (``prepare_stream_kwargs``), since the
-        stream is billed on it; the caller still gets the stream it asked for.
-        """
+        """The provider is asked for the usage chunk regardless because the stream is billed on it."""
         if stream_options is None or stream_options.get("include_usage"):
             return self
         return _ChatAdapter(self.endpoint, forwards_usage_chunk=False)
@@ -351,8 +315,6 @@ class _ChatAdapter:
         if not chunk.usage:
             return None
         details = chunk.usage.prompt_tokens_details
-        # Forward provider extras (streamed timing lands in the final chunk's
-        # usage), as GatewayUsage.from_completion_usage does.
         fields = GatewayUsage.external_extras(chunk.usage)
         fields.update(
             prompt_tokens=chunk.usage.prompt_tokens or 0,
@@ -481,7 +443,6 @@ def _user_fields(kwargs: dict[str, Any], identifier: str, overrides: Mapping[str
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Put the carried end-user identifier in the field this call's provider reads."""
     return with_upstream_user(kwargs, _user_fields)
 
 
@@ -490,24 +451,8 @@ _PLAYGROUND_ADAPTER = _ChatAdapter(PLAYGROUND_USAGE_ENDPOINT)
 
 
 def _effective_output_cap(max_tokens: int | None, max_completion_tokens: int | None) -> int | None:
-    """The single output cap to dispatch, given OpenAI's current and legacy fields.
-
-    OpenAI renamed the cap to ``max_completion_tokens`` and deprecated
-    ``max_tokens``, so an OpenAI-compatible client sends the former
-    (this is what any-llm's own SDK does).
-
-    any-llm's OpenAI layer remaps ``max_tokens`` to ``max_completion_tokens`` on
-    the way out, so nothing is lost by folding everything into ``max_tokens`` and a
-    reasoning model still receives the field it requires. On the other hand,
-    folding the other way would break every provider that never learned the new
-    name.
-
-    The current name wins when a request carries both, matching OpenAI's own
-    deprecation and the precedence any-llm's OpenAI layer already applies. The
-    result is what the budget estimate reserves against as well, so the cost
-    reserved and the cap dispatched can never disagree about which field won.
-    Two *different* caps in one request is the caller contradicting itself: the
-    ``max_completion_tokens`` value is the one used, and both are logged.
+    """any-llm remaps max_tokens to max_completion_tokens, so folding into max_tokens is lossless;
+    when both are sent, max_completion_tokens wins.
     """
     if max_completion_tokens is None:
         return max_tokens
@@ -520,7 +465,6 @@ def _effective_output_cap(max_tokens: int | None, max_completion_tokens: int | N
     return max_completion_tokens
 
 
-# What a chat request carries beside its messages that the provider bills as input.
 _BILLED_INPUT_FIELDS = ("tools", "tool_choice", "response_format", "functions", "function_call")
 
 
@@ -587,21 +531,8 @@ async def run_chat_completion(
     idempotency: IdempotencyGuard | None = None,
     tags_header: str | None = None,
 ) -> dict[str, Any] | Response:
-    """Serve one chat completion, from the resolved preamble to the response.
-
-    The body of :func:`chat_completions`, as a plain function so a second route
-    can serve the same request shape under a different credential rule without
-    either copying this or loosening that one. The Playground is that route
-    (``api/routes/playground.py``): it authenticates a dashboard session,
-    resolves the caller's own user and workspace, and passes the result down as
-    ``session_principal``. Everything from the budget gate onward is shared, so
-    the two paths cannot drift on routing, tools, pricing or settlement.
-
-    ``session_principal`` is left ``None`` by the public
-    endpoint, which keeps its API-key-or-master-key rule exactly as it was; see
-    :class:`SessionPrincipal` for what a caller owes before building one. It is
-    also what picks the usage row's endpoint label, so a Playground request is
-    countable separately from a customer's (``PLAYGROUND_USAGE_ENDPOINT``).
+    """``session_principal`` may only be set by a route that authenticated a session and proved
+    membership of the workspace it bills.
     """
     adapter = (_PLAYGROUND_ADAPTER if session_principal is not None else _ADAPTER).for_stream_options(
         request.stream_options
@@ -612,24 +543,18 @@ async def run_chat_completion(
             detail="Invalid request: model is required",
         )
 
-    # A client may store the gateway's report of its web tool calls on the assistant
-    # message it sends back. A provider rejects the field, so it goes before
-    # admission sizes the prompt.
+    # A provider rejects the stored web tool call report, so it is stripped before admission sizes
+    # the prompt.
     request.messages = without_otari_tool_calls(request.messages)
     if (typed_tools := with_typed_code_execution_tool(request.tools)) is not request.tools:
         request.tools = typed_tools
 
-    # Uploads the normalizer found for the code-execution sandbox, handed to the
-    # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
 
     def _prompt_chars() -> int:
         return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
-        # Resolve uploaded file/image blocks into the wire payload (extract to
-        # text for text-only models, inline for natively-capable ones) before
-        # the cost estimate. A no-op when the request has no attachments.
         request.messages, stats = await normalize_request_messages(
             request.messages,
             fmt="openai",
@@ -708,13 +633,13 @@ async def run_chat_completion(
             turn=read_turn("chat", request.messages),
             context=lambda: read_context("chat", request.messages, tools=request.tools),
             session_label=request.session_label,
-            # The Playground is not a first request, so only the public endpoint is offered terms.
             billing=billing if session_principal is None else None,
             invocation=lambda: InvocationClassifier.classify(
                 {**request.model_dump(exclude_unset=True), **request.extra_fields},
                 operation=adapter.endpoint,
                 choices=request.n or 1,
                 declares_tools=declared.declares_any(),
+                dialect="chat",
             ),
         )
     except IdempotentReplay as replay:
@@ -758,10 +683,8 @@ async def run_chat_completion(
         fields.pop("metadata", None)
         scope_prompt_cache_key(fields, ctx)
         bind_upstream_user(fields, ctx.upstream_user, overrides=config.model_end_user_fields)
-        # Dispatch one cap, under the name any-llm understands and knows how to map to
-        # any provider (via BaseOpenAIProvider._convert_completion_params). Popped
-        # unconditionally so exactly one spelling reaches the provider call, whether
-        # the caller sent a value or an explicit null.
+        # Popped unconditionally so exactly one cap spelling reaches the provider, whether the
+        # caller sent a value or an explicit null.
         fields.pop("max_completion_tokens", None)
         if output_cap is not None:
             fields["max_tokens"] = output_cap
@@ -769,13 +692,9 @@ async def run_chat_completion(
 
     request_fields = tool_ctx.build_request_fields(_request_fields)
 
-    # ------------------------------------------------------------------
-    # Streaming path. Mid-stream failover (after first chunk) is out of
-    # scope: errors after first chunk propagate to the client.
-    # ------------------------------------------------------------------
+    # Mid-stream failover after the first chunk is out of scope: later errors propagate to the
+    # client.
     if request.stream:
-        # Resolve the instance to its implementation; dispatch any-llm against
-        # ``implementation:model`` while billing/logging key on the instance.
         resolved = await resolve_dispatch_provider(
             ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )

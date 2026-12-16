@@ -41,9 +41,7 @@ import type {
  * The workspace rail, and the only place its destinations are declared.
  *
  * One section, headingless: every row is a place in the selected workspace,
- * and none of them is a category. One destination is registered without a
- * row (`OFF_RAIL_ITEMS`): `/members`, the workspace roster, which opens from
- * People.
+ * and none of them is a category.
  *
  * Each thing exists once: Billing, Providers and Email domains are
  * organization pages, reached from the account menu's Organization settings row.
@@ -86,9 +84,7 @@ const BASE_NAV_SECTIONS = [
         // that serves `routing` also publishes.
         views: ["/router-savings"],
       },
-      // No `operatorOnly` on Models, per the rule the axis carries: a row
-      // leaves the list by its page ceasing to refuse anyone (otari-ai#1942).
-      // Models reads the catalog any session may read.
+      // No `operatorOnly`: the catalog read serves any session.
       {
         to: "/models",
         label: "Models",
@@ -119,37 +115,10 @@ const BASE_NAV_SECTIONS = [
 ] as const satisfies readonly NavSection[]
 
 /**
- * The organization context: what belongs to the tenant rather than to one
- * workspace inside it.
- *
- * Reached from the account menu and left by the "Back to" link at its top,
- * so the two contexts never render together. Gated on the caller managing the
- * organization, which today is always true: there is one session, the local
- * operator, and it owns the organization the gateway provisioned for itself.
- * The gate is written anyway because it is the thing that becomes load-bearing the moment per-user sign-in lands (otari-ai#1716).
- *
- * Every row is gated on a surface the bootstrap publishes (`SURFACES` in
- * `src/gateway/api/routes/bootstrap.py`), and a group whose every row a
- * deployment gates off drops entirely, heading included.
- *
- * The organization's guardrails are in General, under Providers.
- *
- * The design draws one more, Billing, and it is not declared here at all,
- * because it is not this build's to declare: Billing is ARCHITECTURE.md's
- * canonical overlay-only capability, so an overlay owns the row together with
- * the page under it and contributes it through `overlayNavItems.ts`. Declaring
- * it here would be worse than redundant: a base route file at a path the overlay also serves is not shadowed by the
- * overlay's, it collides with it. The generator refuses the pair ("Conflicting
- * configuration paths were found") instead of choosing between them, so the
- * composed tree is never written: the Vite plugin logs that error and keeps
- * building against the tree already on disk, where the overlay's page has no
- * route at all, and a step that generates the tree on its own fails outright.
- *
- * The surface axis rather than the capability one, and that is a constraint
- * rather than a preference: `registry.test.ts` requires every capability a base
- * entry names to be in `BASE_CAPABILITIES`, that is, to be granted, so a
- * capability gate cannot express "declared but not served" without relaxing that
- * invariant. A surface gate says exactly this and needs no test change.
+ * Billing is not declared here: an overlay contributes it through
+ * `overlayNavItems.ts`, and a base route at a path the overlay also serves
+ * collides with it in the route generator rather than being shadowed. Rows gate
+ * on surfaces, since `registry.test.ts` requires every base capability granted.
  */
 const ORGANIZATION_NAV_SECTIONS = [
   {
@@ -194,13 +163,6 @@ const ORGANIZATION_NAV_SECTIONS = [
     id: "org-money",
     label: "Cost & billing",
     items: [
-      // The organization's own budgets and spend ceilings (otari-ai#1943),
-      // for whoever opens it, operator or not: the deployment's budgets are
-      // Deployment budgets on the deployment rail (otari#2099). The roles
-      // matrix has this row at Edit for an admin, and
-      // `/organizations/me/budgets` plus `/organizations/me/spend-ceilings` are
-      // what it edits. A plain member is not offered it, because the
-      // organization rail opens only to a caller who manages the organization.
       {
         to: "/budgets",
         label: "Spend & budgets",
@@ -320,9 +282,6 @@ const DEPLOYMENT_SECTIONS = [
         operatorOnly: "unlisted",
         icon: FiShuffle,
       },
-      // Every budget on the deployment, a tenant's included, and who is on
-      // each. Not the organization rail's Spend & budgets, which is the
-      // organization's own whoever opens it (otari#2099).
       {
         to: "/admin/budgets",
         label: "Deployment budgets",
@@ -537,49 +496,21 @@ export const PLAYGROUND_NAV_ITEM = {
  */
 export const DRAWER_NAV_SECTIONS: readonly NavSection[] = NAV_SECTIONS
 
-/**
- * The workspace roster, registered without a row. People lists the workspace
- * and links here for what only the roster does (add someone to the workspace,
- * change or drop their workspace role), so People stays selected on it.
- */
-const WORKSPACE_MEMBERS_NAV_ITEM = {
-  to: "/members",
-  label: "Members",
-  surface: "workspaces",
-  icon: FiUsers,
-} as const satisfies NavItem
-
-/** Destinations with no rail row, by the rail row that stands for them. */
-const OFF_RAIL_ITEMS: readonly { item: NavItem; railPath?: NavPath }[] = [
-  { item: WORKSPACE_MEMBERS_NAV_ITEM, railPath: "/people" },
-]
-
 const RAIL_ITEMS: readonly NavItem[] = [
   ...NAV_SECTIONS,
   ...ORG_NAV_SECTIONS,
   ...DEPLOYMENT_NAV_SECTIONS,
 ].flatMap((section) => section.items)
 
-/**
- * Route lookup includes chrome destinations as well as all three sidebar scopes.
- * And the destinations with no row (`OFF_RAIL_ITEMS`).
- */
+/** Route lookup includes chrome destinations as well as all three sidebar scopes. */
 export const NAV_ITEMS: readonly NavItem[] = [
   PLAYGROUND_NAV_ITEM,
-  ...OFF_RAIL_ITEMS.map(({ item }) => item),
   ...RAIL_ITEMS,
 ]
 
-/**
- * The rail row to mark selected at this pathname: for a destination with no
- * row, the row that stands for it (People for the workspace roster), and
- * otherwise the destination's own entry.
- */
+/** The rail row to mark selected at this pathname. */
 export function railPathForPath(pathname: string): NavPath | undefined {
-  const item = navItemForPath(pathname)
-  if (!item) return undefined
-  const offRail = OFF_RAIL_ITEMS.find((one) => one.item.to === item.to)
-  return offRail ? offRail.railPath : item.to
+  return navItemForPath(pathname)?.to
 }
 
 /**

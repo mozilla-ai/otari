@@ -1,24 +1,3 @@
-"""Discovery for the tools Otari runs itself.
-
-``GET /api/v1/tools`` answers "what can I put in ``tools[]`` and have the gateway
-execute?". Without it the contract is undiscoverable: a client has to read the
-docs to learn that ``otari_web_search`` exists, and cannot tell whether this
-deployment has a backend wired up for it.
-
-Each entry reports the declaration forms this deployment actually honors right
-now, so the answer changes with configuration: interception adds the
-provider-named web-search keywords, and a tool with no backend URL is listed as
-unavailable rather than hidden, with a ``reason`` saying who can change that.
-
-An API key's answer also takes in its workspace's web search and code execution
-switches, read the way the request path reads them, so a tool the workspace has
-turned off (or never turned on, where the deployment makes it opt-in) is not
-advertised to a key whose requests would be refused. The same goes for a tool
-that would run on the deployment's account while the key's organization has no
-funds to pay for it. A master key or a dashboard session belongs to no single
-workspace and gets the deployment's answer.
-"""
-
 from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, Any, Literal
@@ -127,13 +106,9 @@ class ToolsResponse(BaseModel):
 
 @dataclass(frozen=True)
 class _WorkspaceSwitches:
-    """Whether the caller's workspace allows the web tools and code execution."""
-
     web: bool = True
     code_execution: bool = True
-    # What the web tools resolve on, with the workspace's own keys; ``None`` for the deployment's alone.
     search_policy: ResolvedWebSearchConfig | None = None
-    # The tools that would run on the deployment's account while the organization cannot pay for them.
     unfunded: frozenset[Tool] = frozenset()
 
 
@@ -144,7 +119,6 @@ async def _workspace_switches(
     code_execution_policies: WorkspaceCodeExecutionPoliciesDep,
     funding: WorkspaceFundingDep,
 ) -> _WorkspaceSwitches:
-    """The switches the request path applies to ``api_key``'s workspace, all on without a key."""
     if api_key is None:
         return _WorkspaceSwitches()
     web, search_policy = await web_policies.access(api_key.workspace_id)
@@ -170,8 +144,6 @@ def _reason(configured: bool, workspace_allows: bool, *, funded: bool = True) ->
 
 @dataclass(frozen=True)
 class _DirectAvailability:
-    """Whether the direct search and fetch endpoints would run a call naming no tool."""
-
     search: bool = False
     fetch: bool = False
 
@@ -179,7 +151,6 @@ class _DirectAvailability:
 async def _direct_availability(
     api_key: APIKey | None, switches: _WorkspaceSwitches, availability: DirectToolAvailabilityDep
 ) -> _DirectAvailability:
-    """The direct endpoints' answer: the workspace's web switch, then the service's own checks."""
     if not switches.web:
         return _DirectAvailability()
     unfunded = switches.unfunded
@@ -195,8 +166,6 @@ def _managed_tools(
     web_search = web_search_tool_definition()["function"]
     web_fetch = web_fetch_tool_definition()["function"]
     code_execution = code_execution_tool_definition(languages)["function"]
-    # Asked through the registry, so this cannot disagree with the Playground's
-    # menu: a hosted provider with no key is unavailable in both.
     code_tool = next((candidate for candidate in BUILTIN_TOOLS if candidate.name == CODE_EXECUTION_TOOL_NAME), None)
     sandbox_configured = bool(code_tool is not None and code_tool.configured(config))
     deployment_searches = web_search_configured(config)
@@ -265,6 +234,5 @@ async def list_tools(
     api_key, _ = auth
     switches = await _workspace_switches(config, api_key, web_policies, code_execution_policies, funding)
     direct = await _direct_availability(api_key, switches, availability)
-    # A deployment with no sandbox runs no language.
     languages = port.languages if port is not None else ()
     return ToolsResponse(data=_managed_tools(config, switches, direct, languages))

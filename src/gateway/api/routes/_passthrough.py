@@ -1,27 +1,5 @@
-"""Shared request scaffold for the pass-through provider routes.
-
-The pass-through endpoints (audio, images, embeddings, moderations, rerank)
-follow one scaffold: resolve the billed user, rate limit, resolve the provider
-selector, reserve budget, call the provider, write a usage log, and reconcile
-(success) or refund (failure) the reservation. :func:`run_passthrough` owns
-that scaffold; each route supplies only its endpoint-specific pieces: the budget
-estimate, the provider call, and its ``PassthroughBilling``, which says what the
-result reports. The pricing domain prices that report; no route prices itself.
-
-Provider failures are classified by :class:`UpstreamFailure`, the classifier the
-chat, messages, and responses routes use, so a provider's refusal of the
-caller's request (an upstream 400 or 404, an operation or parameter the provider
-does not support) answers with the same 4xx and redacted detail there, a
-missing or rejected credential with a 424, and an upstream outage with a 502
-whose detail is fixed. The usage log's ``error_message`` gets the provider
-message through the same redaction, because every member of the workspace can
-read it.
-
-Every row this scaffold writes comes from one of two places: ``_usage_row`` for
-the outcomes of an attempted provider call (success, provider error), and the
-shared ``log_gateway_rejection`` for requests the gateway refused before ever
-calling a provider, which the chat/messages/responses pipeline uses too so both
-scaffolds record a rejection identically.
+"""Provider failures use the completion routes' classifier and redaction; error_message is redacted
+because every workspace member can read it.
 """
 
 from __future__ import annotations
@@ -188,13 +166,6 @@ ResultT = TypeVar("ResultT")
 
 
 def provider_call_failure(exc: Exception) -> HTTPException:
-    """The answer to a failed provider call on a job's lifecycle.
-
-    A rejected credential is a 424. Any failure the classifier can name (a
-    rejected request, a rate limit, a timeout) answers with its mapped status
-    and detail, as on the completion routes, so a caller corrects a request or
-    backs off rather than reading a 502. Anything else is a 502.
-    """
     if is_provider_credential_rejection(exc):
         return HTTPException(
             status_code=status.HTTP_424_FAILED_DEPENDENCY,
@@ -213,7 +184,6 @@ def provider_call_failure(exc: Exception) -> HTTPException:
 
 
 def parse_provider(provider: str) -> LLMProvider:
-    """Parse a provider string into an LLMProvider enum, raising 400 on invalid values."""
     try:
         return LLMProvider.from_string(provider)
     except UnsupportedProviderError as e:
@@ -232,21 +202,8 @@ async def resolve_provider_by_name(
     country_gate: CountryGate | None,
     workspace_id: uuid.UUID | None = None,
 ) -> tuple[LLMProvider, dict[str, Any], bool]:
-    """Resolve a provider named on its own into (implementation, kwargs, deployment-paid).
-
-    ``provider`` is a configured instance name (resolved to its ``provider_type``
-    with the instance's credentials), a hosted provider's name, or a real
-    any-llm provider: what a job's creation echoed back as its ``provider``.
-    ``workspace_id`` reaches ``get_provider_kwargs`` unchanged, consulted only
-    when ``provider`` names no configured instance, so a job created against an
-    organization key stays reachable by every later call on it. A lifecycle
-    call passes the job's own stored workspace, not necessarily the caller's,
-    so credentials resolve from the organization that created the job even for
-    a master-key or cross-workspace call. A provider nothing declared is served
-    on the deployment's own credential where one serves it, as the creation
-    was. ``country_gate`` holds the call to the countries the provider serves,
-    as it held the creation; ``None`` holds nothing, for a worker settling a job
-    its creation already gated.
+    """A lifecycle call passes the job's stored workspace, so credentials resolve from the
+    organization that created the job.
     """
     try:
         ensure_provider_country(config, country_gate, provider)
@@ -298,7 +255,7 @@ async def resolve_provider_by_name(
 
 
 def hosted_credential_unusable(provider: str, exc: Exception) -> HTTPException:
-    """The 502 for a port that failed to resolve a credential, logged by class: its message may carry a row."""
+    """Logged by class only: the port's message may carry a row."""
     logger.error("ModelProviderPort failed to resolve a credential for %s: %s", provider, describe_port_error(exc))
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
 
@@ -311,13 +268,8 @@ async def resolve_passthrough_billed_user(
     budgets: BudgetService,
     reject_mismatch: bool,
 ) -> tuple[str, str | None]:
-    """The billed user, and the end user's budget when a service key named one of its owner's end users.
-
-    A service key is not governed by ``reject_user_mismatch``: anyone but its own
-    user names one of its owner's end users, which is found or created here on the
-    budget ``Otari-End-User-Budget`` names when it is new, as a completion request
-    does. A request naming that budget without naming an end user is refused.
-    Any other request is billed as :func:`resolve_passthrough_user_id` says.
+    """A service key is not governed by ``reject_user_mismatch``: anyone but its own user names one
+    of its owner's end users.
     """
     api_key, _ = auth_result
     end_user_id: str | None = None
@@ -341,7 +293,6 @@ def resolve_passthrough_user_id(
     *,
     reject_mismatch: bool,
 ) -> str:
-    """Resolve the billed user with the standard pass-through error responses."""
     api_key, is_master_key = auth_result
     return resolve_user_id(
         user_id_from_request=user,
@@ -370,8 +321,6 @@ def resolve_passthrough_user_id(
 
 @dataclass
 class PassthroughOutcome(Generic[ResultT]):
-    """A successful pass-through provider call plus response metadata."""
-
     result: ResultT
     """The provider result, relabeled to the request alias when applicable."""
     resolved: ResolvedProvider
@@ -428,114 +377,23 @@ async def run_passthrough(
     keep_hold: timedelta | None = None,
     on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
 ) -> PassthroughOutcome[ResultT]:
-    """Run the shared pass-through scaffold around a single provider call.
-
-    ``price_facts`` is what the request says about itself that a price's rules
-    ask (an image's size and quality); the result settles at the rules it meets.
-
-    Steps: resolve the billed user (honoring ``config.reject_user_mismatch``),
-    rate limit, resolve the provider selector, look up pricing, reserve the
-    estimated cost, invoke ``call_provider``, write the usage log, and
-    reconcile (success) or refund (failure) the reservation.
-
-    Args:
-        endpoint: Path recorded on usage log rows (e.g. ``"/v1/embeddings"``).
-        raw_request: Incoming request, used for rate limiting.
-        response: When given, the request id and rate-limit headers are set on
-            it. Routes that return their own response object pass ``None`` and
-            read ``PassthroughOutcome.headers`` instead.
-        auth_result: The ``verify_api_key_or_master_key`` dependency result.
-        model: The raw request selector; used for the reservation and error
-            text, while the resolved short name reaches the provider and logs.
-        user: The request's ``user`` field, if any.
-        budgets: The request's budget service, which finds or creates the end
-            user a service key named.
-        call_provider: Awaits the provider call for the resolved selector. An
-            ``HTTPException`` or a domain error (a ``TenancyError``, which
-            carries its own status) raised here, such as an upload size check,
-            refunds the reservation and propagates unchanged.
-        lookup_pricing: Whether to resolve :class:`ModelPricing` for the model.
-        pricing_use_defaults: Whether the pricing lookup may fall back to the
-            models.dev catalog, which prices each slot in its own unit.
-        estimate: Maps the pricing row to the reservation estimate in USD.
-            Defaults to zero, which still enforces per-user state (user exists,
-            not blocked, not already over budget).
-        enforce_require_pricing: When True and ``config.require_pricing`` is
-            set, reject unpriced models with 402. The check runs after the
-            reservation (so its 404/403 rejections take precedence) and the
-            reservation is refunded before raising. Honored only on the
-            resolve-first path: a ``reserve_before_resolve`` route resolves
-            pricing after its reservation and skips this gate, so setting both
-            silently serves an unpriced model. No route sets both today.
-        billing: How the endpoint is billed: what its result reports and
-            measures, which the pricing domain prices at the rate found under
-            the slot the endpoint bills under. An attempt no rate prices is
-            recorded with no cost.
-        map_provider_error: Route-specific provider-exception mapping checked
-            before the shared classification (the error log and refund happen
-            either way).
-        refuse_model: Route-specific refusal of the model a request resolved
-            to, checked after every gate and before the provider is called.
-            The refusal is recorded and the reservation refunded, as for a
-            gate's own.
-        refuse_unpriced: Route-specific refusal of the rate found for the
-            model, checked after ``refuse_model`` with the rate a hosted
-            dispatch settles at. For an endpoint priced from the rates block
-            rather than through a meter, which the ``require_pricing`` gate
-            cannot check.
-        request_params: The names of the request fields the caller set. A
-            provider SDK refusing one of them as an unexpected keyword answers
-            400 naming it; any other unexpected keyword stays a 502.
-        reserve_before_resolve: Preserve the audio routes' historical ordering,
-            reserving budget before the selector is resolved. Routes that need
-            pricing resolve first (the pricing key is the resolved instance).
-        relabel: Rewrite the result's ``model`` field to the configured alias
-            the caller used, so responses do not echo the aliased target.
-        keep_hold: For a call whose cost is charged after it returns (a video
-            job): how long the deployment-paid hold on its estimate lasts. The
-            hold then outlives a successful call, in ``PassthroughOutcome.held``,
-            for the caller to end when it charges the job. Otherwise the hold
-            ends with the call.
-        on_served: Work that must land with the answer, run under its own shield
-            once the settle has committed, with the outcome it settled. A caller
-            whose record is what a later read needs to find the job (a video
-            start) passes one, so a task cancelled after the answer is recorded,
-            not lost with the request. It runs only once the request is settled,
-            and its failure is the caller's to report rather than a settlement's
-            to make good.
-
-    Returns:
-        The provider result plus the resolved selector and rate-limit headers.
+    """``enforce_require_pricing`` is honored only on the resolve-first path; a
+    ``reserve_before_resolve`` route skips the gate and serves unpriced.
     """
-    # Sent on the answer, refusals included, and stamped as every row's
-    # `request_group_id`, as the completion pipeline does.
     request_id = str(uuid.uuid4())
     set_request_id(raw_request, response, request_id)
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
-    # Anchor request latency at the earliest point in the scaffold (monotonic,
-    # so it is immune to wall-clock steps); recorded on the usage log below.
     started_at = time.monotonic()
     api_key, is_master_key = auth_result
     api_key_id = api_key.id if api_key else None
-    # Zero I/O for a keyed request (see `_pipeline.resolve_request_context`'s
-    # equivalent comment); only a master-key request pays a lookup. Fixed for
-    # the whole request, so this also becomes the usage row's workspace below.
     workspace_id = await resolve_workspace_id(db, api_key)
-    # Derived from the workspace already resolved above, not via
-    # `organization_for_key_id` (which would re-derive the same workspace from
-    # `api_key_id` internally): a master-key request's workspace lookup is
-    # deliberately never memoized, so re-deriving it here would pay that cost
-    # twice for one request. Decides both what the model costs and whether the
-    # free-model shortcut applies.
+    # Derived from the resolved workspace, not organization_for_key_id: a master-key workspace
+    # lookup is never memoized, so it would cost twice.
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    # A key flagged exclude_from_budget logs cost but is never reserved or folded
-    # into users.spend. Threaded through the reservation handle (so reconcile skips
-    # the spend write) and stamped on the usage row.
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
-    # A service key's limit is its owner's, shared by every end user it names, so
-    # the bucket is charged before the end user is resolved, as a completion
-    # request charges it (`_pipeline.py`), and never the end user's in its place.
+    # A service key's limit is its owner's, shared by every end user it names, so the bucket is
+    # charged before the end user is resolved.
     end_user_named = names_end_user(api_key, user)
     if end_user_named and api_key is not None:
         rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
@@ -544,14 +402,8 @@ async def run_passthrough(
             raw_request, auth_result, user, budgets=budgets, reject_mismatch=config.reject_user_mismatch
         )
     except HTTPException as exc:
-        # Only the user/key mismatch (403) has a user to attribute the drop to;
-        # see log_gateway_rejection for the rejections that deliberately do not
-        # log. Like its counterpart in the pipeline, this row carries the raw
-        # selector and no provider: nothing is resolved this early, and resolving
-        # purely to shape a log row is not worth it on a refusal path.
-        # Also like its counterpart, this gate precedes check_rate_limit, so the
-        # write is charged to the key's own bucket and skipped once throttled
-        # (see throttle_early_rejection). The response stays 403.
+        # This gate precedes check_rate_limit, so the rejection row is charged to the key's own
+        # bucket and skipped once throttled.
         if (
             exc.status_code == status.HTTP_403_FORBIDDEN
             and api_key is not None
@@ -577,21 +429,13 @@ async def run_passthrough(
         rate_limit_info = await check_rate_limit(raw_request, user_id)
     if response is not None and end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
-    # After the user and rate-limit checks, so a refused or throttled request
-    # pays no adapter read, and before anything is reserved, so a failure or
-    # cancellation in that read leaves no hold behind.
+    # Runs after the user and rate-limit checks and before anything is reserved, so a failure or
+    # cancellation in the read leaves no hold behind.
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
     async def _log_rejection(
         detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
     ) -> None:
-        """Record a gateway-side rejection of this request.
-
-        Call after refunding the reservation, if one is held; this only writes a
-        row (see :func:`log_gateway_rejection`) and never touches the budget.
-        ``status_code`` is the status this rejection is about to return, which the
-        row keeps so the failure taxonomy can tell a refusal from a provider fault.
-        """
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -609,12 +453,8 @@ async def run_passthrough(
         )
 
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
-        """Reserve the estimate, recording a blocked/over-budget refusal.
-
-        ``reserve_budget`` reserves nothing on the paths that raise, so there is
-        nothing to refund here. The 404 for an unknown user is left unlogged:
-        ``usage_logs.user_id`` is a foreign key to ``users``, so a row naming a
-        user that does not exist could not be inserted.
+        """``usage_logs.user_id`` is a foreign key to ``users``, so an unknown user's 404 is left
+        unlogged.
         """
         try:
             return await reserve_budget(
@@ -642,7 +482,6 @@ async def run_passthrough(
     async def _refuse(
         reservation: ReservationHandle, resolved: ResolvedProvider, status_code: int, detail: str, **headers: str
     ) -> RefusalException:
-        """Refund ``reservation``, record the refusal, and return the exception to raise."""
         await refund_reservation(db, reservation)
         await _log_rejection(
             detail,
@@ -656,12 +495,6 @@ async def run_passthrough(
     async def _serve_hosted(
         resolved: ResolvedProvider, reservation: ReservationHandle, country_gate: CountryGate
     ) -> tuple[ResolvedProvider, DeploymentCharge | None] | None:
-        """Serve ``resolved`` on the deployment's own credential where nothing declared serves it.
-
-        Returns the deployment-paid dispatch and what settlement charges it
-        through, or ``None`` to dispatch as resolved. Every refusal refunds
-        ``reservation`` and is recorded.
-        """
         port = model_provider_port_on(raw_request, db)
         try:
             served = await serve_on_hosted_provider(
@@ -736,21 +569,13 @@ async def run_passthrough(
         return served, charge
 
     def _rate_refusal_detail(selector: str, rate: ModelPricing | None, default: str) -> str:
-        """``default``, or the detail naming the unit of ``rate`` where the endpoint says what it bills instead."""
         if rate is None or billing.bills is None:
             return default
         return unbillable_rate_detail(selector, unit=rate.unit or "token", bills=billing.bills)
 
     async def _hosted_rate(resolved: ResolvedProvider) -> ModelPricing | None:
-        """The rate a deployment-hosted dispatch of ``resolved`` settles at, or ``None`` when nothing hosts it.
-
-        Asked before refusing on the rate the organization resolves to, which may
-        be its own override under a key it no longer uses, and which prices
-        nothing the deployment hosts. The hosted dispatch below resolves and
-        judges that rate again, and answers for the refusals the lookup raises
-        (an upstream the workspace may not use, a country not served, an
-        upstream any-llm lacks), so those are left to it. Anything else, a
-        database error among them, propagates once the gate has refunded the hold.
+        """A database error propagates once the gate has refunded the hold; the hosted dispatch
+        answers the lookup's own refusals.
         """
         if not lookup_pricing:
             return None
@@ -777,7 +602,6 @@ async def run_passthrough(
     async def _refuse_unpriced(
         resolved: ResolvedProvider, reservation: ReservationHandle, rate: ModelPricing | None
     ) -> HTTPException:
-        """Refund ``reservation``, record that no rate can bill the request, and return the refusal to raise."""
         await refund_reservation(db, reservation)
         unpriced = await unpriced_model_refusal(
             config,
@@ -797,9 +621,6 @@ async def run_passthrough(
                 "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on",
                 model,
             )
-        # Record the rejection so dropped traffic is visible in the activity
-        # log and countable as an error, rather than only reaching the
-        # operator as a user complaint. cost stays null: nothing was spent.
         await _log_rejection(
             unpriced.detail,
             row_model=resolved.model,
@@ -813,21 +634,18 @@ async def run_passthrough(
         )
 
     pricing: ModelPricing | None = None
-    # ``pricing`` with where it came from, recorded on the row it prices.
     found_pricing: ResolvedPricing | None = None
-    # The gate found no rate it could bill and the hosted lookup that could have
-    # answered for the deployment failed, so the hosted dispatch below answers.
+    # The gate found no rate and the hosted lookup that could have answered failed, so the hosted
+    # dispatch answers.
     pricing_refusal_deferred = False
     if reserve_before_resolve:
-        # Nothing is resolved yet, so a rejection here records the requested
-        # selector with no provider.
         reservation = await _reserve(
             estimate(None) if estimate else ZERO,
             row_model=model,
             row_provider=None,
         )
-        # The reservation is already held, so refund it before mapping an
-        # unresolvable selector to 400; otherwise the estimate leaks.
+        # The reservation is already held, so refund it before mapping an unresolvable selector to
+        # 400.
         try:
             resolved = resolve_provider_selector(config, model, user_id, workspace_id=workspace_id)
         except (ValueError, AnyLLMError) as exc:
@@ -841,8 +659,7 @@ async def run_passthrough(
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
         if lookup_pricing:
-            # Unlike the branch below, the reservation is already held here, so a
-            # failed lookup must refund before propagating or the estimate leaks.
+            # The reservation is already held, so a failed lookup must refund before propagating.
             try:
                 found_pricing = await resolve_model_pricing(
                     db,
@@ -852,11 +669,8 @@ async def run_passthrough(
                     organization_id=organization_id,
                 )
             except Exception:
-                # The realistic failure is a DB error, which leaves the session
-                # needing a rollback: without one the refund's own UPDATE raises
-                # PendingRollbackError, masking this exception and leaking the
-                # hold this block exists to release. ``reserve_budget`` already
-                # committed, so the rollback discards nothing of its own.
+                # A DB error leaves the session needing a rollback, without which the refund's
+                # UPDATE raises PendingRollbackError and the hold leaks.
                 await db.rollback()
                 await refund_reservation(db, reservation)
                 raise
@@ -865,7 +679,6 @@ async def run_passthrough(
         try:
             resolved = resolve_provider_selector(config, model, user_id, workspace_id=workspace_id)
         except (ValueError, AnyLLMError) as exc:
-            # Nothing is reserved yet on this branch, so there is no refund to do.
             detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
             await _log_rejection(
                 detail,
@@ -883,15 +696,15 @@ async def run_passthrough(
                 organization_id=organization_id,
             )
             pricing = found_pricing.pricing if found_pricing is not None else None
-        # Reserve first so user/blocked/budget rejections (404/403) precede the
-        # missing-pricing rejection (402); refund if we then reject for no pricing.
+        # Reserve first so user, blocked and budget rejections (404/403) precede the missing-pricing
+        # rejection (402).
         reservation = await _reserve(
             estimate(pricing) if estimate else ZERO,
             row_model=resolved.model,
             row_provider=resolved.instance,
         )
-        # A budget-exempt key is never debited, so the require_pricing safety gate
-        # does not apply: the call proceeds and logs cost=null when unpriced.
+        # A budget-exempt key is never debited, so the require_pricing gate does not apply and the
+        # call logs cost=null when unpriced.
         if (
             enforce_require_pricing
             and not budget_exempt
@@ -901,16 +714,14 @@ async def run_passthrough(
             try:
                 hosted_rate = await _hosted_rate(resolved)
             except (HostedAccessDeniedError, CountryNotServedError, UnknownHostedUpstreamError):
-                # The hosted dispatch below repeats the lookup and answers for
-                # the refusal with the status it owes and the refund, where a
-                # refusal over pricing would name the wrong cause.
+                # The hosted dispatch repeats the lookup and answers the refusal with the status it
+                # owes and the refund.
                 pricing_refusal_deferred = True
             except asyncio.CancelledError:
                 await refund_reservation(db, reservation)
                 raise
             except Exception:
-                # As on the reserve-first branch above: a failed read leaves the
-                # session needing a rollback, without which the refund's own
+                # A failed read leaves the session needing a rollback, without which the refund's
                 # UPDATE raises PendingRollbackError and the hold leaks.
                 await db.rollback()
                 await refund_reservation(db, reservation)
@@ -919,9 +730,7 @@ async def run_passthrough(
                 if not _can_price(hosted_rate, billing):
                     raise await _refuse_unpriced(resolved, reservation, pricing)
 
-    # Model access control (per-key). The reservation is already taken above (the
-    # audio branch reserves before resolve), so refund before rejecting. A key with
-    # no list of its own inherits its user's default.
+    # The reservation is already taken, so refund before rejecting.
     key_allowlist = await resolve_request_allowlist(db, api_key)
     if key_allowlist is not None and not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
         await refund_reservation(db, reservation)
@@ -938,8 +747,6 @@ async def run_passthrough(
             headers=error_headers(MODEL_NOT_ALLOWED),
         )
 
-    # Organization-scoped model restriction (otari#643): mirrors `_pipeline.py`'s
-    # equivalent gate; `organization_key_refusal` decides when it applies.
     refusal = organization_key_refusal(
         config,
         workspace_id,
@@ -976,20 +783,17 @@ async def run_passthrough(
         )
         raise refused from exc
 
-    # The last rung of the credential ladder, past every gate on the name the caller wrote.
     deployment_charge: DeploymentCharge | None = None
-    # The roster's name for a hosted model, which dispatch replaces with the upstream's.
     hosted_instance: str | None = None
     hosted = await _serve_hosted(resolved, reservation, country_gate)
     if hosted is None and pricing_refusal_deferred:
-        # The lookup that failed at the gate found nothing to host this time, so the gate's refusal stands.
         raise await _refuse_unpriced(resolved, reservation, pricing)
     if hosted is not None:
         hosted_instance = resolved.instance
         resolved, deployment_charge = hosted
         if lookup_pricing:
-            # Settled at the rate a deployment-paid request settles at, which no
-            # organization override reaches.
+            # Settled at the rate a deployment-paid request settles at, which no organization
+            # override reaches.
             found_pricing = await resolve_model_pricing(
                 db,
                 resolved.instance,
@@ -1044,11 +848,11 @@ async def run_passthrough(
             reservation, resolved, refused_rate.status_code, str(refused_rate.detail), **(refused_rate.headers or {})
         )
 
-    # The estimate is held on the organization's funds, so concurrent calls
-    # cannot all pass the deposit gate on the same money.
+    # The estimate is held on the organization's funds so concurrent calls cannot all pass the
+    # deposit gate on the same money.
     held = ZERO
-    # Names the call's hold and keys its charge, so a release or a settlement retried
-    # after a commit whose outcome is unknown lands once.
+    # Names the call's hold and keys its charge, so a release or settlement retried after an unknown
+    # commit outcome lands once.
     call_key = str(uuid.uuid4())
     if deployment_charge is not None and estimate is not None:
         try:
@@ -1073,7 +877,6 @@ async def run_passthrough(
             ) from exc
 
     async def _end_hold() -> None:
-        """End the call's hold before the commit that settles it. One that cannot be ended lapses."""
         nonlocal held
         if deployment_charge is None or held <= 0:
             return
@@ -1089,18 +892,9 @@ async def run_passthrough(
                 describe_port_error(exc),
             )
 
-    # Already resolved above (needed there for organization-scoped provider
-    # credentials); reused here rather than re-derived, since it is fixed for
-    # the whole request either way.
     usage_workspace_id = workspace_id
 
     def _usage_row(row_status: str, **outcome: Any) -> UsageLog:
-        """Build this request's usage row, varying only the outcome columns.
-
-        The identity and attribution columns are identical for every outcome, so
-        they live here once: a new column is added in one place rather than at
-        each of the call sites below.
-        """
         return UsageLog(
             id=str(uuid.uuid4()),
             workspace_id=usage_workspace_id,
@@ -1119,18 +913,8 @@ async def run_passthrough(
             **outcome,
         )
 
-    # Every gate has passed and the provider is about to be called, so the request
-    # is genuinely in flight from here until its response has been sent. Registered
-    # for the same reason as on the chat/messages/responses path, and it matters as
-    # much: an image generation routinely runs longer than a completion, and until
-    # it settles the activity log has nothing to show for it. The entry is dropped
-    # by InFlightMiddleware, not here.
-    #
-    # The upstream call starts here, and these endpoints held their connection
-    # across it exactly as the completion routes did: the allow-list read above
-    # is the last statement on the request session and nothing commits it. An
-    # image generation or a long transcription outlasts a completion, so this
-    # path reaches the pool ceiling sooner rather than later.
+    # Nothing commits the session before the upstream call, so a long image or transcription holds
+    # its connection and reaches the pool ceiling sooner.
     if not await release_session(db) and held > 0:
         # A commit that raised may still have landed, so the hold is ended by its name either way.
         logger.error(
@@ -1144,8 +928,6 @@ async def run_passthrough(
     track_request(
         raw_request,
         endpoint=endpoint,
-        # The same pair `_usage_row` stamps, so the row does not appear to change
-        # model when it settles.
         model=resolved.model,
         provider=resolved.instance,
         user_id=user_id,
@@ -1154,11 +936,9 @@ async def run_passthrough(
 
     served = False
     cost: Decimal | None = None
-    # A call billed when its job completes keeps its hold on the job record instead.
     billed_on_completion = billing.bills_on_completion
 
     async def release_and_refund() -> None:
-        """Give back the deployment's hold, then the reservation, in the refund's commit."""
         await _end_hold()
         await refund_reservation(db, reservation)
 
@@ -1168,14 +948,13 @@ async def run_passthrough(
         served = True
 
     except (HTTPException, TenancyError):
-        # Nothing was served, so nothing is owed. Shielded like the cancellation below, so a task
-        # cancelled between the two writes does not keep the hold it was about to give back; the
-        # refusal is raised again once both have landed.
+        # Shielded like the cancellation below, so a task cancelled between the two writes does not
+        # keep the hold it was about to give back.
         try:
             await run_to_completion(release_and_refund())
         except asyncio.CancelledError:
-            # A refusal raised from inside a cancelled scope carries that cancellation. It is the
-            # caller's to act on, and the refund it shielded has landed, so only the refusal goes.
+            # A refusal raised from a cancelled scope carries that cancellation; the refund it
+            # shielded has landed, so only the refusal goes.
             pass
         except Exception as refund_error:
             logger.error(
@@ -1185,15 +964,13 @@ async def run_passthrough(
             )
         raise
     except asyncio.CancelledError:
-        # A task cancelled during the provider call (a shutdown or a cancelled scope; the ASGI
-        # server does not cancel a request when its socket closes) was never served, so its hold
-        # goes back here. ``CancelledError`` is a ``BaseException`` and never reaches the handler
-        # below.
+        # A task cancelled during the provider call was never served, so its hold goes back here;
+        # CancelledError never reaches the handler below.
         try:
             await run_to_completion(release_and_refund())
         except asyncio.CancelledError:
-            # Refunding is shielded from this cancellation, so one raised from it is the
-            # cancellation arriving again, not a failure of the refund.
+            # Refunding is shielded, so a cancellation raised from it is the cancellation arriving
+            # again, not a refund failure.
             pass
         except Exception as refund_error:
             # Nothing was served, so nothing is owed: the hold stays for the sweep rather than
@@ -1230,7 +1007,6 @@ async def run_passthrough(
             )
 
         async def record_failure_and_refund() -> None:
-            """Nothing was served, so the hold goes back with the reservation, not to a charge."""
             await _put_usage_row(log_writer, failed_row, reservation)
             await _end_hold()
             await refund_reservation(db, reservation)
@@ -1272,32 +1048,21 @@ async def run_passthrough(
             headers=with_retry_hint(e, status.HTTP_502_BAD_GATEWAY, None),
         ) from e
 
-    # The provider was paid for this one, so the request settles at what its answer priced and
-    # never refunds a hold the provider's bill kept. Every step from the answer to the commit runs
-    # through the shield below, so a task cancelled while it runs cannot cut one off, and a step
-    # that fails outright records what the request owed instead of leaving the spend for the
-    # sweep. The session closes when this returns, so whatever is still unwritten would go with
-    # it. A socket that closes is not a cancellation: under the ASGI server these routes run to
-    # the end of the settle either way, and this shield covers a shutdown or a cancelled scope.
+    # The provider was paid, so the request settles at what its answer priced and never refunds;
+    # every step through the commit runs under the shield.
     reported: ReportedUsage | None = None
     charge: UsageCharge | None = None
-    # Whether the request's own row is in the log, which the failure path must not double.
     row_written = False
-    # Whether the answer was priced, which a row written without a cost cannot say on its own.
     priced = False
-    # What the call holds before the settle ends it, restored so the fallback can end it again.
     call_hold = held
     dropped: asyncio.CancelledError | None = None
     settlement_failure: Exception | None = None
 
     def settled_tokens() -> int:
-        """The measured total, so a token ceiling counts a request these paths hold no token estimate for."""
         return max(reported.total_tokens or 0, 0) if reported is not None else 0
 
     async def settle_served(owed: Decimal | None) -> None:
-        """Charge the deployment for the answer at ``owed`` and settle the reservation at it.
-
-        Both land in the request's transaction and ahead of its one commit, so the charge and the
+        """Both land in the request's transaction ahead of its one commit, so the charge and the
         released hold cannot part.
         """
         if deployment_charge is not None:
@@ -1318,13 +1083,8 @@ async def run_passthrough(
         )
 
     async def reapply_deployment_charge(owed: Decimal) -> None:
-        """Charge the deployment what a failed settle's rollback undid, beside the settle that replaces it.
-
-        The first charge went inside a savepoint of the transaction the failure rolled back, so
-        nothing of it landed, and the organization would pay nothing for a call the deployment
-        paid for. This one is written on the session the fallback starts and committed with the
-        spend it settles beside, under the call's key, so an adapter that already holds the key
-        charges nothing twice.
+        """The first charge went inside a savepoint the failure rolled back, so this one is written
+        on the fallback's session under the call's key.
         """
         assert deployment_charge is not None
         await deployment_charge.settle(
@@ -1338,12 +1098,8 @@ async def run_passthrough(
         )
 
     async def restore_and_end_hold() -> None:
-        """End the call's hold again, once the failed settle's rollback has undone the first release.
-
-        ``_end_hold`` released the hold inside a savepoint of the transaction the failure rolled
-        back, so that release went with it. The fallback owes the same release, written on the
-        session it settles on and committed with it. A release of a hold the adapter no longer
-        holds lands nothing, so a rollback that did not undo the first one releases once.
+        """The first release went with the rolled-back savepoint; a release of a hold the adapter no
+        longer holds lands nothing.
         """
         nonlocal held
         if call_hold <= 0:
@@ -1352,7 +1108,6 @@ async def run_passthrough(
         await _end_hold()
 
     async def settle_answer() -> None:
-        """Price the answer, record it, end its hold, charge the deployment and settle the reservation."""
         nonlocal reported, cost, charge, row_written, priced
         reported = billing.report(result)
         row = _usage_row(
@@ -1388,21 +1143,17 @@ async def run_passthrough(
             ttft_ms=None,
             completion_tokens=row.completion_tokens,
         )
-        # A sick writer must not turn a served request into a failed one, or stop its settle:
-        # the row is the log of the answer, the charge is what the answer owes.
+        # A sick writer must not turn a served request into a failed one or stop its settle.
         row_written = await _put_usage_row(log_writer, row, reservation)
-        # A call billed when its job completes keeps its hold for the job, which ends it when it
-        # charges; every other call ends its hold on the way to the settle that releases it.
+        # A call billed when its job completes keeps its hold for the job; every other call ends its
+        # hold on the way to the settle.
         if keep_hold is None:
             await _end_hold()
         await settle_served(cost)
 
     async def run_on_served() -> None:
-        """Record what the caller needs once the answer has settled, inside the same shield.
-
-        Its failure is the caller's, not a settlement's, so it is raised past the fallback that
-        handles a failed settle: a job the gateway cannot find again must not be handed out as
-        started, and the fallback would otherwise answer it as served.
+        """Its failure is raised past the fallback so a job the gateway cannot find again is not
+        handed out as started.
         """
         if on_served is None:
             return
@@ -1435,14 +1186,8 @@ async def run_passthrough(
             reservation.reservation_id,
             describe_port_error(failure),
         )
-        # What the deployment is charged, which is not always what the user owes. A budget-exempt
-        # key or a user with no budget holds nothing, so ``_owed`` is zero there while the
-        # organization still owes the call the deployment paid for. A call billed when its job
-        # completes owes nothing here either: its job folds the actual cost into the owner's spend
-        # when it is charged, so counting an estimate as well would take it twice. A request
-        # served on the caller's own credential charges the deployment nothing, so it owes nothing.
-        # A price that ran and answered no cost owes nothing on either leg, as the normal path
-        # settles it, and the estimate it was admitted on is not a substitute for a price.
+        # A budget-exempt key or a user with no budget holds nothing, so _owed is zero while the
+        # organization still owes the deployment's call.
         charge_here = (
             None
             if deployment_charge is None or keep_hold is not None
@@ -1450,9 +1195,8 @@ async def run_passthrough(
             if priced and cost is None
             else _deployment_owed(reservation, cost, call_hold, estimate, pricing)
         )
-        # The budget leg settles at what it would have settled at on the normal path. An exempt
-        # key adds no user spend, a job billed on completion settles here at zero, and an answer
-        # the price could not price settles at zero too, as ``amount_due`` answers ``None``.
+        # An exempt key adds no user spend, a job billed on completion settles at zero, and an
+        # answer the price could not price settles at zero too.
         owed_here = ZERO if keep_hold is not None or (priced and cost is None) else _owed(reservation, cost)
         try:
             settled = await _record_what_was_owed(
@@ -1460,9 +1204,8 @@ async def run_passthrough(
                 reservation,
                 cost=owed_here,
                 tokens=settled_tokens(),
-                # A job billed when it completes keeps its hold for the job, which records it and
-                # ends the hold when it charges or fails; every other served call is charged and
-                # released again beside its settle.
+                # A job billed on completion keeps its hold for the job, which ends it when it
+                # charges or fails.
                 reapply_charge=(
                     None if deployment_charge is None or charge_here is None else reapply_deployment_charge
                 ),
@@ -1475,49 +1218,39 @@ async def run_passthrough(
             if dropped is None:
                 dropped = cancellation
         if not row_written:
-            # The settle failed before the answer's row went in, so the request lands one here, and
-            # a served request is in the log either way. A settle that settled still lands a
-            # success row: the caller is answered the call it paid for, so the log must not show an
-            # error beside it. Its cost is what the caller was charged: the deployment's charge
-            # where it served the call, the user's own spend otherwise, which are the same figure
-            # once the request was priced. A job billed on completion leaves it unpriced, as the
-            # normal path does, because the job records what it cost when it is charged.
+            # A served request is in the log either way, and a settled one lands a success row so
+            # the log shows no error beside a call the caller paid for.
             if settled:
                 row = _usage_row(
                     "success",
                     cost=charge_here if deployment_charge is not None else owed_here or None,
                 )
                 if priced and cost is None:
-                    # The rate priced the answer at no cost, so the row carries none, as the
-                    # normal path's does, rather than the estimate the recovery settled at.
+                    # The rate priced the answer at no cost, so the row carries none, as the normal
+                    # path's does.
                     row.cost = None
                     row.calculated_at = None
             else:
                 row = _usage_row(
                     "error",
-                    # A fixed message: the failure is a settlement's own, and its text can carry
-                    # row data or a credential from the database error under it. The log line
-                    # above names the failure by kind for an operator.
+                    # A fixed message: the failure's text can carry row data or a credential from
+                    # the database error under it.
                     error_message=PASSTHROUGH_PROVIDER_ERROR_DETAIL,
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     cost=owed_here,
                 )
             await _put_usage_row(log_writer, row, reservation)
         if settled:
-            # The request is settled, so the caller gets the answer the provider gave rather than
-            # an error for a call it has already paid for. A video start is recorded from this
-            # outcome, so its hold outlives the request and its read or the sweep charges it.
+            # The request is settled, so the caller gets the provider's answer; a video start's hold
+            # outlives the request for its read or the sweep to charge.
             settlement_failure = None
-            # A priced answer already reports its price, which is ``None`` when the rate priced it
-            # at no cost, as the normal path answers. One that was never priced reports what the
-            # recovery charged its caller.
+            # A priced answer already reports its price, None when the rate priced it at no cost; an
+            # unpriced one reports what the recovery charged.
             if not priced:
                 cost = charge_here if charge_here is not None else owed_here
     if on_served is not None and settlement_failure is None:
-        # The caller's own record of the answer runs under its own shield, once the settle that
-        # may have fallen back has run. A cancellation that cut the settle short still lands the
-        # record, and a failure of it is the caller's to report rather than a settlement's to
-        # settle around.
+        # The caller's own record runs under its own shield so a cancellation that cut the settle
+        # short still lands it.
         try:
             await run_to_completion(run_on_served())
         except asyncio.CancelledError as cancellation:
@@ -1526,8 +1259,8 @@ async def run_passthrough(
     if dropped is not None:
         raise dropped
     if settlement_failure is not None:
-        # Neither the settle nor the fallback could record the charge, so the request is reported
-        # as failed rather than answered free: the caller must not read it as served and paid.
+        # Neither the settle nor the fallback recorded the charge, so the request is reported as
+        # failed rather than answered free.
         if isinstance(settlement_failure, HTTPException):
             raise settlement_failure
         raise HTTPException(
@@ -1565,7 +1298,6 @@ async def run_passthrough(
 
 
 def _can_price(pricing: ModelPricing | None, billing: PassthroughBilling) -> bool:
-    """Whether ``pricing`` could price what an endpoint billed as ``billing`` reports."""
     return can_price(
         pricing,
         meter=billing.meter,
@@ -1576,7 +1308,6 @@ def _can_price(pricing: ModelPricing | None, billing: PassthroughBilling) -> boo
 
 
 def _billable_tokens(reported: ReportedUsage) -> BillableUsage | None:
-    """The tokens a result reported, as the cost core meters them, or ``None`` when it reported none."""
     if not reported.input_tokens and not reported.output_tokens:
         return None
     return billable_usage(
@@ -1594,12 +1325,8 @@ def _deployment_owed(
     estimate: Callable[[ModelPricing | None], Decimal] | None,
     pricing: ModelPricing | None,
 ) -> Decimal:
-    """What a served request owes the organization whose credential served it.
-
-    Its price when it was priced. Otherwise the most the request can be shown to have been worth:
-    the hold the call placed, what the budget legs held, and the estimate the call was admitted
-    on. A budget-exempt key holds nothing, so the hold alone would leave the organization paying
-    nothing for a call the deployment already paid the provider for.
+    """A budget-exempt key holds nothing, so the hold alone would leave the organization paying
+    nothing for a call the deployment paid for.
     """
     if cost is not None:
         return cost
@@ -1607,21 +1334,13 @@ def _deployment_owed(
 
 
 def _owed(reservation: ReservationHandle, cost: Decimal | None) -> Decimal:
-    """What a served request owes: what it priced at, else the larger of the holds its legs placed.
-
-    The user leg holds nothing for a user with no budget, so its estimate alone would settle a
-    request that was served at zero.
+    """The user leg holds nothing for a user with no budget, so its estimate alone would settle a
+    served request at zero.
     """
     return cost if cost is not None else max(reservation.estimate, reservation.scoped_estimate)
 
 
 async def _put_usage_row(log_writer: LogWriter, usage_log: UsageLog, reservation: ReservationHandle) -> bool:
-    """Write an answered request's row, logging rather than raising when the writer refuses it.
-
-    The row is the record of a served request, not the charge, so a sick writer must not turn a
-    served request into a failed one or stop the settle that follows. Returns whether the writer
-    took the row.
-    """
     try:
         return await log_writer.put(usage_log)
     except (Exception, asyncio.CancelledError):
@@ -1641,28 +1360,8 @@ async def _record_what_was_owed(
     charge: Decimal | None = None,
     release_hold: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
-    """Settle a served request whose own settlement failed, at what it is known to owe.
-
-    The priced ``cost`` when the request was priced, otherwise the larger of the estimate it held
-    and what its scoped ceilings held, which is the only amount left when the user leg held
-    nothing. A call billed when its job completes settles at zero, because its job folds the
-    actual cost into the owner's spend when it is charged, and counting it here would take it
-    twice. ``tokens`` is the measured total, so a token ceiling counts the request.
-
-    ``charge`` is what the organization is charged, which is ``None`` when nothing is owed there.
-    It is not ``cost``: the two legs hold different amounts, and a budget-exempt key holds nothing
-    while the call the deployment paid for still owes its price.
-
-    The whole recovery is one cancellation-shielded unit. The session is rolled back first,
-    because a failed statement leaves it unusable until it is, and that rollback also undoes the
-    hold release and the deployment charge the failed settle wrote. Releasing the hold, charging
-    it again and settling the reservation after it are as one: a cancellation between them would
-    lose a write a request the deployment already paid for owes.
-
-    Returns whether the settlement landed; a cancellation caught while it ran still lets it land.
-    ``False`` means the caller must not answer as though it had: neither the spend nor the charge
-    the request owes is recorded, so the hold is left for the sweep and the request is reported as
-    failed.
+    """The recovery is one shielded unit after a session rollback: a cancellation between its writes
+    would lose what a paid request owes.
     """
     owed = _owed(reservation, cost)
 
@@ -1714,16 +1413,8 @@ _DECISION_NO_ORGANIZATION_DETAIL = "This request belongs to no organization the 
 
 @dataclass(frozen=True)
 class DecisionQuote:
-    """What a decision call knows before it is made.
-
-    ``provider`` and ``model`` are the label the call is priced, allow-listed and
-    recorded under. ``charge`` is the price of one call where whoever answers
-    owns the price: the scaffold holds and charges it, through the budgets and
-    the billing port, and looks up no rate. ``None`` leaves the estimate to the
-    deployment's pricing row, which is the open-source case, where the caller
-    pays whatever the upstream charged. ``served_by`` is the provider the
-    country gate checks where the label names none; ``None`` checks
-    ``provider``.
+    """``charge`` None leaves the estimate to the deployment's pricing row, the open-source case
+    where the caller pays what the upstream charged.
     """
 
     provider: str
@@ -1734,8 +1425,6 @@ class DecisionQuote:
 
 @dataclass(frozen=True)
 class DecisionOutcome(Generic[ResultT]):
-    """A decision call that returned, and what it consumed."""
-
     result: ResultT
     input_tokens: int
     output_tokens: int
@@ -1745,8 +1434,6 @@ class DecisionOutcome(Generic[ResultT]):
 
 @dataclass(frozen=True)
 class DecisionSettled(Generic[ResultT]):
-    """A decision call that was answered and settled, and whom it was settled against."""
-
     result: ResultT
     request_id: str
     """The id the call's usage row carries as ``request_group_id``."""
@@ -1756,13 +1443,10 @@ class DecisionSettled(Generic[ResultT]):
     """What the caller was charged. ``None`` where the call had no price."""
 
 
-class DecisionUnavailableError(Exception):
-    """The call resolved to nothing to dispatch to. The message is the caller's detail."""
+class DecisionUnavailableError(Exception): ...
 
 
 class DecisionCallError(Exception):
-    """The call failed. ``logged_status`` goes on the usage row and ``response`` to the caller."""
-
     def __init__(self, message: str, *, logged_status: int, response: HTTPException) -> None:
         super().__init__(message)
         self.logged_status = logged_status
@@ -1770,39 +1454,18 @@ class DecisionCallError(Exception):
 
 
 class DecisionCall(Protocol[ResultT]):
-    """One decision call, split where the scaffold steps in between.
-
-    :meth:`resolve` runs before anything is held, so a call with nothing to
-    dispatch to is refused without a reservation. :meth:`dispatch` runs once
-    the budget is held and the request is in flight.
+    """:meth:`resolve` runs before anything is held, so a call with nothing to dispatch to is
+    refused without a reservation.
     """
 
-    def resolve(self) -> DecisionQuote:
-        """Name what the call is metered under.
+    def resolve(self) -> DecisionQuote: ...
 
-        Raises:
-            DecisionUnavailableError: there is nothing to dispatch to.
-
-        """
-        ...
-
-    async def dispatch(self) -> DecisionOutcome[ResultT]:
-        """Make the call.
-
-        Raises:
-            DecisionCallError: the call failed, with what to record and what to answer.
-
-        """
-        ...
+    async def dispatch(self) -> DecisionOutcome[ResultT]: ...
 
 
 @dataclass(frozen=True)
 class _Funding:
-    """A deployment-paid call's hold on the billing port, and whose funds it is on.
-
-    ``hold`` is zero when nothing could be estimated, and nothing is held.
-    ``bounded`` caps the charge at the hold, for a price quoted before the call.
-    """
+    """``bounded`` caps the charge at the hold, for a price quoted before the call."""
 
     organization_id: uuid.UUID
     hold: Decimal
@@ -1810,7 +1473,6 @@ class _Funding:
 
 
 def decision_status_error(status_code: int | None) -> HTTPException:
-    """Return the caller-facing status for an upstream failure, with no upstream text."""
     if status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_DECISION_INVALID_DETAIL)
     # llama-server's answer to a model that is not a decision model, or to images it cannot read.
@@ -1828,10 +1490,6 @@ def decision_status_error(status_code: int | None) -> HTTPException:
 
 
 def decision_input_chars(request: DecisionRequest) -> int:
-    """How much of ``request`` reaches the decision model, in the characters the budget estimate counts.
-
-    The state and the questions as they are sent, plus a fixed allowance per image.
-    """
     body = decision_body(request, request.model)
     return (
         len(json.dumps(body["state"]))
@@ -1841,8 +1499,6 @@ def decision_input_chars(request: DecisionRequest) -> int:
 
 
 class SelectorDecision:
-    """The call behind a decisions request: the selector names a ``decision_providers`` entry, asked as is."""
-
     def __init__(self, config: GatewayConfig, request: DecisionRequest) -> None:
         self._config = config
         self._request = request
@@ -1903,17 +1559,8 @@ async def run_decision(
     default_output_tokens: int,
     call: DecisionCall[ResultT],
 ) -> DecisionSettled[ResultT]:
-    """Run the decisions scaffold around ``call``: resolve, gate, reserve, call, log, settle.
-
-    The same steps as :func:`run_passthrough`, which cannot run them: it resolves the model
-    against the any-llm provider instances, and a decision is answered by whatever ``call``
-    resolves to. Billing is per token, priced from the ``<provider>:<model>`` rate when one
-    is configured, otherwise from the charge the call reports, which only OpenRouter does.
-    A call whose quote names a price of its own is deployment-paid instead: that price is
-    held and charged through ``billing`` as well as the budgets, and no rate is looked up.
-    A ``decision_providers`` entry runs on the deployment's own key, so a call on one
-    made for an organization is deployment-paid too: it must find funds, its estimate
-    is held, and its priced cost is charged through ``billing``.
+    """A decision is answered by whatever ``call`` resolves to, so run_passthrough cannot resolve it
+    against the any-llm provider instances.
     """
     started_at = time.monotonic()
     request_id = str(uuid.uuid4())
@@ -1924,8 +1571,8 @@ async def run_decision(
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
 
-    # A service key's limit is its owner's, shared by every end user it names, so
-    # the bucket is charged before the end user is resolved, as ``run_passthrough`` does.
+    # A service key's limit is its owner's, shared by every end user it names, so the bucket is
+    # charged before the end user is resolved.
     end_user_named = names_end_user(api_key, user)
     if end_user_named and api_key is not None:
         rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
@@ -1934,7 +1581,6 @@ async def run_decision(
             raw_request, auth_result, user, budgets=budgets, reject_mismatch=config.reject_user_mismatch
         )
     except HTTPException as exc:
-        # As in run_passthrough: only the mismatch has a user to attribute the refusal to.
         if (
             exc.status_code == status.HTTP_403_FORBIDDEN
             and api_key is not None
@@ -1986,9 +1632,8 @@ async def run_decision(
         await log_rejection(str(exc), row_model=selector, row_provider=None, status_code=400)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     provider_name, model = quote.provider, quote.model
-    # A refusal after the quote names what was quoted: the allow-list and the
-    # pricing rows are checked against that label, which a bound recommender
-    # may answer with in place of the selector.
+    # The allow-list and pricing rows are checked against the quoted label, which a bound
+    # recommender may answer with in place of the selector.
     quoted = f"{provider_name}:{model}"
 
     key_allowlist = await resolve_request_allowlist(db, api_key)
@@ -2006,9 +1651,8 @@ async def run_decision(
 
     pricing: ModelPricing | None = None
     if quote.charge is None:
-        # A decisions model is not in the community pricing dataset, which could
-        # only produce a false match on the bare model name.
-        # With an organization the call is deployment-paid, so no override it wrote prices it.
+        # A decisions model is not in the community pricing dataset, where a bare-model-name match
+        # would be false.
         pricing = await find_model_pricing(
             db,
             provider_name,
@@ -2018,7 +1662,6 @@ async def run_decision(
             deployment_paid=organization_id is not None,
         )
     elif organization_id is None:
-        # Deployment-paid, and nobody to bill: refused before anything is held.
         no_organization_detail = _DECISION_NO_ORGANIZATION_DETAIL
         await log_rejection(no_organization_detail, row_model=model, row_provider=provider_name, status_code=402)
         raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=no_organization_detail)
@@ -2042,8 +1685,8 @@ async def run_decision(
                 max_output_tokens=None,
                 default_output_tokens=default_output_tokens,
             ),
-            # Not the selector: ``model`` only drives reserve_budget's free-model
-            # shortcut, which splits it through any-llm (see search.py).
+            # Not the selector: ``model`` only drives reserve_budget's free-model shortcut, which
+            # splits it through any-llm.
             model=None,
             strategy=config.budget_strategy,
             counts_toward_budget=not budget_exempt,
@@ -2051,7 +1694,7 @@ async def run_decision(
             organization_id=organization_id,
         )
     except HTTPException as exc:
-        # As in run_passthrough's _reserve: an unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
+        # An unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             await log_rejection(
                 str(exc.detail), row_model=model, row_provider=provider_name, status_code=exc.status_code
@@ -2075,8 +1718,8 @@ async def run_decision(
         )
 
     funding: _Funding | None = None
-    # Names the decision's hold and keys its charge, so settling it again after a
-    # commit whose outcome is unknown releases and charges it once.
+    # Names the decision's hold and keys its charge, so settling again after an unknown commit
+    # outcome releases and charges once.
     call_key = str(uuid.uuid4())
     if quote.charge is not None and organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=quote.charge)
@@ -2136,13 +1779,8 @@ async def run_decision(
             ) from exc
 
     async def undo() -> None:
-        """Give back what the request holds: the billing hold, then the budget reservation.
-
-        The session is rolled back first. The port commits nothing, so whatever
-        it wrote before the failure goes with the rollback, and the release here
-        lands in the refund's commit; one already released lands nothing. The
-        refund runs even when the release fails, and a hold still claimed after
-        that is logged for releasing by hand.
+        """The port commits nothing, so the session is rolled back first and the release lands in
+        the refund's commit; one already released lands nothing.
         """
         await db.rollback()
         try:
@@ -2180,7 +1818,6 @@ async def run_decision(
             **outcome,
         )
 
-    # As in run_passthrough: nothing else runs on the session before settlement.
     if not await release_session(db) and funding is not None and funding.hold > 0:
         # A commit that raised may still have landed, so the hold is ended by its name either way.
         logger.error(
@@ -2226,11 +1863,8 @@ async def run_decision(
     published = False
 
     async def settle(row: UsageLog, cost: Decimal | None) -> None:
-        """End the hold, charge, record and settle the budget, whose commit lands them all.
-
-        The release and the charge land once however often it runs, keyed by
-        ``call_key``, and so does the budget's settlement where the request holds
-        a reservation row; a request with none has its spend counted again.
+        """The release and charge land once however often it runs, keyed by ``call_key``; a request
+        with no reservation row has its spend counted again.
         """
         nonlocal published
         if funding is not None:
@@ -2249,7 +1883,6 @@ async def run_decision(
             await billing.charge(
                 organization_id=funding.organization_id,
                 amount=cost if cost is not None else ZERO,
-                # A decision is priced by the service that answers it, not by a model's rates.
                 billed=None,
                 tools=NO_TOOLS,
                 description=f"{provider_name}:{model}",
@@ -2301,10 +1934,8 @@ async def run_decision(
     try:
         await settle(row, cost)
     except Exception as exc:
-        # The provider answered and billed the call, so it is settled again rather
-        # than undone. The port commits nothing, so the rollback takes whatever the
-        # failed attempt wrote, and a commit that landed before it raised makes the
-        # second settlement land nothing.
+        # The provider billed the call, so it is settled again rather than undone; a commit that
+        # landed before raising makes the second land nothing.
         logger.error(
             "Settling a served decision on %s:%s failed (%s); settling it again",
             provider_name,
@@ -2342,8 +1973,6 @@ async def run_decision(
 
 @dataclass(frozen=True)
 class DecisionScaffold:
-    """:func:`run_decision`, bound to the request's session, so the route never names one."""
-
     db: AsyncSession
     config: GatewayConfig
     log_writer: LogWriter
@@ -2358,7 +1987,6 @@ class DecisionScaffold:
         request: DecisionRequest,
         auth_result: tuple[APIKey | None, bool],
     ) -> DecisionResponse:
-        """Run the scaffold for one decisions request, against the provider its selector names."""
         call = SelectorDecision(self.config, request)
         settled = await self.run_call(
             raw_request=raw_request,
@@ -2384,7 +2012,6 @@ class DecisionScaffold:
         default_output_tokens: int,
         call: DecisionCall[ResultT],
     ) -> DecisionSettled[ResultT]:
-        """Run the scaffold around ``call``, with ``selector`` as the name a refusal reports."""
         return await run_decision(
             raw_request=raw_request,
             response=response,
@@ -2409,12 +2036,8 @@ def get_decision_scaffold(
     container: ContainerDep,
     budgets: BudgetServiceDep,
 ) -> DecisionScaffold:
-    """Build the decisions scaffold on the request's session.
-
-    The billing port is resolved on that same session rather than through
-    ``get_billing_port``, which would open a second one: a deployment-paid
-    call's wallet entries have to land in the transaction its usage row and
-    budget settlement do.
+    """The billing port is resolved on the request's own session so a deployment-paid call's wallet
+    entries land in its usage row's transaction.
     """
     return DecisionScaffold(
         db=db,

@@ -1,31 +1,4 @@
-"""Passkey ceremonies and the credentials a person manages.
-
-Two ceremonies, each two calls, plus a small CRUD surface over what they
-produce. The split from ``auth_session.py`` is the one that file's docstring
-already anticipated: a passkey needs a server-issued challenge before the
-browser can answer, so it cannot be another field on the sign-in body. What it
-shares with that endpoint is the end, not the beginning: a passkey sign-in mints
-the same HttpOnly session cookie a password does, through the same
-`gateway.services.dashboard_session_service`, so everything downstream of a
-sign-in is unchanged.
-
-**Which half is public.** ``/authenticate/options`` and ``/authenticate`` are
-unauthenticated by necessity: they are how somebody who is not signed in signs
-in. Both are throttled per client IP through ``throttle_public_auth``, like the
-signup and reset routes. Everything else here (registering a passkey, listing,
-renaming and deleting them) is behind the ordinary management credential, so a
-passkey is always added by somebody who is already inside.
-
-**Why registration is not a signup.** There is no way to arrive here without an
-identity: registration attaches a credential to the caller's own session
-identity. A deployment is still claimed with the master key and a password, and
-a passkey joins an identity rather than creating one. See
-`gateway.services.tenancy.webauthn_service`.
-
-The options a ceremony issues, and the answer a browser sends back, are carried
-as free-form objects rather than modeled field by field; see ``CeremonyOptions``
-for why.
-"""
+"""Passkey registration attaches to the caller's own session identity and never creates an identity."""
 
 import uuid
 from datetime import datetime
@@ -45,10 +18,6 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._helpers import database_error
 from gateway.api.routes._public_auth import throttle_public_auth
-
-# The refusal is the same refusal, so it is imported rather than restated: the
-# freeze is one deployment-wide state, and two sign-in routes wording it
-# differently would tell a person the two doors closed for different reasons.
 from gateway.api.routes.auth_session import MAINTENANCE_MODE_REFUSAL
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
@@ -122,21 +91,7 @@ class PasskeySessionResponse(BaseModel):
 
 
 def require_passkey_support(config: Annotated[GatewayConfig, Depends(get_config)]) -> None:
-    """Refuse up front on a deployment with no relying party, and say which setting.
-
-    A dependency rather than a check inside each handler, and rendered here
-    rather than left to the tenancy error handler, for the reason
-    ``_public_auth.mail_unavailable`` gives: that handler blanks the message of
-    every error carrying a status of 500 or above, which is right for the errors
-    that describe a deployment failure the caller cannot act on and wrong for
-    this one, where the missing setting is exactly what the operator needs to
-    read.
-
-    Applied to the four ceremony endpoints only. Listing, renaming and deleting
-    a passkey need no ceremony, and a deployment whose relying-party ID was
-    changed or lost is precisely when somebody needs to see the rows it orphaned
-    and clear them out.
-    """
+    """Rendered here because the tenancy error handler blanks the message of every 5xx."""
     try:
         webauthn_service.require_relying_party(config)
     except PasskeysNotConfiguredError as exc:
@@ -144,12 +99,6 @@ def require_passkey_support(config: Annotated[GatewayConfig, Depends(get_config)
 
 
 async def _commit(db: AsyncSession, what: str) -> None:
-    """Commit, or turn a database failure into a 500 that leaks nothing.
-
-    Shared by all five writers here so the rollback and the log line are not
-    written five times; the message names the operation, because the exception
-    itself never reaches the caller.
-    """
     try:
         await db.commit()
     except DATABASE_ERRORS as exc:

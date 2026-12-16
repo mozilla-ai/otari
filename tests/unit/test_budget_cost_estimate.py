@@ -1,9 +1,5 @@
-"""Unit tests for threshold-aware budget reservation estimates.
-
-Compared exactly: the estimate is a ``Decimal`` quantized to the micro-dollar
-(mozilla-ai/otari#691), so the expected amount is spelled as the arithmetic that
-produces it rather than approximated. ``pytest.approx`` here would pass on an
-estimate that had gone back to binary floating point.
+"""Compared exactly: the estimate is a ``Decimal`` quantized to the micro-dollar, and
+``pytest.approx`` would pass on an estimate that had gone back to binary floats.
 """
 
 from decimal import Decimal
@@ -22,12 +18,6 @@ from gateway.services.budgets._reservations import (
 
 
 def _micro_dollars(*terms: Decimal | int) -> Decimal:
-    """The USD total of per-million-token charges, exactly.
-
-    Each term is ``tokens * rate``, which the cost core divides by a million
-    once. Written this way so the expected value stays the arithmetic under
-    test rather than a constant somebody would have to re-derive.
-    """
     return sum((Decimal(term) for term in terms), Decimal(0)) / 1_000_000
 
 
@@ -137,7 +127,6 @@ def test_estimate_cost_preserves_a_free_cache_write_rate() -> None:
 
 
 def test_estimate_cost_caps_the_output_it_assumes_at_what_the_model_serves() -> None:
-    """A client cannot ask a model for more output than the model writes, so a huge max_tokens is not charged."""
     estimate = estimate_cost(
         _pricing(),
         prompt_chars=2 * 4,
@@ -150,7 +139,6 @@ def test_estimate_cost_caps_the_output_it_assumes_at_what_the_model_serves() -> 
 
 
 def test_estimate_cost_leaves_the_output_it_assumes_alone_with_no_known_limit() -> None:
-    """Without a catalog limit the declared bound stands, and a bound under the limit is untouched."""
     asked = estimate_cost(_pricing(), prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024)
     under = estimate_cost(
         _pricing(), prompt_chars=2 * 4, max_output_tokens=100, default_output_tokens=1_024, output_token_limit=8_192
@@ -161,7 +149,6 @@ def test_estimate_cost_leaves_the_output_it_assumes_alone_with_no_known_limit() 
 
 
 def test_missing_usage_settlement_prices_the_output_the_request_size_bounds() -> None:
-    """The amount an answer without usage settles at is the one its request size prices, model limit included."""
     size = RequestSize(
         prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024, model_output_limit=8_192
     )
@@ -173,32 +160,22 @@ def test_missing_usage_settlement_prices_the_output_the_request_size_bounds() ->
 
 
 def test_estimate_tokens_sums_the_two_figures_the_cost_is_priced_from() -> None:
-    """Prompt chars at four to the token, rounded up, plus the declared output bound."""
     assert estimate_tokens(prompt_chars=401, max_output_tokens=1_000, default_output_tokens=4_096) == 101 + 1_000
 
 
 def test_estimate_tokens_falls_back_to_the_default_output_bound() -> None:
-    """An unbounded request reserves the deployment's cap, as the cost estimate does."""
     assert estimate_tokens(prompt_chars=0, max_output_tokens=None, default_output_tokens=4_096) == 4_096
 
 
 def test_estimate_tokens_treats_a_zero_output_bound_as_a_bound() -> None:
-    """``max_output_tokens=0`` is an explicit "no output", not an omitted field."""
     assert estimate_tokens(prompt_chars=8, max_output_tokens=0, default_output_tokens=4_096) == 2
 
 
 def test_estimate_tokens_clamps_hostile_inputs() -> None:
-    """Negatives cannot shrink a hold: both figures floor at zero."""
     assert estimate_tokens(prompt_chars=-100, max_output_tokens=-50, default_output_tokens=4_096) == 0
 
 
 def test_estimate_tokens_is_clamped_by_the_reserve_path_not_here() -> None:
-    """The estimator reports what a request asks for; the gate is what bounds it.
-
-    ``max_output_tokens`` is client-supplied and nothing on the wire limits it, so
-    an enormous figure reaches here honestly and ``reserve_budget`` clamps it to
-    ``MAX_COUNT_LIMIT`` before it can be added to a BIGINT counter.
-    """
     asked = estimate_tokens(prompt_chars=0, max_output_tokens=10**18, default_output_tokens=4_096)
 
     assert asked == 10**18
@@ -206,7 +183,6 @@ def test_estimate_tokens_is_clamped_by_the_reserve_path_not_here() -> None:
 
 
 def test_request_size_bounds_the_cost_and_the_tokens_of_a_cap_beyond_the_model() -> None:
-    """One request size, one output figure: the dollar hold and the token hold both stop at what the model serves."""
     size = EstimateInputs(
         prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024, model_output_limit=8_192
     )
@@ -217,7 +193,6 @@ def test_request_size_bounds_the_cost_and_the_tokens_of_a_cap_beyond_the_model()
 
 
 def test_request_size_leaves_a_cap_within_the_model_alone() -> None:
-    """A cap under what the model serves is what the request asked for, so the limit changes nothing."""
     size = EstimateInputs(
         prompt_chars=2 * 4, max_output_tokens=1_000, default_output_tokens=1_024, model_output_limit=8_192
     )
@@ -227,7 +202,6 @@ def test_request_size_leaves_a_cap_within_the_model_alone() -> None:
 
 
 def test_request_size_keeps_the_declared_cap_when_the_model_limit_is_unknown() -> None:
-    """Without a catalog limit the client's own cap stands, as it always has."""
     size = EstimateInputs(prompt_chars=0, max_output_tokens=1_000_000, default_output_tokens=1_024)
 
     assert size.estimated_output_tokens() == 1_000_000
@@ -235,18 +209,14 @@ def test_request_size_keeps_the_declared_cap_when_the_model_limit_is_unknown() -
 
 
 def test_the_count_limit_survives_the_round_trip_through_a_json_number() -> None:
-    """The published schema carries this as a double, so it has to be exact as one.
-
-    The BIGINT maximum is not: it renders as one *above* itself, so a client
-    sending the maximum the spec advertises would send a value the column refuses.
+    """The published schema carries this as a double. The BIGINT maximum renders as one above
+    itself, so a client sending the advertised maximum would send a value the column refuses.
     """
     assert int(float(MAX_COUNT_LIMIT)) == MAX_COUNT_LIMIT
-    # And three of them still fit the column the gate sums into.
     assert 3 * MAX_COUNT_LIMIT < 2**63 - 1
 
 
 def _axis(budget: Budget, *, new_request: bool = True, **counters: object) -> str:
-    """``_blocked_axis`` with every counter at zero unless the case sets it."""
     base: dict[str, object] = {
         "spend": Decimal(0),
         "reserved": Decimal(0),
@@ -266,12 +236,8 @@ def _axis(budget: Budget, *, new_request: bool = True, **counters: object) -> st
 
 
 def test_the_refusal_names_an_axis_already_at_its_cap() -> None:
-    """The commonest refusal of all, and the one a "would exceed" test alone misses.
-
-    A user at their cap is refused for a request that holds nothing, so the axis
-    has to be found by the gate's strict clause rather than by arithmetic on the
-    hold. The dollar axis stays "budget", so the message a dollar refusal has
-    always sent is unchanged.
+    """A user at their cap is refused for a request that holds nothing, so the axis comes from the
+    gate's strict clause, not arithmetic on the hold.
     """
     assert _axis(Budget(budget_id="b", max_budget=10.0), spend=10.0) == "budget"
     assert _axis(Budget(budget_id="b", token_limit=1_000), tokens=1_000) == "token"
@@ -286,26 +252,19 @@ def test_the_refusal_names_the_axis_a_hold_would_push_past() -> None:
 
 
 def test_the_refusal_names_the_spent_axis_not_the_one_with_room() -> None:
-    """The point of naming it: a token cutover cannot debug "budget limit"."""
     budget = Budget(budget_id="b", max_budget=10.0, token_limit=5)
 
     assert _axis(budget, spend=1.0, tokens=5) == "token"
 
 
 def test_a_money_counter_read_as_a_float_does_not_raise() -> None:
-    """A session can still hold the float a caller assigned, and mixing raises.
-
-    This is what made the refusal path a 500 instead of a 403 for a user exactly
-    at their cap.
-    """
+    """A session can hold the float a caller assigned, and mixing it with Decimal raises."""
     assert _axis(Budget(budget_id="b", max_budget=10.0), spend=10.0, reserved=Decimal(0)) == "budget"
 
 
 def test_a_top_up_is_not_asked_the_arrival_question() -> None:
-    """Its own hold is what filled the axis, so "already at the cap" is not its test.
-
-    "budget" is also the no-axis-found answer, so this asserts the token axis
-    instead, where the two are distinguishable.
+    """ "budget" is also the no-axis-found answer, so this asserts the token axis, where the two are
+    distinguishable.
     """
     budget = Budget(budget_id="b", max_budget=None, token_limit=1_000)
 
@@ -314,11 +273,7 @@ def test_a_top_up_is_not_asked_the_arrival_question() -> None:
 
 
 def test_an_absent_dollar_amount_removes_that_axis_from_the_answer() -> None:
-    """A free request is never gated on dollars, so dollars cannot have refused it.
-
-    Both caps are spent here, so naming either would look plausible; only the
-    token one was actually asked.
-    """
+    """Both caps are spent, so only the token axis shows which one was actually asked."""
     budget = Budget(budget_id="b", max_budget=10.0, token_limit=1_000)
 
     # Spelled out rather than unpacked from a dict: `_axis` takes a keyword-only
@@ -328,12 +283,10 @@ def test_an_absent_dollar_amount_removes_that_axis_from_the_answer() -> None:
 
 
 def test_an_absent_dollar_amount_with_no_other_cap_names_nothing() -> None:
-    """Rather than falling back to the axis it was not gated on."""
     assert _axis(Budget(budget_id="b", max_budget=10.0), amount=None, spend=10.0) == "budget"
 
 
 def test_a_request_with_no_output_cap_holds_what_the_model_serves() -> None:
-    """With no cap the model may write up to its own limit, so the hold assumes that rather than the default."""
     size = EstimateInputs(
         prompt_chars=2 * 4, max_output_tokens=None, default_output_tokens=1_024, model_output_limit=8_192
     )
@@ -341,19 +294,16 @@ def test_a_request_with_no_output_cap_holds_what_the_model_serves() -> None:
     assert size.estimated_output_tokens() == 8_192
     assert size.estimate(_pricing()) == _micro_dollars(2 * 3, 8_192 * 15)
     assert size.estimated_tokens() == 2 + 8_192
-    # A per-minute rule still counts the request at the configured default, as a provider's quota does.
     assert size.quota_tokens() == 2 + 1_024
 
 
 def test_a_request_with_no_output_cap_holds_the_default_where_the_model_limit_is_unknown() -> None:
-    """Without a catalog limit the configured default is the only figure there is."""
     size = EstimateInputs(prompt_chars=0, max_output_tokens=None, default_output_tokens=1_024)
 
     assert size.estimated_output_tokens() == 1_024
 
 
 def test_missing_usage_settlement_charges_the_default_not_the_model_limit_a_hold_assumes() -> None:
-    """The hold is an upper bound, but an answer without usage is charged the request's own figure."""
     size = RequestSize(
         prompt_chars=2 * 4, max_output_tokens=None, default_output_tokens=1_024, model_output_limit=8_192
     )
@@ -364,7 +314,6 @@ def test_missing_usage_settlement_charges_the_default_not_the_model_limit_a_hold
 
 
 def test_each_choice_holds_its_own_output_limit() -> None:
-    """``n`` answers each write up to the limit, so a cap is held once per choice and not clamped as a total."""
     size = EstimateInputs(
         prompt_chars=0, max_output_tokens=8_000, default_output_tokens=1_024, model_output_limit=8_192, choices=3
     )
@@ -373,7 +322,6 @@ def test_each_choice_holds_its_own_output_limit() -> None:
 
 
 def test_a_turn_on_stored_context_holds_the_models_context_window() -> None:
-    """The provider bills the stored conversation as input, which the request does not carry."""
     size = EstimateInputs(
         prompt_chars=2 * 4,
         max_output_tokens=10,
@@ -388,7 +336,6 @@ def test_a_turn_on_stored_context_holds_the_models_context_window() -> None:
 
 
 def test_a_turn_on_stored_context_holds_the_configured_ceiling_where_the_window_is_unknown() -> None:
-    """Without a catalog window the turn holds ``stored_context_tokens``; one storing nothing holds its own."""
     stored = EstimateInputs(
         prompt_chars=2 * 4, max_output_tokens=10, default_output_tokens=1_024, stored_context_tokens=500
     )

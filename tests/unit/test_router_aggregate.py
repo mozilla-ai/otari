@@ -1,13 +1,3 @@
-"""Every route Otari serves is mounted through one aggregate router, or a sibling at the origin root.
-
-The mount prefix therefore has a single owner, and setting it moves the whole
-API at once. A router mounted anywhere else would keep its old path and split
-the served surface in two.
-
-Operations are counted rather than collected into a set, so a router mounted
-twice is a failure rather than a silent no-op.
-"""
-
 from collections import Counter
 
 from fastapi import APIRouter, FastAPI
@@ -22,7 +12,6 @@ Operations = Counter[tuple[str, str]]
 
 
 def _api_routes(app: FastAPI) -> list[tuple[str, APIRoute]]:
-    """Each route ``app`` serves, with the full path it answers at, in match order."""
     return [
         (context.path or "", context.original_route)
         for context in iter_route_contexts(app.routes)
@@ -35,18 +24,14 @@ def _operations(app: FastAPI) -> Operations:
 
 
 def _gateway_config() -> GatewayConfig:
-    """A config that does not read the machine it runs on.
-
-    A bare ``GatewayConfig()`` takes routing decisions from the ambient
-    environment, such as whether a bootstrap contributes routers. Both sides of the
-    comparisons below shift together under it, so the test stays green while covering a different
-    surface than it names, which is worse than failing.
+    """A bare ``GatewayConfig()`` takes routing decisions from the ambient environment, such as
+    whether a bootstrap contributes routers. Both sides of the comparisons shift together under
+    it, so the test would cover a different surface than it names.
     """
     return GatewayConfig(bootstrap=None)
 
 
 def _mounted_on(aggregate: APIRouter) -> Operations:
-    """Mount the gateway onto ``aggregate`` and report the operations that reach an app."""
     config = _gateway_config()
     _register_core_routers(aggregate, config, ())
     _register_contributed_routers(aggregate, build_container(config.bootstrap))
@@ -78,7 +63,6 @@ def test_register_routers_hands_the_app_the_aggregate_and_its_siblings() -> None
 
 
 def _mount_order(config: GatewayConfig) -> list[str]:
-    """Every operation the app serves, in the order Starlette will try to match it."""
     app = FastAPI()
     app.state.container = build_container(config.bootstrap)
     app.state.enabled_features = ()
@@ -87,14 +71,9 @@ def _mount_order(config: GatewayConfig) -> list[str]:
 
 
 def test_a_fixed_route_is_matched_before_the_catch_all_that_would_swallow_it() -> None:
-    """Starlette serves the first route that matches, so mount order is behavior.
-
-    Three routers here end in a greedy path parameter and one in a plain one,
-    and the fixed routes that live under the same prefix are mounted ahead of
-    them on purpose. Swap
-    the pair and ``/models/discoverable`` starts resolving as a model id: a 200
-    with the wrong body, no error anywhere, and a counted-operations check
-    cannot see it because the set of routes did not change.
+    """Starlette serves the first route that matches, so mount order is behavior. Fixed routes are
+    mounted ahead of the routers ending in a greedy path parameter; swapped,
+    ``/models/discoverable`` resolves as a model id with a 200 and no error.
     """
     order = _mount_order(_gateway_config())
 

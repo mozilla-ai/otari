@@ -1,36 +1,5 @@
-"""The ``web_search`` tool on the search the resolver chose, through any-search (design H, steps 1 to 7).
-
-Each call takes a slot of the request's shared search and fetch allowance
-first; past it the call is refused with ``[tool error] web search call limit
-reached for this request``. The search runs through the app's web provider
-client with the resolved key, options and timeout, and always asks for the
-request's count. Its hits are held to the search declaration's domain rules and
-cut to the count, and a hit that came without page text is enriched through the
-fetch instance the resolver chose for it, under the same domain rules, the
-first 20 of a search at most; a page that cannot be fetched leaves the hit its
-snippet. Enrichment takes no slot of the allowance. Its pages are billed as
-fetches on the instance that read them: before any is read, their price at that
-instance's rate is one hold on the request's budgets, and a hold that does not
-fit leaves every hit its snippet; each page that comes back is recorded as a
-``web_fetch`` call under the instance's label, at the cost the provider
-reported or else the instance's rate.
-
-``builtin`` enriches through the per-request retrieval client and checks every
-redirect against the domain rules, reaching a private host only when
-``web_search_allow_private_hosts`` is on. A provider fetch instance is checked
-before the call and on the URL it reports after it, as the fetch tool checks
-one. A provider that does not report its final URL, as Exa and Tabstack do
-not, can follow a redirect off the domain rules. Such a provider may also
-answer with a site's error page as the page's text, so its page follows the
-hit's snippet rather than replacing it.
-
-What the model reads is numbered blocks whose numbering continues across the
-request's searches, each body cut at 1,500 characters, the whole capped at
-50 KiB. A failure is returned rather than raised, since a raised error reaches
-the model only as the loops' generic text: ``[tool error] <provider> search
-failed (<tag>)``, with ``, HTTP <status>`` when there is one. None carries the
-query, a URL, a body or an exception's text, and the failed call's safe fields
-are kept for the Chat Completions rendering (decision 67).
+"""Enrichment takes no allowance slot and is billed as fetches via one budget hold before any read;
+a hold that does not fit leaves snippets.
 """
 
 from __future__ import annotations
@@ -89,7 +58,6 @@ EMPTY_QUERY_TAG = "empty_query"
 
 _EMPTY_QUERY_TEXT = "[tool error] empty query"
 _RESULT_TRUNCATION_NOTICE = "\n\n[Content truncated at the 50 KiB tool-result limit.]"
-# How much of each hit's text the model reads.
 _BODY_MAX_CHARS = 1500
 # One more than a hit's body shows, so an enriched page longer than that still ends in the ellipsis.
 _ENRICHMENT_MAX_CHARS = _BODY_MAX_CHARS + 1
@@ -101,19 +69,11 @@ _ENRICHMENT_MAX_HITS = 20
 
 @dataclass(frozen=True)
 class _Searched:
-    """One call's text for the model, and the cost its search reported."""
-
     text: str
     cost: Decimal | None = None
 
 
 class WebSearchBackend:
-    """One request's ``web_search`` tool, on one search and the fetch that enriches its hits.
-
-    Opened around the tool loop as an async context manager. It keeps the last
-    call's hits and failure for the renderings, each taken once.
-    """
-
     def __init__(
         self,
         search: InLoopSearch,
@@ -130,7 +90,6 @@ class WebSearchBackend:
         trace: RequestTrace | None = None,
     ) -> None:
         self._search = search.search
-        # The fetch that reads the pages of hits without text, None where no page is read.
         self._enrichment = search.enrichment if enrich else None
         self._builtin_enrichment = self._enrichment is not None and self._enrichment.provider == BUILTIN_FETCH_PROVIDER
         self._cap = cap
@@ -139,16 +98,12 @@ class WebSearchBackend:
         self._allow_private = allow_private
         self._trust_env_proxy = trust_env_proxy
         self._purpose_hint = purpose_hint or WEB_SEARCH_PURPOSE_HINT
-        # The app's client, which the search and a provider fetch instance are called through.
-        # None outside an app, where each provider opens its own per call.
         self._web_provider_client = web_provider_client
         self._tally = tally
         self._spans = ToolSpans(trace, "otari_web_search", WEB_SEARCH_TOOL_NAME)
         self._stack = AsyncExitStack()
-        # The built-in fetcher's client for enrichment, opened only where it enriches.
         self._retrieval_client: httpx.AsyncClient | None = None
         self._entered = False
-        # The hits shown so far, which the next call's numbering continues from.
         self._numbered = 0
         self._last_hits: list[any_search.SearchHit] = []
         self._last_failure: WebToolFailure | None = None
@@ -182,17 +137,14 @@ class WebSearchBackend:
         return [(WEB_SEARCH_TOOL_NAME, self._purpose_hint)]
 
     def take_last_hits(self) -> list[any_search.SearchHit]:
-        """The hits the last call showed the model, clearing them; empty when it showed none."""
         hits, self._last_hits = self._last_hits, []
         return hits
 
     def take_last_failure(self) -> WebToolFailure | None:
-        """The last call's failure, clearing it; ``None`` when it did not fail."""
         failure, self._last_failure = self._last_failure, None
         return failure
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """Search once and record the call on the request's tally and trace."""
         if not self.owns_tool(name):
             raise KeyError(f"WebSearchBackend does not own tool {name!r}")
         if not self._entered:
@@ -219,8 +171,6 @@ class WebSearchBackend:
                 else:
                     searched = await self._call(arguments)
             except Exception:
-                # Every failure the backend knows is returned; one it does not is counted and
-                # traced as failed before the loop turns it into its generic text.
                 span.set_status(trace.StatusCode.ERROR, INTERNAL_ERROR_TAG)
                 if self._tally is not None:
                     self._tally.record_failure(WEB_SEARCH_TOOL_NAME)
@@ -231,8 +181,6 @@ class WebSearchBackend:
             else:
                 span.set_attribute("web_search.result_count", len(self._last_hits))
         if self._tally is not None:
-            # Under what served it (design L): the label and rate keys the resolver gave, and the
-            # search's reported cost, which ``None`` leaves to the rate.
             self._tally.record_result(
                 WEB_SEARCH_TOOL_NAME,
                 searched.text,
@@ -290,19 +238,14 @@ class WebSearchBackend:
         return _Searched(text, result.cost)
 
     def _permits(self, url: str) -> bool:
-        """Whether a hit's URL passes the search's domain rules; one that cannot be read does not."""
         try:
             return self._policy.permits(canonicalize_web_url(url).origin.host)
         except WebURLValidationError:
             return False
 
     async def _enriched(self, hits: list[any_search.SearchHit], enrichment: ResolvedFetch) -> dict[int, str]:
-        """The text each hit without any is shown from its page, read through ``enrichment``, by its index.
-
-        The pages are held on the request's budgets as one hold before any is
-        read, which stays until settlement as the model call's own does, and
-        each that comes back is recorded as a fetch on the instance that read
-        it, with the cost the provider reported.
+        """The pages are held on the request's budgets as one hold before any is read, which stays
+        until settlement as the model call's own does.
         """
         wanted = [index for index, hit in enumerate(hits) if not _text(hit)][:_ENRICHMENT_MAX_HITS]
         if not wanted:
@@ -346,7 +289,6 @@ class WebSearchBackend:
         return bodies
 
     async def _page(self, url: str, enrichment: ResolvedFetch) -> FetchedPage | None:
-        """The page at a hit's URL, or ``None`` when it cannot be fetched or is refused."""
         fetched = await fetch_page(
             enrichment,
             url,
@@ -374,21 +316,16 @@ class WebSearchBackend:
         return WebToolFailure.of(resolved.provider, None, tag)
 
     def _refused(self, tag: str, text: str) -> str:
-        """A call refused before any provider was called."""
         self._last_failure = WebToolFailure.of(None, None, tag)
         return text
 
     def _failed(self, failure: WebToolFailure, status: int | None) -> str:
-        """The text for a failed search, which names ``status`` as the provider gave it.
-
-        The failure itself keeps a status only from 400, as every web tool failure does.
-        """
+        """The failure itself keeps a status only from 400, as every web tool failure does."""
         self._last_failure = failure
         return f"[tool error] {failed_text(failure.provider, 'search', failure.tag, status)}"
 
 
 def _results_text(query: str, hits: list[any_search.SearchHit], bodies: dict[int, str], *, first: int) -> str:
-    """The hits as numbered blocks the model can cite, from ``[first]``."""
     if not hits:
         return f"No results for query: {query!r}"
     parts: list[str] = []
@@ -404,5 +341,4 @@ def _results_text(query: str, hits: list[any_search.SearchHit], bodies: dict[int
 
 
 def _text(hit: any_search.SearchHit) -> str:
-    """The page text a provider gave with a hit, ``""`` when it gave none or only blanks."""
     return (hit.text or "").strip()

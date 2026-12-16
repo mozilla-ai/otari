@@ -135,6 +135,7 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/tools/guardrails", [o, o, o, o, o, o]],
   ["/mcp-connections/callback", [o, o, o, o, o, o]],
   ["/keys", [o, o, o, o, o, o]],
+  // A redirect into People, so it opens as People does.
   ["/members", [o, o, o, o, o, o]],
   ["/playground", [o, o, o, x, o, o]],
   ["/account", [o, o, o, o, o, o]],
@@ -295,8 +296,6 @@ describe("an operator who does not manage the organization", () => {
   })
 
   it("opens the deployment's budgets, not the organization's", () => {
-    // Spend & budgets is the organization's own page, whoever opens it
-    // (otari#2099); the deployment's budgets are a deployment page.
     expect(routeAccess(at("/admin/budgets"), operatorMember)).toBe("open")
     expect(routeAccess(at("/budgets"), operatorMember)).toBe("blocked")
   })

@@ -1,9 +1,3 @@
-"""Gateway-managed tools (web search/fetch, code execution, and MCP servers).
-
-Exposes tool admission, pricing, backend execution, and workspace policy
-helpers for the request pipeline and tool routes.
-"""
-
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._candidate_tools import CandidateTools, ProviderToolDeclaration, decide_candidate_tools
@@ -42,7 +36,7 @@ from gateway.services.tools._code_execution_policy import (
 from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX
 from gateway.services.tools._code_execution_tool import TOOL as CODE_EXECUTION_TOOL
 from gateway.services.tools._combined_backend import CombinedToolBackend, owning_backend
-from gateway.services.tools._declarations import Tool
+from gateway.services.tools._declarations import Tool, is_caller_function_tool
 from gateway.services.tools._direct_tool_availability import DirectToolAvailability
 from gateway.services.tools._direct_tool_call import (
     DirectCaller,
@@ -337,6 +331,7 @@ __all__ = [
     "extract_web_tools",
     "first_provider_code_execution_tool",
     "is_anthropic_web_search_tool",
+    "is_caller_function_tool",
     "is_capped_call",
     "mcp_entry",
     "native_code_execution_dialect",

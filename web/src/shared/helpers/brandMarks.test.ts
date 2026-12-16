@@ -275,6 +275,32 @@ describe("harnessMark", () => {
     expect(harnessMark("curl")?.source).toBe("BsTerminalFill")
   })
 
+  it("draws the SDK, runtime or browser a client names in place of a harness", () => {
+    const sources: Record<string, string> = {
+      "ai-sdk-openai-compatible": "SiVercel",
+      "langchainjs-openai": "SiLangchain",
+      "pydantic-ai": "SiPydantic",
+      node: "SiNodedotjs",
+      undici: "SiNodedotjs",
+      "node-fetch": "SiNodedotjs",
+      bun: "SiBun",
+      mozilla: "BsGlobe2",
+    }
+    for (const [harness, source] of Object.entries(sources)) {
+      expect(hasHarnessMark(harness)).toBe(true)
+      expect(harnessMark(harness)?.source).toBe(source)
+    }
+    // An SDK wears its maker's mark rather than a copy of it.
+    expect(hasHarnessMark("openai")).toBe(true)
+    expect(harnessMark("openai")).toBe(providerMark("openai"))
+    expect(harnessMark("anthropic")).toBe(providerMark("anthropic"))
+  })
+
+  it("gives the Playground the product mark", () => {
+    expect(hasHarnessMark("otari-playground")).toBe(true)
+    expect(harnessMark("otari-playground")).toBeUndefined()
+  })
+
   it("has no mark for a harness LobeHub does not draw, or one a client named itself", () => {
     // The caller tiles these: Crush has no mark in the source set, and any
     // other `User-Agent` product can reach a session as its harness.

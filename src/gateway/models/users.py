@@ -1,8 +1,4 @@
-"""ORM table for the gateway's billing identity.
-
-API keys, budgets, and usage rows attach to this ``User``. Gotcha: another model
-class named ``User`` is the dashboard sign-in identity.
-"""
+"""Gotcha: another model class named ``User`` is the dashboard sign-in identity."""
 
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -16,8 +12,6 @@ from gateway.models.money import UsdCost
 
 
 class User(Base):
-    """User/Customer model for end-user tracking."""
-
     __tablename__ = "users"
     # One row per end user a service names. NULLs are distinct, so every user that
     # is not an end user stays out of it.
@@ -25,35 +19,28 @@ class User(Base):
 
     user_id: Mapped[str] = mapped_column(primary_key=True)
     alias: Mapped[str | None] = mapped_column()
-    # The spend ledger, exact to the micro-dollar like the ``usage_logs`` rows
-    # that sum into it (mozilla-ai/otari#691). As a float it drifted: four
-    # completions whose settled costs were each exact left this at
-    # 0.6619999999999999, and the drift accumulated across every reconcile until
-    # the budget reset.
+    # Exact to the micro-dollar like the ``usage_logs`` rows that sum into it; a float drifted (four
+    # completions left 0.6619999999999999) until the budget reset.
     spend: Mapped[Decimal] = mapped_column(UsdCost(), default=Decimal(0))
     # The committed amount is ``spend + reserved``, where ``reserved`` holds requests that have not settled.
     reserved: Mapped[Decimal] = mapped_column(UsdCost(), default=Decimal(0), server_default="0")
-    # The token and request counters, gated by the same budget's ``token_limit``
-    # and ``request_limit`` the way the pair above is gated by ``max_budget``.
-    # Each axis names itself rather than extending the bare ``spend``/``reserved``
-    # pair, which is USD and predates them.
+    # Gated by the same budget's ``token_limit`` and ``request_limit`` as the USD pair is by
+    # ``max_budget``; named separately because bare ``spend``/``reserved`` are USD.
     current_tokens: Mapped[int] = mapped_column(BigInteger(), default=0, server_default="0")
     reserved_tokens: Mapped[int] = mapped_column(BigInteger(), default=0, server_default="0")
     current_requests: Mapped[int] = mapped_column(BigInteger(), default=0, server_default="0")
     reserved_requests: Mapped[int] = mapped_column(BigInteger(), default=0, server_default="0")
-    # Indexed: the budgets list groups users by this column to build each budget's
-    # usage rollup, so an unindexed FK turns that page into a users table scan.
+    # Indexed: the budgets list groups users by this column, so an unindexed FK turns that page into
+    # a users table scan.
     budget_id: Mapped[str | None] = mapped_column(ForeignKey("budgets.budget_id"), index=True)
-    # Default model access-list every one of this user's keys inherits when the
-    # key has no list of its own. null = unrestricted, [] = deny all, else
-    # canonical instance:model entries (see services/model_access.py). A key may
-    # narrow this default but never broaden it (validated on key write).
+    # Default access list inherited by keys without one: null is unrestricted, [] denies all; a key
+    # may narrow but never broaden it.
     allowed_models: Mapped[list[str] | None] = mapped_column(JSON)
-    # Default search tool allow-list the user's keys inherit, in the key's
-    # grammar. A key may narrow it but never broaden it.
+    # Default search tool allow-list the user's keys inherit, in the key's grammar; a key may narrow
+    # it but never broaden it.
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON)
-    # ``UtcDateTime`` because the budget gate compares these to an aware ``now``,
-    # and a plain ``DateTime(timezone=True)`` reads back naive on SQLite.
+    # ``UtcDateTime`` because the budget gate compares these to an aware ``now`` and a plain
+    # ``DateTime(timezone=True)`` reads back naive on SQLite.
     budget_started_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     next_budget_reset_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     blocked: Mapped[bool] = mapped_column(default=False)
@@ -65,10 +52,8 @@ class User(Base):
         onupdate=lambda: datetime.now(UTC),
     )
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
-    # Set on an end user, a row a service key created for an id its caller named
-    # (see ``APIKey.is_service_key``): the key's user, and the id as the caller
-    # sent it. ``user_id`` is generated, so two services naming the same end user
-    # get two rows. Both NULL on every other user.
+    # Set on an end user a service key created for a caller-named id; ``user_id`` is generated, so
+    # two services naming one end user get two rows.
     parent_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
     external_id: Mapped[str | None] = mapped_column()
 

@@ -631,6 +631,7 @@ class _McpPool:
         tally: Any = None,
         trace: Any = None,
         ceded_tool_names: Any = (),
+        builtin_tool_names: Any = (),
         contacts: Any = None,
     ) -> None:
         return None
@@ -774,6 +775,7 @@ class _ShadowingMcpPool:
         tally: Any = None,
         trace: Any = None,
         ceded_tool_names: Any = (),
+        builtin_tool_names: Any = (),
         contacts: Any = None,
     ) -> None:
         return None

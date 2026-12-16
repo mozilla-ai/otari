@@ -1,47 +1,5 @@
-"""The caller's own API keys, for a tenant who does not operate the deployment.
-
-``/api/v1/keys`` is deployment-wide and operator-only (otari-ai#1880), which left a
-hosted organization member with no way to mint a key at all: they could not use
-the product without an operator handing them one out of band
-(mozilla-ai/otari-ai#1941). The answer is not a looser gate on that router,
-which scopes to the caller's whole active organization and takes a client-named
-``user_id``; it is the same second-surface shape ``organization_usage.py``
-established for usage reads (otari#837), applied to a write surface:
-
-* **Ownership is derived, never accepted.** A key minted here is billed to the
-  caller's own attribution row (``users.user_id`` = the identity's UUID as a
-  string, the row ``ensure_attribution_user`` mints and the activation
-  guide already keys on), and every load below carries that owner predicate.
-  There is no ``user_id`` parameter, so there is nothing for an escalation to
-  travel on, and somebody else's key answers the 404 a nonexistent one does. An
-  owner an operator has revoked through ``DELETE /api/v1/users`` stays revoked: this
-  surface refuses rather than reviving the row, which is what would restore the
-  spend that route deactivated.
-* **The workspace must be one the caller may see.** A named ``workspace_id``
-  goes through ``resolve_workspace_in_organization``, so a workspace in another
-  organization, or one in this organization the caller is not a member of,
-  answers 404 exactly as one that does not exist. Omitting it targets the
-  organization's default workspace, put through the same check.
-* **A viewer is read-only.** Creating, changing, rotating or revoking a key
-  takes a role above ``viewer`` in both the organization and the key's
-  workspace (or organization owner/admin), through
-  ``OrganizationService.require_workspace_contributor_access``.
-  A viewer still lists the keys billed to them, so an operator can issue them one.
-* **No budget bypass.** The operator's create takes ``exclude_from_budget``;
-  this one does not, and always mints an enforced key: a member exempting their
-  own key from budget would be minting their own unlimited spend.
-* **A service key belongs to the organization.** Only an owner or admin creates
-  one, on this organization's own budgets, and every owner or admin manages it.
-  It gets an owner of its own rather than the caller's attribution row, which
-  serves every organization the caller belongs to: end users belong to their
-  owner, so sharing it would let another organization's key reach them. That
-  owner carries no member ceiling, which is why only someone who sets those
-  ceilings may create one.
-
-The operator's deployment-wide view keeps the gate it has, unchanged. A key
-minted here shows up there like any other row in the organization, and the
-narrow-only ``allowed_models`` rule binds against the caller's own user default
-exactly as it does on the operator surface.
+"""Key ownership is derived from the caller and never accepted from the request, and keys minted
+here are always budget-enforced.
 """
 
 import uuid
@@ -115,10 +73,6 @@ from gateway.types.key_scope import DEFAULT_KEY_SCOPES, KeyScope, KeyScopeSet
 router = APIRouter(
     prefix="/organizations/me/keys",
     tags=["organization-keys"],
-    # Authentication only, like the rest of the ``/api/v1/organizations/me`` surface.
-    # What the caller may touch is decided per request by the owner predicate and
-    # the workspace resolver below, which is why the deployment operator gate
-    # does not belong here.
     dependencies=[Depends(verify_master_key)],
 )
 
@@ -216,20 +170,20 @@ class UpdateOwnKeyRequest(BaseModel):
     expires_at: datetime | None = Field(default=None, description=UPDATE_EXPIRES_AT_DESCRIPTION)
     reject_user_mismatch: bool | None = None
     capture_agent_telemetry: bool | None = None
-    # Tri-state via model_fields_set: absent = unchanged, null = clear to
-    # unrestricted (within the user default), [] = deny all, list = restrict.
+    # Tri-state via model_fields_set: absent unchanged, null unrestricted (within the user default),
+    # [] deny all, list restricts.
     allowed_models: list[str] | None = None
-    # Tri-state the same way: null = inherit your own search tool access.
+    # Tri-state: null inherits your own search tool access.
     allowed_tools: list[str] | None = None
     # Not nullable on the key, so absent and null both leave it unchanged.
     scopes: list[KeyScope] | None = Field(default=None, min_length=1, description=UPDATE_SCOPES_DESCRIPTION)
     is_service_key: bool | None = None
-    # A service key's alone. Tri-state via model_fields_set: absent = unchanged,
-    # null = end users this key creates from now on are uncapped.
+    # A service key's alone. Tri-state via model_fields_set: null uncaps end users created from now
+    # on.
     end_user_budget_id: str | None = None
-    # Tri-state via model_fields_set: absent = unchanged, null = the default alone.
+    # Tri-state via model_fields_set: absent unchanged, null means the default alone.
     end_user_budget_ids: list[str] | None = Field(default=None, max_length=MAX_END_USER_BUDGETS)
-    # Absent = unchanged; an organization's service key always has a cap.
+    # An organization's service key always has a cap; absent is unchanged.
     max_end_users: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] | None = None
 
@@ -242,14 +196,6 @@ async def _load_own_writable_key(
     *,
     revoking: bool = False,
 ) -> tuple[Organization, APIKey]:
-    """The caller's organization and one of their own keys in it, or 404, refused with 403 to a viewer of its workspace.
-
-    An owner or admin also reaches the organization's service keys. A viewer
-    still lists their keys; changing, rotating or revoking one is a write, and an
-    operator who issued a key to a read-only member is the one who changes it.
-    A caller removed from the key's workspace may still ``revoking`` it,
-    switching it off or deleting it, and nothing else.
-    """
     organization = await organizations.get_active_organization_for_user(identity)
     key = await _load_member_key(db, organizations, identity, organization, key_id)
     await organizations.hold_workspace_write_access(
@@ -265,7 +211,6 @@ async def _load_member_key(
     organization: Organization,
     key_id: str,
 ) -> APIKey:
-    """One of the caller's own keys in ``organization``, or for an owner or admin one of its service keys, or 404."""
     return await _load_key_in_organization(
         db,
         key_id,
@@ -324,8 +269,6 @@ async def create_own_key(
     else:
         resolved = await organization_default_workspace_id(db, organization.id)
         if resolved is None:
-            # Not reachable through any path that creates an organization here;
-            # refused rather than provisioned, as on the operator surface.
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This organization has no workspace to hold a key; create one first.",
@@ -339,13 +282,9 @@ async def create_own_key(
                 organizations=organizations,
             )
         except WorkspaceNotFoundError:
-            # A viewer is refused whichever workspace they name, so they hear
-            # that rather than advice to name one.
             await organizations.require_workspace_contributor_access(
                 user=identity, organization_id=organization.id, workspace_id=resolved, membership_required=False
             )
-            # The caller named nothing, so "not found" would point them at a
-            # parameter they did not send; say what to do instead.
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="You are not a member of this organization's default workspace; "
@@ -366,11 +305,8 @@ async def create_own_key(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    # ``DELETE /api/v1/users`` is the operator's revocation of a spend identity: it
-    # soft-deletes the row and deactivates every key it holds, and the data plane
-    # then refuses a request whose owner is deleted. Restoring spend is not a
-    # member's to do for themselves, so the row is never revived here and this
-    # refuses where ``POST /api/v1/keys`` refuses the same owner.
+    # DELETE /api/v1/users revokes a spend identity and a member cannot restore it, so the row is
+    # never revived here.
     owner = await ensure_attribution_user(
         db,
         user_id=str(identity.id),
@@ -381,9 +317,8 @@ async def create_own_key(
             status_code=status.HTTP_409_CONFLICT,
             detail="Your spend identity has been deactivated on this deployment; ask an operator to restore it.",
         )
-    # A key must not grant more than its user's default, the same narrow-only
-    # rule the operator surface enforces; here the user is always the caller.
-    # A catalog ID stands for the offerings that default covers.
+    # A catalog ID stands for the offerings the user's default covers, so a key cannot grant more
+    # than that default.
     if owner.allowed_models is not None:
         try:
             allowed_models = validate_allowed_models(
@@ -400,10 +335,8 @@ async def create_own_key(
     if not tools_within_user(config, allowed_tools, user_tools=owner.allowed_tools, user_models=owner.allowed_models):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=KEY_TOOLS_EXCEED_USER_DETAIL)
 
-    # ``record_activation`` puts first-occurrence detection on the caller, and
-    # this schema has nowhere to record "already notified", so the milestone is
-    # derived from the owner's own keys: an index seek on ``api_keys.user_id``,
-    # read before the insert below because afterwards there is always one.
+    # The milestone is derived from the owner's own keys (an index seek on api_keys.user_id), read
+    # before the insert since afterwards there is always one.
     first_key = (
         await db.execute(select(APIKey.id).where(APIKey.user_id == owner.user_id).limit(1))
     ).scalar_one_or_none() is None
@@ -412,7 +345,6 @@ async def create_own_key(
         owner = add_service_key_owner(db, alias=request.key_name or "Service key", creator=owner)
 
     api_key = key_format.mint()
-    # The deployment's key lifetime limit, if set, is measured from the ``created_at`` stored.
     created_at = datetime.now(UTC)
     expires_at = ApiKeyService.check_new_key_expiry(config, request.expires_at, created_at=created_at)
     db_key = APIKey(
@@ -455,10 +387,8 @@ async def create_own_key(
             details={"origin": "dashboard"},
         )
     if first_key and growth is not None and identity.email is not None:
-        # Skipped for an identity with no address, which is the bootstrap
-        # operator's normal state (`services/tenancy/provisioning_service`): the
-        # port's ``email`` is what a vendor keys a person on, and there is
-        # nothing to send in its place.
+        # Skipped for an identity with no address, since the port's email is what a vendor keys a
+        # person on.
         await growth.record_activation(
             background_tasks=background_tasks,
             event=GrowthActivationEvent.API_KEY_CREATED,
@@ -501,8 +431,6 @@ async def list_own_keys(
     )
     if workspace_id is not None:
         statement = statement.where(col(APIKey.workspace_id) == workspace_id)
-    # Ordered so paging through more than one page is stable, with the id as a
-    # tiebreak for keys minted in the same instant.
     statement = statement.order_by(col(APIKey.created_at).desc(), col(APIKey.id))
     result = await db.execute(statement.offset(skip).limit(limit))
     keys = result.scalars().all()
@@ -534,9 +462,8 @@ async def update_own_key(
     organization, key = await _load_own_writable_key(db, organizations, identity, key_id, revoking=switching_off)
     refuse_service_key_flag_change(key, request.is_service_key)
 
-    # Tri-state via model_fields_set: the nullable columns take null to clear
-    # them, so "absent" and "null" have to be told apart. ``is_active``,
-    # ``metadata`` and ``scopes`` are not nullable, so ``is not None`` is the whole distinction there.
+    # Tri-state via model_fields_set: nullable columns take null to clear; is_active, metadata and
+    # scopes are not nullable.
     changes = request.model_dump(
         include=fields - {"is_active", "metadata", "is_service_key", "scopes"} - END_USER_SETTINGS
     )
@@ -544,7 +471,6 @@ async def update_own_key(
         changes["is_active"] = request.is_active
     if request.scopes is not None:
         try:
-            # Which operator-only scopes it may keep is decided against the key as ``update_owned`` locks it.
             changes["scopes"] = KeyScopeSet.checked(request.scopes, is_service_key=key.is_service_key)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -692,13 +618,6 @@ async def _federation_rule_key(
     *,
     adding: bool,
 ) -> APIKey:
-    """The key a federation rule route acts on, or 404.
-
-    The deployment operator may act on any key in their active organization, as on ``/api/v1/keys``; anyone else
-    only on their own, and an owner or admin also on the organization's service keys. Adding a rule also takes an
-    owner or admin of the organization (or the operator), since a rule decides which workloads may act as the key;
-    listing and deleting do not, so a caller whose role was lowered can still see and take back what they set up.
-    """
     operates = await deployment_users.has_administration_access(identity)
     organization = await organizations.get_active_organization_for_user(identity)
     if operates:
