@@ -203,6 +203,36 @@ describe("HostedProvidersPage", () => {
     expect(screen.queryByRole("button", { name: "Test openai-eu" })).toBeNull()
   })
 
+  it("tests and adds Otari under the otari-ai name by default", async () => {
+    const requests = mockApi({ providers: [] })
+    const user = userEvent.setup()
+    await renderPage()
+
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Add provider" }))[0],
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    await user.click(dialog.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Otari" }))
+    expect(dialog.getByLabelText("Name")).toHaveAttribute(
+      "placeholder",
+      "otari-ai",
+    )
+    await user.type(dialog.getByLabelText("API key"), "example-key")
+    await user.click(dialog.getByRole("button", { name: "Test connection" }))
+    await user.click(dialog.getByRole("button", { name: "Add provider" }))
+
+    await waitFor(() =>
+      expect(hostedRequests(requests, "POST")).toHaveLength(2),
+    )
+    for (const request of hostedRequests(requests, "POST")) {
+      expect(request.body).toMatchObject({
+        provider: "otari",
+        name: "otari-ai",
+      })
+    }
+  })
+
   it("opens a provider it just added", async () => {
     mockApi({ providers: [] })
     const user = userEvent.setup()
