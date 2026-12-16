@@ -13,7 +13,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = ["langchain", "langgraph", "otari", "llm", "gateway", "agents"]
 dependencies = [
-    "httpx>=0.25",
+    "httpx>=0.27.0",
     "langchain-core>=1.2.5",
     "langchain-openai>=1.0.0",
 ]

@@ -126,20 +126,21 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         env["OTARI_SECRET_KEY"] = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()  # a Fernet key
         env["OTARI_PROVIDER_ACCOUNT_PEPPER"] = secrets.token_urlsafe(32)
 
-        # From the repository root: `otari migrate` runs alembic, which reads ./alembic.ini.
+        # The gateway loads .env from its working directory, which can override the test database.
+        env["ALEMBIC_CONFIG"] = str(REPO_ROOT / "alembic.ini")
         command = _otari_command()
         with log_path.open("wb") as log:
             subprocess.run(
                 [*command, "migrate", "--config", str(config_path)],
                 env=env,
-                cwd=REPO_ROOT,
+                cwd=workdir,
                 stdout=log,
                 stderr=log,
                 check=True,
             )
         with log_path.open("ab") as log:
             process = subprocess.Popen(
-                [*command, "serve", "--config", str(config_path)], env=env, cwd=REPO_ROOT, stdout=log, stderr=log
+                [*command, "serve", "--config", str(config_path)], env=env, cwd=workdir, stdout=log, stderr=log
             )
         try:
             deadline = time.monotonic() + HEALTH_TIMEOUT_SECONDS
