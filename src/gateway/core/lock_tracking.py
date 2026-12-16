@@ -7,16 +7,26 @@ deployment. Work that is slow by design must not run under one.
 NOTE: the answer is False until ``install_lock_tracking`` has run in this process.
 """
 
+import asyncio
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, Engine
 
-# Per task, because a transaction belongs to one task, and so does the work this gates. Per
-# connection within the task, because a deployment runs more than one pool over one database,
-# and a commit on one pool ends no transaction on another.
-_locked: ContextVar[frozenset[Connection]] = ContextVar("otari_locked_connections", default=frozenset())
+
+class _HeldLocks(NamedTuple):
+    """The connections on which one task has taken a lock."""
+
+    task: asyncio.Task[Any] | None
+    connections: set[Connection]
+
+
+# NOTE: the set is mutated in place and never replaced. SQLAlchemy closes a session in a context of
+# its own, where rebinding a ContextVar is discarded but a mutation is not. The owning task is
+# recorded because a task inherits a copy of this context, and the transactions it opens are its own
+# rather than this one's.
+_locked: ContextVar[_HeldLocks | None] = ContextVar("otari_held_locks", default=None)
 
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 _LOCKING_CLAUSES = ("FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE")
@@ -28,7 +38,24 @@ class LockHeldError(RuntimeError):
 
 def is_lock_held() -> bool:
     """Whether any transaction open in this task holds a database lock."""
-    return bool(_locked.get())
+    held = _locked.get()
+    return bool(held is not None and held.connections)
+
+
+def _get_locked_connections() -> set[Connection] | None:
+    """The connections this task has locked, or None where no task owns the statement.
+
+    NOTE: a synchronous caller, such as a migration, runs no task to attribute a lock to.
+    """
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return None
+    held = _locked.get()
+    if held is None or held.task is not task:
+        held = _HeldLocks(task, set())
+        _locked.set(held)
+    return held.connections
 
 
 def _takes_a_lock(statement: str) -> bool:
@@ -47,12 +74,17 @@ def _watch_statement(
     _context: Any,
     _executemany: bool,
 ) -> None:
-    if _takes_a_lock(statement):
-        _locked.set(_locked.get() | {connection})
+    if not _takes_a_lock(statement):
+        return
+    locked = _get_locked_connections()
+    if locked is not None:
+        locked.add(connection)
 
 
 def _clear(connection: Connection) -> None:
-    _locked.set(_locked.get() - {connection})
+    held = _locked.get()
+    if held is not None:
+        held.connections.discard(connection)
 
 
 def install_lock_tracking() -> None:
