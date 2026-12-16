@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/ef8676ccc8cf90b47e3ccec28564edd94ab1dd56/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/1ecce3d7cbe4be55c026d6e1730c118b408d7f31/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -404,6 +404,17 @@ key:
 ```
 GET /api/v1/usage/summary?group_by_tag=purpose&dimensions=none
 ```
+
+### Usage summaries
+
+Set `include_series=false` on any usage summary to skip the time-series query.
+The response keeps its totals and requested breakdowns and returns `series: []`.
+By default, summaries include the time series.
+
+For a cost comparison, `GET /api/v1/organizations/me/usage/cost` returns just
+`{"cost": 12.34}` for the requests you can see. It accepts `start_date`,
+`end_date`, `workspace_id`, and repeated `user_id` filters, with the same window
+bounds as the organization summary.
 
 ### The `user` field
 
