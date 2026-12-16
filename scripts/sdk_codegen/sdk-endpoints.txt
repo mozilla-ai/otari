@@ -642,6 +642,8 @@ PUT /api/v1/workspaces/{workspace_id}/vector-database                         # 
 PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores                           # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
 GET /api/v1/forgotten-vector-stores                                          # dashboard-only

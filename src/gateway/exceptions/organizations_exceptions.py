@@ -271,13 +271,21 @@ class WorkspaceInUseError(TenancyConflictError):
         )
 
 
+_ON_THE_DEPLOYMENTS_DATABASE = (
+    "One on the deployment's own database cannot be forgotten while that database is configured: if deleting it "
+    "fails, the operator follows 'Forgetting a store whose database is gone' in the vector stores documentation."
+)
+
+
 class WorkspaceHoldsVectorStoresError(TenancyConflictError):
     status_code = status.HTTP_409_CONFLICT
 
     def __init__(self) -> None:
         super().__init__(
-            "This workspace still holds vector stores. Delete them first, which removes their chunks from the "
-            "vector database, or forget the ones whose database is gone for good."
+            "This workspace still holds vector stores, private ones included. A workspace owner or admin finds "
+            "them all at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes them there, which "
+            "removes their chunks from the vector database, or forgets the ones whose database is gone for good. "
+            + _ON_THE_DEPLOYMENTS_DATABASE
         )
 
 
@@ -301,8 +309,10 @@ class OrganizationHoldsVectorStoresError(TenancyConflictError):
 
     def __init__(self) -> None:
         super().__init__(
-            "This organization's workspaces still hold vector stores. Delete them first, which removes their "
-            "chunks from the vector database, or forget the ones whose database is gone for good."
+            "This organization's workspaces still hold vector stores, private ones included. A workspace owner "
+            "or admin finds each workspace's at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes "
+            "them there, which removes their chunks from the vector database, or forgets the ones whose "
+            "database is gone for good. " + _ON_THE_DEPLOYMENTS_DATABASE
         )
 
 

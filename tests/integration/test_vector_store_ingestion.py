@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from any_llm.exceptions import ContextLengthExceededError, ProviderError, UnsupportedParameterError
+from any_llm.exceptions import ContextLengthExceededError, ProviderError, RateLimitError, UnsupportedParameterError
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
@@ -4922,3 +4922,232 @@ def test_vectors_wider_than_the_database_holds_pin_nothing(
     second = _attach(client, api_key_header, store_id, name="second.txt")
     assert _run(client, _worker(client, fake_db)) is True
     assert _file(client, api_key_header, store_id, second)["status"] == "completed"
+
+
+# Who reaches a store, as ingestion sees it. The rule itself is tested in ``test_vector_stores_visibility``.
+
+
+def _key_of(client: TestClient, headers: dict[str, str], user_id: str) -> dict[str, str]:
+    body = {"key_name": f"{user_id}'s", "user_id": user_id, "scopes": ALL_KEY_SCOPES}
+    created = client.post(f"{API_ROOT}/keys", json=body, headers=headers)
+    assert created.status_code == 200, created.text
+    return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+
+
+def _share(client: TestClient, headers: dict[str, str], store_id: str, visibility: str = "workspace") -> int:
+    return client.post(f"{_STORES}/{store_id}", json={"visibility": visibility}, headers=headers).status_code
+
+
+def _job(test_db: Session, file_id: str) -> VectorStoreJob:
+    test_db.expire_all()
+    return test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+
+
+def test_a_private_stores_ingestion_is_out_of_a_colleagues_reach_at_every_stage(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """Waiting, running, failed with its chunks kept, resumed and completed: each route answers 404 to a colleague,
+    in the same words as for a store that does not exist, and leaves the file's job as it was."""
+    colleague = _key_of(client, master_key_header, "bob")
+    uploaded = client.post(
+        f"{API_ROOT}/files", headers=colleague, files={"file": ("b.txt", b"mine", "text/plain")}
+    ).json()["id"]
+    file_id = _attach(client, api_key_header, ready)
+    stages: list[str] = []
+
+    def out_of_reach(stage: str) -> None:
+        before = _job(test_db, file_id)
+        as_it_was = (before.status, before.attempts, before.api_key_id, before.user_id)
+        for method, path, body in (
+            ("POST", "", {"file_id": uploaded}),
+            ("POST", "", {"file_id": file_id}),
+            ("GET", "", None),
+            ("GET", f"/{file_id}", None),
+            ("POST", f"/{file_id}", {"attributes": {"k": "v"}}),
+            ("DELETE", f"/{file_id}", None),
+        ):
+            answers = [
+                client.request(method, f"{_STORES}/{store}/files{path}", json=body, headers=colleague)
+                for store in (ready, "vs_nowhere")
+            ]
+            assert [a.status_code for a in answers] == [404, 404], (stage, method, path, answers[0].text)
+            assert answers[0].json() == answers[1].json(), (stage, method, path)
+        assert client.delete(f"{_STORES}/{ready}", headers=colleague).status_code == 404
+        after = _job(test_db, file_id)
+        assert (after.status, after.attempts, after.api_key_id, after.user_id) == as_it_was, stage
+        row = test_db.get(VectorStoreFile, (ready, file_id))
+        assert row is not None and row.removing_at is None and not row.attributes
+        stages.append(f"{stage}:{after.status}")
+
+    async def while_it_runs() -> None:
+        embeddings.before = None
+        await asyncio.to_thread(out_of_reach, "running")
+
+    out_of_reach("waiting")
+    embeddings.before = while_it_runs
+    worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1, vector_store_ingestion_max_attempts=1)
+    real = Embeddings.__call__
+
+    async def fail_after_the_first(self: Embeddings, **kwargs: Any) -> CreateEmbeddingResponse:
+        if self.inputs:
+            raise RateLimitError("slow down", provider_name="openai")
+        return await real(self, **kwargs)
+
+    with patch.object(Embeddings, "__call__", fail_after_the_first):
+        assert _run(client, worker) is True
+    assert "attach the file again" in _file(client, api_key_header, ready, file_id)["last_error"]["message"]
+    out_of_reach("kept")
+
+    again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    out_of_reach("resumed")
+    assert _run(client, worker) is True
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    out_of_reach("completed")
+    assert stages == [
+        "waiting:queued",
+        "running:running",
+        "kept:failed",
+        "resumed:queued",
+        "completed:succeeded",
+    ]
+
+
+def test_a_store_cannot_turn_private_around_a_colleagues_queued_running_or_half_removed_file(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+) -> None:
+    """So no job is ever left ingesting, and billing, for someone the store is closed to."""
+    colleague = _key_of(client, master_key_header, "bob")
+    assert _share(client, api_key_header, ready) == 200
+    file_id = _attach(client, colleague, ready)
+    switches = [_share(client, api_key_header, ready, "private")]
+
+    async def switch_while_it_runs() -> None:
+        embeddings.before = None
+        switches.append(await asyncio.to_thread(_share, client, api_key_header, ready, "private"))
+
+    embeddings.before = switch_while_it_runs
+    worker = _worker(client, fake_db)
+    assert _run(client, worker) is True
+    assert _file(client, colleague, ready, file_id)["status"] == "completed"
+
+    fake_db.state.unreachable = True
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=colleague).status_code == 502
+    switches.append(_share(client, api_key_header, ready, "private"))
+    assert switches == [409, 409, 409]
+
+    fake_db.state.unreachable = False
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=colleague).status_code == 200
+    assert _share(client, api_key_header, ready, "private") == 200
+    assert client.get(f"{_STORES}/{ready}", headers=colleague).status_code == 404
+
+
+@pytest.mark.parametrize("to", ["private", "workspace"])
+def test_a_job_of_the_creators_own_file_runs_on_through_a_change_of_visibility(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    to: str,
+) -> None:
+    if to == "private":
+        assert _share(client, api_key_header, ready) == 200
+    file_id = _attach(client, api_key_header, ready)
+    switched: list[int] = []
+
+    async def switch() -> None:
+        embeddings.before = None
+        switched.append(await asyncio.to_thread(_share, client, api_key_header, ready, to))
+
+    embeddings.before = switch
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
+
+    assert switched == [200]
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert len(_points(fake_db, ready)) == len(embeddings.embedded)
+
+
+def test_when_the_creator_is_deleted_their_queued_file_fails_unbilled_and_a_colleagues_goes_on(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    alice, colleague = (_key_of(client, master_key_header, user) for user in ("alice", "bob"))
+    private, shared = _store(client, alice), _store(client, alice)
+    assert _share(client, alice, shared) == 200
+    hers = _attach(client, alice, private)
+    theirs = _attach(client, colleague, shared)
+    # What deleting an account does to its billing user, once its files have moved off it.
+    test_db.execute(delete(_user_table()).where(_user_table().c.user_id == "alice"))
+    test_db.commit()
+
+    worker = _worker(client, fake_db)
+    assert [_run(client, worker), _run(client, worker)] == [True, True]
+
+    failed = _failed_row(test_db, private, hers)
+    assert "deleted" in (failed.last_error_message or "")
+    assert _points(fake_db, private) == {}
+    assert _file(client, colleague, shared, theirs)["status"] == "completed"
+    assert set(test_db.execute(select(UsageLog.user_id)).scalars()) == {"bob"}
+    for store_id, visibility in ((private, "private"), (shared, "workspace")):
+        store = test_db.get(VectorStore, store_id)
+        assert store is not None and (store.visibility, store.created_by) == (visibility, None)
+    assert client.get(f"{_STORES}/{private}/files", headers=colleague).status_code == 404
+
+
+def test_a_managers_delete_of_a_private_store_stops_its_running_job(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """Serialized with the worker as a key's delete is: marked and cancelled first, whether or not it then finishes."""
+    file_id = _attach(client, api_key_header, ready)
+    url = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{ready}"
+    answers: list[int] = []
+
+    def refused() -> None:
+        fake_db.state.unreachable = True
+        answers.append(client.delete(url, headers=master_key_header).status_code)
+        fake_db.state.unreachable = False
+
+    async def delete_meanwhile() -> None:
+        if len(embeddings.inputs) == 2:
+            await asyncio.to_thread(refused)
+
+    embeddings.before = delete_meanwhile
+    worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+
+    assert answers == [502]
+    assert len(embeddings.inputs) == 2
+    assert fake_db.state.upserts == 1
+    assert _job(test_db, file_id).status == "cancelled"
+    store = test_db.get(VectorStore, ready)
+    assert store is not None and store.removing_at is not None
+
+    assert client.delete(url, headers=master_key_header).status_code == 200
+    test_db.expire_all()
+    assert test_db.get(VectorStore, ready) is None
+    assert f"otari_{ready}_v1" not in fake_db.state.collections
+    left = test_db.execute(select(VectorStoreLeftover)).scalar_one()
+    assert (left.vector_store_id, left.collection_names) == (ready, [f"otari_{ready}_v1"])

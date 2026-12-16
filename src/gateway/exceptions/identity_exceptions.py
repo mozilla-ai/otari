@@ -58,6 +58,16 @@ class AccountErasureFailedError(TenancyError):
         )
 
 
+class AccountStillCreatingError(TenancyConflictError):
+    """The account went on creating vector stores or attaching files to them through every attempt to delete it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This account was still creating vector stores or attaching files to them, so it was not deleted. Stop "
+            "whatever is using its API keys, then try again."
+        )
+
+
 class BootstrapHandoverRefusedError(TenancyValidationError):
     """A 400 rather than a 403: the dashboard's `apiFetch` ends the session on a 403, and the caller
     is an operator in good standing.

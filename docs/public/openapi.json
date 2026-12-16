@@ -10571,7 +10571,7 @@
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives.",
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -10602,6 +10602,17 @@
               }
             ],
             "title": "Connection Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "forgotten_at": {
             "format": "date-time",
@@ -10636,6 +10647,14 @@
             ],
             "title": "Vector Store Name"
           },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          },
           "workspace_id": {
             "format": "uuid",
             "title": "Workspace Id",
@@ -10647,6 +10666,8 @@
           "workspace_id",
           "vector_store_id",
           "vector_store_name",
+          "visibility",
+          "created_by",
           "connection_id",
           "provider",
           "api_base",
@@ -15360,6 +15381,120 @@
           "example"
         ],
         "title": "ManagedTool",
+        "type": "object"
+      },
+      "ManagedVectorStore": {
+        "description": "What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.\n\n``name`` is null for a private store: its creator chose the name, and a\nmanager needs the id, size and creator to decide on a delete, not what the\nstore is about. ``created_by`` is the user whose key created it, null for a store made\nbefore that was recorded or whose creator's account was deleted.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "usage_bytes": {
+            "title": "Usage Bytes",
+            "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "visibility",
+          "created_by",
+          "created_at",
+          "usage_bytes",
+          "file_count"
+        ],
+        "title": "ManagedVectorStore",
+        "type": "object"
+      },
+      "ManagedVectorStoreList": {
+        "description": "One page of a workspace's stores as its managers see them, in the vector store lists' shape.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedVectorStore"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "list",
+            "default": "list",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "ManagedVectorStoreList",
         "type": "object"
       },
       "McpCatalogServerPublic": {
@@ -34560,6 +34695,16 @@
               }
             ],
             "title": "Name"
+          },
+          "visibility": {
+            "default": "private",
+            "description": "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it. Defaults to private.",
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "title": "VectorStoreCreateRequest",
@@ -35005,6 +35150,14 @@
           "usage_bytes": {
             "title": "Usage Bytes",
             "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
@@ -35019,13 +35172,14 @@
           "last_active_at",
           "metadata",
           "embedding_model",
-          "embedding_dimension"
+          "embedding_dimension",
+          "visibility"
         ],
         "title": "VectorStoreObject",
         "type": "object"
       },
       "VectorStoreUpdateRequest": {
-        "description": "OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.",
+        "description": "OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused.",
         "properties": {
           "embedding_dimension": {
             "anyOf": [
@@ -35085,6 +35239,22 @@
               }
             ],
             "title": "Name"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "enum": [
+                  "private",
+                  "workspace"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it.",
+            "title": "Visibility"
           }
         },
         "title": "VectorStoreUpdateRequest",
@@ -69209,7 +69379,7 @@
     },
     "/api/v1/vector_stores": {
       "get": {
-        "description": "List the key's workspace's vector stores.",
+        "description": "List the vector stores the key reaches: the workspace's shared ones, and its user's private ones.",
         "operationId": "vector-stores-list_vector_stores",
         "parameters": [
           {
@@ -69318,7 +69488,7 @@
         ]
       },
       "post": {
-        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
+        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI\nclient sends through ``extra_body``.\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
         "operationId": "vector-stores-create_vector_store",
         "requestBody": {
           "content": {
@@ -69478,7 +69648,7 @@
         ]
       },
       "post": {
-        "description": "Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).",
+        "description": "Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).\n\nOnly the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending\nthe visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store\nturns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files\nothers attached first.",
         "operationId": "vector-stores-modify_vector_store",
         "parameters": [
           {
@@ -74828,9 +74998,127 @@
         ]
       }
     },
+    "/api/v1/workspaces/{workspace_id}/vector-stores": {
+      "get": {
+        "description": "Every vector store of the workspace, private ones included. Workspace owners and admins only.\n\nSays that each store exists, who created it and how much it holds, so a manager can delete or forget one its\ncreator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers\nhave no route to a private store's contents.",
+        "operationId": "vector-stores-list_managed_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Managed Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
     "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
       "get": {
-        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
+        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOwners and admins read every record; anyone else, those of shared stores and of the private stores they created.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
         "operationId": "vector-stores-list_forgotten_vector_stores",
         "parameters": [
           {
@@ -74941,6 +75229,70 @@
           }
         ],
         "summary": "List Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}": {
+      "delete": {
+        "description": "Delete any vector store of the workspace, private ones included. Workspace owners and admins only.\n\nThe same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's\nrecords, and a 502 that keeps the records when the database does not confirm the drop.",
+        "operationId": "vector-stores-delete_managed_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Managed Vector Store",
         "tags": [
           "vector-stores"
         ]

@@ -194,7 +194,11 @@ the rows when that fails. A write already sent can still land after that, so a
 delete that succeeds leaves a record in `vector_store_leftovers`, with no foreign
 keys, of what a later cleanup must delete again. A workspace manager may instead forget a store whose
 database is gone, which removes its rows without reaching the database and keeps
-a record, with no foreign keys, of the collections it leaves behind.
+a record, with no foreign keys, of the collections it leaves behind. A store is
+private to the user who created it unless that user shares it with the
+workspace. The workspace's managers can list and delete any store, private ones
+included, through routes that show none of a private one's files. Account deletion, in the identity domain, clears the creator through
+an interface it defines (`CreatedRecords`) and leaves the store private.
 
 Built in the target shape from the start.
 
