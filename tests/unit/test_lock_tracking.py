@@ -12,9 +12,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Select, create_engine, delete, false, select
-from sqlalchemy.dialects.postgresql.base import PGDialect
-from sqlalchemy.dialects.sqlite.base import SQLiteDialect
+from sqlalchemy import Select, create_engine, delete, false, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import SQLModel, col
 
@@ -28,6 +26,7 @@ from gateway.services.password_service import (
 )
 
 _PASSWORD = "a-password-of-her-own"
+_LOCK_CLASS = 0x6F74_626C
 
 
 @pytest_asyncio.fixture
@@ -176,17 +175,60 @@ async def test_deriving_a_key_is_allowed_once_the_transaction_has_ended(session:
 
 
 def test_a_locking_read_holds_a_lock_on_postgresql_and_takes_none_on_sqlite() -> None:
-    """SQLite has no row locks, so its dialect renders no locking clause to recognize."""
+    """SQLite has no row locks, so a locking read there takes nothing to refuse work under."""
     statement: Select[Any] = select(col(Organization.id)).with_for_update()
 
-    assert _takes_a_lock(str(statement.compile(dialect=PGDialect())))  # type: ignore[no-untyped-call]
-    assert not _takes_a_lock(str(statement.compile(dialect=SQLiteDialect())))
+    assert _takes_a_lock(statement, "postgresql")
+    assert not _takes_a_lock(statement, "sqlite")
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        func.pg_advisory_xact_lock(_LOCK_CLASS, 0),
+        func.pg_advisory_xact_lock_shared(_LOCK_CLASS, 0),
+        func.pg_try_advisory_xact_lock(_LOCK_CLASS, 0),
+    ],
+    ids=["exclusive", "shared", "try-exclusive"],
+)
+def test_an_advisory_transaction_lock_holds_a_lock(function: Any) -> None:
+    """These hold a transaction-level lock without a locking clause to recognize."""
+    assert _takes_a_lock(select(function), "postgresql")
+
+
+def test_an_advisory_lock_nested_in_a_predicate_holds_a_lock() -> None:
+    statement = select(col(Organization.id)).where(func.pg_advisory_xact_lock(_LOCK_CLASS, 0) == 0)
+
+    assert _takes_a_lock(statement, "postgresql")
+
+
+def test_an_ordinary_function_call_holds_no_lock() -> None:
+    assert not _takes_a_lock(select(func.count()).select_from(Organization), "postgresql")
 
 
 def test_a_read_that_names_a_column_like_the_clause_holds_no_lock() -> None:
-    assert not _takes_a_lock("SELECT for_update FROM audit")
+    assert not _takes_a_lock(select(col(Organization.id)).where(col(Organization.slug) == "for update"), "postgresql")
 
 
-@pytest.mark.parametrize("verb", ["INSERT", "UPDATE", "DELETE", "REPLACE"])
-def test_every_write_verb_holds_a_lock(verb: str) -> None:
-    assert _takes_a_lock(f"{verb} INTO organization (id) VALUES (1)")
+@pytest.mark.parametrize(
+    "statement",
+    [
+        insert(Organization).values(name="Acme", slug="acme"),
+        update(Organization).values(name="Acme"),
+        delete(Organization).where(false()),
+    ],
+    ids=["insert", "update", "delete"],
+)
+def test_every_write_holds_a_lock_on_either_dialect(statement: Any) -> None:
+    assert _takes_a_lock(statement, "postgresql")
+    assert _takes_a_lock(statement, "sqlite")
+
+
+@pytest.mark.parametrize("verb", ["INSERT", "UPDATE", "DELETE", "REPLACE", "insert", "delete"])
+def test_a_raw_text_write_holds_a_lock(verb: str) -> None:
+    """Raw text carries no structure to ask, so its leading verb is all there is to read."""
+    assert _takes_a_lock(text(f"{verb} INTO organization (id) VALUES (1)"), "sqlite")
+
+
+def test_raw_text_that_writes_nothing_holds_no_lock() -> None:
+    assert not _takes_a_lock(text("SET LOCAL lock_timeout = 5000"), "postgresql")
