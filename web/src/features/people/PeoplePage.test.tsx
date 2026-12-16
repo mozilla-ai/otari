@@ -73,6 +73,7 @@ async function renderPeople(
     rosterFails = false,
     roleChangeFails = false,
     removeFails = false,
+    isInMobile = true,
     personId = undefined as string | undefined,
     members = [
       person("Wei", [["ws-platform", "member"]]),
@@ -154,10 +155,26 @@ async function renderPeople(
                 name: "Platform",
                 role: workspaceRole,
               },
+              ...(isInMobile
+                ? [
+                    {
+                      workspace_id: "ws-mobile",
+                      name: "Mobile",
+                      role: workspaceRole,
+                    },
+                  ]
+                : []),
+            ],
+            workspaces: [
+              {
+                workspace_id: "ws-platform",
+                name: "Platform",
+                role: workspaceRole,
+              },
               {
                 workspace_id: "ws-mobile",
                 name: "Mobile",
-                role: workspaceRole,
+                role: isInMobile ? workspaceRole : null,
               },
             ],
           }),
@@ -707,6 +724,48 @@ describe("People", () => {
     expect(
       writes(calls).filter((call) => call.path.includes("member-invitations")),
     ).toEqual([])
+  })
+
+  it("names a pending invitation's workspace to an owner who is not a member of it", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      isInMobile: false,
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: new Date(Date.now() + 60_000).toISOString(),
+          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@mozilla.ai")
+
+    expect(
+      await within(dialog).findByText(/Has a pending invitation to Mobile/),
+    ).toBeVisible()
+  })
+
+  it("opens a person's sessions in their workspace, for an owner who is not a member of it", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      isInMobile: false,
+      personId: "om-Hana",
+    })
+
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-mobile"),
+    )
   })
 
   it("adds an existing organization member to the workspace as Admin", async () => {

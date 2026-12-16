@@ -22,6 +22,8 @@ export interface GatewayOptions {
   /** "member" for someone an admin added: no management of the workspace. */
   role?: "owner" | "member" | "viewer"
   operator?: boolean
+  /** The caller opens the workspace by organization role, not as a member. */
+  isNotMember?: boolean
   canStoreKey?: boolean
   workspaceName?: string
   activation?: WorkspaceActivation
@@ -131,7 +133,14 @@ export function mockGateway(options: GatewayOptions = {}) {
                   name: workspace.name,
                   role,
                 }))
-              : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
+              : options.isNotMember
+                ? []
+                : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
+            ...(options.isNotMember && {
+              workspaces: [
+                { workspace_id: WORKSPACE, name: workspaceName, role: null },
+              ],
+            }),
           }) satisfies OrganizationContext,
         )
       }

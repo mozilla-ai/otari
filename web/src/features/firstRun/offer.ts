@@ -19,7 +19,8 @@
  *   at whose workspace it is.
  *
  * A viewer, anyone who cannot make a key, and an organization owner or admin
- * looking at a workspace they are not a member of, is offered nothing.
+ * who is not the operator, looking at a workspace they are not a member of, is
+ * offered nothing.
  */
 
 import type { OrganizationContext } from "@/client"

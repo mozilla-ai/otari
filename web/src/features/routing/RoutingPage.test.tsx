@@ -778,6 +778,25 @@ describe("RoutingPage for an organization admin", () => {
     ).toBeInTheDocument()
   })
 
+  it("withholds the write affordances from an admin with no workspace to open", async () => {
+    const user = userEvent.setup()
+    mockApi([], null, [], {
+      context: organizationContext({
+        deployment_operator: false,
+        role: "admin",
+        workspaces: [],
+      }),
+      memberPolicies: [policy("mine", CHAIN)],
+    })
+    renderInWorkspace(<RoutingPage />)
+
+    await screen.findByText("mine")
+    expect(
+      screen.queryByRole("button", { name: "Create policy" }),
+    ).not.toBeInTheDocument()
+    expect(await findRowMenuItem(user, /^Delete(?: |$)/)).toBeNull()
+  })
+
   it("still withholds the write affordances from a member", async () => {
     const user = userEvent.setup()
     mockApi([], null, [], {

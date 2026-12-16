@@ -15,11 +15,10 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from gateway.core.config import API_ROOT
 from gateway.models.tenancy import Organization, OrganizationMember, OrganizationMemberRole, Workspace, WorkspaceMember
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.tenancy import organization_service
-
-from .conftest import API_ROOT
 
 SignIn = Callable[..., TenancyUser]
 
@@ -82,6 +81,20 @@ def test_a_manager_s_own_workspaces_come_first_and_carry_their_role(
     assert _listed(context, "workspace_memberships") == [("Zeta", "viewer")]
 
 
+def test_memberships_are_listed_oldest_first(
+    client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID]
+) -> None:
+    identity = signed_in_member(email="manager@example.com", role="owner")
+    add_workspace(identity.active_organization_id, "Zeta", {identity.id: "member"})
+    add_workspace(identity.active_organization_id, "Alpha", {identity.id: "member"})
+
+    context = _context(client)
+
+    expected = [("Zeta", "member"), ("Alpha", "member")]
+    assert _listed(context) == [*expected, ("Default workspace", None)]
+    assert _listed(context, "workspace_memberships") == expected
+
+
 @pytest.mark.parametrize("role", ["member", "viewer"])
 def test_anyone_else_is_listed_only_the_workspaces_they_are_in(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], role: OrganizationMemberRole
@@ -132,7 +145,7 @@ def test_a_suspended_membership_is_not_a_role(
 def test_another_organization_s_workspaces_are_never_listed(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], db_session: Session
 ) -> None:
-    """An owner here who is a member there is listed this organization's, then, after switching, only their own there."""
+    """An owner here who is a member there is listed this organization's, then only their own there."""
     identity = signed_in_member(email="owner@example.com", role="owner")
     other = Organization(name="Other", slug="other")
     db_session.add(other)
@@ -250,7 +263,9 @@ def test_a_manager_reads_everything_in_a_workspace_they_are_not_in(
 
     paths = [f"{path}?workspace_id={workspace_id}" for path in _WORKSPACE_QUERY_READS]
     paths += [f"workspaces/{workspace_id}{path}" for path in _WORKSPACE_PATH_READS]
-    refused = {path: response.text for path in paths if (response := client.get(f"{API_ROOT}/{path}")).status_code != 200}
+    refused = {
+        path: response.text for path in paths if (response := client.get(f"{API_ROOT}/{path}")).status_code != 200
+    }
 
     assert refused == {}
 
@@ -262,9 +277,7 @@ def test_a_manager_creates_their_own_key_in_a_workspace_they_are_not_in(
     identity = signed_in_member(email="manager@example.com", role=role)
     workspace_id = _context(client)["workspaces"][0]["workspace_id"]
 
-    created = client.post(
-        f"{API_ROOT}/organizations/me/keys", json={"key_name": "Mine", "workspace_id": workspace_id}
-    )
+    created = client.post(f"{API_ROOT}/organizations/me/keys", json={"key_name": "Mine", "workspace_id": workspace_id})
 
     assert created.status_code == 200, created.text
     keys = client.get(f"{API_ROOT}/organizations/me/keys", params={"workspace_id": workspace_id}).json()

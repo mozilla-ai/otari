@@ -930,8 +930,8 @@ function MemberEditor({
           <span className="text-xs text-muted">
             As an organization {member.role}, they can open and manage every
             workspace, ticked or not. Ticking one makes them a member of it, so
-            they are listed on its People page and its limit for each person
-            applies to them.
+            they are listed on its People page and get its limit for each
+            person, unless you pick another budget.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">

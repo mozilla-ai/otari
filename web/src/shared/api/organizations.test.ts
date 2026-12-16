@@ -195,9 +195,7 @@ describe("useSwitchOrganization", () => {
     client.setQueryData(
       ORGANIZATION_CONTEXT,
       organizationContext({
-        workspace_memberships: [
-          { workspace_id: LEFT, name: "Left", role: "member" },
-        ],
+        workspaces: [{ workspace_id: LEFT, name: "Left", role: null }],
       }),
     )
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>

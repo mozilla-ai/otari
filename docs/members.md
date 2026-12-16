@@ -19,7 +19,7 @@ each one, whether its email went out or, where one is shown, the link to share.
 
 ## Add people to a workspace
 
-**People**, in the workspace menu, lists the selected workspace's members and the
+**People**, in the workspace's sidebar, lists the selected workspace's members and the
 people invited to it, with each person's role in that workspace. Whoever manages
 the workspace (an organization owner or admin, or an owner or admin of the
 workspace) adds people to it there.
@@ -69,10 +69,10 @@ in the organization can remove them from a workspace: an organization owner for
 an owner, an organization owner or admin for an admin. A workspace owner or
 admin who is neither is refused, in the dashboard and through the API.
 
-They do not have to be added to a workspace to work in it: every workspace of
-the organization is in their workspace menu. Until they are added, they are not
-listed on that workspace's People page, and its default limit for each person
-does not apply to them.
+An organization owner or admin does not have to be added to a workspace to work
+in it: the menu in the top-left corner lists every workspace of the
+organization. Until they are added to one, they are not listed on its People
+page, and its default limit for each person does not apply to them.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the

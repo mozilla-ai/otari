@@ -94,13 +94,21 @@ export function SelectedWorkspaceProvider({
     [context.data],
   )
   const [chosen, setChosen] = useState(readStored)
+  // The workspace on screen, kept when a refetched list puts another one first.
+  // Apart from `chosen`, which may name a new workspace not in the list yet.
+  const [shown, setShown] = useState<string | undefined>(undefined)
 
   const selected = useMemo(() => {
     if (workspaces.length === 0) return null
     return (
-      workspaces.find((one) => one.workspace_id === chosen) ?? workspaces[0]
+      workspaces.find((one) => one.workspace_id === chosen) ??
+      workspaces.find((one) => one.workspace_id === shown) ??
+      workspaces[0]
     )
-  }, [workspaces, chosen])
+  }, [workspaces, chosen, shown])
+  if (selected && selected.workspace_id !== shown) {
+    setShown(selected.workspace_id)
+  }
 
   // Write the resolved id back, not the chosen one, so a stale stored id is
   // repaired rather than kept and re-resolved on every load.

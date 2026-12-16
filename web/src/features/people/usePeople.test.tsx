@@ -412,6 +412,9 @@ describe("People, in a workspace", () => {
     expect(
       await screen.findByRole("heading", { name: "No workspace selected" }),
     ).toBeVisible()
+    expect(
+      screen.getByText(/This organization has no workspace yet/),
+    ).toBeVisible()
     expect(screen.queryByRole("row", { name: /Wei Zhang/ })).toBeNull()
   })
 })

@@ -266,10 +266,8 @@ export function organizationContext(
     role: "owner",
     status: "active",
     organization: organization(),
-    // Empty by default: a context is about the organization, and a test that is
-    // about the workspace switcher names the memberships it needs. The server
-    // omits the field entirely for a caller in no workspace, which is why the
-    // shell treats absent and empty the same way.
+    // Empty by default: a test that needs the caller placed in a workspace names
+    // it.
     workspace_memberships: [],
     // What the server answers for anyone who is placed in every workspace they
     // can open. A test about an owner or admin who is not names `workspaces`.

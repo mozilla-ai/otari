@@ -327,7 +327,7 @@ export function PeoplePage() {
   ]
 
   // A context that could not be read says nothing about which workspaces the
-  // caller is in, so it is an error, not the empty state below.
+  // caller can open, so it is an error, not the empty state below.
   if (isUnknown && !selected) {
     return (
       <>

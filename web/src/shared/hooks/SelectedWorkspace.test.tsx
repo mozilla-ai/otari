@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -28,6 +28,9 @@ function Probe() {
       <span data-testid="role">{selected ? String(selected.role) : "-"}</span>
       <span data-testid="settled">{isSettled ? "settled" : "pending"}</span>
       <span data-testid="count">{workspaces.length}</span>
+      <button type="button" onClick={() => select(BETA)}>
+        pick a new one
+      </button>
       {workspaces.map((m) => (
         <button
           key={m.workspace_id}
@@ -41,10 +44,11 @@ function Probe() {
   )
 }
 
-function renderProbe() {
-  const client = new QueryClient({
+function renderProbe(
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  })
+  }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <SelectedWorkspaceProvider>
@@ -114,6 +118,41 @@ describe("SelectedWorkspace", () => {
     expect(await screen.findByText("Alpha")).toBeInTheDocument()
     expect(screen.getByTestId("count")).toHaveTextContent("1")
     expect(screen.getByTestId("role")).toHaveTextContent("undefined")
+  })
+
+  it("stays on the workspace shown when a refresh lists another one first", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const beta = { workspace_id: BETA, name: "Beta", role: null }
+    mockContext([beta])
+    renderProbe(client)
+    expect(await screen.findByText("Beta")).toBeInTheDocument()
+
+    mockContext([{ workspace_id: ALPHA, name: "Alpha", role: null }, beta])
+    await act(() => client.invalidateQueries())
+
+    expect(await screen.findByText("pick Alpha")).toBeInTheDocument()
+    expect(screen.getByTestId("selected")).toHaveTextContent("Beta")
+  })
+
+  it("moves to a workspace picked before the list names it", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const alpha = { workspace_id: ALPHA, name: "Alpha", role: "member" }
+    mockContext([alpha])
+    renderProbe(client)
+    await userEvent.click(
+      await screen.findByRole("button", { name: "pick a new one" }),
+    )
+    expect(screen.getByTestId("selected")).toHaveTextContent("Alpha")
+
+    mockContext([alpha, { workspace_id: BETA, name: "Beta", role: "owner" }])
+    await act(() => client.invalidateQueries())
+
+    expect(await screen.findByText("Beta")).toBeInTheDocument()
+    expect(screen.getByTestId("selected")).toHaveTextContent("Beta")
   })
 
   it("reports no selection when the caller can open no workspace", async () => {
