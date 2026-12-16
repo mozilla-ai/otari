@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { WorkspaceBudgetDefault } from "@/client"
 import { WorkspaceDefaultLimit } from "@/features/spend/WorkspaceDefaultLimit"
@@ -321,6 +322,42 @@ describe("WorkspaceDefaultLimit", () => {
     expect(await screen.findByText("Removal refused")).toBeVisible()
     await pickOption(user, "Workspace whose default limit to show", "Data")
     expect(screen.queryByText("Removal refused")).toBeNull()
+  })
+
+  it("closes the editor rather than move it when its workspace leaves the list", async () => {
+    const { writes } = mockApi({ defaults: [weekly] })
+    const both = [
+      { id: WORKSPACE, name: "Platform" },
+      { id: "w-data", name: "Data" },
+    ]
+    let setWorkspaces: (next: typeof both) => void = () => {}
+    function Harness() {
+      const [workspaces, set] = useState(both)
+      setWorkspaces = set
+      return <WorkspaceDefaultLimit workspaces={workspaces} />
+    }
+    await renderWithRouter(
+      <QueryClientProvider client={new QueryClient()}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    await pickOption(user, "Workspace whose default limit to show", "Platform")
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    const name = /^Default limit for each person added to/
+    await screen.findByRole("dialog", { name })
+
+    act(() => setWorkspaces(both.slice(1)))
+    expect(
+      await screen.findByText("Default limit for each person added to Data"),
+    ).toBeInTheDocument()
+    await screen.findByText("$40.00 a week")
+    expect(screen.queryByRole("dialog", { name })).toBeNull()
+    expect(writes).toEqual([])
   })
 
   it("opens an existing default on its own period, not on a month", async () => {

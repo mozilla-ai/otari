@@ -56,7 +56,10 @@ export function WorkspaceDefaultLimit({
   const createDefault = useCreateWorkspaceBudgetDefault()
   const deleteDefault = useDeleteWorkspaceBudgetDefault()
   const refreshCeilings = useRefreshSpendCeilings()
-  const [isEditing, setEditing] = useState(false)
+  // The workspace the editor was opened for: the list can lose it while open,
+  // and the amount typed must not land on the one shown instead.
+  const [editingId, setEditingId] = useState("")
+  const isEditing = editingId !== "" && editingId === workspaceId
   // Kept with its workspace: a removal can fail after another one is picked.
   const [failure, setFailure] = useState<{
     workspaceId: string
@@ -107,7 +110,7 @@ export function WorkspaceDefaultLimit({
         // budget's own write refreshed the ceilings.
         refreshCeilings()
       }
-      setEditing(false)
+      setEditingId("")
     } catch (caught) {
       setFailure({ workspaceId, error: caught })
     }
@@ -169,7 +172,7 @@ export function WorkspaceDefaultLimit({
             <RowAction
               icon={FiDollarSign}
               label="Change spend limit…"
-              onPress={() => setEditing(true)}
+              onPress={() => setEditingId(workspaceId ?? "")}
             />
             <ConfirmRowAction
               icon={FiTrash2}
@@ -181,7 +184,7 @@ export function WorkspaceDefaultLimit({
             />
           </RowActionRow>
         ) : defaults.data !== undefined ? (
-          <Button size="sm" onPress={() => setEditing(true)}>
+          <Button size="sm" onPress={() => setEditingId(workspaceId ?? "")}>
             Set default limit
           </Button>
         ) : null}
@@ -193,7 +196,9 @@ export function WorkspaceDefaultLimit({
       {isEditing ? (
         <LimitDialog
           isOpen
-          onOpenChange={setEditing}
+          onOpenChange={(open) => {
+            if (!open) setEditingId("")
+          }}
           title={defaultLimitTitle(workspace)}
           description={DEFAULT_LIMIT_DESCRIPTION}
           initial={max !== null ? String(max) : ""}
