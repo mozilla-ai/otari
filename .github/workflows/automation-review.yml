@@ -33,13 +33,19 @@ jobs:
       group: automation-${{ inputs.task }}
       cancel-in-progress: false
     # The job token is read-only: the agent's `gh` reads PRs and runs with it.
-    # The agent never holds a token that can push. otari-bot pushes and opens
-    # the PR after the agent has exited, so the PR's checks run, which they
-    # would not for a PR opened with this job's token.
+    # The agent never holds a token that can push. The publish job below mints
+    # one and opens the PR, so the PR's checks run, which they would not for a
+    # PR opened with this job's token.
     permissions:
       contents: read
       actions: read
       pull-requests: read
+    outputs:
+      proposed: ${{ steps.collect.outputs.proposed }}
+      branch: ${{ steps.collect.outputs.branch }}
+      head: ${{ steps.collect.outputs.head }}
+      base: ${{ steps.collect.outputs.base }}
+      model: ${{ steps.collect.outputs.model }}
     steps:
       # No persisted job token: the agent's shell would otherwise find it in
       # .git/config.
@@ -120,7 +126,7 @@ jobs:
       # The checkout is the agent's from here on: its hooks and config could
       # run anything git is asked to do there. So this step, which holds no
       # secret, reads only the branch, its head and the PR files, and checks
-      # them, and the push below never runs git in the checkout.
+      # them, and the bundle below never runs git in the checkout.
       - name: Collect the pull request
         id: collect
         env:
@@ -150,15 +156,57 @@ jobs:
           {
             echo "branch=$branch"
             echo "head=$head"
+            echo "base=$(git rev-parse origin/main)"
+            echo "model=${OTARI_MODEL:-unknown}"
             echo "proposed=true"
           } >> "$GITHUB_OUTPUT"
+
+      # Everything the agent produced leaves its runner as an artifact. The
+      # publish job below reads it on a runner the agent never ran on, so
+      # nothing it could have left behind (a git hook, git config, a PATH
+      # entry, a running process) is there to meet the write token.
+      - name: Bundle the proposal
+        if: steps.collect.outputs.proposed == 'true'
+        env:
+          BRANCH: ${{ steps.collect.outputs.branch }}
+          BASE_SHA: ${{ steps.collect.outputs.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git bundle create -q "$RUNNER_TEMP/proposal/branch.bundle" \
+            "refs/heads/$BRANCH" "^$BASE_SHA"
+          cp "$RUNNER_TEMP/pr/title" "$RUNNER_TEMP/pr/body.md" "$RUNNER_TEMP/proposal/"
+
+      - name: Upload the proposal
+        if: steps.collect.outputs.proposed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proposal
+          path: ${{ runner.temp }}/proposal
+          retention-days: 1
+
+  # Publication runs on its own runner. What it reads came off the agent's
+  # runner, so it is data: the branch name and the commit ids are checked again
+  # here, where nothing the agent wrote can change the check.
+  publish:
+    needs: review
+    if: needs.review.outputs.proposed == 'true'
+    # Holds otari-bot's private key; restrict its deployment branches to main.
+    environment: pr-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proposal
+          path: proposal
 
       # The token is narrowed to this repository, to contents and pull
       # requests, and expires within the hour. otari-bot has no workflows
       # permission, so a commit touching .github/workflows fails to push.
       - name: Generate the otari-bot token
         id: bot
-        if: steps.collect.outputs.proposed == 'true'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -166,37 +214,56 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # A fresh repository that borrows the checkout's objects, which are data,
-      # and none of its hooks or config.
       - name: Open the pull request
-        if: steps.collect.outputs.proposed == 'true'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.collect.outputs.branch }}
-          HEAD_SHA: ${{ steps.collect.outputs.head }}
+          BRANCH: ${{ needs.review.outputs.branch }}
+          HEAD_SHA: ${{ needs.review.outputs.head }}
+          BASE_SHA: ${{ needs.review.outputs.base }}
           TASK: ${{ inputs.task }}
+          MODEL: ${{ needs.review.outputs.model }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          if [[ ! "$BRANCH" =~ ^automation/${TASK}-[a-z0-9-]+$ ]]; then
+            echo "::error::The proposal names the branch '$BRANCH'"
+            exit 1
+          fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The proposal names no commit"
+            exit 1
+          fi
           publish="$RUNNER_TEMP/publish"
           git init -q "$publish"
-          echo "$GITHUB_WORKSPACE/.git/objects" > "$publish/.git/objects/info/alternates"
           cd "$publish"
-          git update-ref "refs/heads/$BRANCH" "$HEAD_SHA"
+          git remote add origin "https://github.com/$REPO.git"
+          # The bundle carries only what the branch adds, so the commit it
+          # hangs off has to be here first.
+          git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
+          git fetch -q "$GITHUB_WORKSPACE/proposal/branch.bundle" \
+            "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if [ "$(git rev-parse "refs/heads/$BRANCH")" != "$HEAD_SHA" ]; then
+            echo "::error::The bundle does not end at the commit the review collected"
+            exit 1
+          fi
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push -q "https://github.com/$REPO.git" "refs/heads/$BRANCH:refs/heads/$BRANCH"
+            push -q origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if [ "$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" != "$HEAD_SHA" ]; then
+            echo "::error::The branch moved on before the pull request opened"
+            exit 1
+          fi
 
-          body="$RUNNER_TEMP/pr/body-final.md"
+          body="$RUNNER_TEMP/body-final.md"
           {
-            cat "$RUNNER_TEMP/pr/body.md"
+            cat "$GITHUB_WORKSPACE/proposal/body.md"
             echo
-            echo "Fully AI-generated by pi on \`$OTARI_MODEL\` through otari.ai, run by the \`$TASK\` automation workflow."
+            echo "Fully AI-generated by pi on \`$MODEL\` through otari.ai, run by the \`$TASK\` automation workflow."
             echo
             echo "[View job run]($RUN_URL)"
           } > "$body"
           gh label create automation -R "$REPO" --force --color ededed \
             --description "Opened by a scheduled automation workflow" > /dev/null
           gh pr create -R "$REPO" --base main --head "$BRANCH" \
-            --title "$(cat "$RUNNER_TEMP/pr/title")" --body-file "$body" --label automation
+            --title "$(cat "$GITHUB_WORKSPACE/proposal/title")" --body-file "$body" --label automation
