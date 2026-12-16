@@ -20,6 +20,9 @@ key. Setup stores the key, writes Claude Code's settings for Otari to
 otari claude
 ```
 
+Each launch refreshes `/model` with [all coding models](setup-coding-tools.md#manage-the-model-picker)
+and your personal additions. Use `otari models search <text>` to find more.
+
 Anything after `otari claude` goes to Claude Code unchanged, and a plain
 `claude` behaves as before. On Windows, or without Homebrew, see [Set up coding
 tools with one command](setup-coding-tools.md). Leave out `--tool` to connect
@@ -237,7 +240,7 @@ In a Claude Code session:
 The install asks for the gateway URL and an API key. The key goes to Claude
 Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
-[README](https://github.com/mozilla-ai/otari/blob/fdd147b0c3c8610e03254c7fbfd814dff96b051a/plugins/otari-router/README.md) has the options and how to update.
+[README](https://github.com/mozilla-ai/otari/blob/6201e57e3f78929f87cd038ba86530b38929e228/plugins/otari-router/README.md) has the options and how to update.
 
 Each spawn sent to Otari then leaves a dim line in the transcript naming the
 model Otari chose and why. If Otari does not answer, the subagent starts on the
