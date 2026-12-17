@@ -65483,7 +65483,7 @@
     },
     "/api/v1/remote/runners/{runner_id}": {
       "put": {
-        "description": "Replace what a runner offers, as it starts again.",
+        "description": "Replace what a runner offers, as it starts again.\n\nA runner starts again with no agent running, so the sessions its last process ran fail with\n``session_lost``.",
         "operationId": "remote-refresh_remote_runner",
         "parameters": [
           {

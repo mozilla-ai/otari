@@ -2,7 +2,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Never
 
-from sqlalchemy import delete, false, func, or_, select
+from sqlalchemy import delete, false, func, or_, select, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -65,6 +65,30 @@ class RemoteCommandRepository(BaseRepository[RemoteCommand, Never, Never]):
             .limit(1)
         )
         return found is not None
+
+    async def has_queued(self, session_id: str, kind: RunnerCommandKind) -> bool:
+        found = await self.db.scalar(
+            select(RemoteCommand.command_id)
+            .where(
+                RemoteCommand.session_id == session_id,
+                RemoteCommand.kind == kind,
+                RemoteCommand.status == RemoteCommandStatus.QUEUED,
+            )
+            .limit(1)
+        )
+        return found is not None
+
+    async def fail_unfinished(self, session_id: str, *, error: str, now: datetime) -> None:
+        """Fails the session's queued and claimed commands, all but a close."""
+        await self.db.execute(
+            update(RemoteCommand)
+            .where(
+                RemoteCommand.session_id == session_id,
+                RemoteCommand.status.in_([RemoteCommandStatus.QUEUED, RemoteCommandStatus.CLAIMED]),
+                RemoteCommand.kind != RunnerCommandKind.CLOSE,
+            )
+            .values(status=RemoteCommandStatus.FAILED, error=error, finished_at=now)
+        )
 
     async def claim_queued(self, session_ids: Collection[str], *, now: datetime, limit: int) -> Sequence[RemoteCommand]:
         """Two polls at once never claim the same command."""

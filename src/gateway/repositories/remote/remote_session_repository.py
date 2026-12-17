@@ -84,6 +84,16 @@ class RemoteSessionRepository(BaseRepository[RemoteSession, Never, Never]):
         )
         return list(result.scalars().all())
 
+    async def open_on_runner(self, runner_id: str) -> list[RemoteSession]:
+        """The runner's sessions that have neither failed nor closed."""
+        result = await self.db.execute(
+            select(RemoteSession).where(
+                RemoteSession.runner_id == runner_id,
+                RemoteSession.state.not_in([RemoteSessionState.FAILED, RemoteSessionState.CLOSED]),
+            )
+        )
+        return list(result.scalars().all())
+
     async def delete_idle_since(self, cutoff: datetime) -> int:
         result = await self.db.execute(delete(RemoteSession).where(RemoteSession.updated_at < cutoff))
         return int(getattr(result, "rowcount", 0) or 0)
