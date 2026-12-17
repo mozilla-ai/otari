@@ -63,7 +63,7 @@ one, or an alias or routing policy configured on your gateway.
 and `with_structured_output` when the selected model does.
 
 **Version note.** The quickstart works with 0.1.0. The examples below use
-0.2.0 or later. To use the version in this repository, run
+0.3.0 or later. To use the version in this repository, run
 `pip install ./integrations/langchain-otari` from the repository root.
 
 ## Track spend and fallbacks

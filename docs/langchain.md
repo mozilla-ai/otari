@@ -20,11 +20,11 @@ provider answered each chat request. For a workflow with several steps, see
 
 ## Quick start
 
-Use Python 3.10 or later. The examples use `langchain-otari` 0.2.0 or later.
+Use Python 3.10 or later. The examples use `langchain-otari` 0.3.0 or later.
 Install `langchain` alongside it for the agent examples.
 
 ```bash
-pip install "langchain-otari>=0.2.0" langchain
+pip install "langchain-otari>=0.3.0" langchain
 ```
 
 Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
