@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -79,6 +80,18 @@ def _contains_control_character(value: str) -> bool:
     return any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
 
 
+def _ip_literal(value: str) -> IPAddress | None:
+    """A dotted or IPv6 literal, or an IPv4 shorthand a resolver reads as one address, such as ``127.1``."""
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(value))
+    except OSError:
+        return None
+
+
 def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValidationError) -> CanonicalHost:
     """IPv6 scope identifiers are rejected because they are interface-local and cannot be a portable
     policy identity.
@@ -88,10 +101,7 @@ def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValida
     if "%" in value and ":" in value:
         raise error_type("scoped IPv6 addresses are not allowed")
 
-    try:
-        parsed_ip = ipaddress.ip_address(value)
-    except ValueError:
-        parsed_ip = None
+    parsed_ip = _ip_literal(value)
     if parsed_ip is not None:
         return CanonicalHost(value=parsed_ip.compressed, ip=parsed_ip)
 
@@ -105,9 +115,8 @@ def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValida
     if not canonical_candidate or ".." in canonical_candidate:
         raise error_type("hostname contains an empty label")
 
-    try:
-        mapped_ip = ipaddress.ip_address(canonical_candidate)
-    except ValueError:
+    mapped_ip = _ip_literal(canonical_candidate)
+    if mapped_ip is None:
         return CanonicalHost(value=canonical_candidate)
     return CanonicalHost(value=mapped_ip.compressed, ip=mapped_ip)
 

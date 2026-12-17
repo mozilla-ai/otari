@@ -168,7 +168,7 @@ def _scalar_type_name(annotation: Any) -> Literal["bool", "int", "float", "str",
 
 # URL fields may embed credentials, so any secret is masked and never echoed to the API response or
 # browser cache, even for the master key.
-_REDACTED_URL_FIELDS = frozenset({"database_url", "sandbox_url", "guardrails_url"})
+_REDACTED_URL_FIELDS = frozenset({"database_url", "sandbox_url", "guardrails_url", "files_url"})
 
 
 def _field_value(config: GatewayConfig, name: str) -> bool | int | float | str | list[str] | None:

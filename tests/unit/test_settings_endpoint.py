@@ -293,6 +293,14 @@ def test_config_view_redacts_url_credentials() -> None:
     assert GatewayConfig().database_url.startswith("sqlite:///")
 
 
+def test_files_url_credentials_are_redacted_in_the_settings_view() -> None:
+    config = GatewayConfig(files_url="sftp://deploy:s3cr3t-pw@files.internal/otari")
+    by_key = {field.key: str(field.value) for field in _config_fields(config)}
+
+    assert by_key["files_url"] == "sftp://deploy:***@files.internal/otari"
+    assert "s3cr3t-pw" not in by_key["files_url"]
+
+
 def test_config_view_redacts_token_in_username_and_query() -> None:
     # A bearer token can live in the username position (no colon) or in a query
     # param, not just the password slot. All must be masked. Query values are

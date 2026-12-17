@@ -191,6 +191,14 @@ def test_a_refusal_never_quotes_a_value(entry: dict[str, Any]) -> None:
     assert KEY not in str(refused.value)
 
 
+def test_a_refused_supported_country_never_quotes_the_value() -> None:
+    with pytest.raises(ValueError) as refused:
+        parse_hosted_providers({"openai": {"api_key": KEY, "supported_countries": [KEY]}})
+
+    assert "supported_countries" in str(refused.value)
+    assert KEY not in str(refused.value)
+
+
 def test_the_key_appears_in_no_rendering_of_the_config_or_the_settings_view() -> None:
     config = _validated({"openai": {"api_key": KEY}})
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -14,6 +15,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import ToolKind
 from gateway.exceptions.tools_exceptions import (
     WebSearchCredentialRefusedError,
+    WebSearchKeyCredentialRequiredError,
     WebSearchKeyIncompleteError,
     WebSearchKeySettingRefusedError,
     WebSearchKeyUnknownProviderError,
@@ -27,6 +29,7 @@ from gateway.models.tools import (
     WebToolCredentialSource,
     WorkspaceWebSearchKeyOverride,
 )
+from gateway.schemas.tools import OrgWebSearchKeyUpdateRequest
 from gateway.services.secret_box import encrypt_mapping, encrypt_secret, generate_secret_key
 from gateway.services.tools import (
     _web_search_keys,
@@ -413,3 +416,84 @@ async def test_both_kinds_are_chosen_from_one_read_of_the_pins_and_defaults(
         "fetch": "fetch-key" if "fetch" in defaults else None,
     }
     assert overrides.reads == ["preferred every kind"]
+
+
+class _UnitOfWork:
+    async def __aenter__(self) -> "_UnitOfWork":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+class _Keys:
+    def __init__(self, row: OrgWebSearchKey) -> None:
+        self.row = row
+
+    async def get_in_organization(self, key_id: uuid.UUID, organization_id: uuid.UUID) -> OrgWebSearchKey | None:
+        return self.row if (key_id, organization_id) == (self.row.id, self.row.organization_id) else None
+
+    async def get_for_update(self, key_id: uuid.UUID) -> OrgWebSearchKey | None:
+        return self.row if key_id == self.row.id else None
+
+    async def get(self, key_id: uuid.UUID) -> OrgWebSearchKey | None:
+        return self.row if key_id == self.row.id else None
+
+    async def update_key(self, key: OrgWebSearchKey, values: dict[str, object]) -> OrgWebSearchKey:
+        for name, value in values.items():
+            setattr(key, name, value)
+        return key
+
+
+class _Organizations:
+    async def get_active_organization_for_user(self, user: Any) -> Any:
+        return SimpleNamespace(id=user.active_organization_id)
+
+    async def require_active_organization_management_access(self, *, user: Any, organization: Any) -> None:
+        return None
+
+
+def _service(row: OrgWebSearchKey) -> _web_search_keys.WebSearchKeyService:
+    return _web_search_keys.WebSearchKeyService(
+        _UnitOfWork(),  # type: ignore[arg-type]
+        keys=_Keys(row),  # type: ignore[arg-type]
+        overrides=SimpleNamespace(),  # type: ignore[arg-type]
+        organizations=_Organizations(),  # type: ignore[arg-type]
+        workspaces=SimpleNamespace(),  # type: ignore[arg-type]
+        lock_workspace=SimpleNamespace(),  # type: ignore[arg-type]
+        config=GatewayConfig(),  # type: ignore[arg-type]
+    )
+
+
+@pytest.fixture
+def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@pytest.mark.asyncio
+async def test_moving_a_key_whose_options_ciphertext_is_unreadable_still_needs_the_options(
+    _secret_key: None,
+) -> None:
+    organization_id = uuid.uuid4()
+    row = OrgWebSearchKey(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        kind="search",
+        provider="exa",
+        name="ours",
+        api_base=None,
+        encrypted_api_key=None,
+        encrypted_options="ciphertext-no-configured-key-opens",
+        last4=None,
+        is_org_default=False,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    user = SimpleNamespace(id=uuid.uuid4(), active_organization_id=organization_id)
+
+    with pytest.raises(WebSearchKeyCredentialRequiredError):
+        await _service(row).update_key(
+            user=user,  # type: ignore[arg-type]
+            key_id=row.id,
+            request=OrgWebSearchKeyUpdateRequest(api_base="https://8.8.8.8/v1"),
+        )
