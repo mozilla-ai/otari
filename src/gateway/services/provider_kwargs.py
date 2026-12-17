@@ -668,7 +668,7 @@ def _resolve_owned_endpoint(
     if split is None or workspace_id is None or not config.provider_endpoints_enabled:
         return None
     name, model = split
-    if name in config.providers or name in _PROVIDER_NAMES:
+    if name in config.providers or name in _PROVIDER_NAMES or _hosted_names(name) is not None:
         return None
     # Imported here because the providers package imports this module through model discovery.
     from gateway.services.providers import cached_owned_endpoint
