@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/6201e57e3f78929f87cd038ba86530b38929e228/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/7f7cc2d57c0cff33e0b580a4b8c41e8fd1a3f950/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -12,11 +12,6 @@ parameters, and schemas.
 | otari.ai, an account in the United States | `https://api.otari.ai/api` |
 | otari.ai, an account in the European Union | `https://eu.api.otari.ai/api` |
 | Your own gateway | `https://<your-otari-host>/api`, or `http://localhost:8000/api` on your own machine |
-
-The dashboard reaches the API at `https://otari.ai/api` as well, but programs
-use the hosts above: the CDN in front of the dashboard's host ends a response
-it has waited about 30 seconds for with an HTML `504` and no `Otari-Request-ID`,
-while the gateway finishes the request and bills it.
 
 Every endpoint lives under the base URL, at `/v1/...`: an OpenAI-style request
 goes to `<base URL>/v1/chat/completions`, an Anthropic-style one to
