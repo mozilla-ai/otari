@@ -2,6 +2,8 @@
 the other direction would cycle.
 """
 
+import idna
+
 _ENCODED_WORD = "=?"
 _NOT_IN_A_PLAIN_ADDRESS = frozenset(' "(),:;<>[\\]')
 
@@ -23,6 +25,14 @@ def normalized_address(value: str) -> str | None:
     # An empty label ("example.com.", "a..b") is refused because a mail server will not take one.
     if "" in domain.split("."):
         return None
+    if not domain.isascii():
+        # IDNA2008, as in core.email_domains, so one mailbox has one stored spelling. A domain the library
+        # refuses is kept as written: this normalizer leans permissive.
+        try:
+            domain = idna.encode(domain, uts46=True, transitional=False).decode("ascii")
+        except (idna.IDNAError, UnicodeError):
+            return candidate
+        return f"{local}@{domain}"
     return candidate
 
 
