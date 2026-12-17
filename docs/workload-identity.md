@@ -1,9 +1,14 @@
-# Workload identity
+# Workload identity on a deployment you run
 
 A backend running on Google Cloud (Cloud Run, GKE, Compute Engine) can
 authenticate to Otari with the identity token its platform already gives it,
 instead of an API key's secret. The backend then holds no Otari secret to
 store, rotate or leak.
+
+This page is for the deployment's operator: which issuers the deployment
+trusts, how a token is checked, and the operator's own rules. Organization
+owners and admins set it up for their own keys from the dashboard; see
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 The operator lists an OpenID Connect issuer the deployment trusts and gives an
 API key one or more **federation rules**, each naming an identity. A request
@@ -217,54 +222,15 @@ that on every request. Otari answers the exchange at
 `POST /api/v1/oauth/token`, so a workload set up this way for Anthropic moves
 to Otari by changing its variables.
 
-### Point a workload at Otari
+A rule of the operator's works in the exchange as well as with a bare token.
+The environment, its variables, the refusals and the refresher that keeps the
+token file current are on
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md#3-point-the-workload-at-otari).
+For an operator's rule, read the key's organization id with the master key or an
+operator session (`organization.id` in `GET /api/v1/organizations/me`).
 
-1. Give the key a rule, as in step 2 of
-   [Set it up on Google Cloud](#set-it-up-on-google-cloud), and keep the `id`
-   the call returns.
-2. With the master key, or a dashboard session of the operator, read the key's
-   organization id (`organization.id` in `GET /api/v1/organizations/me`).
-3. Set the variables and start the workload:
-
-   ```bash
-   unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-   export ANTHROPIC_BASE_URL="https://otari.example.com/api"
-   export ANTHROPIC_FEDERATION_RULE_ID="<the id of the Otari federation rule>"
-   export ANTHROPIC_ORGANIZATION_ID="<the UUID of the key's Otari organization>"
-   export ANTHROPIC_IDENTITY_TOKEN_FILE="/var/run/otari/identity-token"
-   claude
-   ```
-
-4. Keep the token file current, as in
-   [Keeping the token file fresh](#keeping-the-token-file-fresh).
-
-### Variables
-
-| Variable | Value |
-| --- | --- |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` | Unset. Either one, when set, takes precedence over the federation variables in Claude Code and the SDKs (the SDKs log a one-time warning on the `anthropic` logger). |
-| `ANTHROPIC_BASE_URL` | The gateway's URL followed by `/api`. |
-| `ANTHROPIC_FEDERATION_RULE_ID` | The `id` that `POST /api/v1/keys/{key_id}/federation-rules` returned (and `GET` lists). The identity token must match **that** rule; a token matching only another rule is refused. |
-| `ANTHROPIC_ORGANIZATION_ID` | The UUID of the Otari organization the key belongs to. `GET /api/v1/organizations/me` answers the caller's own organization, so read it with the authority that manages the key. When set, it must be that organization. |
-| `ANTHROPIC_WORKSPACE_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` | Leave as they are. Otari ignores them, since the rule alone decides the key. |
-| `ANTHROPIC_IDENTITY_TOKEN_FILE` or `ANTHROPIC_IDENTITY_TOKEN` | The identity token, as a file path or a value. |
-
-The rule and organization ids are Otari's, not Anthropic's, so a workload
-moving from Anthropic replaces both values.
-
-### Exchange errors
-
-A refused exchange answers in the OAuth error shape and writes nothing to the
-database:
-
-| Status and error | When |
-| --- | --- |
-| `400 unsupported_grant_type` | The request is not the `urn:ietf:params:oauth:grant-type:jwt-bearer` grant. |
-| `400 invalid_request` | The request has no `assertion` or no `federation_rule_id`. |
-| `401 invalid_grant` | Any refusal of the identity token itself, including a rule or organization that does not match. It carries one generic description, which the SDKs report with a hint to check the federation rule. |
-| `404` | `federation_issuers` lists no issuer and `federation_member_rules` is off, so the endpoint is not mounted. |
-
-The endpoint takes no credential, since the identity token is one.
+The exchange endpoint is not mounted, and answers `404`, while
+`federation_issuers` lists no issuer and `federation_member_rules` is off.
 
 ### How the access token works
 
@@ -287,50 +253,6 @@ The token is stateless: Otari signs it with a key derived from
 accepts it, and rotating the secret (prepending a new key) keeps old tokens
 valid until they expire.
 
-### Keeping the token file fresh
-
-Claude Code and the SDKs reread `ANTHROPIC_IDENTITY_TOKEN_FILE` at every
-exchange, but on Cloud Run and Compute Engine nothing writes that file. Run a
-refresher beside the workload that fetches a `format=full` token, writes it
-atomically to a 0600 file, and rewrites it every 30 minutes:
-
-```python
-import os
-import tempfile
-import threading
-
-import google.auth.transport.requests
-from google.oauth2 import id_token
-
-AUDIENCE = "https://otari.example.com"
-TOKEN_FILE = "/var/run/otari/identity-token"
-REFRESH_SECONDS = 30 * 60
-
-
-def write_token() -> None:
-    # On Google Cloud this reads the metadata server's identity endpoint with format=full.
-    token = id_token.fetch_id_token(google.auth.transport.requests.Request(), AUDIENCE)
-    directory = os.path.dirname(TOKEN_FILE)
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=directory)  # created 0600
-    with os.fdopen(fd, "w") as handle:
-        handle.write(token)
-    os.replace(temporary, TOKEN_FILE)
-
-
-def refresh_forever() -> None:
-    stop = threading.Event()
-    while not stop.wait(REFRESH_SECONDS):
-        write_token()
-
-
-write_token()  # before the workload starts
-threading.Thread(target=refresh_forever, daemon=True).start()
-```
-
-On GKE, a projected service account token volume can write the file instead,
-with its own refresh.
-
 ## Rules on a member's own key
 
 On a deployment shared by several organizations, set
@@ -343,34 +265,17 @@ tenants write their own rules:
 - A plain member cannot add a rule, but can list and delete the rules on their
   own keys.
 
-In the dashboard, open **API keys**, choose **Workload identity…** from the
-key's actions menu, and add a rule with the issuer, the audience your workload
-asks its platform for, and the service account's email or subject. The dialog
-then shows the environment that points Claude Code or an Anthropic SDK at that
-rule, with the rule id and the organization id filled in; set
-`ANTHROPIC_IDENTITY_TOKEN_FILE` to wherever your refresher writes the token
-(see [Keeping the token file fresh](#keeping-the-token-file-fresh)).
-
-The same is available over the API, authenticated by the member's dashboard
-session:
-
-```bash
-curl -X POST "https://otari.example.com/api/v1/organizations/me/keys/$KEY_ID/federation-rules" \
-  --cookie "otari_dashboard_session=$SESSION" \
-  -H "Content-Type: application/json" \
-  -d '{
-        "issuer": "https://accounts.google.com",
-        "audience": "https://api.anthropic.com",
-        "email": "hackbot@my-project.iam.gserviceaccount.com"
-      }'
-```
-
-`GET` on the same path lists the key's rules and `DELETE .../{rule_id}`
-removes one. The key must be the caller's own, as on the rest of
-`/api/v1/organizations/me/keys`, or, for an organization owner or admin, one of
+Owners and admins add rules from the key's **Workload identity…** menu item, or
+over `/api/v1/organizations/me/keys/{key_id}/federation-rules`; see
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md).
+The key must be the caller's own or, for an organization owner or admin, one of
 the organization's [service keys](end-users.md#2-create-the-service-key).
 Anyone else's answers 404, except for the deployment operator. Adding a rule as
 a plain member answers 403.
+
+A member's token must still name one of `federation_audiences`, as well as the
+rule's own audience, so tell your organizations which audience to use (the
+dashboard suggests the gateway's URL).
 
 A member's rule differs from the operator's in three ways, each of which keeps
 one tenant's rule from reaching another tenant's workload:
@@ -407,6 +312,7 @@ issuer, for instance, puts `system:serviceaccount:<namespace>:<name>` in `sub`.
 
 ## Related documentation
 
+- [Let a workload use a key without its secret](use-a-key-without-its-secret.md): the same, from an organization's dashboard.
 - [Access control](access-control.md): API keys, service keys and budgets.
 - [Configuration](configuration.md): where `federation_issuers` and `federation_member_rules` are set.
 - [Claude Code](claude-code.md): routing Claude Code through Otari.
