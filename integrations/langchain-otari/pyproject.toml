@@ -18,6 +18,9 @@ dependencies = [
     "langchain-openai>=1.0.0",
 ]
 
+[project.optional-dependencies]
+sandbox = ["deepagents>=0.7.48,<0.8"]
+
 [project.urls]
 Homepage = "https://github.com/mozilla-ai/otari/tree/main/integrations/langchain-otari"
 Documentation = "https://github.com/mozilla-ai/otari/blob/main/docs/langchain.md"
