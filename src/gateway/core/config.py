@@ -32,6 +32,7 @@ from gateway.core.settings.mcp_catalog import McpCatalogSettings
 from gateway.core.settings.organizations import OrganizationSettings
 from gateway.core.settings.pricing import PricingSettings
 from gateway.core.settings.providers import ProviderSettings
+from gateway.core.settings.remote import RemoteSettings
 from gateway.core.settings.routing import RoutingSettings
 from gateway.core.settings.tools import ToolSettings
 from gateway.core.settings.traces import TraceSettings
@@ -517,6 +518,7 @@ class GatewayConfig(
     HealthCheckFeatureSettings,
     McpCatalogSettings,
     IdentitySettings,
+    RemoteSettings,
     OrganizationSettings,
     ToolSettings,
     TraceSettings,

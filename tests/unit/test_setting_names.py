@@ -163,6 +163,8 @@ _SETTING_NAMES = frozenset(
         "rate_limit_store",
         "rate_limits",
         "reject_user_mismatch",
+        "remote_enabled",
+        "remote_retention_days",
         "require_pricing",
         "routing",
         "sandbox_allowed_session_images",

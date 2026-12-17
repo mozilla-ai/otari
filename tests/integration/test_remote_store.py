@@ -1,0 +1,327 @@
+"""Otari Remote's session store: ordered, sealed, owner-scoped events, replayed from the contract fixtures."""
+
+import asyncio
+import json
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from gateway.adapters.content_key_adapter import build_content_key_port
+from gateway.api.deps.remote import build_remote_session_service
+from gateway.core.config import GatewayConfig
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.remote_exceptions import (
+    RemoteContentUnavailableError,
+    RemoteEventRefusedError,
+    RemoteRunnerNotFoundError,
+    RemoteSessionNotFoundError,
+    RemoteSessionTransitionError,
+)
+from gateway.models.remote import RemoteEventType, RemoteSession, RemoteSessionEvent, RemoteSessionState
+from gateway.models.users import User as BillingUser
+from gateway.ports.content_key_port import ContentKeyPort
+from gateway.schemas.remote import RunnerEvent
+from gateway.services.remote import RemoteSessionService
+from gateway.services.secret_box import generate_secret_key
+
+from .tenancy_helpers import create_member, create_organization, create_workspace
+
+pytestmark = pytest.mark.asyncio
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "remote"
+
+
+_ASSIGNED = {"schema_version", "session_id", "sequence"}
+
+
+class _Owner(NamedTuple):
+    user_id: str
+    workspace_id: uuid.UUID
+
+
+def _runner_events(scenario: str) -> list[RunnerEvent]:
+    """The scenario's events after ``session.created``, as a runner reports them: no session, no sequence."""
+    events = json.loads((_FIXTURES / scenario).read_text())["events"][1:]
+    return [
+        RunnerEvent.model_validate({key: value for key, value in event.items() if key not in _ASSIGNED})
+        for event in events
+    ]
+
+
+def _event(event_type: RemoteEventType, payload: dict[str, Any], *, turn_id: str | None = None) -> RunnerEvent:
+    return RunnerEvent(
+        event_id=f"evt_{uuid.uuid4().hex}",
+        type=event_type,
+        occurred_at=datetime.now(UTC),
+        turn_id=turn_id,
+        payload=payload,
+    )
+
+
+async def _owner(db: AsyncSession, *, slug: str) -> _Owner:
+    organization = await create_organization(db, slug=slug)
+    member = await create_member(db, organization, role="owner", full_name=slug.title())
+    workspace = await create_workspace(db, organization, name="Engineering", owner=member)
+    db.add(BillingUser(user_id=str(member.id)))
+    await db.commit()
+    return _Owner(str(member.id), workspace.id)
+
+
+@pytest.fixture
+def keys(test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch) -> ContentKeyPort:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    return build_content_key_port(test_config)
+
+
+@pytest_asyncio.fixture
+async def sessions(postgres_url: str, clean_database: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    url = postgres_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://").replace(
+        "postgresql://", "postgresql+asyncpg://"
+    )
+    engine = create_async_engine(url)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+def _service(db: AsyncSession, keys: ContentKeyPort | None) -> RemoteSessionService:
+    return build_remote_session_service(UnitOfWork(db), keys)
+
+
+async def _started(db: AsyncSession, keys: ContentKeyPort, owner: _Owner) -> tuple[str, str]:
+    """A runner of ``owner``'s and a session on it, returned as (runner id, session id)."""
+    service = _service(db, keys)
+    runner = await service.register_runner(owner.user_id, owner.workspace_id, "laptop")
+    session = await service.create_session(
+        owner.user_id, runner_id=runner.id, project_id="prj_otari", agent="pi", model=None
+    )
+    return runner.id, session.id
+
+
+async def test_a_new_session_records_session_created_as_its_first_event(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+
+    snapshot = await _service(async_db, keys).get_session(owner.user_id, session_id)
+    [created] = await _service(async_db, keys).read_events(owner.user_id, session_id)
+
+    assert snapshot.state is RemoteSessionState.CREATED
+    assert snapshot.last_sequence == 1
+    assert created.sequence == 1
+    assert created.type is RemoteEventType.SESSION_CREATED
+    assert created.payload.model_dump() == {
+        "runner_id": runner_id,
+        "project_id": "prj_otari",
+        "agent": "pi",
+        "model": None,
+    }
+
+
+@pytest.mark.parametrize("scenario", ["turn.json", "interrupt.json", "approval.json", "runner_lost.json"])
+async def test_a_runner_replaying_a_scenario_gets_gapless_sequences_and_the_scenario_state(
+    async_db: AsyncSession, keys: ContentKeyPort, scenario: str
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    reported = [event for event in _runner_events(scenario) if event.type != RemoteEventType.SESSION_RUNNER_LOST]
+    expected = json.loads((_FIXTURES / scenario).read_text())
+
+    sequences = await _service(async_db, keys).append_runner_events(owner.user_id, runner_id, session_id, reported)
+    events = await _service(async_db, keys).read_events(owner.user_id, session_id)
+    snapshot = await _service(async_db, keys).get_session(owner.user_id, session_id)
+
+    assert sequences == list(range(2, len(reported) + 2))
+    assert [event.sequence for event in events] == list(range(1, len(reported) + 2))
+    assert [event.event_id for event in events[1:]] == [event.event_id for event in reported]
+    assert [event.payload.model_dump(mode="json", exclude_none=True) for event in events[1:]] == [
+        event["payload"] for event in expected["events"][1:] if event["type"] != "session.runner_lost"
+    ]
+    assert snapshot.state == RemoteSessionState(expected["final_state"])
+    assert snapshot.last_sequence == len(reported) + 1
+
+
+async def test_reading_after_a_cursor_returns_only_later_events(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    await _service(async_db, keys).append_runner_events(
+        owner.user_id, runner_id, session_id, _runner_events("turn.json")
+    )
+
+    tail = await _service(async_db, keys).read_events(owner.user_id, session_id, after=7)
+    page = await _service(async_db, keys).read_events(owner.user_id, session_id, after=2, limit=2)
+
+    assert [event.sequence for event in tail] == [8, 9]
+    assert [event.sequence for event in page] == [3, 4]
+
+
+async def test_a_resent_batch_is_recorded_once_and_keeps_its_sequences(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    batch = _runner_events("interrupt.json")
+
+    first = await _service(async_db, keys).append_runner_events(owner.user_id, runner_id, session_id, batch)
+    again = await _service(async_db, keys).append_runner_events(owner.user_id, runner_id, session_id, batch)
+    stored = await async_db.scalar(
+        select(func.count()).select_from(RemoteSessionEvent).where(RemoteSessionEvent.session_id == session_id)
+    )
+
+    assert again == first
+    assert stored == len(batch) + 1
+
+
+async def test_a_refused_transition_records_nothing_of_its_batch(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    batch = [
+        _event(RemoteEventType.SESSION_READY, {}),
+        _event(RemoteEventType.TOOL_STARTED, {"call_id": "call_01", "tool": "bash"}, turn_id="turn_01"),
+    ]
+
+    with pytest.raises(RemoteSessionTransitionError):
+        await _service(async_db, keys).append_runner_events(owner.user_id, runner_id, session_id, batch)
+    snapshot = await _service(async_db, keys).get_session(owner.user_id, session_id)
+
+    assert snapshot.state is RemoteSessionState.CREATED
+    assert snapshot.last_sequence == 1
+
+
+@pytest.mark.parametrize("event_type", [RemoteEventType.SESSION_CREATED, RemoteEventType.SESSION_RUNNER_LOST])
+async def test_a_runner_cannot_report_what_only_the_gateway_knows(
+    async_db: AsyncSession, keys: ContentKeyPort, event_type: RemoteEventType
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+
+    with pytest.raises(RemoteEventRefusedError):
+        await _service(async_db, keys).append_runner_events(
+            owner.user_id, runner_id, session_id, [_event(event_type, {})]
+        )
+
+
+async def test_a_payload_that_does_not_match_its_type_is_refused(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+
+    with pytest.raises(RemoteEventRefusedError, match="payload.error"):
+        await _service(async_db, keys).append_runner_events(
+            owner.user_id, runner_id, session_id, [_event(RemoteEventType.SESSION_FAILED, {"error": "Not A Tag"})]
+        )
+
+
+async def test_another_user_cannot_see_or_drive_a_session(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    other = await _owner(async_db, slug="globex")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    other_runner = await _service(async_db, keys).register_runner(other.user_id, other.workspace_id, "desktop")
+    ready = [_event(RemoteEventType.SESSION_READY, {})]
+
+    with pytest.raises(RemoteSessionNotFoundError):
+        await _service(async_db, keys).get_session(other.user_id, session_id)
+    with pytest.raises(RemoteSessionNotFoundError):
+        await _service(async_db, keys).read_events(other.user_id, session_id)
+    with pytest.raises(RemoteSessionNotFoundError):
+        await _service(async_db, keys).append_runner_events(other.user_id, runner_id, session_id, ready)
+    with pytest.raises(RemoteSessionNotFoundError):
+        await _service(async_db, keys).append_runner_events(owner.user_id, other_runner.id, session_id, ready)
+    with pytest.raises(RemoteRunnerNotFoundError):
+        await _service(async_db, keys).create_session(
+            other.user_id, runner_id=runner_id, project_id="prj_otari", agent="pi", model=None
+        )
+    assert await _service(async_db, keys).list_sessions(other.user_id) == []
+    assert [session.id for session in await _service(async_db, keys).list_sessions(owner.user_id)] == [session_id]
+
+
+async def test_content_is_sealed_at_rest_and_bound_to_its_row(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    await _service(async_db, keys).append_runner_events(
+        owner.user_id, runner_id, session_id, _runner_events("turn.json")
+    )
+
+    stored = (
+        await async_db.scalars(
+            select(RemoteSessionEvent.sealed_payload).where(RemoteSessionEvent.session_id == session_id)
+        )
+    ).all()
+    assert stored
+    assert not any(b"Run the unit tests" in sealed or b"All 412 tests" in sealed for sealed in stored)
+
+    # A ciphertext moved to another row of the same session no longer opens.
+    third = await async_db.scalar(
+        select(RemoteSessionEvent.sealed_payload).where(
+            RemoteSessionEvent.session_id == session_id, RemoteSessionEvent.sequence == 3
+        )
+    )
+    await async_db.execute(
+        update(RemoteSessionEvent)
+        .where(RemoteSessionEvent.session_id == session_id, RemoteSessionEvent.sequence == 4)
+        .values(sealed_payload=third)
+    )
+    await async_db.commit()
+    with pytest.raises(RemoteContentUnavailableError):
+        await _service(async_db, keys).read_events(owner.user_id, session_id, after=3)
+
+
+async def test_without_a_content_key_nothing_is_recorded(async_db: AsyncSession) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner = await _service(async_db, None).register_runner(owner.user_id, owner.workspace_id, "laptop")
+
+    with pytest.raises(RemoteContentUnavailableError):
+        await _service(async_db, None).create_session(
+            owner.user_id, runner_id=runner.id, project_id="prj_otari", agent="pi", model=None
+        )
+    assert await async_db.scalar(select(func.count()).select_from(RemoteSession)) == 0
+
+
+async def test_retention_deletes_idle_sessions_with_their_events(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    _, idle_id = await _started(async_db, keys, owner)
+    _, recent_id = await _started(async_db, keys, owner)
+    await async_db.execute(
+        update(RemoteSession)
+        .where(RemoteSession.id == idle_id)
+        .values(updated_at=datetime.now(UTC) - timedelta(days=31))
+    )
+    await async_db.commit()
+
+    deleted = await _service(async_db, keys).purge_idle(30)
+    left = (await async_db.scalars(select(RemoteSessionEvent.session_id).distinct())).all()
+
+    assert deleted == 1
+    assert left == [recent_id]
+
+
+async def test_concurrent_appends_to_one_session_share_one_gapless_sequence(
+    async_db: AsyncSession, keys: ContentKeyPort, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    started = [
+        _event(RemoteEventType.SESSION_READY, {}),
+        _event(RemoteEventType.TURN_STARTED, {"command_id": "cmd_client_0001", "text": "go"}, turn_id="turn_01"),
+    ]
+    await _service(async_db, keys).append_runner_events(owner.user_id, runner_id, session_id, started)
+
+    async def one_delta(index: int) -> list[int]:
+        delta = _event(
+            RemoteEventType.AGENT_MESSAGE_DELTA, {"message_id": "msg_01", "text": f"part {index}"}, turn_id="turn_01"
+        )
+        async with sessions() as db:
+            return await _service(db, keys).append_runner_events(owner.user_id, runner_id, session_id, [delta])
+
+    assigned = sorted(
+        sequence for result in await asyncio.gather(*(one_delta(i) for i in range(8))) for sequence in result
+    )
+
+    assert assigned == list(range(4, 12))
+    assert (await _service(async_db, keys).get_session(owner.user_id, session_id)).last_sequence == 11
