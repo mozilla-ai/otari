@@ -368,8 +368,9 @@ def test_search_auto_default_needs_a_backend_and_respects_interception(
     assert [WEB_SEARCH_TOOL_NAME in decision.claimed for decision in decisions] == expected
 
 
-def test_claimed_search_preserves_responses_domain_restrictions_without_mutating_the_native_tool() -> None:
-    entry = {"type": "web_search", "filters": {"allowed_domains": ["EXAMPLE.COM"]}}
+@pytest.mark.parametrize("kind", ["web_search", "web_search_preview", "web_search_2025_08_26"])
+def test_claimed_search_preserves_responses_domain_restrictions_without_mutating_the_native_tool(kind: str) -> None:
+    entry = {"type": kind, "filters": {"allowed_domains": ["EXAMPLE.COM"]}}
     web = extract_web_tools([entry], config=GatewayConfig(), claims=WebClaims(search=True))
     assert web.search_tool_entry is not None
     assert web.search_tool_entry["allowed_domains"] == ["example.com"]

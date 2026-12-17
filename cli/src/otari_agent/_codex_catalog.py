@@ -117,6 +117,28 @@ def _pin(path: Path, text: str) -> None:
         raise SetupError(f"Cannot use the saved Codex launch file at {path}. Move it aside and retry.")
 
 
+def _chat_only_catalog(models: str) -> str:
+    try:
+        document = json.loads(models)
+        entries = document["models"]
+        if not isinstance(entries, list) or not entries or not all(isinstance(entry, dict) for entry in entries):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as error:
+        raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
+    for entry in entries:
+        # Bundled hidden models can send additional_tools, freeform exec, and hosted tool_search.
+        for field in (
+            "use_responses_lite",
+            "tool_mode",
+            "supports_search_tool",
+            "apply_patch_tool_type",
+            "default_reasoning_level",
+        ):
+            entry.pop(field, None)
+        entry["supported_reasoning_levels"] = []
+    return json.dumps(document) + "\n"
+
+
 def launch_profile(profile: Path) -> str:
     """Pin the pair while locked so a later refresh cannot change what the child opens."""
     text = profile.read_text(encoding="utf-8")
@@ -124,7 +146,16 @@ def launch_profile(profile: Path) -> str:
     if chat_only:
         if "model_catalog_json =" not in text:
             raise SetupError("Chat-only mode requires a Codex version with a readable model catalog.")
-        text = 'web_search = "disabled"\n' + text
+        try:
+            settings = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise SetupError("Could not read the Codex profile. Run otari setup --tool codex.") from error
+        if "web_search" not in settings:
+            text = 'web_search = "disabled"\n' + text
+        elif settings["web_search"] != "disabled":
+            raise SetupError(
+                "Chat-only mode requires web_search to be disabled. Remove web_search from the Otari profile."
+            )
     if "model_catalog_json =" in text:
         path = state_dir() / "codex-models.json"
         reference = f"model_catalog_json = {json.dumps(str(path))}"
@@ -132,13 +163,7 @@ def launch_profile(profile: Path) -> str:
             raise SetupError("The Codex catalog path changed. Run otari setup --tool codex.")
         models = path.read_text(encoding="utf-8")
         if chat_only:
-            document = json.loads(models)
-            for entry in document["models"]:
-                if entry.get("visibility") == "list":
-                    entry.pop("apply_patch_tool_type", None)
-                    entry.pop("default_reasoning_level", None)
-                    entry["supported_reasoning_levels"] = []
-            models = json.dumps(document) + "\n"
+            models = _chat_only_catalog(models)
         digest = hashlib.sha256(models.encode()).hexdigest()
         catalog_path = state_dir() / "codex-launch" / f"{digest}.json"
         _pin(catalog_path, models)

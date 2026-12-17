@@ -27,8 +27,8 @@ import pytest
 from click.testing import CliRunner
 
 from otari_agent import _approval as otari_approval
+from otari_agent import _codex_catalog, _common, _hermes, _opencode, task_budget
 from otari_agent import _coding_models as picker_models
-from otari_agent import _common, _hermes, _opencode, task_budget
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
@@ -4279,7 +4279,13 @@ def test_codex_chat_only_changes_only_the_launch_profile(
         "default_reasoning_level": "low",
         "supported_reasoning_levels": [{"effort": "low"}],
     }
-    hidden = {**visible, "visibility": "hide"}
+    hidden = {
+        **visible,
+        "visibility": "hide",
+        "use_responses_lite": True,
+        "tool_mode": "code_mode_only",
+        "supports_search_tool": True,
+    }
     models = json.dumps({"models": [visible, hidden]})
     monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: models)
     monkeypatch.setenv("OTARI_CODEX_CHAT_ONLY", "1")
@@ -4288,10 +4294,44 @@ def test_codex_chat_only_changes_only_the_launch_profile(
     settings = tomllib.loads(pinned.read_text())
     assert settings["web_search"] == "disabled"
     chat = json.loads(Path(settings["model_catalog_json"]).read_text())["models"]
-    assert chat == [{"visibility": "list", "supported_reasoning_levels": []}, hidden]
+    assert chat == [{"visibility": mode, "supported_reasoning_levels": []} for mode in ("list", "hide")]
     profile = tomllib.loads((home / ".codex/otari.config.toml").read_text())
     assert "web_search" not in profile
     assert Path(profile["model_catalog_json"]).read_text() == models
+
+
+@pytest.mark.parametrize("search", ["disabled", "live"])
+def test_chat_only_profile_with_existing_search_setting(
+    home: Path, monkeypatch: pytest.MonkeyPatch, search: str
+) -> None:
+    monkeypatch.setenv("OTARI_CODEX_CHAT_ONLY", "1")
+    path = _common.state_dir() / "codex-models.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"models": [{"slug": "test"}]}))
+    profile = home / "otari.config.toml"
+    profile.write_text(f'web_search = "{search}"\nmodel_catalog_json = {json.dumps(str(path))}\n')
+    if search == "live":
+        with pytest.raises(_common.SetupError, match="web_search"):
+            _codex_catalog.launch_profile(profile)
+    else:
+        pinned = _codex_catalog.launch_profile(profile)
+        assert tomllib.loads((home / f"{pinned}.config.toml").read_text())["web_search"] == "disabled"
+
+
+@pytest.mark.parametrize("models", ["{", "{}", '{"models": null}', '{"models": [42]}'])
+def test_chat_only_reports_unreadable_catalog(
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    models: str,
+) -> None:
+    catalog.rows = [{"id": "vendor/coder"}]
+    monkeypatch.setattr(_codex_catalog, "catalog", lambda _, chosen: models)
+    monkeypatch.setenv("OTARI_CODEX_CHAT_ONLY", "1")
+    result = CliRunner().invoke(cli, ["codex"])
+    assert result.exit_code != 0
+    assert "Could not read the Codex model catalog" in result.output
+    assert not launched
 
 
 def test_codex_refresh_writes_only_selected_visible_models_and_keeps_native_instructions(

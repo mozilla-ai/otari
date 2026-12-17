@@ -1400,3 +1400,40 @@ async def test_completed_call_without_argument_fragments_has_an_empty_object(str
     else:
         response = await _call({}, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi")
     assert response.output[0].arguments == "{}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespaces", "plain", "choice", "expected"),
+    [
+        (["crm"], False, {"name": "lookup"}, "crm__lookup"),
+        (["crm"], True, {"name": "lookup"}, "lookup"),
+        (["crm", "mail"], True, {"name": "lookup", "namespace": "mail"}, "mail__lookup"),
+        (["crm", "mail"], False, {"name": "lookup"}, None),
+        (["crm"], True, {"name": "lookup", "namespace": "missing"}, None),
+    ],
+)
+async def test_namespace_tool_choice_uses_declared_chat_name(
+    namespaces: list[str], plain: bool, choice: dict[str, str], expected: str | None
+) -> None:
+    member = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    tools: list[dict[str, Any]] = [
+        {"type": "namespace", "name": name, "description": "Tools", "tools": [member]} for name in namespaces
+    ]
+    if plain:
+        tools.append(member)
+    captured: dict[str, Any] = {}
+    request = _call(
+        captured,
+        _completion({"content": "ok"}),
+        input_data="hi",
+        tools=tools,
+        tool_choice={"type": "function", **choice},
+    )
+    if expected is None:
+        with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+            await request
+        assert not captured
+    else:
+        await request
+        assert captured["tool_choice"] == {"type": "function", "function": {"name": expected}}

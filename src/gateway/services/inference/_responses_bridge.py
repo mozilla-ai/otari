@@ -361,7 +361,7 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str, echo: _ResponseEch
         out["tools"] = _chat_tools(tools, provider, echo)
     out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider, echo.identities.copy())
     if (tool_choice := kwargs.get("tool_choice")) is not None:
-        out["tool_choice"] = _chat_tool_choice(tool_choice, provider)
+        out["tool_choice"] = _chat_tool_choice(tool_choice, provider, echo)
     if (max_output_tokens := kwargs.get("max_output_tokens")) is not None:
         out["max_tokens"] = max_output_tokens
     if isinstance(reasoning := _as_dict(kwargs.get("reasoning")), dict) and reasoning.get("effort"):
@@ -590,12 +590,28 @@ def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     return {"type": "function", "function": function}
 
 
-def _chat_tool_choice(raw: Any, provider: str) -> Any:
+def _chat_tool_choice(raw: Any, provider: str, echo: _ResponseEcho) -> Any:
     choice = _as_dict(raw)
     if isinstance(choice, str):
         return choice
     if isinstance(choice, dict) and choice.get("type") == "function":
-        name = choice.get("name") or (choice.get("function") or {}).get("name")
+        function = choice.get("function") or choice
+        if not isinstance(function, dict) or not isinstance(name := function.get("name"), str):
+            raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+        namespace = choice.get("namespace", function.get("namespace"))
+        if namespace is not None:
+            if not isinstance(namespace, str) or not namespace:
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            qualified = _qualified_name(namespace, name)
+            if echo.identities.get(qualified) != (namespace, name):
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            name = qualified
+        elif name not in echo.identities:
+            matches = [alias for alias, (_, original) in echo.identities.items() if original == name]
+            if len(matches) > 1:
+                raise UnsupportedParameterError("ambiguous namespace tool_choice", provider, _BRIDGE_NOTE)
+            if matches:
+                name = matches[0]
         return {"type": "function", "function": {"name": name}}
     raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
 

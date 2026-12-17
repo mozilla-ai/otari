@@ -163,8 +163,9 @@ still apply.
 - Set provider credentials and pricing in Otari, not in Codex.
 - If the provider rejects hosted `web_search`, freeform `apply_patch`, or
   `reasoning_effort`, try `OTARI_CODEX_CHAT_ONLY=1 otari codex`. This disables
-  hosted search and removes the freeform patch tool and reasoning presets from
-  the launch profile. Codex can still edit files through shell commands. This
+  hosted search and removes freeform tools and reasoning presets from the
+  launch profile, including hidden models selected with `-m`. Codex can
+  still edit files through shell commands. This
   requires a Codex version with a readable model catalog. Remove any explicit
   `model_reasoning_effort` from your Codex settings or command line, since it
   overrides the catalog. Codex Plan mode can send its own reasoning effort
