@@ -36,6 +36,15 @@ def test_a_scheduled_canonical_rate_does_not_hide_a_legacy_rate_in_force() -> No
                     output_price_per_million=Decimal("99"),
                 )
             )
+            session.add(
+                ModelPricing(
+                    kind="search",
+                    model_key="openai:gpt-4o",
+                    effective_at=now - timedelta(days=1),
+                    input_price_per_million=Decimal("0"),
+                    output_price_per_million=Decimal("0"),
+                )
+            )
             await session.commit()
 
             lookup = await find_model_pricing(session, "openai", "gpt-4o", as_of=now)
@@ -47,8 +56,12 @@ def test_a_scheduled_canonical_rate_does_not_hide_a_legacy_rate_in_force() -> No
             assert [row.model_key for row in in_force] == ["openai/gpt-4o"]
 
             rows, count = await current_rates_page(session, skip=0, limit=10, as_of=now)
-            assert [(row.model_key, row.input_price_per_million) for row in rows] == [("openai/gpt-4o", Decimal("5"))]
-            assert count == 1
+            # A tool priced under the same name is not a spelling of the model, so it stays listed.
+            assert [(row.kind, row.model_key, row.input_price_per_million) for row in rows] == [
+                ("model", "openai/gpt-4o", Decimal("5")),
+                ("search", "openai:gpt-4o", Decimal("0")),
+            ]
+            assert count == 2
 
     async def main(directory: str) -> None:
         engine = create_async_engine(f"sqlite+aiosqlite:///{directory}/prices.db")

@@ -543,7 +543,7 @@ async def current_rates_page(
                 func.min(ModelPricing.effective_at),
             ).label("effective_at"),
         )
-        .where(ModelPricing.model_key.notin_(shadowed) if shadowed else true())
+        .where(or_(ModelPricing.kind != MODEL_KIND, ModelPricing.model_key.notin_(shadowed)) if shadowed else true())
         .where(_outside_providers(hidden_providers))
         .group_by(ModelPricing.kind, ModelPricing.model_key)
         .subquery()

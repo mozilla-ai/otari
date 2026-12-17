@@ -1,7 +1,7 @@
 """A legacy provider/model price row does not list the model at a rate settlement does not charge."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -20,33 +20,39 @@ from gateway.services.merged_catalog_service import build_merged_catalog
 from gateway.services.pricing_service import reset_pricing_cache, resolve_model_pricing
 from gateway.services.selector_index_service import models_by_identity
 
+NOW = datetime.now(UTC)
+PAST = NOW - timedelta(days=1)
+LATER = NOW + timedelta(days=10)
+
 
 @pytest.mark.parametrize("discovered", [False, True], ids=["priced only", "discovered"])
-def test_legacy_pricing_row_does_not_become_a_second_offering(tmp_path: Path, discovered: bool) -> None:
+@pytest.mark.parametrize(
+    ("rows", "billed"),
+    [
+        pytest.param({"openai/gpt-4o": (PAST, "1.00"), "openai:gpt-4o": (PAST, "2.00")}, 2.0, id="both in force"),
+        pytest.param({"openai/gpt-4o": (PAST, "1.00"), "openai:gpt-4o": (LATER, "99.00")}, 1.0, id="canonical later"),
+        pytest.param({"openai/gpt-4o": (PAST, "1.00")}, 1.0, id="legacy only"),
+    ],
+)
+def test_a_model_is_listed_once_at_the_rate_settlement_bills(
+    tmp_path: Path, discovered: bool, rows: dict[str, tuple[datetime, str]], billed: float
+) -> None:
     async def main() -> None:
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'legacy.db'}")
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(SQLModel.metadata.create_all)
             sessions = async_sessionmaker(engine, expire_on_commit=False)
-            now = datetime.now(UTC)
             async with sessions() as session:
-                session.add(
-                    ModelPricing(
-                        model_key="openai/gpt-4o",
-                        effective_at=now,
-                        input_price_per_million=Decimal("1.00"),
-                        output_price_per_million=Decimal("3.00"),
+                for model_key, (effective_at, price) in rows.items():
+                    session.add(
+                        ModelPricing(
+                            model_key=model_key,
+                            effective_at=effective_at,
+                            input_price_per_million=Decimal(price),
+                            output_price_per_million=Decimal(price),
+                        )
                     )
-                )
-                session.add(
-                    ModelPricing(
-                        model_key="openai:gpt-4o",
-                        effective_at=now,
-                        input_price_per_million=Decimal("2.00"),
-                        output_price_per_million=Decimal("6.00"),
-                    )
-                )
                 await session.commit()
 
             config = GatewayConfig(master_key="k", providers={}, model_discovery=discovered, models_dev_metadata=False)
@@ -69,12 +75,12 @@ def test_legacy_pricing_row_does_not_become_a_second_offering(tmp_path: Path, di
                         )
                         settled = await resolve_model_pricing(session, "openai", "gpt-4o")
                 assert settled is not None
-                assert settled.pricing.input_price_per_million == Decimal("2.00")
+                assert float(settled.pricing.input_price_per_million) == billed
+                assert len(merged.models) == 1
                 listed = models_by_identity(config, merged.models_dev, list(merged.models.values()))
                 row = next(row for row in listed if row.id == "openai/gpt-4o")
                 assert row.pricing is not None
-                assert row.pricing.input_price_per_million == 2.0
-                assert "openai/gpt-4o" not in merged.models
+                assert row.pricing.input_price_per_million == billed
             finally:
                 reset_alias_cache()
                 reset_selector_index()

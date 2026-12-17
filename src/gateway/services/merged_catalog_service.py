@@ -372,6 +372,22 @@ async def get_pricing_map(
     return {p.model_key: p for p in pricings}
 
 
+def _one_spelling_per_model(config: GatewayConfig, pricing_map: dict[str, ModelPricing]) -> dict[str, ModelPricing]:
+    """A model priced under both spellings keeps the one settlement bills: the canonical key, unless
+    only the legacy key has a rate in force.
+    """
+    now = normalize_effective_at(None)
+    kept = dict(pricing_map)
+    for model_key, pricing in pricing_map.items():
+        canonical = normalize_pricing_key(config, model_key)
+        twin = pricing_map.get(canonical) if canonical != model_key else None
+        if twin is None:
+            continue
+        legacy_wins = normalize_effective_at(pricing.effective_at) <= now < normalize_effective_at(twin.effective_at)
+        kept.pop(canonical if legacy_wins else model_key, None)
+    return kept
+
+
 @dataclass(frozen=True)
 class CatalogScope:
     allowlist: list[str] | None
@@ -701,7 +717,7 @@ async def build_merged_catalog(
         include_offered=include_offered,
         workspace_id=workspace_id,
     )
-    pricing_map = await get_pricing_map(db, provider_filter=provider)
+    pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
     # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
     # would otherwise never match their alias.
     pricing_lookup = normalized_pricing_lookup(config, pricing_map)
@@ -748,7 +764,7 @@ async def build_merged_catalog(
             if normalize_pricing_key(config, model_key) in alias_targets:
                 continue
             discovered_keys.add(model_key)
-            pricing = pricing_map.pop(model_key, None)
+            pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
             merged[model_key] = ModelObject(
                 id=model_key,
                 created=created_timestamp(model),
@@ -761,11 +777,7 @@ async def build_merged_catalog(
     # expose the hidden name.
     legacy_tool_keys = legacy_tool_price_keys(config)
     for model_key, pricing in pricing_map.items():
-        canonical = normalize_pricing_key(config, model_key)
-        if model_key in merged or canonical in alias_targets:
-            continue
-        # Settlement bills the canonical spelling, so the legacy key is not listed beside it.
-        if canonical != model_key and (canonical in pricing_map or canonical in merged):
+        if model_key in merged or normalize_pricing_key(config, model_key) in alias_targets:
             continue
         if withheld_as_unadvertised(config, scope, model_key):
             continue
