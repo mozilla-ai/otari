@@ -1080,6 +1080,24 @@ def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path,
     assert ["pi", "remove", otari_setup.PI_OTARI] not in pi.argvs
 
 
+@pytest.mark.parametrize("manifest", [None, "{}", "{invalid"])
+def test_pi_does_not_update_or_warn_about_an_unknown_version(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], manifest: str | None
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.11.0")
+    path = pi.pi_dir / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    if manifest is None:
+        path.unlink()
+    else:
+        path.write_text(manifest)
+    runner = CliRunner()
+    for args in (_setup("pi"), _setup("pi"), ["pi"]):
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert "extra models" not in result.output
+    assert pi_launched and not pi.argvs
+
+
 def test_setup_warns_when_pi_update_leaves_an_old_version(pi: _Pi) -> None:
     pi.latest = "0.10.1"
     pi.have(otari_setup.PI_OTARI, pi.latest)

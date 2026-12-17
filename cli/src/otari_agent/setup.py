@@ -592,7 +592,7 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
             raise tool_error("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
-    if (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
+    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
         minimum = ".".join(map(str, PI_OTARI_MIN_PICKER_VERSION))
         message = f"  Pi may show extra models. Picker filtering needs pi-otari {minimum} or later."
         if pi_package_source() == PI_OTARI:
@@ -2086,7 +2086,7 @@ def pi(arguments: tuple[str, ...]) -> None:
             named += [name for name in candidates if name not in named]
             env["OTARI_MODELS"] = ",".join(named)
             env["OTARI_MODELS_ONLY"] = "1"
-            if (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
+            if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
                 click.echo("Pi may show extra models. Run otari setup --tool pi to check pi-otari.", err=True)
         _exec("pi", ["pi", *arguments], env)
 
