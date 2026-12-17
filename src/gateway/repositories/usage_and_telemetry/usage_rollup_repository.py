@@ -32,12 +32,10 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageHourly, UsageHourlyCoverage
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, usage_cells
+from gateway.repositories.usage_and_telemetry.usage_log_repository import CELL_KEY, HOUR_S, usage_cells
 
-# Rows per statement when a flush adds many: the ids go into an ``IN`` list.
-_ADD_CHUNK = 500
 _COVERAGE_ID = 1
-# The advisory lock the rollup's refresh takes, an arbitrary constant.
+# The rollup's advisory lock, an arbitrary constant: rebuilds take it alone, imports share it.
 _LOCK_ID = 7_394_211_603
 
 
@@ -54,7 +52,7 @@ def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
         set_={
             column.name: statement.excluded[column.name] if replace else column + statement.excluded[column.name]
             for column in table.columns
-            if column.name not in key
+            if column.name not in CELL_KEY
         },
     )
 
@@ -63,10 +61,6 @@ def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
 def _add_statement(dialect: str) -> Any:
     # Built once: a fresh build of this statement costs about a millisecond of CPU.
     return _upsert(dialect, usage_cells(dialect, by_ids=True), replace=False)
-
-
-def _chunks(ids: Sequence[str]) -> list[Sequence[str]]:
-    return [ids[start : start + _ADD_CHUNK] for start in range(0, len(ids), _ADD_CHUNK)]
 
 
 def _hour_runs(hours: Iterable[int]) -> list[tuple[int, int]]:
@@ -97,10 +91,18 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
         super().__init__(db, UsageHourly)
 
     async def add_rows(self, ids: Sequence[str]) -> None:
-        """Add usage rows already written, by id, to their cells. For an insert that bypasses the ORM."""
-        statement = _add_statement(dialect_name(self.db))
-        for chunk in _chunks(ids):
-            await self.db.execute(statement, {"ids": list(chunk)})
+        """Add usage rows already written, by id, to their cells, in one statement so its ordered
+        select takes every cell's lock in the same order as any other writer's.
+
+        Holds the rollup's lock shared until commit: a rebuild replaces cells from what it read,
+        so one reading while these rows are uncommitted would write over what this adds.
+        """
+        if not ids:
+            return
+        dialect = dialect_name(self.db)
+        if dialect == "postgresql":
+            await self.db.execute(select(func.pg_advisory_xact_lock_shared(_LOCK_ID)))
+        await self.db.execute(_add_statement(dialect), {"ids": list(ids)})
 
     async def rebuild(
         self, start_hour: int, end_hour: int, *, workspace_ids: Collection[uuid.UUID] | None = None

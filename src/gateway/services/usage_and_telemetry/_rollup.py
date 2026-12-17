@@ -28,9 +28,11 @@ class UsageRollupRefresh:
         self._interval = interval
 
     async def run(self) -> None:
+        # One interval in: SQLite has a single writer, which startup is using, and by then a rolling
+        # deploy has replaced the replicas whose imports predate the rollup.
         while True:
-            await self.refresh()
             await asyncio.sleep(self._interval)
+            await self.refresh()
 
     async def refresh(self) -> None:
         """One pass. A failure is logged and left for the next pass, so the worker never ends on one."""

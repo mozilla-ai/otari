@@ -22,20 +22,6 @@ down_revision: str | Sequence[str] | None = "b5d7f9a1c3e4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_KEY = (
-    "workspace_id",
-    "hour",
-    "model",
-    "provider",
-    "user_id",
-    "api_key_id",
-    "source",
-    "endpoint",
-    "status",
-    "status_code",
-    "counts_toward_budget",
-    "deployment_paid",
-)
 _COUNTS = (
     "rows",
     "prompt_tokens",
@@ -60,6 +46,7 @@ def upgrade() -> None:
         "usage_hourly",
         sa.Column("workspace_id", sa.Uuid(), nullable=False),
         sa.Column("hour", sa.BigInteger(), nullable=False),
+        sa.Column("cell_key", sa.String(), nullable=False),
         sa.Column("model", sa.String(), nullable=False),
         sa.Column("provider", sa.String(), nullable=False),
         sa.Column("user_id", sa.String(), nullable=False),
@@ -73,7 +60,7 @@ def upgrade() -> None:
         *(sa.Column(name, sa.BigInteger(), nullable=False) for name in _COUNTS),
         sa.Column("cost", sa.Numeric(18, 6), nullable=False),
         sa.Column("deployment_paid_cost", sa.Numeric(18, 6), nullable=False),
-        sa.PrimaryKeyConstraint(*_KEY),
+        sa.PrimaryKeyConstraint("workspace_id", "hour", "cell_key"),
         sa.ForeignKeyConstraint(["workspace_id"], ["workspace.id"], ondelete="CASCADE"),
     )
     op.create_index("ix_usage_hourly_hour", "usage_hourly", ["hour"])

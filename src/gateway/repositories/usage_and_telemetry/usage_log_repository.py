@@ -1,3 +1,6 @@
+import functools
+import math
+import operator
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -462,17 +465,47 @@ def usage_hour(dialect: str) -> Any:
         # Seconds dropped first: SQLite's ``strftime('%s')`` rounds a fractional
         # second up on some versions, which would put :59:59.999999 in the next hour.
         minute = func.strftime("%Y-%m-%d %H:%M:00", UsageLog.timestamp)
-        return sa_cast(func.strftime("%s", minute), Integer) // HOUR_S
+        seconds = sa_cast(func.strftime("%s", minute), Integer)
+        # SQLite's integer division truncates toward zero, so a time before 1970 is floored by hand.
+        return (seconds - (seconds % HOUR_S + HOUR_S) % HOUR_S) // HOUR_S
     return sa_cast(func.floor(func.extract("epoch", UsageLog.timestamp) / HOUR_S), BigInteger)
 
 
 def hour_of(timestamp: datetime) -> int:
     """The hour ``usage_hour`` gives a row with this timestamp, for a row already in hand."""
-    return int(cast(datetime, utc_bound(timestamp)).timestamp()) // HOUR_S
+    return math.floor(cast(datetime, utc_bound(timestamp)).timestamp()) // HOUR_S
 
 
 def _sum(expr: Any, zero: Any = 0) -> Any:
     return func.coalesce(func.sum(expr), zero)
+
+
+# The columns that tell one cell from another; every other ``usage_hourly`` column is a sum.
+CELL_KEY = (
+    "workspace_id",
+    "hour",
+    "cell_key",
+    "model",
+    "provider",
+    "user_id",
+    "api_key_id",
+    "source",
+    "endpoint",
+    "status",
+    "status_code",
+    "counts_toward_budget",
+    "deployment_paid",
+)
+
+
+def _cell_key(dialect: str, values: Sequence[Any]) -> Any:
+    """``values`` as one string, each prefixed by its length so no two sets of values join alike."""
+    parts: list[Any] = []
+    for value in values:
+        text = sa_cast(value, String)
+        parts.extend([sa_cast(func.length(text), String), sa_literal(":"), text])
+    joined = functools.reduce(operator.add, parts)
+    return func.md5(joined) if dialect == "postgresql" else joined
 
 
 def usage_cells(
@@ -491,9 +524,7 @@ def usage_cells(
     cells lock them in the same order rather than deadlocking on each other.
     ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution.
     """
-    key: list[tuple[str, Any]] = [
-        ("workspace_id", UsageLog.workspace_id),
-        ("hour", usage_hour(dialect)),
+    described: list[tuple[str, Any]] = [
         ("model", func.coalesce(UsageLog.model, ROLLUP_NONE)),
         ("provider", func.coalesce(UsageLog.provider, ROLLUP_NONE)),
         ("user_id", func.coalesce(UsageLog.user_id, ROLLUP_NONE)),
@@ -504,6 +535,12 @@ def usage_cells(
         ("status_code", func.coalesce(UsageLog.status_code, ROLLUP_NO_STATUS_CODE)),
         ("counts_toward_budget", UsageLog.counts_toward_budget),
         ("deployment_paid", UsageLog.deployment_paid),
+    ]
+    key: list[tuple[str, Any]] = [
+        ("workspace_id", UsageLog.workspace_id),
+        ("hour", usage_hour(dialect)),
+        ("cell_key", _cell_key(dialect, [expr for _, expr in described])),
+        *described,
     ]
     measures: list[tuple[str, Any]] = [
         ("rows", func.count()),

@@ -187,8 +187,8 @@ ROLLUP_NO_STATUS_CODE = 0
 class UsageHourly(Base):
     """The usage log summed by UTC hour and by every column a summary groups or filters by.
 
-    Kept exact as rows are written, so a summary over a long window reads cells
-    rather than every row in it. Every measure is a plain sum, so cells add up to
+    Built by the usage rollup worker once an hour has closed, so a summary over a
+    long window reads cells rather than every row in it. Every measure is a plain sum, so cells add up to
     any window of whole hours; whatever depends on a row's status (requests, errors,
     the latency average, unpriced rows) is read with ``status`` from the key.
 
@@ -210,16 +210,19 @@ class UsageHourly(Base):
     # Hours since the Unix epoch, so the bucket compares and divides the same way
     # on every dialect: a day is ``hour // 24``.
     hour: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    model: Mapped[str] = mapped_column(primary_key=True)
-    provider: Mapped[str] = mapped_column(primary_key=True)
-    user_id: Mapped[str] = mapped_column(primary_key=True)
-    api_key_id: Mapped[str] = mapped_column(primary_key=True)
-    source: Mapped[str] = mapped_column(primary_key=True)
-    endpoint: Mapped[str] = mapped_column(primary_key=True)
-    status: Mapped[str] = mapped_column(primary_key=True)
-    status_code: Mapped[int] = mapped_column(primary_key=True)
-    counts_toward_budget: Mapped[bool] = mapped_column(primary_key=True)
-    deployment_paid: Mapped[bool] = mapped_column(primary_key=True)
+    # The columns below, which a request can make arbitrarily long, as one value: a digest on
+    # PostgreSQL, whose btree entries are capped near 2.7 kB, and the values themselves on SQLite.
+    cell_key: Mapped[str] = mapped_column(primary_key=True)
+    model: Mapped[str] = mapped_column()
+    provider: Mapped[str] = mapped_column()
+    user_id: Mapped[str] = mapped_column()
+    api_key_id: Mapped[str] = mapped_column()
+    source: Mapped[str] = mapped_column()
+    endpoint: Mapped[str] = mapped_column()
+    status: Mapped[str] = mapped_column()
+    status_code: Mapped[int] = mapped_column()
+    counts_toward_budget: Mapped[bool] = mapped_column()
+    deployment_paid: Mapped[bool] = mapped_column()
 
     rows: Mapped[int] = mapped_column(BigInteger)
     cost: Mapped[Decimal] = mapped_column(UsdCost())

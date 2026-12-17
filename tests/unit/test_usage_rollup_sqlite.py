@@ -19,7 +19,7 @@ import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.core.sql import insert_ignoring_duplicates
 from gateway.models.usage import UsageHourly, UsageLog
 from gateway.repositories.usage_and_telemetry import Coverage, UsageLogRepository, UsageRollupRepository
-from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S
+from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, hour_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -146,6 +146,16 @@ async def test_a_rebuild_removes_the_cells_of_rows_that_are_gone(session: AsyncS
 
     hour = int(_HOUR.timestamp()) // HOUR_S
     assert {cell[1] for cell in await cells(session)} == {hour}
+
+
+async def test_a_row_before_1970_is_in_the_hour_before_it(session: AsyncSession) -> None:
+    at = datetime(1969, 12, 31, 23, 30, tzinfo=UTC)
+    session.add(usage_row("old", at=at))
+    await session.commit()
+    await UsageRollupRepository(session).rebuild(-1, 1)
+
+    assert [cell.hour for cell in (await session.execute(select(UsageHourly))).scalars()] == [-1]
+    assert hour_of(at) == hour_of(at + timedelta(minutes=29, seconds=59, microseconds=999_999)) == -1
 
 
 async def test_coverage_starts_unset_and_moves(session: AsyncSession) -> None:

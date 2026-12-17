@@ -6,6 +6,7 @@ written leave their hours rebuilt.
 ``tests/unit/test_usage_rollup_sqlite.py`` covers the same cells on SQLite.
 """
 
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, inspect, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.core.unit_of_work import UnitOfWork
@@ -140,6 +141,34 @@ async def test_reassigning_an_owner_moves_their_hours(async_db: AsyncSession, wo
     kept = await cells(async_db)
     await build(async_db)
     assert await cells(async_db) == kept
+
+
+async def test_values_too_long_to_index_together_still_have_their_cell(
+    async_db: AsyncSession, workspace: uuid.UUID
+) -> None:
+    # Each fits the usage log's own indexes; together they pass the btree entry limit. Random
+    # text, so PostgreSQL cannot compress them under it.
+    user_id, model = secrets.token_urlsafe(1100), secrets.token_urlsafe(1100)
+    async_db.add(User(user_id=user_id))
+    async_db.add(usage_row("long", workspace, user_id=user_id, model=model))
+    await async_db.commit()
+
+    await build(async_db)
+    cell = (await async_db.execute(select(UsageHourly))).scalar_one()
+    assert (cell.user_id, cell.model) == (user_id, model)
+
+
+async def test_an_import_holds_off_a_rebuild_until_it_commits(async_db: AsyncSession, workspace: uuid.UUID) -> None:
+    other_session = async_sessionmaker(async_db.bind)
+    async_db.add(usage_row("imported", workspace))
+    await async_db.flush()
+    await UsageRollupRepository(async_db).add_rows(["imported"])
+
+    async with other_session() as other, other.begin():
+        assert not await UsageRollupRepository(other).try_lock()
+    await async_db.commit()
+    async with other_session() as other, other.begin():
+        assert await UsageRollupRepository(other).try_lock()
 
 
 async def test_a_refresh_builds_closed_hours_and_fills_history_a_chunk_at_a_time(
