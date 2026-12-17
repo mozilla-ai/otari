@@ -26,6 +26,7 @@ import any_search
 from gateway.api.deps import build_search_tool_service, get_web_provider_client
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.settings.tools import (
+    MAX_LIST_SEARCH_TOOLS,
     ToolInstance,
     effective_fetch_instances,
     effective_search_instances,
@@ -34,7 +35,6 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.models.tools import SearchToolCredential
 from gateway.repositories.tools import SearchToolRepository
-from gateway.repositories.tools.search_tool_repository import MAX_LIST_SEARCH_TOOLS
 from gateway.schemas.tools import SearchProviderOptionSchema
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import encrypt_mapping, generate_secret_key
@@ -338,6 +338,7 @@ def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_conf
 
     at_cap = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
     assert [tool["name"] for tool in at_cap["stored"]] == names
+    assert at_cap["has_more"] is False
     assert warning not in caplog.messages
 
     assert _create(client, master_key_header, name="from-file", provider="exa", api_base=None, api_key="k").json()[
@@ -347,9 +348,38 @@ def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_conf
     listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
 
     assert [tool["name"] for tool in listed["stored"]] == names
+    assert listed["has_more"] is True
     assert warning in caplog.messages
     assert listed["config"][0]["name"] == "from-file"
     assert listed["config"][0]["shadowed"] is True
+
+    second = client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params={"skip": 1, "limit": 1}).json()
+    assert [tool["name"] for tool in second["stored"]] == names[1:2]
+    assert second["has_more"] is True
+    assert second["config"] == listed["config"]
+
+    tail = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names), "limit": 1},
+    ).json()
+    assert [tool["name"] for tool in tail["stored"]] == ["from-file"]
+    assert tail["has_more"] is False
+    assert tail["config"] == listed["config"]
+
+    empty = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names) + 1, "limit": 1},
+    ).json()
+    assert empty == {"stored": [], "config": listed["config"], "has_more": False}
+
+
+@pytest.mark.parametrize("params", [{"skip": -1}, {"limit": 0}, {"limit": MAX_LIST_SEARCH_TOOLS + 1}])
+def test_list_rejects_invalid_paging(
+    client: TestClient, master_key_header: dict[str, str], params: dict[str, int]
+) -> None:
+    assert client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params=params).status_code == 422
 
 
 def test_provider_catalog_reports_what_each_provider_needs(

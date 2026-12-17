@@ -6,11 +6,10 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.settings.tools import MAX_LIST_SEARCH_TOOLS
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tools import SearchToolCredential
 from gateway.repositories.base_repository import BaseRepository
-
-MAX_LIST_SEARCH_TOOLS = 1_000
 
 
 class SearchToolConflict(Exception):
@@ -31,13 +30,14 @@ class SearchToolRepository(BaseRepository[SearchToolCredential, BaseModel, BaseM
         return (await self.db.execute(stmt)).scalars().all()
 
     async def list_by_kind(
-        self, kind: str, *, limit: int = MAX_LIST_SEARCH_TOOLS
+        self, kind: str, *, skip: int = 0, limit: int = MAX_LIST_SEARCH_TOOLS
     ) -> tuple[Sequence[SearchToolCredential], bool]:
-        """Return up to ``limit`` tools in name order and whether any rows were omitted."""
+        """Return a page in name order and whether more rows follow it."""
         stmt = (
             select(SearchToolCredential)
             .where(SearchToolCredential.kind == kind)
             .order_by(SearchToolCredential.name)
+            .offset(skip)
             .limit(limit + 1)
         )
         rows = (await self.db.execute(stmt)).scalars().all()

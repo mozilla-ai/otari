@@ -28277,7 +28277,7 @@
         "type": "object"
       },
       "SearchToolsResponse": {
-        "description": "Every search instance ``POST /api/v1/search`` can name, or every fetch instance, by where it came from.",
+        "description": "A page of stored instances and all config instances for the requested kind.",
         "properties": {
           "config": {
             "items": {
@@ -28285,6 +28285,11 @@
             },
             "title": "Config",
             "type": "array"
+          },
+          "has_more": {
+            "description": "Whether more stored instances follow this page.",
+            "title": "Has More",
+            "type": "boolean"
           },
           "stored": {
             "items": {
@@ -28296,7 +28301,8 @@
         },
         "required": [
           "stored",
-          "config"
+          "config",
+          "has_more"
         ],
         "title": "SearchToolsResponse",
         "type": "object"
@@ -64733,7 +64739,7 @@
     },
     "/api/v1/search-tools": {
       "get": {
-        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains the first 1,000 editable rows for the requested kind, ordered\nby name in ascending order. Stored tools beyond the cap remain active.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it falls beyond the cap.\nFor API keys, the response exposes only ``last4``.",
+        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains editable rows for the requested kind in ascending name order.\nWhen ``has_more`` is true, add the number of returned stored rows to ``skip`` to\nrequest the next page.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it is on another page.\nFor API keys, the response exposes only ``last4``.",
         "operationId": "search-tools-list_all_search_tools",
         "parameters": [
           {
@@ -64750,6 +64756,34 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "description": "Number of stored tools to skip",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of stored tools to skip",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of stored tools per page",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "description": "Maximum number of stored tools per page",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
             }
           }
         ],
