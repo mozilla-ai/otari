@@ -61,6 +61,7 @@ import { Route as RoutingIndexRouteImport } from './routes/routing.index'
 import { Route as RoutingNameRouteImport } from './routes/routing.$name'
 import { Route as RulesIndexRouteImport } from './routes/rules.index'
 import { Route as RulesRuleIdRouteImport } from './routes/rules.$ruleId'
+import { Route as SettingsApiKeysRouteImport } from './routes/settings_.api-keys'
 import { Route as ToolsIndexRouteImport } from './routes/tools.index'
 import { Route as ToolsCodeExecutionRouteImport } from './routes/tools.code-execution'
 import { Route as ToolsGuardrailsRouteImport } from './routes/tools.guardrails'
@@ -335,6 +336,11 @@ const RulesRuleIdRoute = RulesRuleIdRouteImport.update({
   path: '/rules/$ruleId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
+  id: '/settings_/api-keys',
+  path: '/settings/api-keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ToolsIndexRoute = ToolsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -445,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -501,6 +508,7 @@ export interface FileRoutesByTo {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -568,6 +576,7 @@ export interface FileRoutesById {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings_/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -636,6 +645,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -692,6 +702,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -758,6 +769,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings_/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -811,6 +823,7 @@ export interface RootRouteChildren {
   McpConnectionsCallbackRoute: typeof McpConnectionsCallbackRoute
   PeoplePersonIdRoute: typeof PeoplePersonIdRoute
   RulesRuleIdRoute: typeof RulesRuleIdRoute
+  SettingsApiKeysRoute: typeof SettingsApiKeysRoute
   GuardrailsIndexRoute: typeof GuardrailsIndexRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   RulesIndexRoute: typeof RulesIndexRoute
@@ -1182,6 +1195,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RulesRuleIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings_/api-keys': {
+      id: '/settings_/api-keys'
+      path: '/settings/api-keys'
+      fullPath: '/settings/api-keys'
+      preLoaderRoute: typeof SettingsApiKeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tools/': {
       id: '/tools/'
       path: '/'
@@ -1449,6 +1469,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpConnectionsCallbackRoute: McpConnectionsCallbackRoute,
   PeoplePersonIdRoute: PeoplePersonIdRoute,
   RulesRuleIdRoute: RulesRuleIdRoute,
+  SettingsApiKeysRoute: SettingsApiKeysRoute,
   GuardrailsIndexRoute: GuardrailsIndexRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   RulesIndexRoute: RulesIndexRoute,
