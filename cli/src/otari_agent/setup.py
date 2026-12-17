@@ -1425,6 +1425,8 @@ def _connect(
                     except SetupError as error:
                         say(ui.skipped(f"Hermes: {error}"))
                         continue
+                    if warning := _hermes.picker_warning():
+                        say(ui.warn(warning))
                     item = Configured("hermes", "Hermes", "hermes", [])
                 elif tool.id == "pi":
                     if shutil.which("pi") is None:
@@ -2039,6 +2041,8 @@ def hermes(arguments: tuple[str, ...]) -> None:
         if shutil.which("hermes") is None:
             raise SetupError("Install Hermes Agent 0.22.5 or later, then run hermes plugins install otari.")
         _hermes.check_enabled()
+        if warning := _hermes.picker_warning():
+            click.echo(warning, err=True)
         env = {
             **os.environ,
             "OTARI_API_KEY": key,
