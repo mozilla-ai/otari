@@ -43,6 +43,35 @@ def test_v2_only_warns_for_otari_and_respects_overrides(config: Path, tmp_path: 
         assert bool(list(picker_warnings(2))) is (name == "otari" and enabled)
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_mixed_config_prefers_the_installed_versions_settings(config: Path, legacy: bool) -> None:
+    config.write_text(
+        json.dumps(
+            {
+                "plugin": ["opencode-models-discovery"],
+                "plugins": [{"package": "opencode-models-discovery"}],
+                "provider": {"otari": {"options": {"modelsDiscovery": {"enabled": legacy}}}},
+                "providers": {"otari": {"settings": {"modelsDiscovery": {"enabled": not legacy}}}},
+            }
+        )
+    )
+    assert bool(list(picker_warnings(1))) is legacy
+    assert bool(list(picker_warnings(2))) is not legacy
+
+
+def test_v2_accepts_legacy_provider_settings_with_modern_plugin(config: Path) -> None:
+    config.write_text(
+        json.dumps(
+            {
+                "plugins": ["opencode-models-discovery"],
+                "provider": {"otari": {"options": {"modelsDiscovery": {"enabled": True}}}},
+            }
+        )
+    )
+    assert list(picker_warnings(2))
+    assert not list(picker_warnings(1))
+
+
 @pytest.mark.parametrize(
     "contents",
     [

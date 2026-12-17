@@ -75,18 +75,22 @@ def picker_warnings(major: int | None = None) -> Iterator[str]:
     if custom := os.environ.get("OPENCODE_CONFIG_DIR"):
         roots.append(Path(custom))
     legacy = modern = False
-    enabled = None
+    legacy_enabled = modern_enabled = None
     for config in _configs(roots):
         legacy |= _discovery_plugin(config.get("plugin"))
         modern |= _discovery_plugin(config.get("plugins"))
-        for provider, options in (("provider", "options"), ("providers", "settings")):
-            if (value := _enabled(config, provider, options)) is not None:
-                enabled = value
+        if (value := _enabled(config, "provider", "options")) is not None:
+            legacy_enabled = value
+        if (value := _enabled(config, "providers", "settings")) is not None:
+            modern_enabled = value
 
     # v1 discovers OpenAI-compatible providers by default. v2 requires an explicit opt-in.
     default = os.environ.get("OPENCODE_MODELS_DISCOVERY_DEFAULT_ENABLED", "").strip().lower()
     implicit = legacy and major != 2 and default not in {"false", "0", "no", "off"}
-    if (legacy or modern) and (enabled if enabled is not None else implicit):
+    # OpenCode 2 can also read a legacy provider when no modern override exists.
+    enabled = legacy_enabled if major == 1 or modern_enabled is None else modern_enabled
+    installed = legacy or (modern and major != 1)
+    if installed and (enabled if enabled is not None else implicit):
         yield (
             "opencode-models-discovery may add extra Otari models. Set modelsDiscovery.enabled to false "
             "for Otari only in your OpenCode settings."
