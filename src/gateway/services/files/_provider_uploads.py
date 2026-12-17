@@ -64,10 +64,13 @@ class ProviderCopies:
             raise ProviderUploadDisabledError
         if not files:
             return {}
-        # Every file is checked before any is uploaded, so a refusal leaves no copy behind.
-        for staged in files:
-            self._lifetime(staged, account, datetime.now(UTC))
         recorded = await self._usable(files, account)
+        # Checked before any upload, so a refusal leaves no new copy behind. A usable recorded
+        # copy needs no new one, and a file too short to copy can still reuse one.
+        for staged in files:
+            copy = recorded.get(staged.file_id)
+            if copy is None or copy.provider_file_id is None:
+                self._lifetime(staged, account, datetime.now(UTC))
         try:
             client = self._provider_files.open_session(
                 provider=account.provider, instance=account.instance, credential=credential

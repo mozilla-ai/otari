@@ -134,7 +134,10 @@ def _captured(fd: int) -> Iterator[tuple[io.TextIOWrapper, Any]]:
     try:
         yield stream, capture
     finally:
-        stream.flush()
+        # A program that closed the stream has already ended it. A flush error must not skip
+        # putting the descriptor back, or the next program writes into the pipe.
+        with contextlib.suppress(ValueError):
+            stream.flush()
         os.dup2(saved, fd)
         os.close(saved)
         capture.finish()
@@ -202,8 +205,9 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
         if _timed_out and not timeout_reported:
             timeout_note = f"Execution timed out after {int(timeout_s)}s\n"
             return_code = TIMEOUT_EXIT_CODE
-        out.flush()
-        err.flush()
+        for stream in (out, err):
+            with contextlib.suppress(ValueError):
+                stream.flush()
     # Read after the descriptors are restored, or the pipe's writer is still
     # open and every call waits out the drain timeout.
     stdout, stdout_note = _read(out_capture, "stdout")

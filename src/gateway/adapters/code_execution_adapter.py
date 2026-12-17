@@ -15,8 +15,9 @@ it is the step an overlay that wants to supply its own adapter would add.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -105,6 +106,49 @@ def _chained_cause(exc: Exception) -> Exception | None:
     return None if isinstance(exc, httpx.HTTPStatusError) else exc
 
 
+async def _end_session(
+    client: httpx.AsyncClient,
+    stack: AsyncExitStack,
+    *,
+    delete_url: str,
+    session_id: str,
+    destroy: bool,
+) -> None:
+    """A cancellation during teardown still has to finish the DELETE before the client closes."""
+    pending: asyncio.CancelledError | None = None
+    if destroy:
+        try:
+            await _finish_cleanup(client.delete(delete_url))
+        except httpx.HTTPError:
+            logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
+        except asyncio.CancelledError as exc:
+            pending = exc
+    try:
+        await _finish_cleanup(stack.aclose())
+    except asyncio.CancelledError as exc:
+        pending = exc
+    if pending is not None:
+        raise pending
+
+
+async def _finish_cleanup(step: Awaitable[Any]) -> None:
+    """Wait out ``step`` even when this request is cancelled, then pass the cancellation on."""
+    task = asyncio.ensure_future(step)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled():
+            exc = task.exception()
+            if isinstance(exc, httpx.HTTPError):
+                logger.warning("sandbox session cleanup failed", exc_info=exc)
+        raise
+
+
 class ProtocolCodeExecutionAdapter(CodeExecutionPort):
     """A backend of the operator's own, reached over the published contract."""
 
@@ -170,12 +214,13 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             yield session
         finally:
-            if not session.holds_across_requests:
-                try:
-                    await client.delete(f"{self._sandbox_url}/sessions/{session_id}")
-                except httpx.HTTPError:
-                    logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
-            await stack.aclose()
+            await _end_session(
+                client,
+                stack,
+                delete_url=f"{self._sandbox_url}/sessions/{session_id}",
+                session_id=session_id,
+                destroy=not session.holds_across_requests,
+            )
 
     async def _create_session(
         self, client: httpx.AsyncClient, *, image: str | None, keep_alive_s: float | None

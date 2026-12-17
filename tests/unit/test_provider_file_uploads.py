@@ -384,6 +384,23 @@ async def test_a_provider_holding_the_copy_too_long_has_it_taken_back(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_usable_recorded_copy_is_reused_when_the_file_has_less_than_the_provider_minimum_life_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    staged = replace(_STAGED, expires_at=now + timedelta(minutes=20))
+    copies = _Copies(_confirmed(now + timedelta(minutes=15)))
+    client = _Client()
+
+    ids = await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), staged)
+
+    assert ids == {staged.file_id: "file_old"}
+    assert client.asked_held == ["file_old"]
+    assert client.uploads == []
+    assert copies.events == []
+
+
+@pytest.mark.asyncio
 async def test_a_recorded_copy_is_checked_with_the_provider_before_it_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     copies = _Copies(_confirmed(datetime.now(UTC) + timedelta(hours=1)))
     client = _Client()
