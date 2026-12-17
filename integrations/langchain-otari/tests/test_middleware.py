@@ -28,6 +28,7 @@ def invoke(request):
         *,
         tools=None,
         moderate=False,
+        standalone=False,
         authorize=lambda *_: True,
         context=OtariContext(user="alice"),
         content="hello",
@@ -46,7 +47,7 @@ def invoke(request):
                         max_retries=0,
                         **kwargs,
                     )
-                    middleware = [OtariMiddleware()]
+                    middleware = [] if standalone else [OtariMiddleware()]
                     if moderate:
                         middleware.append(
                             OtariModerationMiddleware(model="openai:omni-moderation-latest", authorize=authorize)
@@ -253,7 +254,8 @@ def test_conflicting_budget_stops_before_moderation(invoke):
         (OtariContext(), {"user": "body-user"}, "body-user"),
     ],
 )
-def test_moderation_uses_chat_billing_identity(invoke, context, extra_body, expected):
+@pytest.mark.parametrize("standalone", [True, False])
+def test_moderation_uses_chat_billing_identity(invoke, context, extra_body, expected, standalone):
     paths = []
 
     def respond(request):
@@ -270,6 +272,7 @@ def test_moderation_uses_chat_billing_identity(invoke, context, extra_body, expe
         context=context,
         moderate=True,
         extra_body=extra_body,
+        standalone=standalone,
         model_kwargs={"user": "default-user", "extra_headers": {"Otari-End-User-Budget": "selected"}},
     )
     assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"]

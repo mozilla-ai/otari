@@ -143,7 +143,7 @@ class OtariModerationMiddleware(AgentMiddleware):
         self.model = model
         self.authorize = authorize
 
-    def _body(self, request: ModelRequest) -> dict[str, Any]:
+    def _prepare(self, request: ModelRequest) -> tuple[ModelRequest, dict[str, Any]]:
         texts = [message.content for message in request.messages if isinstance(message, HumanMessage)]
         if not texts or not all(isinstance(text, str) and text.strip() for text in texts):
             raise ValueError("Otari moderation requires nonempty plain-text human messages")
@@ -161,15 +161,16 @@ class OtariModerationMiddleware(AgentMiddleware):
             if "user" in extra:
                 raise ValueError("extra_body.user conflicts with OtariContext.user")
             user = context.user
+            request = request.override(model_settings={**settings, "user": user})
         else:
             user = extra.get("user", settings.get("user", model.model_kwargs.get("user")))
         if user is not None:
             body["user"] = user
-        return body
+        return request, body
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         client = _chat(request).root_client
-        body = self._body(request)
+        request, body = self._prepare(request)
         with _gateway_errors():
             response = client.post(
                 "/moderations", body=body, cast_to=object, options={"headers": _moderation_headers(request)}
@@ -181,7 +182,7 @@ class OtariModerationMiddleware(AgentMiddleware):
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
         client = _chat(request).root_async_client
-        body = self._body(request)
+        request, body = self._prepare(request)
         with _gateway_errors():
             response = await client.post(
                 "/moderations", body=body, cast_to=object, options={"headers": _moderation_headers(request)}

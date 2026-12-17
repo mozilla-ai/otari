@@ -291,6 +291,8 @@ access, the agent stops before chat, even if a chat fallback is available.
 Each step makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every
 model step. It sends all human messages again, including earlier turns.
+The entire batch must fit the moderation model's input limits. If it is
+too large, shorten the history for both calls before retrying.
 
 Allow at least two requests per model step, even when moderation is free.
 The gateway admits the requests separately.
@@ -304,7 +306,8 @@ The gateway admits the requests separately.
 Restarting the step runs moderation again.
 
 Moderation uses the same billing user and `Otari-End-User-Budget` header
-as chat. When `OtariContext.user` is absent, it uses the chat request's
+as chat. Even without `OtariMiddleware`, the moderation middleware applies
+`OtariContext.user` to both requests. When absent, it uses the chat request's
 user, including model defaults. Set the budget in one place, either the model's default
 headers or its request headers. The first call can assign that budget even
 if moderation blocks the chat. Conversation IDs, tags and routing preferences
