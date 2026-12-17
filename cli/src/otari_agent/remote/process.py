@@ -23,7 +23,9 @@ _SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 class AgentProcessError(Exception):
-    pass
+    def __init__(self, message: str, *, code: str = "agent_start_failed") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class JsonlProcess:
