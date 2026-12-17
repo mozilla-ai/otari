@@ -1437,3 +1437,19 @@ async def test_namespace_tool_choice_uses_declared_chat_name(
     else:
         await request
         assert captured["tool_choice"] == {"type": "function", "function": {"name": expected}}
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_uses_chat_names_without_expanding_the_allowlist() -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    tools = [
+        {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]},
+        {"type": "function", "name": "delete"},
+    ]
+    choice = {"type": "allowed_tools", "mode": "auto", "tools": [lookup]}
+    captured: dict[str, Any] = {}
+    await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools, tool_choice=choice)
+    assert captured["tool_choice"] == {
+        "type": "allowed_tools",
+        "allowed_tools": {"mode": "auto", "tools": [{"type": "function", "function": {"name": "crm__lookup"}}]},
+    }

@@ -594,6 +594,17 @@ def _chat_tool_choice(raw: Any, provider: str, echo: _ResponseEcho) -> Any:
     choice = _as_dict(raw)
     if isinstance(choice, str):
         return choice
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        mode, tools = choice.get("mode"), choice.get("tools")
+        if (
+            mode not in ("auto", "required")
+            or not isinstance(tools, list)
+            or not tools
+            or not all(isinstance(tool, dict) and tool.get("type") == "function" for tool in tools)
+        ):
+            raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+        allowed = [_chat_tool_choice(tool, provider, echo) for tool in tools]
+        return {"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": allowed}}
     if isinstance(choice, dict) and choice.get("type") == "function":
         function = choice.get("function") or choice
         if not isinstance(function, dict) or not isinstance(name := function.get("name"), str):

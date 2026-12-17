@@ -1092,19 +1092,48 @@ def test_codex_live_search_respects_disabled_workspace_web_access(
     assert seen.loop_calls == [] and seen.web_backends == [] and seen.provider_calls == []
 
 
-@pytest.mark.parametrize("choice", ["required", {"type": "function", "name": "lookup"}])
-def test_codex_can_still_call_a_required_function_when_cached_search_is_unavailable(
-    client: TestClient, api_key_header: dict[str, str], choice: str | dict[str, str]
+_LOOKUP = {"type": "function", "name": "lookup"}
+_CUSTOM = {"type": "custom", "name": "apply_patch"}
+_SEARCH_CHOICE = {"type": "web_search"}
+
+
+@pytest.mark.parametrize(
+    ("alternative", "choice", "expected"),
+    [
+        (_LOOKUP, "required", "required"),
+        (_LOOKUP, _LOOKUP, _LOOKUP),
+        (_CUSTOM, "required", "required"),
+        (_CUSTOM, _CUSTOM, _CUSTOM),
+        (
+            _LOOKUP,
+            {"type": "allowed_tools", "mode": "auto", "tools": [_LOOKUP]},
+            {"type": "allowed_tools", "mode": "auto", "tools": [_LOOKUP]},
+        ),
+        (
+            _LOOKUP,
+            {"type": "allowed_tools", "mode": "required", "tools": [_SEARCH_CHOICE, _LOOKUP]},
+            {"type": "allowed_tools", "mode": "required", "tools": [_LOOKUP]},
+        ),
+        (_LOOKUP, {"type": "allowed_tools", "mode": "auto", "tools": [_SEARCH_CHOICE]}, "none"),
+        (_LOOKUP, {"type": "allowed_tools", "mode": "required", "tools": [_SEARCH_CHOICE]}, None),
+        (_LOOKUP, _SEARCH_CHOICE, None),
+    ],
+)
+def test_codex_cached_search_respects_tool_choice(
+    client: TestClient, api_key_header: dict[str, str], alternative: dict[str, str], choice: Any, expected: Any
 ) -> None:
-    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
     body = {
         **_responses_body(),
         "model": "deepseek:deepseek-flash",
-        "tools": [{"type": "web_search_preview", "external_web_access": False}, function],
+        "tools": [{"type": "web_search", "external_web_access": False}, alternative],
         "tool_choice": choice,
     }
     response, seen = _post_responses(client, {**api_key_header, "originator": "codex_exec"}, body)
-    assert response.status_code == 200, response.text
-    assert seen.provider_calls[0]["tools"] == [function]
-    assert seen.provider_calls[0]["tool_choice"] == choice
     assert seen.loop_calls == [] and seen.web_backends == []
+    if expected is None:
+        assert response.status_code == 400 and "cached-only" in response.text
+        assert seen.provider_calls == []
+    else:
+        assert response.status_code == 200, response.text
+        assert seen.provider_calls[0]["tools"] == [alternative]
+        assert seen.provider_calls[0]["tool_choice"] == expected

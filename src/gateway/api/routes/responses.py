@@ -103,6 +103,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    adjust_omitted_search_choice,
     provider_code_containers,
     provider_web_searches,
     responses_search_defaults,
@@ -662,9 +663,8 @@ async def create_response(
             remaining_user_tools=tools.remaining_user_tools,
             web_search_declared_name=tools.web_search_declared_name,
         )
-        if tools.omitted_search and not tools.remaining_user_tools and not tools.use_tool_loop:
-            request_fields.pop("tool_choice", None)
-            request_fields.pop("parallel_tool_calls", None)
+        if tools.omitted_search:
+            adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
         apply_reasoning_preference(request_fields, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)

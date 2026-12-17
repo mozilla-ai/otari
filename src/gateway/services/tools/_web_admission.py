@@ -175,13 +175,36 @@ def responses_search_defaults(
 ) -> WebSearchDefaults:
     if first_provider_web_search_tool(tools) is None or RequestClient.of(headers).harness != "codex":
         return WebSearchDefaults()
-    if isinstance(tool_choice, dict):
-        optional = tool_choice.get("type") == "function"
+    if isinstance(tool_choice, dict) and tool_choice.get("type") == "allowed_tools":
+        allowed = tool_choice.get("tools")
+        mode = tool_choice.get("mode")
+        optional = isinstance(allowed, list) and (
+            mode == "auto" or (mode == "required" and any(_non_search_tool(tool) for tool in allowed))
+        )
+    elif isinstance(tool_choice, dict):
+        optional = _non_search_tool(tool_choice)
     elif tool_choice == "required":
-        optional = any(tool.get("type") in ("function", "namespace") for tool in tools or ())
+        optional = any(_non_search_tool(tool) for tool in tools or ())
     else:
         optional = tool_choice in (None, "auto", "none")
     return WebSearchDefaults(auto=True, omit_cached=optional)
+
+
+def _non_search_tool(tool: Any) -> bool:
+    kind = tool.get("type") if isinstance(tool, dict) else None
+    return isinstance(kind, str) and kind != "otari_web_search" and not is_provider_web_search_tool_type(kind)
+
+
+def adjust_omitted_search_choice(fields: dict[str, Any], *, use_tool_loop: bool) -> None:
+    if not fields.get("tools") and not use_tool_loop:
+        fields.pop("tool_choice", None)
+        fields.pop("parallel_tool_calls", None)
+        return
+    choice = fields.get("tool_choice")
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        remaining = [tool for tool in choice["tools"] if _non_search_tool(tool)]
+        # An empty auto allowlist permits a text answer, never the other declared tools.
+        fields["tool_choice"] = {**choice, "tools": remaining} if remaining else "none"
 
 
 async def read_web_declarations(
