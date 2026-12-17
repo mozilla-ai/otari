@@ -119,6 +119,11 @@ class OtariSandbox(BaseSandbox):
         """Gateway container ID for resuming this sandbox until it expires."""
         return self._container_id
 
+    @property
+    def allocation_uncertain(self) -> bool:
+        """Whether the first request may have run without a confirmed workspace."""
+        return self._allocation_uncertain
+
     def _run(self, code: str, timeout: int | None = None) -> ExecuteResponse:
         if timeout is not None and timeout < 1:
             raise ValueError("Otari requires a positive timeout in seconds.")
@@ -141,9 +146,9 @@ class OtariSandbox(BaseSandbox):
             self._allocation_uncertain = False
         response.raise_for_status()
         container = response.headers.get("Otari-Container-Id")
-        # A failed refresh omits the header even though the known container ran the command.
-        if container is not None or self._container_id is None:
-            container = (container or "").strip()
+        # A failed lease write omits the header even when execution completed.
+        if container is not None:
+            container = container.strip()
             if container.lower() in ("", "auto") or (self._container_id and container != self._container_id):
                 raise RuntimeError("Otari did not confirm the requested sandbox container.")
             self._container_id = container
@@ -184,6 +189,8 @@ class OtariSandbox(BaseSandbox):
         # Keep other commands on this instance out of the workspace between chunks.
         with self._lock:
             for start in range(0, len(files), _TRANSFER_CHUNK_SIZE):
+                if self._allocation_uncertain:
+                    break
                 chunk = files[start : start + _TRANSFER_CHUNK_SIZE]
                 try:
                     rows = self._transfer_chunk(chunk, remaining)
@@ -191,14 +198,12 @@ class OtariSandbox(BaseSandbox):
                     if remaining < 0:
                         raise ValueError("Oversized Otari sandbox file response.")
                 except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-                    if not results:
-                        raise
                     refused = isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error
                     error = "request_refused" if refused else "outcome_unknown"
                     results.extend([(error, None)] * len(chunk))
-                    results.extend([("not_attempted", None)] * (len(files) - len(results)))
                     break
                 results.extend(rows)
+        results.extend([("not_attempted", None)] * (len(files) - len(results)))
         return results
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:

@@ -201,8 +201,13 @@ def test_uncertain_first_allocation_blocks_new_workspace(
 
     monkeypatch.setattr(httpx, "post", post)
     sandbox = OtariSandbox()
-    with pytest.raises((httpx.HTTPError, RuntimeError)):
-        sandbox.upload_files([("saved", b"first")])
+    monkeypatch.setattr("langchain_otari.sandbox._TRANSFER_CHUNK_SIZE", 1)
+    results = sandbox.upload_files([("saved", b"first"), ("other", b"second")])
+    assert results[0].error == (None if failure == "missing_header" else "outcome_unknown")
+    assert results[1].error == "not_attempted"
+    assert sandbox.container_id is None
+    assert sandbox.allocation_uncertain
+    assert sandbox.download_files(["saved"])[0].error == "not_attempted"
     assert (tmp_path / "saved").read_bytes() == b"first"
     with pytest.raises(RuntimeError, match="uncertain"):
         sandbox.execute("pwd")
@@ -268,4 +273,43 @@ def test_refused_first_request_does_not_bind_session(
         with pytest.raises(httpx.HTTPStatusError):
             sandbox.execute("pwd")
     assert sandbox.execute("echo ready").output == "ready\n"
+    assert requests[0]["container"] == "auto"
+
+
+def test_first_command_keeps_output_without_lease(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    send = httpx.post
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        response = send(url, **kwargs)
+        del response.headers["Otari-Container-Id"]
+        return response
+
+    monkeypatch.setattr(httpx, "post", post)
+    sandbox = OtariSandbox()
+    result = sandbox.execute("printf done; exit 7")
+    assert (result.output, result.exit_code) == ("done", 7)
+    assert sandbox.container_id is None
+    assert sandbox.allocation_uncertain
+    with pytest.raises(RuntimeError, match="uncertain"):
+        sandbox.execute("pwd")
+    assert len(requests) == 1
+
+
+def test_first_transfer_refusal_returns_file_errors(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(url: str, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(429, request=httpx.Request("POST", url))
+
+    sandbox = OtariSandbox()
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx, "post", refuse)
+        assert sandbox.upload_files([("note", b"hello")])[0].error == "request_refused"
+        download = sandbox.download_files(["note"])[0]
+        assert download.error == "request_refused"
+        assert download.content is None
+    assert not sandbox.allocation_uncertain
+    assert sandbox.upload_files([("note", b"hello")])[0].error is None
     assert requests[0]["container"] == "auto"
