@@ -65,6 +65,7 @@ describe("a build that replaces the nav-item module", () => {
       "Tools",
       "MCP servers",
       "API keys",
+      "Remote",
       "Reports",
     ])
   })

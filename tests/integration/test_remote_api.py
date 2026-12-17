@@ -358,6 +358,11 @@ def remote_off(test_config: GatewayConfig) -> Generator[TestClient]:
 def test_with_remote_off_the_api_is_not_served(remote_off: TestClient) -> None:
     assert remote_off.get(f"{REMOTE}/sessions").status_code == 404
     assert remote_off.post(f"{REMOTE}/runners", json=REGISTRATION).status_code == 404
+    assert "remote" not in remote_off.get(f"{API_ROOT}/bootstrap").json()["surfaces"]
+
+
+def test_the_dashboard_offers_remote_only_where_it_is_on(client: TestClient) -> None:
+    assert "remote" in client.get(f"{API_ROOT}/bootstrap").json()["surfaces"]
 
 
 def _stream(

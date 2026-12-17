@@ -67,6 +67,7 @@ describe("a build that replaces the label-override module", () => {
       "Tools",
       "MCP servers",
       "API keys",
+      "Remote",
     ])
     expect(ORG_NAV_SECTIONS.map((section) => section.label)).toEqual([
       "People & access",

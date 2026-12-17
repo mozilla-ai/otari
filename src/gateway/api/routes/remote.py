@@ -15,6 +15,7 @@ from gateway.api.deps.remote import (
 from gateway.api.key_scopes import key_scope
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
+from gateway.core.surface import Surface
 from gateway.schemas.remote import (
     MAX_EVENTS_PER_READ,
     MAX_POLL_WAIT_S,
@@ -217,7 +218,7 @@ async def _retention(config: GatewayConfig) -> None:
 
 FEATURE = CoreFeature(
     name="remote",
-    surface=None,
+    surface=Surface("remote"),
     enabled=lambda config: config.remote_enabled,
     routers=lambda config: (router, runner_router),
     worker=_retention,

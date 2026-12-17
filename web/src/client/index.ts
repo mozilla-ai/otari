@@ -922,6 +922,14 @@ export type SsoSessionPublic = Schemas["SsoSessionPublic"]
 
 export type * from "./local"
 
+// Otari Remote: an agent session on one of the caller's own runners. Only its
+// owner reads it, so nothing here is scoped to an organization or workspace.
+export type RemoteRunner = Schemas["RemoteRunnerPublic"]
+export type RemoteSession = Schemas["RemoteSessionPublic"]
+export type RemoteSessionState = Schemas["RemoteSessionState"]
+export type RemoteEventPage = Schemas["RemoteEventPage"]
+export type RemoteEvent = RemoteEventPage["events"][number]
+
 export type FeedbackSubmission =
   operations["feedback-submit_feedback"]["requestBody"]["content"]["application/json"]
 

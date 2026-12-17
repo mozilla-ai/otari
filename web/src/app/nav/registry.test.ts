@@ -59,6 +59,7 @@ describe("nav registry", () => {
       "/tools",
       "/mcp-servers",
       "/keys",
+      "/remote",
     ])
     expect(items.flatMap((item) => item.children ?? [])).toEqual([])
   })
@@ -96,6 +97,7 @@ describe("nav registry", () => {
       "Tools",
       "MCP servers",
       "API keys",
+      "Remote",
       "Workspaces",
       "Members & roles",
       "Email domains",
@@ -448,6 +450,7 @@ describe("nav registry", () => {
       "Tools",
       "MCP servers",
       "API keys",
+      "Remote",
     ])
     const general = ORG_NAV_SECTIONS.find(
       (section) => section.id === "org-general",
@@ -935,6 +938,7 @@ const WORKSPACE = [
   "/tools",
   "/mcp-servers",
   "/keys",
+  "/remote",
 ]
 const ORGANIZATION = [
   "/workspaces",
