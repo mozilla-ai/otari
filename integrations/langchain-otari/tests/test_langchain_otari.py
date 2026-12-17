@@ -228,3 +228,41 @@ def test_gateway_redirect_never_replays_body(monkeypatch, adapter, asynchronous)
 def test_custom_redirecting_client_is_rejected(adapter):
     with httpx.Client(follow_redirects=True) as client, pytest.raises(ValueError, match="redirects"):
         adapter(model="alias", api_key="test", http_client=client)
+
+
+def test_prebuilt_embeddings_ignore_unused_gateway(monkeypatch):
+    monkeypatch.setenv("OTARI_BASE_URL", "http://unused.example/v1")
+    monkeypatch.delenv("OTARI_TRUSTED_HTTP_BASE_URL", raising=False)
+    sync, asynchronous = object(), object()
+    model = OtariEmbeddings(model="alias", api_key="test", client=sync, async_client=asynchronous)
+    assert model.client is sync and model.async_client is asynchronous
+    with pytest.raises(ValueError, match="HTTPS"):
+        OtariEmbeddings(model="alias", api_key="test", client=sync)
+
+
+@pytest.mark.parametrize("adapter", [ChatOtari, OtariEmbeddings])
+def test_sdk_connection_limits(adapter, monkeypatch):
+    from openai import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.delenv("OPENAI_PROXY", raising=False)
+    model = adapter(model="alias", api_key="test")
+    for client in (model.http_client, model.http_async_client):
+        assert not client.follow_redirects
+        pool = client._transport._pool
+        assert pool._max_connections == DEFAULT_CONNECTION_LIMITS.max_connections
+        assert pool._max_keepalive_connections == DEFAULT_CONNECTION_LIMITS.max_keepalive_connections
+
+
+@pytest.mark.skipif("http_socket_options" not in ChatOtari.model_fields, reason="Requires LangChain socket options")
+def test_socket_options_keep_direct_transport(monkeypatch):
+    import socket
+
+    monkeypatch.delenv("OPENAI_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("NO_PROXY", "")
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    model = ChatOtari(model="alias", api_key="test", http_socket_options=options)
+    for client in (model.http_client, model.http_async_client):
+        assert client._transport_for_url(httpx.URL(model.openai_api_base)) is client._transport
+        assert list(client._transport._pool._socket_options) == options
+        assert not client.follow_redirects
