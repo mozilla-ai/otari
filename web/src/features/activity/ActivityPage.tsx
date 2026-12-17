@@ -32,6 +32,7 @@ import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
+import { useShowUserColumn } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useSetPricing } from "@/shared/api/pricing"
 import {
@@ -487,6 +488,13 @@ function ActivityPageContent({
   }))
 
   const rows = usage.data ?? []
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify(filters),
+      isPlaceholder: usage.isPlaceholderData,
+    },
+  )
 
   // What the live control may report. A failed poll leaves the list unknown, not
   // unchanged: TanStack keeps the last successful payload, so without the
@@ -844,23 +852,27 @@ function ActivityPageContent({
   const columns = useMemo<DataTableColumn<UsageEntry>[]>(
     () => [
       TIME_COLUMN,
-      {
-        id: "user",
-        header: "User",
-        cell: (entry) => {
-          if (entry.user_id === null) return "—"
-          const { label } = userDisplay(
-            entry.user_id,
-            entry.user_alias,
-            memberLabels,
-          )
-          return (
-            <span className="block truncate" title={label}>
-              {label}
-            </span>
-          )
-        },
-      },
+      ...(showUser
+        ? [
+            {
+              id: "user",
+              header: "User",
+              cell: (entry: UsageEntry) => {
+                if (entry.user_id === null) return "—"
+                const { label } = userDisplay(
+                  entry.user_id,
+                  entry.user_alias,
+                  memberLabels,
+                )
+                return (
+                  <span className="block truncate" title={label}>
+                    {label}
+                  </span>
+                )
+              },
+            },
+          ]
+        : []),
       MODEL_COLUMN,
       {
         id: "routing",
@@ -888,7 +900,7 @@ function ActivityPageContent({
       },
       STATUS_COLUMN,
     ],
-    [groupOutcomes, memberLabels],
+    [groupOutcomes, memberLabels, showUser],
   )
 
   return (
@@ -1048,7 +1060,13 @@ function ActivityPageContent({
               </Button>
             </div>
           ) : null}
-          <TableScrollFrame className="otari-activity-table">
+          <TableScrollFrame
+            className={
+              showUser
+                ? "otari-activity-table"
+                : "otari-activity-table otari-activity-table--no-user"
+            }
+          >
             <DataTable
               mobileLayout="cards"
               ariaLabel="Activity log"

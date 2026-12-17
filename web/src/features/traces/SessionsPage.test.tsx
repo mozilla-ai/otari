@@ -312,6 +312,7 @@ describe("SessionsPage", () => {
     })
     mockApi({
       members: [theo],
+      callerId: "someone-else",
       traces: [
         traceSummary({ trace_id: "t-theo", user_id: "theo" }),
         traceSummary({ trace_id: "t-svc", user_id: "svc-nightly-export" }),

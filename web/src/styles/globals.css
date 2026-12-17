@@ -2746,6 +2746,10 @@ body {
   z-index: 1;
   background-color: var(--color-background);
 }
+.otari-activity-table--no-user .table__column[data-key="model"],
+.otari-activity-table--no-user .table__cell[data-column="model"] {
+  left: 5.25rem;
+}
 /* One boundary, at the edge of the held region, and only while it is holding
    something back. */
 .otari-activity-table[data-scrolled="true"] .table__column[data-key="model"],
