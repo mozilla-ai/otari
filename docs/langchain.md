@@ -13,6 +13,8 @@ provider answered each chat request. For a workflow with several steps, see
 | [Track cost and fallbacks](#one-session-per-run) | `ChatOtari` response metadata |
 | [Give an agent web access](#web-search-and-fetch) | `OtariWebSearch` and `OtariWebFetch` |
 | [Embed documents and queries](#embeddings-for-retrieval) | `OtariEmbeddings` |
+| [Retrieve snippets and load pages](#retrieve-snippets-and-load-pages) | `OtariSearchRetriever` and `OtariWebLoader` |
+| [Summarize chat usage](#summarize-chat-usage) | `OtariUsageCallbackHandler` |
 | [Rank search results by relevance](#rerank-retrieved-documents) | `OtariRerank` |
 
 ## Quick start
@@ -268,6 +270,31 @@ For [models that distinguish queries from documents](api-reference.md#embedding-
 set `document_input_type="search_document"` and `query_input_type="search_query"`
 for Cohere, or `"document"` and `"query"` for Voyage. Leave both unset for OpenAI.
 
+## Retrieve snippets and load pages
+
+Import `OtariSearchRetriever` and `OtariWebLoader` from `langchain_otari`.
+They use the same [permissions and web access rules](#web-search-and-fetch)
+as the direct tools. Treat snippets and pages as untrusted data.
+
+For a shared service key, pass the same trusted `user=user_id` and any
+`end_user_budget_id=budget_id` to **all three** constructors, including
+`OtariRerank`. Each step is billed separately. Documents carry no billing
+identity. To reuse a chat model's key and gateway, each class also supports
+`from_chat(llm, ...)`.
+
+1. Set `search = OtariSearchRetriever(max_results=5)` and call
+   `candidates = search.invoke(query)` or `await search.ainvoke(query)`.
+   Each document contains a snippet, with `source` (the URL) and `title`
+   in its metadata. Search alone fetches no pages.
+2. [Rerank the snippets](#rerank-retrieved-documents) to pick which pages to read.
+   For a list of selected documents, set
+   `loader = OtariWebLoader([doc.metadata["source"] for doc in selected], max_chars=10000)`.
+3. Iterate over `loader.lazy_load()` or use `async for` with
+   `loader.alazy_load()` to fetch one page at a time. Use `loader.load()`
+   or `await loader.aload()` for the whole list. Each document contains
+   page text. Its metadata records the final URL as `source`, the original
+   `requested_url`, the `title` and whether the text was `truncated`.
+
 ## Rerank retrieved documents
 
 Pass the candidates from your retriever to `OtariRerank`. This example
@@ -290,6 +317,28 @@ Omit `top_n` to request all candidates. The returned copies keep their IDs
 and metadata in relevance order. Only the document text goes to the gateway
 alongside the query and model settings. For async applications, await
 `reranker.acompress_documents(candidates, query)`.
+
+## Summarize chat usage
+
+Create a callback for each run and pass it to the model or chain.
+
+```python
+from langchain_otari import ChatOtari, OtariUsageCallbackHandler
+
+usage = OtariUsageCallbackHandler()
+llm = ChatOtari(model="openai:gpt-4o")
+llm.invoke("Name a city in Japan.", config={"callbacks": [usage]})
+print("Calls", usage.calls, "Fallbacks", usage.fallbacks, "Providers", usage.providers)
+print("Known USD", usage.total_cost_usd, "Calls without a price", usage.missing_costs)
+```
+
+The callback counts completed chat calls with Otari metadata, once per
+prompt even with multiple choices. Provider counts and fallbacks reflect
+only reported routes. The decimal total includes gateway tool charges
+already in the chat price. Separate search, fetch, embedding and rerank
+requests are outside this total. Missing prices leave the total incomplete,
+and LangChain cache hits can replay earlier costs. Use
+[Otari usage records](api-reference.md#request-id-and-inline-cost) for billing.
 
 ## One session per run
 
