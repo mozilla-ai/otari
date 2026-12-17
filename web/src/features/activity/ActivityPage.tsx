@@ -793,8 +793,8 @@ function ActivityPageContent({
 
   // A rolling preset clears any explicit bounds; a timeline selection sets them
   // (the preset key is left as-is, since it still names the extent).
-  const pickPreset = (preset: RangePreset) => {
-    rememberRange(preset.key)
+  // Restoring the full extent is not a choice of window, so it remembers nothing.
+  const applyPreset = (preset: RangePreset) => {
     // Re-picking the preset that is already active is the explicit "re-anchor to
     // now" gesture. It leaves the URL untouched, so the effect that snapshots the
     // window never fires; do it here instead. (Going *to* a different preset, or
@@ -809,6 +809,10 @@ function ActivityPageContent({
       return
     }
     url.patch({ range: preset.key, start_date: "", end_date: "" })
+  }
+  const pickPreset = (preset: RangePreset) => {
+    rememberRange(preset.key)
+    applyPreset(preset)
   }
   const pickCustom = (startIso: string, endIso: string) =>
     url.patch({ start_date: startIso, end_date: endIso })
@@ -956,7 +960,7 @@ function ActivityPageContent({
             onPreset={pickPreset}
             onSelectRange={pickCustom}
             onSelectFull={() =>
-              extentPreset ? pickPreset(extentPreset) : undefined
+              extentPreset ? applyPreset(extentPreset) : undefined
             }
             series={timelineSeries}
             bucket={extentBucket}
