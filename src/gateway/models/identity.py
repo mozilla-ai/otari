@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
 from sqlalchemy import JSON, Enum, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, KeyScopeColumn, UtcDateTime
 from gateway.models.money import UsdCost
 from gateway.types.key_scope import KeyScopeSet
@@ -231,6 +232,9 @@ class OIDCConnection(Base):
     """
 
     __tablename__ = "oidc_connection"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("issuer", "client_id", "display_name", "default_role", "enabled")
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_client_secret",)
     __table_args__ = (
         UniqueConstraint("organization_id", name="uq_oidc_connection_organization_id"),
         Index("ix_oidc_connection_resolved_issuer", "resolved_issuer"),

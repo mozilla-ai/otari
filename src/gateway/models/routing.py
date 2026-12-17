@@ -8,7 +8,7 @@ import math
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import (
@@ -26,6 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base
 from gateway.models.guardrails import DEFAULT_DIRECTIONS, GuardrailDirection, GuardrailMode, distinct_directions
 from gateway.models.money import UsdCost, UsdRate
@@ -445,6 +446,8 @@ class RoutingPolicy(Base):
     """
 
     __tablename__ = "routing_policies"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("name", "spec")
     __table_args__ = (
         # Relies on ``services/policy_store`` keying its cache by workspace, so two workspaces
         # holding a ``fast`` policy each resolve their own.

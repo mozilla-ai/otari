@@ -202,6 +202,16 @@ an interface it defines (`CreatedRecords`) and leaves the store private.
 
 Built in the target shape from the start.
 
+### audit
+
+Owns the admin audit log: who changed an audited setting, when, and from what to what. A model in
+any domain opts in with `__audited__`, `__audited_secrets__` and `__audit_scope__`, and
+`core/change_audit.py` writes the `audit_events` row in the change's own transaction, so a change
+that rolls back leaves no event. This domain reads, exports and expires those rows; it never writes
+one. The actor's email is read through the identity domain's users when listed, never copied.
+
+Built in the target shape from the start.
+
 ### Shared
 
 Cross-cutting modules imported by several domains that stay in place:

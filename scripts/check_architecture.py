@@ -1573,6 +1573,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/api_keys/federation_rule_repository.py",
         "baseline": (),
     },
+    "gateway.models.audit.AuditEvent": {
+        "repository": "gateway/repositories/audit/audit_event_repository.py",
+        "baseline": (),
+    },
     "gateway.models.catalog.ModelMetadataOverride": {
         "repository": "gateway/repositories/catalog/model_metadata_override_repository.py",
         "baseline": (),

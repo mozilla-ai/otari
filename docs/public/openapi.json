@@ -2634,6 +2634,198 @@
         "title": "AudioSpeechRequest",
         "type": "object"
       },
+      "AuditActorPublic": {
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That person's current email address; null once the account is gone.",
+            "title": "Email"
+          },
+          "key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The API key that made the change, when one did.",
+            "title": "Key Id"
+          },
+          "kind": {
+            "description": "How the change was authenticated: 'session' (dashboard sign-in), 'master_key', 'api_key', or 'system' (a worker or the config.yml sync at startup).",
+            "title": "Kind",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person who made the change; null for an API key or 'system'.",
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "kind",
+          "user_id",
+          "email",
+          "key_id"
+        ],
+        "title": "AuditActorPublic",
+        "type": "object"
+      },
+      "AuditChangePublic": {
+        "properties": {
+          "new": {
+            "description": "The value after the change; null when deleted.",
+            "title": "New"
+          },
+          "old": {
+            "description": "The value before the change; null when created, or when it was not loaded.",
+            "title": "Old"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ],
+        "title": "AuditChangePublic",
+        "type": "object"
+      },
+      "AuditEventListPublic": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEventPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass as ``cursor`` for the next, older page; null on the last.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "AuditEventListPublic",
+        "type": "object"
+      },
+      "AuditEventPublic": {
+        "description": "One change to an audited setting. A secret's value is never shown: it reads ``\"<set>\"`` or null.",
+        "properties": {
+          "action": {
+            "description": "'create', 'update' or 'delete'.",
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/AuditActorPublic"
+          },
+          "changes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AuditChangePublic"
+            },
+            "description": "Each audited column the change touched.",
+            "title": "Changes",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a deployment-wide row.",
+            "title": "Organization Id"
+          },
+          "resource_id": {
+            "description": "The changed row's primary key; a composite key is joined with commas.",
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "resource_type": {
+            "description": "The table the changed row is in, such as 'api_keys' or 'budgets'.",
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The trace of the request that made the change, when traced.",
+            "title": "Trace Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "id",
+          "occurred_at",
+          "organization_id",
+          "workspace_id",
+          "actor",
+          "resource_type",
+          "resource_id",
+          "action",
+          "changes",
+          "trace_id"
+        ],
+        "title": "AuditEventPublic",
+        "type": "object"
+      },
       "AuthenticatePasskeyRequest": {
         "description": "A completed sign-in ceremony.",
         "properties": {
@@ -38743,6 +38935,357 @@
         ]
       }
     },
+    "/api/v1/admin/audit-events": {
+      "get": {
+        "description": "Audit events in every organization, and deployment-wide ones, newest first. The deployment\noperator only.",
+        "operationId": "audit-list_deployment_audit_events",
+        "parameters": [
+          {
+            "description": "Events per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Events per page.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventListPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Deployment Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-events/export": {
+      "get": {
+        "description": "Every matching audit event on the deployment as CSV, newest first. The deployment operator only.",
+        "operationId": "audit-export_deployment_audit_events",
+        "parameters": [
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Export Deployment Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
     "/api/v1/admin/blocked-emails": {
       "get": {
         "description": "List the addresses and domains blocked from holding an account on this deployment, newest first.",
@@ -50984,6 +51527,357 @@
         "summary": "Delete Organization Alias",
         "tags": [
           "aliases"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/audit-events": {
+      "get": {
+        "description": "Who changed which key, budget, guardrail, member, policy or other audited setting in your\norganization, newest first. Organization owners and admins only.",
+        "operationId": "audit-list_organization_audit_events",
+        "parameters": [
+          {
+            "description": "Events per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Events per page.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventListPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/audit-events/export": {
+      "get": {
+        "description": "Every matching audit event in your organization as CSV, newest first. Organization owners\nand admins only.",
+        "operationId": "audit-export_organization_audit_events",
+        "parameters": [
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Export Organization Audit Events",
+        "tags": [
+          "audit"
         ]
       }
     },
