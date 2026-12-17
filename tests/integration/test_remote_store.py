@@ -376,6 +376,30 @@ async def test_a_poll_waits_for_a_command_without_holding_a_transaction(
     assert [(command.command_id, command.text) for command in commands] == [("cmd_waited1", "Run the tests")]
 
 
+async def test_a_poll_whose_runner_has_gone_leaves_its_commands_for_the_next_poll(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    await _service(async_db, keys).poll_commands(owner.user_id, runner_id, wait_s=0)
+    left = [False]
+
+    async def sleep(seconds: float) -> None:
+        message = MessageCommand(kind=RemoteCommandKind.MESSAGE, command_id="cmd_leftover", text="Run the tests")
+        await _service(async_db, keys).send_command(owner.user_id, session_id, message)
+        left[0] = True
+
+    async def gone() -> bool:
+        return left[0]
+
+    uow = UnitOfWork(async_db)
+    polling = RemoteSessionService(uow, RemoteRepositories.on(uow), keys=keys, sleep=sleep)
+
+    assert await polling.poll_commands(owner.user_id, runner_id, wait_s=10, gone=gone) == []
+    commands = await _service(async_db, keys).poll_commands(owner.user_id, runner_id, wait_s=0)
+    assert [command.command_id for command in commands] == ["cmd_leftover"]
+
+
 async def test_a_poll_with_nothing_queued_returns_empty_at_its_deadline(
     async_db: AsyncSession, keys: ContentKeyPort
 ) -> None:

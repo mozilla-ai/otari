@@ -262,13 +262,24 @@ class RemoteSessionService:
             )
             return _receipt(queued)
 
-    async def poll_commands(self, user_id: str, runner_id: str, *, wait_s: float) -> list[RunnerCommand]:
+    async def poll_commands(
+        self,
+        user_id: str,
+        runner_id: str,
+        *,
+        wait_s: float,
+        gone: Callable[[], Awaitable[bool]] | None = None,
+    ) -> list[RunnerCommand]:
         """Claims what is queued for the runner, waiting up to ``wait_s`` for something to arrive.
 
-        Each check is its own Unit of Work, so no database connection is held while waiting.
+        Each check is its own Unit of Work, so no database connection is held while waiting. Once
+        ``gone`` says the runner stopped listening, nothing more is claimed: a command claimed for a
+        runner that never reads it would be lost.
         """
         deadline = self._clock() + timedelta(seconds=min(max(wait_s, 0.0), MAX_POLL_WAIT_S))
         while True:
+            if gone is not None and await gone():
+                return []
             commands = await self._claim(user_id, runner_id)
             remaining = (deadline - self._clock()).total_seconds()
             if commands or remaining <= 0:

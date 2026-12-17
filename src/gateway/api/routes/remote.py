@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Header, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Path, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from gateway.api.deps.remote import (
@@ -169,6 +169,7 @@ async def refresh_remote_runner(
 
 @runner_router.post("/runners/{runner_id}/poll", openapi_extra=_RUN)
 async def poll_remote_commands(
+    request: Request,
     runner_id: RunnerId,
     caller: RemoteRunnerCallerDep,
     remote: RemoteSessionServiceDep,
@@ -178,7 +179,8 @@ async def poll_remote_commands(
 
     Each command is handed out once. Polling also tells the gateway the runner is reachable.
     """
-    return RunnerCommandBatch(commands=await remote.poll_commands(caller.user_id, runner_id, wait_s=wait))
+    commands = await remote.poll_commands(caller.user_id, runner_id, wait_s=wait, gone=request.is_disconnected)
+    return RunnerCommandBatch(commands=commands)
 
 
 @runner_router.post("/runners/{runner_id}/sessions/{session_id}/events", openapi_extra=_RUN)
