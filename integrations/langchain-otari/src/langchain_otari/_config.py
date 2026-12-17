@@ -44,16 +44,33 @@ def _validate_gateway_url(value: str) -> None:
 def gateway_settings(values: dict[str, Any]) -> dict[str, Any]:
     """Resolve Otari credentials before the parent model can read OpenAI defaults."""
     settings = values.copy()
-    if not (settings.get("base_url") or settings.get("openai_api_base")):
-        settings["base_url"] = os.getenv("OTARI_BASE_URL") or DEFAULT_BASE_URL
-    for field in ("base_url", "openai_api_base"):
-        if settings.get(field):
-            _validate_gateway_url(settings[field])
+    alias = settings.pop("openai_api_base", None)
+    root = settings.get("base_url") or alias or os.getenv("OTARI_BASE_URL") or DEFAULT_BASE_URL
+    _validate_gateway_url(root)
+    settings["base_url"] = root
     if "api_key" not in settings and "openai_api_key" not in settings:
         settings["api_key"] = os.getenv("OTARI_API_KEY")
     api_key = settings.get("api_key", settings.get("openai_api_key"))
     if not api_key or (isinstance(api_key, str) and not api_key.strip()):
         raise ValueError("Set the `OTARI_API_KEY` environment variable or pass a nonempty `api_key`.")
+    return settings
+
+
+def model_settings(values: dict[str, Any], *, chat: bool = False) -> dict[str, Any]:
+    """The OpenAI SDK follows redirects by default, including POSTs across origins."""
+    settings = gateway_settings(values)
+    for field in ("http_client", "http_async_client"):
+        if getattr(settings.get(field), "follow_redirects", False):
+            raise ValueError("Otari HTTP clients must disable automatic redirects.")
+    # LangChain builds its own non-redirecting clients for explicit proxies.
+    if chat:
+        settings.setdefault("openai_proxy", os.getenv("OPENAI_PROXY"))
+    if not settings.get("openai_proxy"):
+        local = is_loopback_http(httpx.URL(settings["base_url"]))
+        if settings.get("http_client") is None and settings.get("client") is None:
+            settings["http_client"] = httpx.Client(follow_redirects=False, trust_env=not local)
+        if settings.get("http_async_client") is None and settings.get("async_client") is None:
+            settings["http_async_client"] = httpx.AsyncClient(follow_redirects=False, trust_env=not local)
     return settings
 
 

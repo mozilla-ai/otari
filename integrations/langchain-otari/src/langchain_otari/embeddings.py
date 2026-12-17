@@ -7,7 +7,7 @@ from typing import Any, Literal
 from langchain_openai import OpenAIEmbeddings
 from pydantic import ConfigDict, Field, model_validator
 
-from ._config import gateway_settings
+from ._config import model_settings
 
 
 def _require_float(options: dict[str, Any]) -> None:
@@ -39,7 +39,7 @@ class OtariEmbeddings(OpenAIEmbeddings):
     def _otari_environment(cls, values: Any) -> Any:
         if not isinstance(values, dict):
             return values
-        settings = gateway_settings(values)
+        settings = model_settings(values)
         _require_float(settings)
         settings.pop("encoding_format", None)
         model_kwargs = settings.get("model_kwargs") or {}

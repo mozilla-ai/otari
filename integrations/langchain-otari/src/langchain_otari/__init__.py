@@ -14,7 +14,7 @@ from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, model_validator
 
-from ._config import DEFAULT_BASE_URL, gateway_settings
+from ._config import DEFAULT_BASE_URL, model_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
 from .callbacks import OtariUsageCallbackHandler
 from .embeddings import OtariEmbeddings
@@ -139,7 +139,7 @@ class ChatOtari(ChatOpenAI):
         """Fill ``base_url`` and ``api_key`` from the Otari variables, before ChatOpenAI looks for its own."""
         if not isinstance(values, dict):
             return values
-        values = gateway_settings(values)
+        values = model_settings(values, chat=True)
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values

@@ -179,3 +179,52 @@ def test_embeddings_reject_non_numeric_formats(options: dict) -> None:
         asyncio.run(model.aembed_documents(["text"], **options))
     with pytest.raises(ValueError, match="encoding_format"):
         asyncio.run(model.aembed_query("text", **options))
+
+
+@pytest.mark.parametrize("adapter", [ChatOtari, OtariEmbeddings])
+@pytest.mark.parametrize(
+    ("base_url", "alias"),
+    [(None, "https://safe.example/v1"), ("https://safe.example/v1", "http://unused.example/v1")],
+)
+def test_validate_only_effective_gateway(monkeypatch, adapter, base_url, alias):
+    monkeypatch.setenv("OPENAI_API_BASE", "http://untrusted.example/v1")
+    model = adapter(model="alias", api_key="test", base_url=base_url, openai_api_base=alias)
+    assert model.openai_api_base == "https://safe.example/v1"
+    assert str(model.client._client.base_url) == "https://safe.example/v1/"
+    assert str(model.async_client._client.base_url) == "https://safe.example/v1/"
+
+
+@pytest.mark.parametrize("adapter", [ChatOtari, OtariEmbeddings])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_gateway_redirect_never_replays_body(monkeypatch, adapter, asynchronous):
+    from openai import APIStatusError
+
+    seen = []
+
+    def respond(request):
+        seen.append(request.url.host)
+        if len(seen) > 1:
+            pytest.fail("redirect replayed the request")
+        return httpx.Response(307, headers={"Location": "http://untrusted.example/v1"})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", transport.handle_request)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport.handle_async_request)
+    monkeypatch.delenv("OTARI_TRUSTED_HTTP_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_PROXY", raising=False)
+    model = adapter(model="alias", api_key="test", base_url="https://safe.example/v1", max_retries=0)
+    with pytest.raises(APIStatusError) as caught:
+        if asynchronous:
+            asyncio.run(model.ainvoke("hello") if adapter is ChatOtari else model.aembed_query("hello"))
+        elif adapter is ChatOtari:
+            model.invoke("hello")
+        else:
+            model.embed_query("hello")
+    assert caught.value.status_code == 307
+    assert seen == ["safe.example"]
+
+
+@pytest.mark.parametrize("adapter", [ChatOtari, OtariEmbeddings])
+def test_custom_redirecting_client_is_rejected(adapter):
+    with httpx.Client(follow_redirects=True) as client, pytest.raises(ValueError, match="redirects"):
+        adapter(model="alias", api_key="test", http_client=client)

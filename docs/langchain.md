@@ -51,6 +51,10 @@ opt-in sends credentials and request data in cleartext. Keep it unset on
 untrusted networks. The MCP toolkit bypasses environment proxies for
 loopback HTTP. For other adapters, include local hosts in `NO_PROXY`.
 
+Configure the final API URL directly. Chat and embedding clients do not
+follow redirects. Custom HTTP clients must disable automatic redirects.
+A nonempty `base_url` takes precedence over `openai_api_base`.
+
 Explicit `api_key` and `base_url` arguments override the environment.
 `ChatOtari` never reads `OPENAI_API_KEY`.
 
