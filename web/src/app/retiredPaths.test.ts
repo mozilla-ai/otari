@@ -108,9 +108,10 @@ describe("retired paths", () => {
   })
 
   it("opens API keys on the path oh-my-pi's login links to", async () => {
-    const landed = await open("/settings/api-keys")
+    const landed = await open("/settings/api-keys?scope=all")
 
     expect(landed.path).toBe("/keys")
+    expect(landed.search).toEqual({ scope: "all" })
     expect(landed.entries).toBe(1)
   })
 
