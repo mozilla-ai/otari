@@ -20,6 +20,7 @@ import {
   statusApplies,
   windowFor,
 } from "./observeSearch"
+import { rememberRange } from "./rememberedRange"
 import { useObserveScope } from "./useObserveScope"
 import { useViewWorkspace } from "./viewWorkspace"
 
@@ -127,6 +128,7 @@ export function ObserveFilterBar({
   ]
   const pickRange = (value: string) => {
     if (value === CUSTOM) return
+    if (view !== "usage") rememberRange(value)
     patch(
       value === TODAY
         ? { range: "", start_date: localMidnightIso(), end_date: "" }

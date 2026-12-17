@@ -992,6 +992,20 @@ describe("Home, the window", () => {
     )
   })
 
+  it("remembers the window picked, the default included", async () => {
+    const user = userEvent.setup()
+    localStorage.clear()
+    mockApi()
+    await renderHome("/")
+    const picker = await screen.findByRole("radiogroup", { name: "Window" })
+
+    await user.click(within(picker).getByRole("radio", { name: "7D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("7d")
+
+    await user.click(within(picker).getByRole("radio", { name: "30D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("30d")
+  })
+
   it("reads an old 90-day link as 3M, and a retired or unknown one as 30D", async () => {
     mockApi()
     await renderHome("/?period=90d")

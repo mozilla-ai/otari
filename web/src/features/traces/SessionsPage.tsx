@@ -17,6 +17,7 @@ import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
+import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useOrganizationContext } from "@/shared/api/organizations"
@@ -440,6 +441,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             }
             onPreset={(preset) => {
               pendingSelection.current = ""
+              rememberRange(preset.key)
               url.patch({
                 range: preset.key,
                 start_date: "",

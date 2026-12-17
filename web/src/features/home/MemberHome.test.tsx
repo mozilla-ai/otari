@@ -631,6 +631,19 @@ describe("MemberHome, by provider", () => {
     return table
   }
 
+  it("remembers the window picked, the default included", async () => {
+    const user = userEvent.setup()
+    localStorage.clear()
+    await renderMemberHome({ windowCost: 2, periodCost: 2 })
+    const picker = await screen.findByRole("radiogroup", { name: "Window" })
+
+    await user.click(within(picker).getByRole("radio", { name: "7D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("7d")
+
+    await user.click(within(picker).getByRole("radio", { name: "30D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("30d")
+  })
+
   it("offers Providers beside their keys and models", async () => {
     await renderMemberHome({ windowCost: 2, periodCost: 2 })
     const cuts = await screen.findByRole("radiogroup", {

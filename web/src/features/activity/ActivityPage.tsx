@@ -28,6 +28,7 @@ import {
   type ManualRates,
   SetPriceDialog,
 } from "@/features/models/SetPriceDialog"
+import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
@@ -792,7 +793,8 @@ function ActivityPageContent({
 
   // A rolling preset clears any explicit bounds; a timeline selection sets them
   // (the preset key is left as-is, since it still names the extent).
-  const pickPreset = (preset: RangePreset) => {
+  // Restoring the full extent is not a choice of window, so it remembers nothing.
+  const applyPreset = (preset: RangePreset) => {
     // Re-picking the preset that is already active is the explicit "re-anchor to
     // now" gesture. It leaves the URL untouched, so the effect that snapshots the
     // window never fires; do it here instead. (Going *to* a different preset, or
@@ -807,6 +809,31 @@ function ActivityPageContent({
       return
     }
     url.patch({ range: preset.key, start_date: "", end_date: "" })
+  }
+  const pickPreset = (preset: RangePreset) => {
+    rememberRange(preset.key)
+    applyPreset(preset)
+  }
+  // The restored range stays in the URL even when it is the default: a bare URL
+  // reopens on the remembered range, not the one on screen.
+  const restoreExtent = (preset: RangePreset) => {
+    if (preset.key === range && !startParam && !endParam) {
+      applyPreset(preset)
+      return
+    }
+    navigate({
+      to: ".",
+      search: (prev) => {
+        const next: DashboardSearch = {
+          ...(prev as DashboardSearch),
+          range: preset.key,
+        }
+        delete next.start_date
+        delete next.end_date
+        return next
+      },
+      replace: true,
+    })
   }
   const pickCustom = (startIso: string, endIso: string) =>
     url.patch({ start_date: startIso, end_date: endIso })
@@ -954,7 +981,7 @@ function ActivityPageContent({
             onPreset={pickPreset}
             onSelectRange={pickCustom}
             onSelectFull={() =>
-              extentPreset ? pickPreset(extentPreset) : undefined
+              extentPreset ? restoreExtent(extentPreset) : undefined
             }
             series={timelineSeries}
             bucket={extentBucket}
