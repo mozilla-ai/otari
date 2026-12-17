@@ -44,6 +44,7 @@ from gateway.services.budgets import (
     reserve_budget,
 )
 from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets._scoped_enforcement import release as scoped_release
 
 from .conftest import _to_async_url
 from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _request_counters, _scoped, move
@@ -898,7 +899,8 @@ async def test_a_row_that_never_landed_unconfirmed_still_settles_its_hold_and_sp
     await reconcile_reservation(async_db, handle, 1.0)
 
     spent, reserved = await _counters(async_db, cap_id)
-    assert (spent, reserved) == (pytest.approx(1.0), pytest.approx(0.0))
+    assert spent == pytest.approx(1.0)
+    assert reserved == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
@@ -920,7 +922,7 @@ async def test_a_refused_tool_hold_whose_release_commit_lands_but_fails_is_not_r
 
     async def mark_release(*args: Any, **kwargs: Any) -> None:
         nonlocal released
-        await real_release(*args, **kwargs)
+        await scoped_release(*args, **kwargs)
         released = True
 
     async def release_commit_lands_then_fails() -> None:
@@ -930,7 +932,6 @@ async def test_a_refused_tool_hold_whose_release_commit_lands_but_fails_is_not_r
             released = False
             raise OperationalError("COMMIT", None, Exception("connection lost"))
 
-    real_release = _reservations.release_scoped
     with (
         patch.object(_reservations, "release_scoped", side_effect=mark_release),
         patch.object(async_db, "commit", side_effect=release_commit_lands_then_fails),
