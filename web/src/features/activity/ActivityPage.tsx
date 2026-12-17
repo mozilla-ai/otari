@@ -1029,7 +1029,13 @@ function ActivityPageContent({
               </Button>
             </div>
           ) : null}
-          <TableScrollFrame className="otari-activity-table">
+          <TableScrollFrame
+            className={
+              showUser
+                ? "otari-activity-table"
+                : "otari-activity-table otari-activity-table--no-user"
+            }
+          >
             <DataTable
               mobileLayout="cards"
               ariaLabel="Activity log"
