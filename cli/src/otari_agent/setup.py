@@ -2097,6 +2097,21 @@ def pi_environment() -> dict[str, str]:
     return env
 
 
+def codex_remote_home() -> Path:
+    """A Codex home for Otari Remote holding only the profile ``otari setup`` wrote for Codex, so the
+    Codex it runs uses Otari with this machine's key and cannot reach the user's own Codex login. A
+    ``SetupError`` with reason ``not_set_up`` means this machine has no Otari for Codex.
+    """
+    manifest, key = _connection()
+    profile = _codex_profile()
+    if not manifest.get("url") or key is None or profile.is_symlink() or not profile.is_file():
+        raise SetupError("Codex is not set up for Otari on this machine. Run: otari setup", reason="not_set_up")
+    home = _state_dir() / "codex-remote"
+    with _state_lock():
+        write_private(home / "config.toml", profile.read_text(encoding="utf-8"))
+    return home
+
+
 def _installed_as(parts: tuple[str, ...], folder: str) -> str:
     """This distribution was called otari-agent before it reached PyPI."""
     # The last one: the folder is the one the installer's own directory ends in, whatever a parent is called.
