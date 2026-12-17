@@ -2891,6 +2891,35 @@
         "title": "ApprovalResolvedPayload",
         "type": "object"
       },
+      "ApproveCommand": {
+        "additionalProperties": false,
+        "description": "Lets the tool call waiting on ``approval_id`` run. Taken once, and only while it waits.",
+        "properties": {
+          "approval_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "approve",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind",
+          "approval_id"
+        ],
+        "title": "ApproveCommand",
+        "type": "object"
+      },
       "AudioContent": {
         "description": "Audio provided to or from an LLM.",
         "properties": {
@@ -7932,6 +7961,17 @@
             "title": "Agent",
             "type": "string"
           },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteSessionMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to ``approval`` for an agent that can hold a tool call, and to ``auto`` for one that cannot, which takes no other mode."
+          },
           "model": {
             "anyOf": [
               {
@@ -8702,6 +8742,35 @@
           "confirm_email"
         ],
         "title": "DeleteAccountRequest",
+        "type": "object"
+      },
+      "DenyCommand": {
+        "additionalProperties": false,
+        "description": "Refuses the tool call waiting on ``approval_id``. Taken once, and only while it waits.",
+        "properties": {
+          "approval_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "deny",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind",
+          "approval_id"
+        ],
+        "title": "DenyCommand",
         "type": "object"
       },
       "DeploymentAdminAccessPublic": {
@@ -26472,6 +26541,7 @@
                   "session.closed": "#/components/schemas/SessionClosed",
                   "session.created": "#/components/schemas/SessionCreated",
                   "session.failed": "#/components/schemas/SessionFailed",
+                  "session.mode_changed": "#/components/schemas/SessionModeChanged",
                   "session.ready": "#/components/schemas/SessionReady",
                   "session.runner_lost": "#/components/schemas/SessionRunnerLost",
                   "tool.completed": "#/components/schemas/ToolCompleted",
@@ -26498,6 +26568,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/SessionClosed"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionModeChanged"
                 },
                 {
                   "$ref": "#/components/schemas/TurnStarted"
@@ -26554,6 +26627,7 @@
           "session.runner_lost",
           "session.failed",
           "session.closed",
+          "session.mode_changed",
           "turn.started",
           "turn.completed",
           "turn.interrupted",
@@ -26619,6 +26693,16 @@
         "title": "RemoteRunnerPublic",
         "type": "object"
       },
+      "RemoteSessionMode": {
+        "description": "What a session's agent may do without asking. The runner enforces it, not the client.\n\n``approval`` holds each tool call that changes something until its user decides, ``plan`` refuses\nthose calls, and ``auto`` runs them. Reading tools run in every mode.",
+        "enum": [
+          "approval",
+          "plan",
+          "auto"
+        ],
+        "title": "RemoteSessionMode",
+        "type": "string"
+      },
       "RemoteSessionPublic": {
         "description": "A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date.",
         "properties": {
@@ -26638,6 +26722,9 @@
           "last_sequence": {
             "title": "Last Sequence",
             "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RemoteSessionMode"
           },
           "model": {
             "anyOf": [
@@ -26679,6 +26766,7 @@
           "agent",
           "model",
           "state",
+          "mode",
           "last_sequence",
           "created_at",
           "updated_at"
@@ -27733,7 +27821,7 @@
         "type": "object"
       },
       "RunnerCommand": {
-        "description": "A command as its runner receives it. ``start`` carries the session's project, agent and model;\n``message`` carries the text.",
+        "description": "A command as its runner receives it. ``start`` carries the session's project, agent, model and\nmode; ``message`` carries the text, ``approve`` and ``deny`` the approval, ``set_mode`` the mode.",
         "properties": {
           "agent": {
             "anyOf": [
@@ -27746,12 +27834,33 @@
             ],
             "title": "Agent"
           },
+          "approval_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
           "command_id": {
             "title": "Command Id",
             "type": "string"
           },
           "kind": {
             "$ref": "#/components/schemas/RunnerCommandKind"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemoteSessionMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model": {
             "anyOf": [
@@ -27853,7 +27962,10 @@
           "start",
           "message",
           "interrupt",
-          "close"
+          "close",
+          "approve",
+          "deny",
+          "set_mode"
         ],
         "title": "RunnerCommandKind",
         "type": "string"
@@ -29531,6 +29643,11 @@
             "title": "Agent",
             "type": "string"
           },
+          "mode": {
+            "$ref": "#/components/schemas/RemoteSessionMode",
+            "default": "auto",
+            "description": "Sessions created before modes existed ran every tool, as ``auto`` does."
+          },
           "model": {
             "anyOf": [
               {
@@ -29624,6 +29741,82 @@
           "payload"
         ],
         "title": "SessionFailed",
+        "type": "object"
+      },
+      "SessionModeChanged": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SessionModeChangedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.mode_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionModeChanged",
+        "type": "object"
+      },
+      "SessionModeChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RemoteSessionMode"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "SessionModeChangedPayload",
         "type": "object"
       },
       "SessionModelPublic": {
@@ -29841,6 +30034,33 @@
           "payload"
         ],
         "title": "SessionRunnerLost",
+        "type": "object"
+      },
+      "SetModeCommand": {
+        "additionalProperties": false,
+        "description": "Switches the session's mode for the tool calls that follow. Switching to ``auto`` approves a\ncall that is waiting, and switching to ``plan`` denies it.",
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "set_mode",
+            "title": "Kind",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RemoteSessionMode"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind",
+          "mode"
+        ],
+        "title": "SetModeCommand",
         "type": "object"
       },
       "SetPasswordRequest": {
@@ -65724,7 +65944,7 @@
     },
     "/api/v1/remote/sessions/{session_id}/commands": {
       "post": {
-        "description": "Queue a message, an interrupt or a close for the session's runner.\n\nA message is refused with 409 while a turn is running or queued, and an interrupt while none\nis. Sending the same `command_id` again returns the first command's receipt.",
+        "description": "Queue a message, an interrupt, a close, a decision on a waiting tool call, or a mode switch for\nthe session's runner.\n\nA message is refused with 409 while a turn is running or queued, and an interrupt while none\nis. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and\neach approval takes one decision. Sending the same `command_id` again returns the first\ncommand's receipt.",
         "operationId": "remote-send_remote_command",
         "parameters": [
           {
@@ -65751,6 +65971,15 @@
                   },
                   {
                     "$ref": "#/components/schemas/CloseCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ApproveCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DenyCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetModeCommand"
                   }
                 ],
                 "title": "Command"

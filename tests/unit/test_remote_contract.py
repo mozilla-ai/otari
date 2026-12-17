@@ -102,6 +102,7 @@ def test_every_open_state_can_be_closed() -> None:
         (RemoteSessionState.READY, RemoteEventType.SESSION_RUNNER_LOST),
         (RemoteSessionState.READY, RemoteEventType.SESSION_READY),
         (RemoteSessionState.FAILED, RemoteEventType.SESSION_READY),
+        (RemoteSessionState.FAILED, RemoteEventType.SESSION_MODE_CHANGED),
     ],
 )
 def test_refused_transitions(state: RemoteSessionState, event: RemoteEventType) -> None:
@@ -118,6 +119,17 @@ def test_turn_output_keeps_the_state_and_arrives_only_during_a_turn(event: Remot
     for state in (RemoteSessionState.CREATED, RemoteSessionState.READY, RemoteSessionState.FAILED):
         with pytest.raises(RemoteSessionTransitionError):
             next_session_state(state, event)
+
+
+def test_a_mode_change_keeps_the_state_of_any_open_session() -> None:
+    for state in set(RemoteSessionState) - {RemoteSessionState.FAILED, RemoteSessionState.CLOSED}:
+        assert next_session_state(state, RemoteEventType.SESSION_MODE_CHANGED) is state
+
+
+def test_a_runner_back_from_a_loss_can_report_how_its_approval_ended() -> None:
+    assert (
+        next_session_state(RemoteSessionState.UNKNOWN, RemoteEventType.APPROVAL_RESOLVED) is RemoteSessionState.RUNNING
+    )
 
 
 def _turn_started(**changes: Any) -> dict[str, Any]:

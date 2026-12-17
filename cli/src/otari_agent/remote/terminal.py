@@ -13,6 +13,7 @@ import click
 import httpx
 
 from otari_agent import ui
+from otari_agent.remote import contract
 from otari_agent.remote.client import (
     HELP,
     ClientError,
@@ -85,7 +86,7 @@ def sessions_command(url: str, allow_http: bool) -> None:
     for session in _run(url, allow_http, RemoteClient.sessions):
         click.echo(
             f"{session['id']}\t{session['state']}\t{session['project_id']}\t{session['agent']}"
-            f"\trunner {session['runner_reachability']}\t{session['updated_at']}"
+            f"\t{session['mode']}\trunner {session['runner_reachability']}\t{session['updated_at']}"
         )
 
 
@@ -94,9 +95,23 @@ def sessions_command(url: str, allow_http: bool) -> None:
 @click.option("--runner", "runner_id", help="The runner to start on. Default: the one online runner offering it.")
 @click.option("--agent", help="The agent to run. Default: pi when the runner offers it.")
 @click.option("--model", help="The model the agent uses, as the agent names it.")
+@click.option(
+    "--mode",
+    type=click.Choice(sorted(contract.MODES)),
+    help=(
+        "approval asks you before each tool call that changes something, plan refuses those calls, auto runs them."
+        " Default: approval when the agent can hold a call, else auto."
+    ),
+)
 @_gateway
 def start_command(
-    project_id: str, runner_id: str | None, agent: str | None, model: str | None, url: str, allow_http: bool
+    project_id: str,
+    runner_id: str | None,
+    agent: str | None,
+    model: str | None,
+    mode: str | None,
+    url: str,
+    allow_http: bool,
 ) -> None:
     """Start a session in one of your runners' projects, and attach to it."""
 
@@ -109,7 +124,7 @@ def start_command(
             if not named:
                 raise ClientError(f"No runner {runner_id}. List them: otari remote runners")
             runner = named[0]
-        session = await client.create(runner["id"], project_id, pick_agent(runner, agent), model)
+        session = await client.create(runner["id"], project_id, pick_agent(runner, agent), model, mode)
         await _attach(client, session["id"])
 
     _run(url, allow_http, work)

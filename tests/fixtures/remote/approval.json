@@ -1,5 +1,5 @@
 {
-  "description": "A tool call waits for a decision: one expires, which the agent takes as a denial, and one is approved.",
+  "description": "A tool call waits for a decision: one expires, which the agent takes as a denial, and one is approved. Then the session switches to plan mode.",
   "final_state": "ready",
   "events": [
     {
@@ -13,7 +13,8 @@
         "runner_id": "rn_laptop",
         "project_id": "prj_otari",
         "agent": "pi",
-        "model": "otari/claude-sonnet"
+        "model": "otari/claude-sonnet",
+        "mode": "approval"
       }
     },
     {
@@ -132,6 +133,17 @@
       "occurred_at": "2026-12-17T10:00:10Z",
       "turn_id": "turn_01",
       "payload": {}
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0011",
+      "session_id": "rs_01",
+      "sequence": 11,
+      "type": "session.mode_changed",
+      "occurred_at": "2026-12-17T10:00:11Z",
+      "payload": {
+        "mode": "plan"
+      }
     }
   ]
 }

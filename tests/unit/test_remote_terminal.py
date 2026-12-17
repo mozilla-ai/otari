@@ -30,7 +30,9 @@ class _Gateway:
         self.cursors: list[int] = []
         self.changed = asyncio.Condition()
         self.turn: asyncio.Task[None] | None = None
-        self._record("session.created", {"agent": "fake", "project_id": "demo"})
+        self.decisions: dict[str, asyncio.Future[str]] = {}
+        self.decided: list[dict[str, Any]] = []
+        self._record("session.created", {"agent": "fake", "project_id": "demo", "mode": "approval"})
         self._record("session.ready", {})
 
     def _record(self, event_type: str, payload: dict[str, Any], turn_id: str | None = None) -> None:
@@ -48,6 +50,13 @@ class _Gateway:
         turn = f"turn_{command_id}"
         await self.record("turn.started", {"command_id": command_id, "text": text}, turn)
         try:
+            if text.startswith("change:"):
+                approval_id = f"apr_{command_id}"
+                self.decisions[approval_id] = asyncio.get_running_loop().create_future()
+                asked = {"approval_id": approval_id, "tool": "bash", "summary": text.removeprefix("change:").strip()}
+                await self.record("approval.requested", {**asked, "expires_at": "2026-12-17T10:05:00Z"}, turn)
+                outcome = await self.decisions[approval_id]
+                await self.record("approval.resolved", {"approval_id": approval_id, "outcome": outcome}, turn)
             await asyncio.sleep(self.delay)
         except asyncio.CancelledError:
             await self.record("turn.interrupted", {}, turn)
@@ -77,6 +86,11 @@ class _Gateway:
                 self.turn.cancel()
             elif body["kind"] == "close":
                 await self.record("session.closed", {})
+            elif body["kind"] in ("approve", "deny", "set_mode"):
+                self.decided.append(body)
+                decision = self.decisions.get(body.get("approval_id", ""))
+                if decision is not None and not decision.done():
+                    decision.set_result("approved" if body["kind"] == "approve" else "denied")
             return httpx.Response(202, json={"command_id": body["command_id"], "status": "queued"})
         return httpx.Response(404, json={"detail": "Session not found"})
 
@@ -125,8 +139,42 @@ async def test_a_message_is_answered_and_input_ending_detaches_once_it_is() -> N
 
     screen = await _attached(gateway, _typed("hello"))
 
-    assert screen == "[session rs_term: fake in demo]\n[ready]\n> hello\nYou said: hello\n"
+    assert screen == "[session rs_term: fake in demo, approval mode]\n[ready]\n> hello\nYou said: hello\n"
     assert [kind for kind, _, _ in gateway.commands] == ["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("typed", "outcome"), [("/approve", "approved"), ("/deny", "denied")])
+async def test_a_waiting_tool_call_is_answered_from_the_terminal(typed: str, outcome: str) -> None:
+    gateway = _Gateway()
+    screen = _Screen()
+    transcript = Transcript(screen)
+
+    async def lines() -> AsyncIterator[str]:
+        yield "change: rm -rf build\n"
+        async with asyncio.timeout(_TIMEOUT):
+            while transcript.approval is None:
+                await asyncio.sleep(0.01)
+        yield typed + "\n"
+
+    await asyncio.wait_for(attach(_client(gateway), _SESSION, lines(), transcript), _TIMEOUT)
+
+    [asked] = gateway.decisions
+    assert [(body["kind"], body["approval_id"]) for body in gateway.decided] == [(typed.removeprefix("/"), asked)]
+    assert "[bash wants to run: rm -rf build. /approve or /deny]\n" in screen.text
+    assert f"[{outcome}]\n" in screen.text
+    assert transcript.approval is None
+
+
+@pytest.mark.asyncio
+async def test_approve_with_nothing_waiting_and_mode_switches_are_checked_before_sending() -> None:
+    gateway = _Gateway()
+
+    screen = await _attached(gateway, _typed("/approve", "/mode nope", "/mode plan"))
+
+    assert "[no tool call is waiting for a decision]\n" in screen
+    assert "[/mode takes approval, plan or auto]\n" in screen
+    assert gateway.decided == [{"command_id": gateway.decided[0]["command_id"], "kind": "set_mode", "mode": "plan"}]
 
 
 @pytest.mark.asyncio

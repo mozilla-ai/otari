@@ -1862,6 +1862,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/rate_limits/rate_limit_rule_repository.py",
         "baseline": ("gateway/services/rate_limits/_service.py",),
     },
+    "gateway.models.remote.RemoteApproval": {
+        "repository": "gateway/repositories/remote/remote_approval_repository.py",
+        "baseline": (),
+    },
     "gateway.models.remote.RemoteCommand": {
         "repository": "gateway/repositories/remote/remote_command_repository.py",
         "baseline": (),

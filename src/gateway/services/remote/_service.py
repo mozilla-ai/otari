@@ -17,12 +17,15 @@ from gateway.exceptions.remote_exceptions import (
     RemoteSessionRefusedError,
 )
 from gateway.models.remote import (
+    ApprovalDecision,
+    ApprovalOutcome,
     RemoteCommand,
     RemoteCommandKind,
     RemoteCommandStatus,
     RemoteEventType,
     RemoteRunner,
     RemoteSession,
+    RemoteSessionMode,
     RemoteSessionState,
     RunnerCommandKind,
     RunnerReachability,
@@ -36,7 +39,11 @@ from gateway.schemas.remote import (
     MAX_POLL_WAIT_S,
     REMOTE_SCHEMA_VERSION,
     AgentDescriptor,
+    ApprovalRequested,
+    ApprovalResolved,
+    ApproveCommand,
     CreateRemoteSessionRequest,
+    DenyCommand,
     MessageCommand,
     RemoteCommandReceipt,
     RemoteEvent,
@@ -47,6 +54,8 @@ from gateway.schemas.remote import (
     RunnerCommandAck,
     RunnerEvent,
     RunnerRegistration,
+    SessionModeChanged,
+    SetModeCommand,
 )
 from gateway.schemas.remote import (
     RemoteCommand as ClientCommand,
@@ -171,8 +180,13 @@ class RemoteSessionService:
             runner = await self._owned_runner(request.runner_id, user_id)
             if request.project_id not in runner.projects:
                 raise RemoteSessionRefusedError(f"runner {runner.id} does not offer project {request.project_id}")
-            if _agent(runner, request.agent) is None:
+            agent = _agent(runner, request.agent)
+            if agent is None:
                 raise RemoteSessionRefusedError(f"runner {runner.id} does not offer agent {request.agent}")
+            holds_calls = agent.capabilities.approvals
+            mode = request.mode or (RemoteSessionMode.APPROVAL if holds_calls else RemoteSessionMode.AUTO)
+            if mode != RemoteSessionMode.AUTO and not holds_calls:
+                raise RemoteSessionRefusedError(f"{request.agent} cannot hold a tool call, so it runs only in auto")
             session_id = new_remote_session_id()
             key = await new_session_key(self._keys, workspace_id=runner.workspace_id, session_id=session_id)
             session = await self._repos.sessions.add(
@@ -183,6 +197,7 @@ class RemoteSessionService:
                 project_id=request.project_id,
                 agent=request.agent,
                 model=request.model,
+                mode=mode,
                 content_key_wrapper=key.wrapper,
                 content_key_wrapped=key.wrapped,
                 now=self._clock(),
@@ -196,6 +211,7 @@ class RemoteSessionService:
                     "project_id": request.project_id,
                     "agent": request.agent,
                     "model": request.model,
+                    "mode": mode,
                 },
             )
             await self._append(session.id, user_id, key.plaintext, [created])
@@ -253,14 +269,44 @@ class RemoteSessionService:
                 agent = None if runner is None else _agent(runner, session.agent)
                 if agent is None or not agent.capabilities.interrupt:
                     raise RemoteCommandRefusedError(f"{session.agent} cannot be interrupted")
+            elif isinstance(command, ApproveCommand | DenyCommand):
+                await self._decide(session, user_id, command)
+            elif isinstance(command, SetModeCommand):
+                if state in _ENDED:
+                    raise RemoteCommandRefusedError(f"the session is {state}")
+                runner = await self._repos.runners.get_owned(session.runner_id, user_id)
+                agent = None if runner is None else _agent(runner, session.agent)
+                holds_calls = agent is not None and agent.capabilities.approvals
+                if command.mode != RemoteSessionMode.AUTO and not holds_calls:
+                    raise RemoteCommandRefusedError(f"{session.agent} cannot hold a tool call")
             queued = await self._repos.commands.add(
                 session_id=session_id,
                 command_id=command.command_id,
                 kind=RunnerCommandKind(command.kind),
                 sealed_text=sealed_text,
+                approval_id=command.approval_id if isinstance(command, ApproveCommand | DenyCommand) else None,
+                mode=command.mode if isinstance(command, SetModeCommand) else None,
                 now=self._clock(),
             )
             return _receipt(queued)
+
+    async def _decide(self, session: RemoteSession, user_id: str, command: ApproveCommand | DenyCommand) -> None:
+        """A decision is bound to its session, its approval and the deciding user, and taken once: a
+        second decision, even the same one under a new ``command_id``, is refused.
+        """
+        if session.state != RemoteSessionState.WAITING_APPROVAL:
+            raise RemoteCommandRefusedError("no tool call is waiting for a decision")
+        decision = ApprovalDecision.APPROVED if isinstance(command, ApproveCommand) else ApprovalDecision.DENIED
+        decided = await self._repos.approvals.decide(
+            session.id,
+            command.approval_id,
+            decision=decision,
+            user_id=user_id,
+            command_id=command.command_id,
+            now=self._clock(),
+        )
+        if not decided:
+            raise RemoteCommandRefusedError("this approval is no longer waiting for a decision")
 
     async def poll_commands(
         self,
@@ -445,6 +491,7 @@ class RemoteSessionService:
                         keys[session.id], command.sealed_text, session_id=session.id, command_id=command.command_id
                     )
                 start = kind == RunnerCommandKind.START
+                mode = session.mode if start else command.mode
                 delivered.append(
                     RunnerCommand(
                         session_id=session.id,
@@ -453,7 +500,9 @@ class RemoteSessionService:
                         project_id=session.project_id if start else None,
                         agent=session.agent if start else None,
                         model=session.model if start else None,
+                        mode=None if mode is None else RemoteSessionMode(mode),
                         text=text,
+                        approval_id=command.approval_id,
                     )
                 )
             return delivered
@@ -489,7 +538,11 @@ class RemoteSessionService:
     async def _check_same_command(
         self, session: RemoteSession, existing: RemoteCommand, command: ClientCommand
     ) -> None:
-        same = existing.kind == command.kind
+        same = (
+            existing.kind == command.kind
+            and existing.approval_id == getattr(command, "approval_id", None)
+            and existing.mode == getattr(command, "mode", None)
+        )
         if same and isinstance(command, MessageCommand) and existing.sealed_text is not None:
             key = await self._session_key(session)
             sent = unseal_text(key, existing.sealed_text, session_id=session.id, command_id=existing.command_id)
@@ -516,6 +569,7 @@ class RemoteSessionService:
             agent=session.agent,
             model=session.model,
             state=RemoteSessionState(session.state),
+            mode=RemoteSessionMode(session.mode),
             last_sequence=session.last_sequence,
             created_at=session.created_at,
             updated_at=session.updated_at,
@@ -527,6 +581,7 @@ class RemoteSessionService:
             raise RemoteSessionNotFoundError()
         known = await self._repos.events.sequences_of(session_id, {event.event_id for event in events})
         state = None if session.last_sequence == 0 else RemoteSessionState(session.state)
+        mode = session.mode
         sequence = session.last_sequence
         assigned: list[int] = []
         for event in events:
@@ -542,7 +597,12 @@ class RemoteSessionService:
                 fields = sorted({".".join(str(part) for part in error["loc"][1:]) for error in exc.errors()})
                 message = f"{event.type} event {event.event_id}: invalid {', '.join(fields)}"
                 raise RemoteEventRefusedError(message) from None
-            state = next_session_state(state, envelope.type)
+            before, state = state, next_session_state(state, envelope.type)
+            await self._record_approval(session_id, envelope)
+            if before == RemoteSessionState.WAITING_APPROVAL and state != RemoteSessionState.WAITING_APPROVAL:
+                await self._repos.approvals.expire_open(session_id, now=self._clock())
+            if isinstance(envelope, SessionModeChanged):
+                mode = envelope.payload.mode
             await self._repos.events.add(
                 session_id=session_id,
                 sequence=sequence,
@@ -562,6 +622,23 @@ class RemoteSessionService:
             assigned.append(sequence)
         if state is not None and sequence != session.last_sequence:
             await self._repos.sessions.update(
-                session, {"state": state, "last_sequence": sequence, "updated_at": self._clock()}
+                session, {"state": state, "mode": mode, "last_sequence": sequence, "updated_at": self._clock()}
             )
         return assigned
+
+    async def _record_approval(self, session_id: str, event: RemoteEvent) -> None:
+        if isinstance(event, ApprovalRequested):
+            if await self._repos.approvals.exists(session_id, event.payload.approval_id):
+                raise RemoteEventRefusedError(f"approval {event.payload.approval_id} was already requested")
+            await self._repos.approvals.add(
+                session_id=session_id,
+                approval_id=event.payload.approval_id,
+                turn_id=event.turn_id,
+                tool=event.payload.tool,
+                requested_at=event.occurred_at,
+                expires_at=event.payload.expires_at,
+            )
+        elif isinstance(event, ApprovalResolved):
+            await self._repos.approvals.resolve(
+                session_id, event.payload.approval_id, ApprovalOutcome(event.payload.outcome), now=self._clock()
+            )

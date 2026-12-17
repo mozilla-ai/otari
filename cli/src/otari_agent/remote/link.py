@@ -167,7 +167,11 @@ class GatewayLink:
         try:
             if kind == "start":
                 await self.runner.create_session(
-                    session_id, project_id=command["project_id"], agent=command["agent"], model=command.get("model")
+                    session_id,
+                    project_id=command["project_id"],
+                    agent=command["agent"],
+                    model=command.get("model"),
+                    mode=command.get("mode"),
                 )
             elif kind == "close":
                 if self.runner.hosts(session_id):
@@ -181,6 +185,10 @@ class GatewayLink:
                 await self.runner.send_message(session_id, command_id=command["command_id"], text=command["text"])
             elif kind == "interrupt":
                 await self.runner.interrupt(session_id)
+            elif kind in {"approve", "deny"}:
+                await self.runner.decide(session_id, command["approval_id"], approved=kind == "approve")
+            elif kind == "set_mode":
+                await self.runner.set_mode(session_id, command["mode"])
             else:
                 return "unsupported"
         except RunnerError as exc:

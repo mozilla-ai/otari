@@ -20,6 +20,7 @@ from gateway.schemas.remote import RemoteEvent
 from gateway.services.remote import next_session_state
 from otari_agent.cli import cli as otari
 from otari_agent.remote import contract
+from otari_agent.remote.adapters import Capabilities
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.process import JsonlProcess
 from otari_agent.remote.projects import Project, ProjectError, load_projects
@@ -55,8 +56,17 @@ def project(tmp_path: Path) -> Project:
     return Project("demo", tmp_path)
 
 
-def _runner(project: Project, recorder: _Recorder, *, delay: float = 0.0) -> Runner:
-    return Runner({project.id: project}, [FakeAdapter(delay=delay)], recorder)
+def _runner(project: Project, recorder: _Recorder, *, delay: float = 0.0, approval_ttl: float = 60.0) -> Runner:
+    return Runner({project.id: project}, [FakeAdapter(delay=delay)], recorder, approval_ttl=approval_ttl)
+
+
+async def _asked(runner: Runner, recorder: _Recorder, text: str) -> dict[str, Any]:
+    """Starts a turn whose tool call changes something, and returns its approval request."""
+    await runner.send_message("rs_test", command_id="cmd_client_0001", text=text)
+    async with asyncio.timeout(_TIMEOUT):
+        while "approval.requested" not in recorder.types:
+            await asyncio.sleep(0.01)
+    return next(event for event in recorder.events if event["type"] == "approval.requested")
 
 
 async def _turn(runner: Runner, text: str) -> None:
@@ -118,6 +128,156 @@ async def test_a_second_message_during_a_turn_is_refused(project: Project) -> No
 
     assert refused.value.code == "session_busy"
     assert recorder.types.count("turn.started") == 1
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_approved_call_runs_once_its_user_says_so(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None, mode="approval")
+
+    asked = await _asked(runner, recorder, "change: rm -rf build")
+    assert asked["payload"]["tool"] == "bash"
+    assert asked["payload"]["summary"] == "rm -rf build"
+    assert "tool.started" not in recorder.types
+    await runner.decide("rs_test", asked["payload"]["approval_id"], approved=True)
+    await runner.wait_idle("rs_test", _TIMEOUT)
+
+    assert recorder.types[2:6] == ["approval.requested", "approval.resolved", "tool.started", "tool.completed"]
+    assert recorder.events[3]["payload"] == {"approval_id": asked["payload"]["approval_id"], "outcome": "approved"}
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_denied_call_never_runs_and_its_decision_is_taken_once(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    asked = await _asked(runner, recorder, "change: rm -rf build")
+    approval_id = asked["payload"]["approval_id"]
+    await runner.decide("rs_test", approval_id, approved=False)
+    await runner.wait_idle("rs_test", _TIMEOUT)
+    with pytest.raises(RunnerError) as replayed:
+        await runner.decide("rs_test", approval_id, approved=True)
+
+    assert replayed.value.code == "approval_not_pending"
+    assert "tool.started" not in recorder.types
+    [answer] = [event for event in recorder.events if event["type"] == "agent.message"]
+    assert answer["payload"]["text"].endswith("(not allowed)")
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_call_expires_as_a_denial(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder, approval_ttl=0.2)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    await _asked(runner, recorder, "change: rm -rf build")
+    await runner.wait_idle("rs_test", _TIMEOUT)
+
+    [resolved] = [event for event in recorder.events if event["type"] == "approval.resolved"]
+    assert resolved["payload"]["outcome"] == "expired"
+    assert "tool.started" not in recorder.types
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "runs"), [("auto", True), ("plan", False)])
+async def test_auto_runs_and_plan_refuses_a_changing_call_without_asking(
+    project: Project, mode: str, runs: bool
+) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None, mode=mode)
+
+    await _turn(runner, "change: rm -rf build")
+
+    assert "approval.requested" not in recorder.types
+    assert ("tool.started" in recorder.types) is runs
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "outcome"), [("auto", "approved"), ("plan", "denied")])
+async def test_switching_mode_answers_a_waiting_call_as_the_new_mode_would(
+    project: Project, mode: str, outcome: str
+) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    await _asked(runner, recorder, "change: rm -rf build")
+    await runner.set_mode("rs_test", mode)
+    await runner.wait_idle("rs_test", _TIMEOUT)
+
+    assert recorder.types[3:5] == ["session.mode_changed", "approval.resolved"]
+    assert recorder.events[3]["payload"] == {"mode": mode}
+    assert recorder.events[4]["payload"]["outcome"] == outcome
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_interrupting_a_waiting_call_expires_it_before_the_turn_ends(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder, delay=0.05)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    await _asked(runner, recorder, "change: rm -rf build")
+    await runner.interrupt("rs_test")
+    await runner.wait_idle("rs_test", _TIMEOUT)
+
+    assert recorder.types[3] == "approval.resolved"
+    assert recorder.events[3]["payload"]["outcome"] == "expired"
+    assert recorder.types[-1] == "turn.interrupted"
+    assert "tool.started" not in recorder.types
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_closing_a_session_expires_its_waiting_call(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    await _asked(runner, recorder, "change: rm -rf build")
+    await runner.close("rs_test")
+
+    assert recorder.types[3] == "approval.resolved"
+    assert recorder.events[3]["payload"]["outcome"] == "expired"
+    assert recorder.types[-1] == "session.closed"
+    assert recorder.replay() is RemoteSessionState.CLOSED
+
+
+class _Ungated(FakeAdapter):
+    capabilities = Capabilities(interrupt=True, steer=False, resume=False, approvals=False)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_cannot_hold_a_call_runs_only_in_auto(project: Project) -> None:
+    recorder = _Recorder()
+    runner = Runner({project.id: project}, [_Ungated()], recorder)
+
+    with pytest.raises(RunnerError) as refused:
+        await runner.create_session("rs_test", project_id="demo", agent="fake", model=None, mode="approval")
+    assert refused.value.code == "unsupported"
+    assert recorder.events == []
+
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+    with pytest.raises(RunnerError):
+        await runner.set_mode("rs_test", "plan")
+    await _turn(runner, "change: rm -rf build")
+
+    assert "approval.requested" not in recorder.types
+    assert "tool.started" in recorder.types
     await runner.shutdown()
 
 

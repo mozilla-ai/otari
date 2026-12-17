@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from otari_agent.remote import contract
-from otari_agent.remote.adapters import Capabilities, Emit, OnExit
+from otari_agent.remote.adapters import Capabilities, Emit, Gate, OnExit
 from otari_agent.remote.process import AgentProcessError, JsonlProcess
 
 READY_TIMEOUT_S = 10.0
@@ -24,12 +25,15 @@ class FakeSession:
         native_session_id: str,
         emit: Emit,
         on_exit: OnExit,
+        gate: Gate,
     ) -> None:
         self._process = process
         self._native_session_id = native_session_id
         self._emit = emit
+        self._gate = gate
         self._turn_id: str | None = None
         self._call_id: str | None = None
+        self._questions: set[asyncio.Task[None]] = set()
         self._pump = asyncio.create_task(self._read(messages, on_exit))
 
     async def _read(self, messages: AsyncIterator[dict[str, Any]], on_exit: OnExit) -> None:
@@ -51,6 +55,14 @@ class FakeSession:
     async def close(self) -> None:
         await self._process.stop()
         await self._pump
+        for question in self._questions:
+            question.cancel()
+        await asyncio.gather(*self._questions, return_exceptions=True)
+
+    async def _answer(self, question: str, tool: str, summary: str) -> None:
+        allowed = await self._gate(tool, summary)
+        with contextlib.suppress(AgentProcessError):
+            await self._process.send({"type": "answer", "id": question, "allowed": allowed})
 
     async def translate(self, message: dict[str, Any]) -> None:
         turn_id = self._turn_id
@@ -70,6 +82,11 @@ class FakeSession:
                     contract.AGENT_MESSAGE, {"message_id": message_id, "text": message["text"]}, turn_id=turn_id
                 )
             )
+        elif kind == "ask":
+            # Answered apart from this pump, so the agent's other output and its exit still arrive.
+            question = asyncio.create_task(self._answer(str(message["id"]), message["name"], message["summary"]))
+            self._questions.add(question)
+            question.add_done_callback(self._questions.discard)
         elif kind == "tool_start":
             self._call_id = contract.new_id("call")
             payload = {"call_id": self._call_id, "tool": message["name"], "summary": message["summary"]}
@@ -85,12 +102,12 @@ class FakeSession:
 class FakeAdapter:
     name = "fake"
     label = "Fake agent"
-    capabilities = Capabilities(interrupt=True, steer=False, resume=False, approvals=False)
+    capabilities = Capabilities(interrupt=True, steer=False, resume=False, approvals=True)
 
     def __init__(self, *, delay: float | None = None) -> None:
         self._delay = delay
 
-    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit) -> FakeSession:
+    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit, gate: Gate) -> FakeSession:
         env = {"OTARI_FAKE_AGENT_DELAY": str(self._delay)} if self._delay is not None else {}
         process = await JsonlProcess.start(
             [sys.executable, "-I", "-m", "otari_agent.remote.fake_agent"], cwd=cwd, env=env
@@ -101,4 +118,4 @@ class FakeAdapter:
         except (StopAsyncIteration, TimeoutError):
             await process.stop(grace=1.0)
             raise AgentProcessError("the fake agent did not start") from None
-        return FakeSession(process, messages, str(ready.get("session_id")), emit, on_exit)
+        return FakeSession(process, messages, str(ready.get("session_id")), emit, on_exit, gate)

@@ -172,7 +172,9 @@ def test_a_message_round_trips_from_client_to_runner_and_back(
         "project_id": "prj_otari",
         "agent": "pi",
         "model": None,
+        "mode": "auto",
         "text": None,
+        "approval_id": None,
     }
     assert _poll(client, alice, runner_id) == []
     assert _ack(client, alice, runner_id, start).json()["status"] == "done"
@@ -613,19 +615,27 @@ async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
         )
     )
     shown: list[str] = []
+    transcript = Transcript(lambda text="", nl=True: shown.append(text + ("\n" if nl else "")))
 
     async def typed() -> Any:
-        for line in ("hello there", "/close"):
-            yield line + "\n"
+        yield "hello there\n"
+        yield "change: rm -rf build\n"
+        async with asyncio.timeout(15):
+            while transcript.approval is None:
+                await asyncio.sleep(0.05)
+        yield "/approve\n"
+        yield "/close\n"
 
     runner = pick_runner(await terminal.runners(), "prj_otari", None)
     session = await terminal.create(runner["id"], "prj_otari", pick_agent(runner, None), None)
-    transcript = Transcript(lambda text="", nl=True: shown.append(text + ("\n" if nl else "")))
     await asyncio.wait_for(attach(terminal, session["id"], typed(), transcript), 30)
 
     screen = "".join(shown)
-    assert screen.startswith(f"[session {session['id']}: fake in prj_otari]\n[ready]\n> hello there\n")
+    assert screen.startswith(f"[session {session['id']}: fake in prj_otari, approval mode]\n[ready]\n> hello there\n")
     assert "You said: hello there\n" in screen
+    assert "[bash wants to run: rm -rf build. /approve or /deny]\n" in screen
+    assert "[approved]\n[bash rm -rf build]\n" in screen
+    assert "You said: change: rm -rf build\n" in screen
     assert screen.endswith("[closed]\n")
     assert (await terminal.session(session["id"]))["state"] == "closed"
     serving.cancel()
