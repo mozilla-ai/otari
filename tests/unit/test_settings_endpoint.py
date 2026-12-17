@@ -307,6 +307,8 @@ def test_config_view_redacts_url_credentials() -> None:
         ("sftp://deploy:s3cr3t::pw@[bad/path", "***"),
         ("sftp://deploy:s3cr3t-pw::s3://bucket/otari", "***"),
         ("simplecache::file:///srv/otari@files", "simplecache::file:///srv/otari@files"),
+        ("https://files.internal/otari?token=prefix::suffix", "***"),
+        ("https://files.internal/otari#token=prefix::suffix", "***"),
     ],
     ids=[
         "single",
@@ -317,6 +319,8 @@ def test_config_view_redacts_url_credentials() -> None:
         "unparseable",
         "no-host",
         "at-in-path",
+        "query-split",
+        "fragment-split",
     ],
 )
 def test_files_url_credentials_are_redacted_in_the_settings_view(files_url: str, shown: str) -> None:

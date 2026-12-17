@@ -251,6 +251,22 @@ def domain_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
     return host.value == rule.value or host.value.endswith(f".{rule.value}")
 
 
+def narrower_allow_rule(first: CanonicalHost, second: CanonicalHost) -> CanonicalHost | None:
+    """What both rules permit. Two spellings of one address share only that address: a numeric name
+    such as ``134744072`` also reaches ``svc.134744072`` as a DNS suffix, which the other never granted.
+    """
+    if first.value == second.value and first.is_ip == second.is_ip:
+        return first
+    address = first.address
+    if address is not None and address == second.address:
+        return CanonicalHost(value=address.compressed, ip=address)
+    if domain_rule_matches(first, second):
+        return second
+    if domain_rule_matches(second, first):
+        return first
+    return None
+
+
 def canonicalize_domain_rules(values: list[str] | tuple[str, ...]) -> tuple[CanonicalHost, ...]:
     result: list[CanonicalHost] = []
     seen: set[tuple[str, bool]] = set()
@@ -283,11 +299,7 @@ def intersect_domain_allow_lists(
     seen: set[tuple[str, bool]] = set()
     for left in first:
         for right in second:
-            narrower: CanonicalHost | None = None
-            if domain_rule_matches(left, right):
-                narrower = right
-            elif domain_rule_matches(right, left):
-                narrower = left
+            narrower = narrower_allow_rule(left, right)
             if narrower is not None:
                 key = (narrower.value, narrower.is_ip)
                 if key not in seen:

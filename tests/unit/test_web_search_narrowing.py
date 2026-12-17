@@ -291,6 +291,27 @@ def test_ip_literal_allow_lists_intersect_by_exact_address_only() -> None:
         _narrow(entry, _config(allowed_domains=("192.0.2.1",)))
 
 
+@pytest.mark.parametrize(
+    ("workspace", "requested"),
+    [("8.8.8.8", "134744072"), ("134744072", "8.8.8.8"), ("0x08080808", "134744072")],
+    ids=["dotted-workspace", "decimal-workspace", "two-shorthands"],
+)
+def test_allow_lists_matching_by_address_keep_only_the_address(workspace: str, requested: str) -> None:
+    entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": [requested]}
+
+    narrowed = _narrow(entry, _config(allowed_domains=(workspace,)))
+
+    assert narrowed["allowed_domains"] == ["8.8.8.8"]
+
+
+def test_shorthand_allow_lists_still_intersect_as_dns_suffixes() -> None:
+    entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["svc.10.1"]}
+
+    narrowed = _narrow(entry, _config(allowed_domains=("10.1",)))
+
+    assert narrowed["allowed_domains"] == ["svc.10.1"]
+
+
 def test_unicode_and_punycode_rules_intersect_as_one_identity() -> None:
     entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["bücher.example"]}
 

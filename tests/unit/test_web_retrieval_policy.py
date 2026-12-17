@@ -247,6 +247,33 @@ def test_ip_allow_intersection_requires_exact_address() -> None:
         intersect_domain_allow_lists(first, other)
 
 
+@pytest.mark.parametrize(
+    ("workspace", "request_rule"),
+    [("8.8.8.8", "134744072"), ("134744072", "8.8.8.8"), ("0x08080808", "134744072")],
+    ids=["dotted-workspace", "decimal-workspace", "two-shorthands"],
+)
+def test_allow_intersection_by_address_keeps_only_the_address(workspace: str, request_rule: str) -> None:
+    result = intersect_domain_allow_lists(
+        canonicalize_domain_rules((workspace,)), canonicalize_domain_rules((request_rule,))
+    )
+
+    assert result is not None
+    policy = DomainPolicy(allowed=result)
+    assert policy.permits(canonicalize_host("8.8.8.8"))
+    assert policy.permits(canonicalize_host("134744072"))
+    assert not policy.permits(canonicalize_host("svc.134744072"))
+    assert not policy.permits(canonicalize_host("svc.0x08080808"))
+
+
+def test_allow_intersection_keeps_a_shorthand_rule_both_sides_wrote() -> None:
+    rules = canonicalize_domain_rules(("10.1",))
+
+    result = intersect_domain_allow_lists(rules, rules)
+
+    assert result is not None
+    assert DomainPolicy(allowed=result).permits(canonicalize_host("svc.10.1"))
+
+
 def test_disjoint_nonempty_allow_lists_fail_explicitly() -> None:
     first = canonicalize_domain_rules(("example.com",))
     second = canonicalize_domain_rules(("mozilla.org",))
