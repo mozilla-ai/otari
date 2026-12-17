@@ -57,6 +57,7 @@ import {
   accessLabel,
   ModelScopeControl,
 } from "@/features/models/ModelScopeControl"
+import { invitationExpired } from "@/features/people/addPeople"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
   type LimitTarget,
@@ -232,14 +233,6 @@ function StatusMark({
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
 const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
 const listNames = (names: string[]) => workspaceList.format(names)
-
-function invitationExpired(member: OrganizationMember): boolean {
-  return (
-    member.status === "invited" &&
-    Boolean(member.invitation_expires_at) &&
-    new Date(member.invitation_expires_at ?? "").getTime() <= Date.now()
-  )
-}
 
 // After an invite or a reissue: whether it was emailed, and the link to share
 // when it was not. A delivered link goes to the invitee's mailbox alone. Where
@@ -1240,7 +1233,11 @@ export function OrganizationMembersPage() {
                 <StatusMark status="blocked" />
               ) : (
                 <StatusMark
-                  status={invitationExpired(member) ? "expired" : member.status}
+                  status={
+                    invitationExpired(member, Date.now())
+                      ? "expired"
+                      : member.status
+                  }
                   reason={reason ?? undefined}
                 />
               )}

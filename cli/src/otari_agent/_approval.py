@@ -156,8 +156,12 @@ def _same_origin(first: str, second: str) -> bool:
     return (found := normal(first)) is not None and found == normal(second)
 
 
+def _whole_seconds(seconds: float) -> int:
+    return max(0, int(seconds + 0.999))
+
+
 def clock(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
+    whole = _whole_seconds(seconds)
     return f"{whole // 60}m {whole % 60:02d}s"
 
 
@@ -186,7 +190,7 @@ def wrapped(text: str, *, indent: int, style: Callable[[str], str] = lambda line
 
 
 def _countdown(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
+    whole = _whole_seconds(seconds)
     return f"{whole // 60}:{whole % 60:02d}"
 
 
