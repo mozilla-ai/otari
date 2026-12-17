@@ -4,6 +4,7 @@ equivalent is refused with UnsupportedParameterError.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 import uuid
@@ -307,7 +308,8 @@ async def _typed_stream_events(stream: AsyncIterator[Any]) -> AsyncIterator[Resp
 
 def _plan_chat_completion(kwargs: dict[str, Any]) -> tuple[dict[str, Any], _ResponseEcho]:
     provider = str(LLMProvider(kwargs["provider"]).value)
-    return _completion_kwargs(kwargs, provider), _ResponseEcho.from_request(kwargs)
+    echo = _ResponseEcho.from_request(kwargs)
+    return _completion_kwargs(kwargs, provider, echo), echo
 
 
 async def _run_chat_completion(
@@ -332,7 +334,7 @@ async def aresponses_via_chat_completions(
     return await _run_chat_completion(*_plan_chat_completion(kwargs), native_capture=native_capture)
 
 
-def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
+def _completion_kwargs(kwargs: dict[str, Any], provider: str, echo: _ResponseEcho) -> dict[str, Any]:
     for field in _REFUSED_FIELDS:
         if kwargs.get(field):
             raise UnsupportedParameterError(field, provider, _BRIDGE_NOTE)
@@ -358,7 +360,7 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
     out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider)
 
     if tools := kwargs.get("tools"):
-        out["tools"] = [_chat_tool(tool, provider) for tool in tools]
+        out["tools"] = _chat_tools(tools, provider, echo)
     if (tool_choice := kwargs.get("tool_choice")) is not None:
         out["tool_choice"] = _chat_tool_choice(tool_choice, provider)
     if (max_output_tokens := kwargs.get("max_output_tokens")) is not None:
@@ -500,16 +502,63 @@ def _text_of(content: Any, provider: str) -> str:
     return "".join(texts)
 
 
+def _qualified_name(namespace: str, name: str) -> str:
+    qualified = f"{namespace}__{name}"
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", qualified):
+        return qualified
+    digest = hashlib.sha256(qualified.encode()).hexdigest()[:16]
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", qualified[:47]) + "_" + digest
+
+
 def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> None:
+    name = item.get("name")
+    if item.get("namespace") and isinstance(name, str):
+        name = _qualified_name(item["namespace"], name)
     call = {
         "id": item.get("call_id"),
         "type": "function",
-        "function": {"name": item.get("name"), "arguments": item.get("arguments") or "{}"},
+        "function": {"name": name, "arguments": item.get("arguments") or "{}"},
     }
     if messages and messages[-1].get("role") == "assistant":
         messages[-1].setdefault("tool_calls", []).append(call)
         return
     messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+
+
+def _chat_tools(tools: list[Any], provider: str, echo: _ResponseEcho) -> list[dict[str, Any]]:
+    result = []
+    names: set[str] = set()
+    for raw in tools:
+        tool = _as_dict(raw)
+        if not isinstance(tool, dict) or tool.get("type") != "namespace":
+            chat = _chat_tool(tool, provider)
+            name = (chat.get("function") or {}).get("name") or chat.get("name")
+            if isinstance(name, str):
+                if name in echo.namespaces:
+                    raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
+                names.add(name)
+            result.append(chat)
+            continue
+        namespace, children = tool.get("name"), tool.get("tools")
+        if not isinstance(namespace, str) or not namespace or not isinstance(children, list) or not children:
+            raise UnsupportedParameterError("namespace tool", provider, _BRIDGE_NOTE)
+        for child in children:
+            child = _as_dict(child)
+            if (
+                not isinstance(child, dict)
+                or child.get("type") != "function"
+                or not isinstance(child.get("name"), str)
+                or not child["name"]
+                or "function" in child
+            ):
+                raise UnsupportedParameterError("namespace member", provider, _BRIDGE_NOTE)
+            qualified = _qualified_name(namespace, child["name"])
+            if qualified in names:
+                raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
+            names.add(qualified)
+            echo.namespaces[qualified] = (namespace, child["name"])
+            result.append(_chat_tool({**child, "name": qualified}, provider))
+    return result
 
 
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
@@ -557,6 +606,13 @@ def _chat_response_format(raw: Any) -> dict[str, Any] | None:
 class _ResponseEcho:
     def __init__(self, fields: dict[str, Any]) -> None:
         self.fields = fields
+        self.namespaces: dict[str, tuple[str, str]] = {}
+
+    def function_call(self, item_id: str, call_id: str, name: str, arguments: str, status: str) -> dict[str, Any]:
+        item = _function_call_item(item_id, call_id, name, arguments, status)
+        if name in self.namespaces:
+            item["namespace"], item["name"] = self.namespaces[name]
+        return item
 
     @classmethod
     def from_request(cls, kwargs: dict[str, Any]) -> _ResponseEcho:
@@ -564,7 +620,7 @@ class _ResponseEcho:
         tools = [
             tool
             for tool in (_as_dict(raw) for raw in kwargs.get("tools") or [])
-            if isinstance(tool, dict) and tool.get("type") == "function" and "function" not in tool
+            if isinstance(tool, dict) and tool.get("type") in ("function", "namespace") and "function" not in tool
         ]
         return cls(
             {
@@ -683,7 +739,7 @@ def _completion_to_response(completion: ChatCompletion, echo: _ResponseEcho) -> 
             if function is None:
                 continue
             output.append(
-                _function_call_item(_new_id("fc"), call.id, function.name, function.arguments or "", "completed")
+                echo.function_call(_new_id("fc"), call.id, function.name, function.arguments or "", "completed")
             )
     return echo.response(
         response_id=_new_id("resp"),
@@ -782,14 +838,14 @@ class _StreamTranslator:
         for state in self.tool_calls.values():
             if state.output_index is None:
                 events.extend(self._open_tool_call(state))
-            item = _function_call_item(state.item_id, state.call_id, state.name, state.arguments, "completed")
+            item = self.echo.function_call(state.item_id, state.call_id, state.name, state.arguments, "completed")
             self.output[state.output_index] = item  # type: ignore[index]
             events.append(
                 self._event(
                     "response.function_call_arguments.done",
                     item_id=state.item_id,
                     output_index=state.output_index,
-                    name=state.name,
+                    name=item["name"],
                     arguments=state.arguments,
                 )
             )
@@ -929,7 +985,9 @@ class _StreamTranslator:
     def _open_tool_call(self, state: _ToolCallState) -> list[ResponseStreamEvent]:
         events = self._close_reasoning() + self._close_text()
         state.call_id = state.call_id or _new_id("call")
-        index, added = self._open_item(_function_call_item(state.item_id, state.call_id, state.name, "", "in_progress"))
+        index, added = self._open_item(
+            self.echo.function_call(state.item_id, state.call_id, state.name, "", "in_progress")
+        )
         state.output_index = index
         events.append(added)
         if state.arguments:

@@ -1280,3 +1280,61 @@ async def test_otari_provider_usage_without_cache_writes_is_typed() -> None:
     events = [event async for event in stream]
 
     assert events[-1].response.usage.input_tokens_details.cache_write_tokens == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_namespace_round_trip(stream: bool) -> None:
+    captured: dict[str, Any] = {}
+    lookup = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    tools = [lookup, {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]}]
+    call = {"id": "call_1", "type": "function", "function": {"name": "crm__lookup", "arguments": "{}"}}
+    if stream:
+        events = await _stream(captured, [_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls")], tools=tools)
+        items = [
+            event.item for event in events if event.type in ("response.output_item.added", "response.output_item.done")
+        ]
+        assert [(item.namespace, item.name) for item in items] == [("crm", "lookup")] * 2
+        response = events[-1].response
+    else:
+        response = await _call(
+            captured, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi", tools=tools
+        )
+    assert [tool["function"]["name"] for tool in captured["tools"]] == ["lookup", "crm__lookup"]
+    item = response.output[0]
+    assert (item.namespace, item.name) == ("crm", "lookup")
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        input_data=[item.model_dump(), {"type": "function_call_output", "call_id": "call_1", "output": "ok"}],
+    )
+    assert captured["messages"][0]["tool_calls"] == [call]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_namespace_collision_is_refused(reverse: bool) -> None:
+    tools = [
+        {"type": "namespace", "name": "crm", "tools": [{"type": "function", "name": "lookup"}]},
+        {"type": "function", "name": "crm__lookup"},
+    ]
+    with pytest.raises(UnsupportedParameterError, match="ambiguous namespace"):
+        await _call({}, _completion({"content": "ok"}), input_data="hi", tools=tools[::-1] if reverse else tools)
+
+
+@pytest.mark.asyncio
+async def test_long_namespace_members_keep_distinct_chat_names() -> None:
+    captured: dict[str, Any] = {}
+    members = [{"type": "function", "name": "lookup_" + suffix} for suffix in ("email", "phone")]
+    tools = [{"type": "namespace", "name": "a" * 64, "description": "Contacts", "tools": members}]
+    await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools)
+    names = {tool["function"]["name"] for tool in captured["tools"]}
+    assert len(names) == 2
+    assert all(len(name) <= 64 for name in names)
+
+
+@pytest.mark.asyncio
+async def test_namespace_rejects_custom_members() -> None:
+    tools = [{"type": "namespace", "name": "editor", "tools": [{"type": "custom", "name": "apply_patch"}]}]
+    with pytest.raises(UnsupportedParameterError, match="namespace member"):
+        await _call({}, _completion({"content": "ok"}), input_data="hi", tools=tools)

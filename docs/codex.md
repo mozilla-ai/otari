@@ -128,8 +128,17 @@ native picker. Use `otari models` and pass `-m <id>` to select a model.
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
 - Set provider credentials and pricing in Otari, not in Codex.
-- A `400` naming a Responses field means the provider is served through Chat
-  Completions. Choose a provider with its own Responses API.
+- If the provider rejects hosted `web_search`, freeform `apply_patch`, or
+  `reasoning_effort`, try `OTARI_CODEX_CHAT_ONLY=1 otari codex`. This disables
+  hosted search and removes the freeform patch tool and reasoning presets from
+  the launch profile. Codex can still edit files through shell commands. This
+  requires a Codex version with a readable model catalog. Remove any explicit
+  `model_reasoning_effort` from your Codex settings or command line, since it
+  overrides the catalog. For search alone, use
+  `otari codex -c 'web_search="disabled"'`.
+- Otari translates namespaced functions for Chat Completions providers.
+  For custom tools or other unsupported Responses features, choose a provider
+  with native support.
 
 ## Import Codex usage without routing
 

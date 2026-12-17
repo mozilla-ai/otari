@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -119,12 +120,25 @@ def _pin(path: Path, text: str) -> None:
 def launch_profile(profile: Path) -> str:
     """Pin the pair while locked so a later refresh cannot change what the child opens."""
     text = profile.read_text(encoding="utf-8")
+    chat_only = os.environ.get("OTARI_CODEX_CHAT_ONLY") == "1"
+    if chat_only:
+        if "model_catalog_json =" not in text:
+            raise SetupError("Chat-only mode requires a Codex version with a readable model catalog.")
+        text = 'web_search = "disabled"\n' + text
     if "model_catalog_json =" in text:
         path = state_dir() / "codex-models.json"
         reference = f"model_catalog_json = {json.dumps(str(path))}"
         if reference not in text.splitlines():
             raise SetupError("The Codex catalog path changed. Run otari setup --tool codex.")
         models = path.read_text(encoding="utf-8")
+        if chat_only:
+            document = json.loads(models)
+            for entry in document["models"]:
+                if entry.get("visibility") == "list":
+                    entry.pop("apply_patch_tool_type", None)
+                    entry.pop("default_reasoning_level", None)
+                    entry["supported_reasoning_levels"] = []
+            models = json.dumps(document) + "\n"
         digest = hashlib.sha256(models.encode()).hexdigest()
         catalog_path = state_dir() / "codex-launch" / f"{digest}.json"
         _pin(catalog_path, models)

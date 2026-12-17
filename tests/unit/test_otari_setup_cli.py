@@ -4266,6 +4266,34 @@ def test_pi_refresh_limits_choices_and_includes_added_models(
     assert "vendor/m49" in selected
 
 
+def test_codex_chat_only_changes_only_the_launch_profile(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog.rows = [{"id": "vendor/coder"}]
+    visible = {
+        "visibility": "list",
+        "apply_patch_tool_type": "freeform",
+        "default_reasoning_level": "low",
+        "supported_reasoning_levels": [{"effort": "low"}],
+    }
+    hidden = {**visible, "visibility": "hide"}
+    models = json.dumps({"models": [visible, hidden]})
+    monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: models)
+    monkeypatch.setenv("OTARI_CODEX_CHAT_ONLY", "1")
+    assert CliRunner().invoke(cli, ["codex"]).exit_code == 0
+    pinned = home / ".codex" / f"{launched[-1][1][2]}.config.toml"
+    settings = tomllib.loads(pinned.read_text())
+    assert settings["web_search"] == "disabled"
+    chat = json.loads(Path(settings["model_catalog_json"]).read_text())["models"]
+    assert chat == [{"visibility": "list", "supported_reasoning_levels": []}, hidden]
+    profile = tomllib.loads((home / ".codex/otari.config.toml").read_text())
+    assert "web_search" not in profile
+    assert Path(profile["model_catalog_json"]).read_text() == models
+
+
 def test_codex_refresh_writes_only_selected_visible_models_and_keeps_native_instructions(
     home: Path,
     launched: list[tuple[str, list[str], dict[str, str]]],
