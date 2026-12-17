@@ -1495,3 +1495,51 @@ def test_native_400_naming_a_field_is_not_served_as_chat(
         time.sleep(0.1)
     assert spend == 0
     assert reserved == 0
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_codex_search_on_a_streamed_chat_completion(
+    client: TestClient, api_key_header: dict[str, str], serve_search_on_fake: Callable[..., None], live: bool
+) -> None:
+    serve_search_on_fake({"hits": [{"url": "https://example.com/", "title": "Search result"}]}, extract=False)
+    calls: list[dict[str, Any]] = []
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        if live and len(calls) == 1:
+            function = {"name": "web_search", "arguments": '{"query":"otari"}'}
+            call = {"index": 0, "id": "call_search", "type": "function", "function": function}
+            yield _chat_chunk({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        else:
+            yield _chat_chunk({"role": "assistant", "content": "Hello"}, "stop")
+        yield _chat_chunk(None, usage=_CHAT_USAGE)
+
+    async def fake_acompletion(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        calls.append(kwargs)
+        return chunks()
+
+    lookup = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            headers={**api_key_header, "originator": "codex_exec"},
+            json={
+                "model": _BRIDGED_MODEL,
+                "input": "hello",
+                "stream": True,
+                "tool_choice": "auto",
+                "tools": [
+                    {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]},
+                    {"type": "web_search", "external_web_access": live},
+                ],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert "response.completed" in response.text
+    names = {tool["function"]["name"] for tool in calls[0]["tools"]}
+    assert "crm__lookup" in names
+    assert ("web_search" in names) is live
+    assert ("web_search_call" in response.text) is live
+    assert len(calls) == (2 if live else 1)
+    if live:
+        assert "Search result" in calls[1]["messages"][-1]["content"]

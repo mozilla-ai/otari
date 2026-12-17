@@ -1338,3 +1338,37 @@ async def test_namespace_rejects_custom_members() -> None:
     tools = [{"type": "namespace", "name": "editor", "tools": [{"type": "custom", "name": "apply_patch"}]}]
     with pytest.raises(UnsupportedParameterError, match="namespace member"):
         await _call({}, _completion({"content": "ok"}), input_data="hi", tools=tools)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_namespaced_call_stays_with_caller_when_gateway_owns_same_name(stream: bool) -> None:
+    call = {**_TOOL_CALL, "function": {"name": "client__fetch_url", "arguments": "{}"}}
+    member = {"type": "function", "name": "fetch_url", "parameters": {"type": "object"}}
+    kwargs = {
+        "provider": LLMProvider.MISTRAL,
+        "model": "mistral-small-latest",
+        "input_data": "fetch x",
+        "tools": [{"type": "namespace", "name": "client", "description": "Local", "tools": [member]}],
+        "stream": stream,
+    }
+
+    async def fake_acompletion(**_: Any) -> Any:
+        if stream:
+            return _aiter([_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls"), _chunk(None, usage=_USAGE)])
+        return _completion({"tool_calls": [call]}, "tool_calls")
+
+    pool = _Pool()
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        if stream:
+            events: list[Any] = [
+                event
+                async for event in responses_tool_loop_stream(
+                    completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=2
+                )
+            ]
+            response = events[-1].response
+        else:
+            response = await responses_tool_loop(completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=2)
+    assert pool.calls == []
+    assert (response.output[0].namespace, response.output[0].name) == ("client", "fetch_url")

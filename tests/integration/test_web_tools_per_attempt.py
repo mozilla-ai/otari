@@ -1010,3 +1010,65 @@ def test_responses_refuses_a_header_that_disagrees_with_the_workspace_pin(
     assert "web access policy decides who runs" in response.json()["detail"]
     assert seen.provider_calls == []
     assert seen.loop_calls == []
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_codex_search_follows_each_responses_attempt(
+    client: TestClient, api_key_header: dict[str, str], cached: bool
+) -> None:
+    search = {"type": "web_search", "external_web_access": not cached}
+    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    body = {**_responses_body(), "model": "deepseek-pro-then-flash", "tools": [search, function], "tool_choice": "auto"}
+    response, seen = _post_responses(client, {**api_key_header, "originator": "codex_exec"}, body, provider_fails=True)
+    assert response.status_code == 200, response.text
+    assert search in seen.provider_calls[0]["tools"]
+    if cached:
+        assert seen.provider_calls[1]["tools"] == [function]
+        assert seen.loop_calls == [] and seen.web_backends == []
+    else:
+        assert len(seen.provider_calls) == 1
+        kwargs, extra = seen.loop_calls[0]
+        assert kwargs["tools"] == [function]
+        assert extra["native_tools"] == frozenset({WEB_SEARCH_TOOL_NAME})
+        assert len(seen.web_backends) == 1
+
+
+@pytest.mark.parametrize("headers", [{}, {"originator": "codex_cli_rs", WEB_SEARCH_HEADER: "provider"}])
+def test_responses_search_preserves_forwarding_without_codex_or_with_provider_header(
+    client: TestClient, api_key_header: dict[str, str], headers: dict[str, str]
+) -> None:
+    body = {**_responses_body(), "model": "deepseek:deepseek-flash"}
+    response, seen = _post_responses(client, {**api_key_header, **headers}, body)
+    assert response.status_code == 200, response.text
+    assert seen.provider_calls[0]["tools"] == body["tools"]
+    assert seen.loop_calls == [] and seen.web_backends == []
+
+
+@pytest.mark.parametrize("pin", ["provider", "otari"])
+def test_codex_search_default_defers_to_workspace_pin(
+    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str], pin: str
+) -> None:
+    _pin(client, master_key_header, "search", pin)
+    body = {**_responses_body(), "model": "openai:gpt-4o-mini" if pin == "otari" else "deepseek:deepseek-flash"}
+    response, seen = _post_responses(client, {**api_key_header, "User-Agent": "codex_cli_rs/0.177.4"}, body)
+    assert response.status_code == 200, response.text
+    assert bool(seen.loop_calls) == (pin == "otari")
+    assert bool(seen.provider_calls) == (pin == "provider")
+
+
+@pytest.mark.parametrize("choice", ["auto", "required"])
+def test_codex_cached_search_never_runs_live_on_otari(
+    client: TestClient, api_key_header: dict[str, str], choice: str
+) -> None:
+    body = {**_responses_body(), "tools": [{"type": "web_search", "external_web_access": False}], "tool_choice": choice}
+    headers = {**api_key_header, "originator": "codex_exec", WEB_SEARCH_HEADER: "otari"}
+    response, seen = _post_responses(client, headers, body)
+    assert seen.loop_calls == [] and seen.web_backends == []
+    if choice == "auto":
+        assert response.status_code == 200, response.text
+        assert not seen.provider_calls[0].get("tools")
+        assert "tool_choice" not in seen.provider_calls[0]
+    else:
+        assert response.status_code == 400, response.text
+        assert "cached-only" in response.text
+        assert seen.provider_calls == []

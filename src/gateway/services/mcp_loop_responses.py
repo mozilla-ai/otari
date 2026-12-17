@@ -75,7 +75,7 @@ def _split_function_calls(
     for item in output:
         if getattr(item, "type", None) != "function_call":
             continue
-        if pool.owns_tool(item.name):
+        if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
         else:
             has_foreign = True
@@ -561,7 +561,7 @@ class _ResponsesToolLoopStrategy:
                     "name": name,
                     "arguments": getattr(item, "arguments", "") or "",
                 }
-                if pool.owns_tool(name):
+                if not getattr(item, "namespace", None) and pool.owns_tool(name):
                     state.hidden_output_indices.add(output_index)
                     return StreamAction.DEFER, event
 
@@ -624,7 +624,7 @@ class _ResponsesToolLoopStrategy:
         has_foreign = False
         for idx in sorted(state.function_calls):
             spec = state.function_calls[idx]
-            if pool.owns_tool(spec["name"]):
+            if idx in state.hidden_output_indices and pool.owns_tool(spec["name"]):
                 owned_specs.append(spec)
             else:
                 has_foreign = True

@@ -163,6 +163,7 @@ async def read_web_declarations(
     tools: list[dict[str, Any]] | None,
     *,
     web_search_header: str | None,
+    default_search_auto: bool = False,
     web_fetch_header: str | None = None,
     config: GatewayConfig,
     uniform: bool,
@@ -196,6 +197,8 @@ async def read_web_declarations(
             if intercept_web_search
             else _pinned(requested_web_search, workspace_search_executor, WEB_SEARCH_EXECUTOR_PINNED_DETAIL)
         )
+        if search_preference is None and default_search_auto:
+            search_preference = CodeExecutor.AUTO
     fetch_preference: CodeExecutor | None = None
     if fetch_claimable:
         fetch_preference = _pinned(requested_web_fetch, workspace_fetch_executor, WEB_FETCH_EXECUTOR_PINNED_DETAIL)
@@ -225,6 +228,7 @@ class DeclaredWebTools:
     fetch_tool_entry: dict[str, Any] | None
     remaining_user_tools: list[dict[str, Any]] | None
     search_tool_entry: dict[str, Any] | None
+    omitted_search: bool = False
 
     @property
     def declared_any(self) -> bool:
@@ -244,14 +248,25 @@ def extract_web_tools(
     *,
     config: GatewayConfig,
     claims: WebClaims,
+    omit_cached_search: bool = False,
 ) -> DeclaredWebTools:
     """Each keyword taken is a copy, since another candidate of the same request may forward the
     caller's own entry.
     """
     validate_web_declarations(tools, claims=claims)
     search_tool_entry, tools_after_search = extract_web_search_tool(tools, intercept=claims.search)
+    # Otari search backends issue live queries. A cached-only tool can only run upstream.
+    omitted_search = False
     if search_tool_entry is not None:
         search_tool_entry = dict(search_tool_entry)
+        external = search_tool_entry.get("external_web_access", True)
+        if not isinstance(external, bool):
+            raise WebToolDeclarationError("web_search external_web_access must be a boolean")
+        if not external:
+            if not omit_cached_search:
+                raise WebToolDeclarationError("Otari cannot run a cached-only web search")
+            omitted_search = True
+            search_tool_entry = None
     try:
         read_web_search_max_uses(search_tool_entry)
     except ValueError as exc:
@@ -271,6 +286,14 @@ def extract_web_tools(
         except ValueError as exc:
             raise WebToolDeclarationError(WEB_FETCH_REQUEST_DOMAIN_INVALID_DETAIL) from exc
     if search_tool_entry is not None:
+        filters = search_tool_entry.get("filters")
+        if search_tool_entry.get("type") == "web_search" and filters is not None:
+            if not isinstance(filters, dict) or set(filters) - {"allowed_domains"}:
+                raise WebToolDeclarationError("Unsupported web_search filters")
+            if filters.get("allowed_domains") is not None:
+                if search_tool_entry.get("allowed_domains") is not None:
+                    raise WebToolDeclarationError("Specify web_search allowed_domains only once")
+                search_tool_entry["allowed_domains"] = filters["allowed_domains"]
         try:
             _canonicalize_request_domains(search_tool_entry)
         except ValueError as exc:
@@ -278,6 +301,7 @@ def extract_web_tools(
     return DeclaredWebTools(
         fetch_tool_entry=fetch_tool_entry,
         remaining_user_tools=remaining_user_tools,
+        omitted_search=omitted_search,
         search_tool_entry=search_tool_entry,
     )
 

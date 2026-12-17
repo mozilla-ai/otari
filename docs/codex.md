@@ -117,6 +117,39 @@ models and supplies Otari IDs, context windows, input types and reasoning
 levels. For a CLI without a readable bundled catalog the launcher keeps the
 native picker. Use `otari models` and pass `-m <id>` to select a model.
 
+## Web search
+
+Codex sends a search tool even for a prompt that needs no search. When Otari
+has a [search backend](tools.md#web-search), it defaults to automatic routing
+for Codex on the Responses API. This works with a hand-written profile and
+with `otari codex`.
+
+- With `web_search = "cached"`, a provider that supports the tool receives
+  the cached-only request. When Otari would handle it, Otari omits the
+  optional tool because its backends run live searches. A required cached
+  search fails on that attempt.
+- With `web_search = "live"`, each attempt uses native search where supported
+  and Otari search otherwise. Otari search follows the workspace's access
+  policy and pricing.
+- With no search backend, Otari forwards the declaration unchanged. If the
+  provider rejects it, set `web_search = "disabled"`.
+
+Set `web_search` above the first table in your Codex profile. To enable
+live search for a single session, run `codex --profile otari -c 'web_search="live"'`.
+
+Otari recognizes Codex from its `originator` or `User-Agent` header. If a
+wrapper replaces both, request automatic routing explicitly inside the existing
+`[model_providers.otari]` table. Use this with live search, since Otari cannot
+omit a cached-only tool for an unidentified client.
+
+```toml
+http_headers = { "Otari-Web-Search" = "auto" }
+```
+
+Use `"provider"` to keep search with the upstream provider or `"otari"` to
+run it on Otari. [Workspace pins and deployment interception](tools.md#web-search-interception)
+still apply.
+
 ## Troubleshooting
 
 - Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
