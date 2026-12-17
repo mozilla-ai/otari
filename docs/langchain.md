@@ -12,6 +12,7 @@ provider answered each chat request. For a workflow with several steps, see
 | [Check a model's capabilities](#discover-models-and-set-a-profile) | `OtariCatalog` |
 | [Track cost and fallbacks](#one-session-per-run) | `ChatOtari` response metadata |
 | [Give an agent web access](#web-search-and-fetch) | `OtariWebSearch` and `OtariWebFetch` |
+| [Generate or edit images and work with audio](#images-and-audio) | `OtariImageGeneration`, `OtariImageEdit`, `OtariTextToSpeech` and `OtariAudioTranscriptionLoader` |
 | [Embed documents and queries](#embeddings-for-retrieval) | `OtariEmbeddings` |
 | [Retrieve snippets and load pages](#retrieve-snippets-and-load-pages) | `OtariSearchRetriever` and `OtariWebLoader` |
 | [Summarize chat usage](#summarize-chat-usage) | `OtariUsageCallbackHandler` |
@@ -226,6 +227,42 @@ llm = ChatOtari(model="openai:gpt-4o")
 
 print(llm.with_structured_output(Weather).invoke("It is 21 degrees Celsius in Paris."))
 ```
+
+## Images and audio
+
+Give an agent an image or speech tool and keep the resulting bytes in your
+application. The model sees a short status message. To get the bytes when
+calling a tool yourself, pass a LangChain tool call with an ID to `invoke`
+or `ainvoke`. A plain string or argument dictionary returns only the status.
+
+```python
+from langchain_otari import OtariTextToSpeech
+
+speech = OtariTextToSpeech(model="openai:tts-1", voice="alloy")
+message = speech.invoke({
+    "type": "tool_call",
+    "id": "greeting",
+    "name": speech.name,
+    "args": {"text": "Welcome aboard."},
+})
+if message.status == "error":
+    raise RuntimeError(message.content)
+print(len(message.artifact), "bytes of MP3 audio")
+```
+
+For images, use `OtariImageGeneration(model=alias)` or
+`OtariImageEdit(model=alias, image=png_bytes)` and pass
+`{"prompt": "A lighthouse at dusk"}` as the call's `args`. Choose an image
+model that accepts `response_format="b64_json"`. The tool decodes one image
+into `message.artifact` and never follows a returned URL. Your application
+supplies the PNG (up to 50 MiB). The agent can only supply the prompt.
+
+To transcribe a recording, import `OtariAudioTranscriptionLoader` from
+`langchain_otari` and create
+`loader = OtariAudioTranscriptionLoader(model="openai:whisper-1", audio=mp3_bytes)`.
+Use `loader.load()[0].page_content` or `(await loader.aload())[0].page_content`
+for the transcript. Supply up to 25 MiB of audio bytes and set `audio_format`
+for WAV, FLAC, M4A, WebM or Ogg input, for example `audio_format="wav"`.
 
 ## Streaming
 

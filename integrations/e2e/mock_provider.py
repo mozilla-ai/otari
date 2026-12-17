@@ -141,6 +141,15 @@ class _Handler(BaseHTTPRequestHandler):
         """Record the request and answer it, streamed when it asked to be."""
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path.endswith("/audio/speech"):
+            self.server.record(body)
+            audio = b"mock speech"
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
+            return
         if self.path.endswith("/rerank"):
             self.server.record(body)
             results = [{"index": 1, "relevance_score": 0.95}, {"index": 0, "relevance_score": 0.1}]
