@@ -58,7 +58,6 @@ from gateway.services.model_discovery_service import (
     discovery_would_dial,
     get_model_cache,
 )
-from gateway.services.pricing_service import normalize_effective_at, price_in_effect
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
@@ -437,7 +436,7 @@ async def _find_model(
             organization_id=scope.organization_id,
         )
 
-    pricing = await price_in_effect(db, [model_id], normalize_effective_at(None))
+    pricing = (await get_pricing_map(db, model_keys=[model_id])).get(model_id)
 
     # Read stale-tolerantly like the listing: the refresher sleeps after each round, so a TTL-bound
     # peek would 404 models the listing shows.

@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
@@ -332,14 +332,19 @@ async def get_pricing_map(
     provider_filter: str | None = None,
     model_keys: Sequence[str] | None = None,
 ) -> dict[str, ModelPricing]:
-    """Model-kind rows at the rate in force: a later version is not current, and a tool price is not a model."""
+    """Model-kind rows at the rate in force, or the earliest scheduled one where none is yet, the rule
+    current_rates_page follows. A tool price is not a model.
+    """
     lookup_time = normalize_effective_at(None)
     latest_effective = (
         select(
             ModelPricing.model_key.label("model_key"),
-            func.max(ModelPricing.effective_at).label("effective_at"),
+            func.coalesce(
+                func.max(case((ModelPricing.effective_at <= lookup_time, ModelPricing.effective_at))),
+                func.min(ModelPricing.effective_at),
+            ).label("effective_at"),
         )
-        .where(ModelPricing.kind == MODEL_KIND, ModelPricing.effective_at <= lookup_time)
+        .where(ModelPricing.kind == MODEL_KIND)
         .group_by(ModelPricing.model_key)
         .subquery()
     )
@@ -760,7 +765,7 @@ async def build_merged_catalog(
         if model_key in merged or canonical in alias_targets:
             continue
         # Settlement bills the canonical spelling, so the legacy key is not listed beside it.
-        if canonical != model_key and canonical in pricing_map:
+        if canonical != model_key and (canonical in pricing_map or canonical in merged):
             continue
         if withheld_as_unadvertised(config, scope, model_key):
             continue

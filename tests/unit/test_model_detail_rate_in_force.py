@@ -1,4 +1,4 @@
-"""GET /models/{selector} shows the rate in force, not one scheduled for later."""
+"""The model list and GET /models/{selector} show the rate in force, not one scheduled for later."""
 
 from fastapi.testclient import TestClient
 
@@ -34,7 +34,28 @@ def test_model_detail_uses_the_rate_in_force_not_a_future_rate(tmp_path) -> None
             )
             assert response.status_code == 200, response.text
 
-        detail = client.get(f"{API_ROOT}/models/openai:gpt-4o", headers=AUTH)
+        response = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "openai:gpt-4o-mini",
+                "input_price_per_million": 3.0,
+                "output_price_per_million": 4.0,
+                "effective_at": "2099-01-01T00:00:00Z",
+            },
+            headers=AUTH,
+        )
+        assert response.status_code == 200, response.text
 
+        detail = client.get(f"{API_ROOT}/models/openai:gpt-4o", headers=AUTH)
         assert detail.status_code == 200, detail.text
         assert detail.json()["pricing"]["input_price_per_million"] == 1.0
+
+        listing = client.get(f"{API_ROOT}/models", headers=AUTH)
+        assert listing.status_code == 200, listing.text
+        listed = {model["id"]: model["pricing"]["input_price_per_million"] for model in listing.json()["data"]}
+        assert listed["openai/gpt-4o"] == 1.0
+        # Nothing is in force yet, so the queued rate shows, as on the current price list.
+        assert listed["openai/gpt-4o-mini"] == 3.0
+        queued = client.get(f"{API_ROOT}/models/openai:gpt-4o-mini", headers=AUTH)
+        assert queued.status_code == 200, queued.text
+        assert queued.json()["pricing"]["input_price_per_million"] == 3.0

@@ -398,53 +398,42 @@ async def rates_in_force(
 
 
 async def _keys_shadowed_by_their_canonical_form(db: AsyncSession, as_of: datetime) -> set[str]:
-    """Legacy keys shadowed by a canonical form that is in force are excluded in SQL, since dropping
-    rows after the window would make a short page and a wrong count. A canonical row that has not
-    taken effect is excluded while the legacy rate is the one in force, so the page stays one row.
+    """Shadowed keys are excluded in SQL, since dropping rows after the window would make a short page
+    and a wrong count. A model stored under both spellings is listed under its canonical key, unless
+    only the legacy key has a rate in force.
     """
 
     candidates = set(
-        (await db.scalars(select(distinct(ModelPricing.model_key)).where(ModelPricing.model_key.like("%/%")))).all()
+        (
+            await db.scalars(
+                select(distinct(ModelPricing.model_key)).where(
+                    ModelPricing.kind == MODEL_KIND, ModelPricing.model_key.like("%/%")
+                )
+            )
+        ).all()
     )
     legacy = {key: form for key in candidates if (form := _canonical_key_form(key)) != key}
     if not legacy:
         return set()
-    forms = sorted(set(legacy.values()))
-    in_force_forms: set[str] = set()
-    any_forms: set[str] = set()
-    for start in range(0, len(forms), _KEY_CHUNK):
-        chunk = forms[start : start + _KEY_CHUNK]
-        any_forms.update(
-            (await db.scalars(select(distinct(ModelPricing.model_key)).where(ModelPricing.model_key.in_(chunk)))).all()
+    keys = sorted({*legacy, *legacy.values()})
+    stored: set[str] = set()
+    in_force: set[str] = set()
+    for start in range(0, len(keys), _KEY_CHUNK):
+        chunk = keys[start : start + _KEY_CHUNK]
+        result = await db.execute(
+            select(ModelPricing.model_key, func.max(case((ModelPricing.effective_at <= as_of, 1), else_=0)))
+            .where(ModelPricing.kind == MODEL_KIND, ModelPricing.model_key.in_(chunk))
+            .group_by(ModelPricing.model_key)
         )
-        in_force_forms.update(
-            (
-                await db.scalars(
-                    select(distinct(ModelPricing.model_key)).where(
-                        ModelPricing.model_key.in_(chunk),
-                        ModelPricing.effective_at <= as_of,
-                    )
-                )
-            ).all()
-        )
-    legacy_keys = sorted(legacy)
-    in_force_legacy: set[str] = set()
-    for start in range(0, len(legacy_keys), _KEY_CHUNK):
-        chunk = legacy_keys[start : start + _KEY_CHUNK]
-        in_force_legacy.update(
-            (
-                await db.scalars(
-                    select(distinct(ModelPricing.model_key)).where(
-                        ModelPricing.model_key.in_(chunk),
-                        ModelPricing.effective_at <= as_of,
-                    )
-                )
-            ).all()
-        )
-    shadowed = {key for key, form in legacy.items() if form in in_force_forms}
+        for model_key, live in result.all():
+            stored.add(model_key)
+            if live:
+                in_force.add(model_key)
+    shadowed: set[str] = set()
     for key, form in legacy.items():
-        if key in in_force_legacy and form in any_forms and form not in in_force_forms:
-            shadowed.add(form)
+        if form not in stored:
+            continue
+        shadowed.add(form if key in in_force and form not in in_force else key)
     return shadowed
 
 

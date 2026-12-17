@@ -113,3 +113,38 @@ def test_a_legacy_slash_key_with_a_colon_in_the_model_is_shadowed_by_its_canonic
 
     with tempfile.TemporaryDirectory() as directory:
         asyncio.run(main(directory))
+
+
+def test_a_model_scheduled_under_both_spellings_is_listed_once() -> None:
+    """Where neither spelling has taken effect, the page shows the queued canonical row alone."""
+
+    now = datetime.now(UTC)
+
+    async def scenario(sessions: async_sessionmaker[AsyncSession]) -> None:
+        async with sessions() as session:
+            for model_key, price in (("openai/gpt-4o", "5"), ("openai:gpt-4o", "7")):
+                session.add(
+                    ModelPricing(
+                        model_key=model_key,
+                        effective_at=now + timedelta(days=10),
+                        input_price_per_million=Decimal(price),
+                        output_price_per_million=Decimal(price),
+                    )
+                )
+            await session.commit()
+
+            rows, count = await current_rates_page(session, skip=0, limit=10, as_of=now)
+            assert [row.model_key for row in rows] == ["openai:gpt-4o"]
+            assert count == 1
+
+    async def main(directory: str) -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{directory}/prices.db")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(SQLModel.metadata.create_all)
+            await scenario(async_sessionmaker(engine, expire_on_commit=False))
+        finally:
+            await engine.dispose()
+
+    with tempfile.TemporaryDirectory() as directory:
+        asyncio.run(main(directory))
