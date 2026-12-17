@@ -780,6 +780,179 @@
         "title": "ActiveOrganizationUpdateRequest",
         "type": "object"
       },
+      "AgentCapabilities": {
+        "additionalProperties": false,
+        "description": "What a runner's adapter for one agent can really do. A false flag hides the operation.",
+        "properties": {
+          "approvals": {
+            "description": "Holds a tool call until a decision arrives, and denies it on expiry.",
+            "title": "Approvals",
+            "type": "boolean"
+          },
+          "interrupt": {
+            "title": "Interrupt",
+            "type": "boolean"
+          },
+          "resume": {
+            "description": "Restarts the agent on its saved session after the agent process is gone.",
+            "title": "Resume",
+            "type": "boolean"
+          },
+          "steer": {
+            "description": "Accepts a message while a turn runs, instead of refusing it as a conflict.",
+            "title": "Steer",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "interrupt",
+          "steer",
+          "resume",
+          "approvals"
+        ],
+        "title": "AgentCapabilities",
+        "type": "object"
+      },
+      "AgentDescriptor": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Agent",
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/AgentCapabilities"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "label",
+          "capabilities"
+        ],
+        "title": "AgentDescriptor",
+        "type": "object"
+      },
+      "AgentMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/AgentTextPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "agent.message",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "AgentMessage",
+        "type": "object"
+      },
+      "AgentMessageDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/AgentTextPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "agent.message.delta",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "AgentMessageDelta",
+        "type": "object"
+      },
       "AgentModelRecommendation": {
         "description": "The model recommended for the subagent.",
         "example": {
@@ -1804,6 +1977,28 @@
         "title": "AgentTelemetryUsage",
         "type": "object"
       },
+      "AgentTextPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "message_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Message Id",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 64000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "text"
+        ],
+        "title": "AgentTextPayload",
+        "type": "object"
+      },
       "AliasRequest": {
         "description": "Request to create or update an alias.",
         "properties": {
@@ -2517,6 +2712,183 @@
           "manage_url"
         ],
         "title": "AppTokenResponse",
+        "type": "object"
+      },
+      "ApprovalOutcome": {
+        "description": "``expired`` covers every way a request went unanswered, and the agent treats it as a denial.",
+        "enum": [
+          "approved",
+          "denied",
+          "expired"
+        ],
+        "title": "ApprovalOutcome",
+        "type": "string"
+      },
+      "ApprovalRequested": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ApprovalRequestedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "approval.requested",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "ApprovalRequested",
+        "type": "object"
+      },
+      "ApprovalRequestedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "tool": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_id",
+          "tool",
+          "summary",
+          "expires_at"
+        ],
+        "title": "ApprovalRequestedPayload",
+        "type": "object"
+      },
+      "ApprovalResolved": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ApprovalResolvedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "approval.resolved",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "ApprovalResolved",
+        "type": "object"
+      },
+      "ApprovalResolvedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ApprovalOutcome"
+          }
+        },
+        "required": [
+          "approval_id",
+          "outcome"
+        ],
+        "title": "ApprovalResolvedPayload",
         "type": "object"
       },
       "AudioContent": {
@@ -5946,6 +6318,28 @@
         "title": "ClientRegistrationResponse",
         "type": "object"
       },
+      "CloseCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "close",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind"
+        ],
+        "title": "CloseCommand",
+        "type": "object"
+      },
       "CodeExecuteRequest": {
         "description": "A direct code execution request: the code to run, and the sandbox to run it in.",
         "example": {
@@ -7527,6 +7921,48 @@
           }
         },
         "title": "CreateOwnKeyRequest",
+        "type": "object"
+      },
+      "CreateRemoteSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "description": "One of the agents the runner advertises.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Agent",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "project_id": {
+            "description": "One of the projects the runner advertises.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "runner_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Runner Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner_id",
+          "project_id",
+          "agent"
+        ],
+        "title": "CreateRemoteSessionRequest",
         "type": "object"
       },
       "CreateScopedBudgetRequest": {
@@ -9184,6 +9620,12 @@
         "title": "EmbeddingUsage",
         "type": "object"
       },
+      "EmptyPayload": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyPayload",
+        "type": "object"
+      },
       "EnclaveAttestationRecord": {
         "description": "The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.\n\nOtari verified it with Tinfoil's SDK, and checked that the TLS key the\nenclave presented is the one it names, before sending the request.",
         "properties": {
@@ -10072,6 +10514,22 @@
           "model"
         ],
         "title": "ExternalUsageEvent",
+        "type": "object"
+      },
+      "FailurePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "A failure tag, never a message.",
+            "pattern": "^[a-z][a-z0-9_.]{0,63}$",
+            "title": "Error",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "FailurePayload",
         "type": "object"
       },
       "FallbackOfferingPublic": {
@@ -14235,6 +14693,28 @@
         "title": "InFlightResponse",
         "type": "object"
       },
+      "InterruptCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "interrupt",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind"
+        ],
+        "title": "InterruptCommand",
+        "type": "object"
+      },
       "InvitationNextStep": {
         "description": "What an invitee does to get in, as Otari decides it.\n\nThe members are exclusive and cover every pending invitation.\n``set_password`` means accepting may choose this address's first password.\n``sign_in`` means the address's credentials open a session.\n``verify_email`` means a password chosen at signup is waiting on a verification link this deployment can deliver.\n``use_another_way_in`` means none of those hold, and ``ways_in`` says what this deployment offers instead.\n\nNOTE: ``ways_in`` is filled only for ``use_another_way_in`` and ``verify_email``.\nThe other two leave it empty.",
         "enum": [
@@ -14409,6 +14889,7 @@
         "title": "InviteOrganizationMemberResultPublic",
         "type": "object"
       },
+      "JsonValue": {},
       "JudgeVerdictRequest": {
         "additionalProperties": false,
         "description": "One judge gate's verdict, as the caller's own model call produced it.",
@@ -14950,6 +15431,8 @@
           "mcp:execute",
           "telemetry:write",
           "agents:write",
+          "remote:control",
+          "remote:run",
           "usage:read",
           "usage:write",
           "metrics:read",
@@ -17347,6 +17830,35 @@
           "message"
         ],
         "title": "Message",
+        "type": "object"
+      },
+      "MessageCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 64000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind",
+          "text"
+        ],
+        "title": "MessageCommand",
         "type": "object"
       },
       "MessagesRequest": {
@@ -25895,6 +26407,299 @@
         "title": "RegisterPasskeyRequest",
         "type": "object"
       },
+      "RemoteCommandReceipt": {
+        "description": "Sending a command again with the same ``command_id`` returns this receipt as it now stands.",
+        "properties": {
+          "command_id": {
+            "title": "Command Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The runner's failure tag when ``status`` is ``failed``.",
+            "title": "Error"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RunnerCommandKind"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RemoteCommandStatus"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind",
+          "status",
+          "error",
+          "created_at"
+        ],
+        "title": "RemoteCommandReceipt",
+        "type": "object"
+      },
+      "RemoteCommandStatus": {
+        "description": "``done`` means the runner carried the command out; what followed shows in the session's events.",
+        "enum": [
+          "queued",
+          "claimed",
+          "done",
+          "failed"
+        ],
+        "title": "RemoteCommandStatus",
+        "type": "string"
+      },
+      "RemoteEventPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "agent.message": "#/components/schemas/AgentMessage",
+                  "agent.message.delta": "#/components/schemas/AgentMessageDelta",
+                  "approval.requested": "#/components/schemas/ApprovalRequested",
+                  "approval.resolved": "#/components/schemas/ApprovalResolved",
+                  "session.closed": "#/components/schemas/SessionClosed",
+                  "session.created": "#/components/schemas/SessionCreated",
+                  "session.failed": "#/components/schemas/SessionFailed",
+                  "session.ready": "#/components/schemas/SessionReady",
+                  "session.runner_lost": "#/components/schemas/SessionRunnerLost",
+                  "tool.completed": "#/components/schemas/ToolCompleted",
+                  "tool.started": "#/components/schemas/ToolStarted",
+                  "turn.completed": "#/components/schemas/TurnCompleted",
+                  "turn.failed": "#/components/schemas/TurnFailed",
+                  "turn.interrupted": "#/components/schemas/TurnInterrupted",
+                  "turn.started": "#/components/schemas/TurnStarted"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SessionCreated"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionReady"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionRunnerLost"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionFailed"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionClosed"
+                },
+                {
+                  "$ref": "#/components/schemas/TurnStarted"
+                },
+                {
+                  "$ref": "#/components/schemas/TurnCompleted"
+                },
+                {
+                  "$ref": "#/components/schemas/TurnInterrupted"
+                },
+                {
+                  "$ref": "#/components/schemas/TurnFailed"
+                },
+                {
+                  "$ref": "#/components/schemas/ApprovalRequested"
+                },
+                {
+                  "$ref": "#/components/schemas/ApprovalResolved"
+                },
+                {
+                  "$ref": "#/components/schemas/AgentMessageDelta"
+                },
+                {
+                  "$ref": "#/components/schemas/AgentMessage"
+                },
+                {
+                  "$ref": "#/components/schemas/ToolStarted"
+                },
+                {
+                  "$ref": "#/components/schemas/ToolCompleted"
+                }
+              ]
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "last_sequence": {
+            "description": "The session's latest sequence when this page was read.",
+            "title": "Last Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "last_sequence"
+        ],
+        "title": "RemoteEventPage",
+        "type": "object"
+      },
+      "RemoteEventType": {
+        "enum": [
+          "session.created",
+          "session.ready",
+          "session.runner_lost",
+          "session.failed",
+          "session.closed",
+          "turn.started",
+          "turn.completed",
+          "turn.interrupted",
+          "turn.failed",
+          "approval.requested",
+          "approval.resolved",
+          "agent.message.delta",
+          "agent.message",
+          "tool.started",
+          "tool.completed"
+        ],
+        "title": "RemoteEventType",
+        "type": "string"
+      },
+      "RemoteRunnerPublic": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentDescriptor"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "reachability": {
+            "$ref": "#/components/schemas/RunnerReachability"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "reachability",
+          "last_seen_at",
+          "agents",
+          "projects"
+        ],
+        "title": "RemoteRunnerPublic",
+        "type": "object"
+      },
+      "RemoteSessionPublic": {
+        "description": "A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "runner_id": {
+            "title": "Runner Id",
+            "type": "string"
+          },
+          "runner_reachability": {
+            "$ref": "#/components/schemas/RunnerReachability",
+            "description": "Whether the session's runner is reporting. Apart from ``state``, which only events move."
+          },
+          "state": {
+            "$ref": "#/components/schemas/RemoteSessionState"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "runner_id",
+          "runner_reachability",
+          "project_id",
+          "agent",
+          "model",
+          "state",
+          "last_sequence",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RemoteSessionPublic",
+        "type": "object"
+      },
+      "RemoteSessionState": {
+        "description": "Where a session stands, as its events leave it.\n\n``unknown`` means the runner was lost while a turn was in flight, so nobody can say whether the\nagent is still working until the runner reports again.",
+        "enum": [
+          "created",
+          "ready",
+          "running",
+          "waiting_approval",
+          "unknown",
+          "failed",
+          "closed"
+        ],
+        "title": "RemoteSessionState",
+        "type": "string"
+      },
       "RequestPasswordResetRequest": {
         "properties": {
           "email": {
@@ -26925,6 +27730,262 @@
           }
         },
         "title": "RoutingPlanRecord",
+        "type": "object"
+      },
+      "RunnerCommand": {
+        "description": "A command as its runner receives it. ``start`` carries the session's project, agent and model;\n``message`` carries the text.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "command_id": {
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RunnerCommandKind"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "session_id",
+          "command_id",
+          "kind"
+        ],
+        "title": "RunnerCommand",
+        "type": "object"
+      },
+      "RunnerCommandAck": {
+        "additionalProperties": false,
+        "description": "``done`` once the runner carried a command out, ``failed`` with a tag when it could not.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "description": "A failure tag, never a message.",
+                "pattern": "^[a-z][a-z0-9_.]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "status": {
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RunnerCommandAck",
+        "type": "object"
+      },
+      "RunnerCommandBatch": {
+        "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/RunnerCommand"
+            },
+            "title": "Commands",
+            "type": "array"
+          }
+        },
+        "required": [
+          "commands"
+        ],
+        "title": "RunnerCommandBatch",
+        "type": "object"
+      },
+      "RunnerCommandKind": {
+        "description": "What a runner is told to do: a client's commands, and ``start``, which the gateway queues\nwhen a session is created.",
+        "enum": [
+          "start",
+          "message",
+          "interrupt",
+          "close"
+        ],
+        "title": "RunnerCommandKind",
+        "type": "string"
+      },
+      "RunnerEvent": {
+        "additionalProperties": false,
+        "description": "An event as a runner reports it: the gateway gives it its session and sequence, then checks the\npayload against the event's type.",
+        "properties": {
+          "event_id": {
+            "description": "Chosen by the runner. A resent event keeps its id and is recorded once.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Payload",
+            "type": "object"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "$ref": "#/components/schemas/RemoteEventType"
+          }
+        },
+        "required": [
+          "event_id",
+          "type",
+          "occurred_at",
+          "payload"
+        ],
+        "title": "RunnerEvent",
+        "type": "object"
+      },
+      "RunnerEventBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RunnerEvent"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "RunnerEventBatch",
+        "type": "object"
+      },
+      "RunnerEventReceipt": {
+        "properties": {
+          "sequences": {
+            "description": "Each event's sequence, in the order sent.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Sequences",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sequences"
+        ],
+        "title": "RunnerEventReceipt",
+        "type": "object"
+      },
+      "RunnerReachability": {
+        "description": "Whether the runner a session is bound to is reporting, kept apart from the session's state.",
+        "enum": [
+          "online",
+          "stale",
+          "offline"
+        ],
+        "title": "RunnerReachability",
+        "type": "string"
+      },
+      "RunnerRegistration": {
+        "additionalProperties": false,
+        "description": "What a runner offers. Each registration replaces what it offered before.",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentDescriptor"
+            },
+            "maxItems": 100,
+            "title": "Agents",
+            "type": "array"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Project ids only. A project's path never leaves the runner.",
+            "items": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "agents",
+          "projects"
+        ],
+        "title": "RunnerRegistration",
         "type": "object"
       },
       "SandboxCredentialPublic": {
@@ -28336,6 +29397,235 @@
         "title": "SendTestMailResponse",
         "type": "object"
       },
+      "SessionClosed": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EmptyPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.closed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionClosed",
+        "type": "object"
+      },
+      "SessionCreated": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SessionCreatedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.created",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionCreated",
+        "type": "object"
+      },
+      "SessionCreatedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Agent",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "project_id": {
+            "description": "A project the runner advertises. Its path never leaves the runner.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "runner_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Runner Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner_id",
+          "project_id",
+          "agent"
+        ],
+        "title": "SessionCreatedPayload",
+        "type": "object"
+      },
+      "SessionFailed": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/FailurePayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.failed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionFailed",
+        "type": "object"
+      },
       "SessionModelPublic": {
         "description": "One model a session's requests named.",
         "properties": {
@@ -28368,6 +29658,89 @@
           "maker"
         ],
         "title": "SessionModelPublic",
+        "type": "object"
+      },
+      "SessionReady": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SessionReadyPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.ready",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionReady",
+        "type": "object"
+      },
+      "SessionReadyPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "native_session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent's own id for the session. Shown for correlation, never used to authorize.",
+            "title": "Native Session Id"
+          }
+        },
+        "title": "SessionReadyPayload",
         "type": "object"
       },
       "SessionResponse": {
@@ -28405,6 +29778,69 @@
           "active_organization_id"
         ],
         "title": "SessionResponse",
+        "type": "object"
+      },
+      "SessionRunnerLost": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EmptyPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "session.runner_lost",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "SessionRunnerLost",
         "type": "object"
       },
       "SetPasswordRequest": {
@@ -30087,6 +31523,83 @@
         "title": "ToolChargeLine",
         "type": "object"
       },
+      "ToolCompleted": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ToolCompletedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool.completed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "ToolCompleted",
+        "type": "object"
+      },
+      "ToolCompletedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "is_error": {
+            "title": "Is Error",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "call_id",
+          "is_error"
+        ],
+        "title": "ToolCompletedPayload",
+        "type": "object"
+      },
       "ToolCostPublic": {
         "description": "An estimate of what one tool call cost, from the model requests either side of it.",
         "properties": {
@@ -30303,6 +31816,97 @@
           "fields"
         ],
         "title": "ToolSettingsResponse",
+        "type": "object"
+      },
+      "ToolStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ToolStartedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "tool.started",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "ToolStarted",
+        "type": "object"
+      },
+      "ToolStartedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "tool": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "tool"
+        ],
+        "title": "ToolStartedPayload",
         "type": "object"
       },
       "ToolsResponse": {
@@ -30912,6 +32516,177 @@
         "title": "TraceUserCountPublic",
         "type": "object"
       },
+      "TurnCompleted": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EmptyPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "turn.completed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "TurnCompleted",
+        "type": "object"
+      },
+      "TurnFailed": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/FailurePayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "turn.failed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "TurnFailed",
+        "type": "object"
+      },
+      "TurnInterrupted": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EmptyPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "turn.interrupted",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "TurnInterrupted",
+        "type": "object"
+      },
       "TurnPublic": {
         "description": "One user prompt and the steps it caused.",
         "properties": {
@@ -31010,6 +32785,86 @@
           "cost"
         ],
         "title": "TurnPublic",
+        "type": "object"
+      },
+      "TurnStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TurnStartedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "turn.started",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "turn_id",
+          "type",
+          "payload"
+        ],
+        "title": "TurnStarted",
+        "type": "object"
+      },
+      "TurnStartedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 64000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "text"
+        ],
+        "title": "TurnStartedPayload",
         "type": "object"
       },
       "UnitChargeLine": {
@@ -63315,6 +65170,711 @@
         "summary": "Update Rate Limit Rule",
         "tags": [
           "rate-limits"
+        ]
+      }
+    },
+    "/api/v1/remote/runners": {
+      "get": {
+        "description": "List your runners, what each offers, and whether each is reporting.\n\nTakes a dashboard session or an API key with `remote:control`.",
+        "operationId": "remote-list_remote_runners",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RemoteRunnerPublic"
+                  },
+                  "title": "Response Remote-List Remote Runners",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Remote Runners",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      },
+      "post": {
+        "description": "Register a runner for the calling key's member, in the key's workspace.\n\nRunner routes take only an API key with `remote:run`, never a dashboard session.",
+        "operationId": "remote-register_remote_runner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteRunnerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Register Remote Runner",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:run"
+        ]
+      }
+    },
+    "/api/v1/remote/runners/{runner_id}": {
+      "put": {
+        "description": "Replace what a runner offers, as it starts again.",
+        "operationId": "remote-refresh_remote_runner",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runner_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Runner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteRunnerPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Refresh Remote Runner",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:run"
+        ]
+      }
+    },
+    "/api/v1/remote/runners/{runner_id}/poll": {
+      "post": {
+        "description": "Claim the commands queued for this runner's sessions, in the order each session was sent them.\n\nEach command is handed out once. Polling also tells the gateway the runner is reachable.",
+        "operationId": "remote-poll_remote_commands",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runner_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Runner Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Seconds to wait for a command.",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Seconds to wait for a command.",
+              "maximum": 25,
+              "minimum": 0,
+              "title": "Wait",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerCommandBatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Poll Remote Commands",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:run"
+        ]
+      }
+    },
+    "/api/v1/remote/runners/{runner_id}/sessions/{session_id}/commands/{command_id}/ack": {
+      "post": {
+        "description": "Say whether the runner carried out a command it claimed. The first answer stands.",
+        "operationId": "remote-ack_remote_command",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runner_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Runner Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Command Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerCommandAck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteCommandReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Ack Remote Command",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:run"
+        ]
+      }
+    },
+    "/api/v1/remote/runners/{runner_id}/sessions/{session_id}/events": {
+      "post": {
+        "description": "Record events from a session bound to this runner. A resent event is recorded once.",
+        "operationId": "remote-report_remote_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runner_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Runner Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerEventBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerEventReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Report Remote Events",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:run"
+        ]
+      }
+    },
+    "/api/v1/remote/sessions": {
+      "get": {
+        "description": "List your sessions, most recently active first.",
+        "operationId": "remote-list_remote_sessions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RemoteSessionPublic"
+                  },
+                  "title": "Response Remote-List Remote Sessions",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Remote Sessions",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      },
+      "post": {
+        "description": "Start an agent session on one of your runners, in a project and with an agent it offers.\n\nThe session starts in `created`; it becomes `ready` once the runner reports its agent is up.",
+        "operationId": "remote-create_remote_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRemoteSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSessionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Remote Session",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      }
+    },
+    "/api/v1/remote/sessions/{session_id}": {
+      "get": {
+        "description": "Read one of your sessions. Anyone else's answers 404.",
+        "operationId": "remote-get_remote_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSessionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Remote Session",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      }
+    },
+    "/api/v1/remote/sessions/{session_id}/commands": {
+      "post": {
+        "description": "Queue a message, an interrupt or a close for the session's runner.\n\nA message is refused with 409 while a turn is running or queued, and an interrupt while none\nis. Sending the same `command_id` again returns the first command's receipt.",
+        "operationId": "remote-send_remote_command",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MessageCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InterruptCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CloseCommand"
+                  }
+                ],
+                "title": "Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteCommandReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Send Remote Command",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      }
+    },
+    "/api/v1/remote/sessions/{session_id}/events": {
+      "get": {
+        "description": "Read a session's events in order. Agent text in them is untrusted: render it as text.",
+        "operationId": "remote-list_remote_session_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return events after this sequence.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Return events after this sequence.",
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteEventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Remote Session Events",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
         ]
       }
     },

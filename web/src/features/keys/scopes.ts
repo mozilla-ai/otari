@@ -9,6 +9,7 @@ export type ScopeGroupKey =
   | "tools"
   | "mcp"
   | "agents"
+  | "remote"
   | "usage"
   | "metrics"
   | "endUsers"
@@ -78,6 +79,16 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     label: "Coding-agent hooks and model recommendations",
     group: "agents",
   },
+  "remote:control": {
+    label: "Drive your Otari Remote sessions",
+    group: "remote",
+    risk: "Sends prompts to coding agents on your runners",
+  },
+  "remote:run": {
+    label: "Run as an Otari Remote runner",
+    group: "remote",
+    risk: "Receives the prompts sent to your sessions",
+  },
   "usage:read": { label: "Read its own budget and usage", group: "usage" },
   "usage:write": {
     label: "Report usage observed elsewhere and lower its own limit",
@@ -123,6 +134,7 @@ const GROUP_HEADINGS: Record<
   batches: { label: "Batches", isAdvanced: true },
   vectorStores: { label: "Vector stores", isAdvanced: true },
   agents: { label: "Coding agents", isAdvanced: true },
+  remote: { label: "Otari Remote", isAdvanced: true },
   usage: { label: "Usage", isAdvanced: true },
   metrics: { label: "Metrics", operatorOnly: true, isAdvanced: true },
   endUsers: { label: "End users", serviceKeyOnly: true, isAdvanced: true },

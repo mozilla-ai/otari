@@ -26,6 +26,8 @@ from fastapi.routing import APIRoute
 
 import gateway.api.routes
 from gateway.api.deps import (
+    get_remote_client_user,
+    get_remote_runner_caller,
     require_deployment_operator,
     require_deployment_operator_or_absent,
     verify_api_key,
@@ -201,6 +203,8 @@ _ROUTER_LEVEL_GATES: frozenset[Callable[..., Any]] = frozenset(
         verify_catalog_reader_or_public,
         verify_master_key,
         verify_service_key,
+        get_remote_client_user,
+        get_remote_runner_caller,
     }
 )
 

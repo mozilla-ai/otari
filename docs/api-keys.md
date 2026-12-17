@@ -278,6 +278,8 @@ owner can do.
 | `mcp:execute` | Call MCP tools, directly or during a model call |
 | `telemetry:write` | Send OpenTelemetry traces, logs and metrics |
 | `agents:write` | Coding-agent hooks and subagent model recommendations |
+| `remote:control` | Start, read and send commands to its member's Otari Remote sessions. A command reaches a coding agent on the member's runner |
+| `remote:run` | Act as one of its member's Otari Remote runners: register, claim the commands sent to its sessions, and report their events |
 | `usage:read` | Read its own budget, usage and request records |
 | `usage:write` | Report usage it observed elsewhere, and lower its own spending limit |
 | `metrics:read` | Scrape `/metrics` where `metrics_require_api_key` is set. Only an operator may grant it, since the metrics cover every organization |

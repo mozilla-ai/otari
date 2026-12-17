@@ -1,37 +1,109 @@
+import asyncio
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
 from pydantic import TypeAdapter, ValidationError
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.remote_exceptions import (
+    RemoteCommandIdReusedError,
+    RemoteCommandNotFoundError,
+    RemoteCommandRefusedError,
     RemoteEventRefusedError,
     RemoteRunnerNotFoundError,
+    RemoteSessionBusyError,
     RemoteSessionNotFoundError,
+    RemoteSessionRefusedError,
 )
-from gateway.models.remote import RemoteEventType, RemoteSessionState, new_remote_session_id
+from gateway.models.remote import (
+    RemoteCommand,
+    RemoteCommandKind,
+    RemoteCommandStatus,
+    RemoteEventType,
+    RemoteRunner,
+    RemoteSession,
+    RemoteSessionState,
+    RunnerCommandKind,
+    RunnerReachability,
+    new_remote_session_id,
+)
 from gateway.ports.content_key_port import ContentKeyPort
 from gateway.repositories.remote import RemoteRepositories
 from gateway.schemas.remote import (
     MAX_EVENTS_PER_BATCH,
+    MAX_EVENTS_PER_READ,
+    MAX_POLL_WAIT_S,
     REMOTE_SCHEMA_VERSION,
+    AgentDescriptor,
+    CreateRemoteSessionRequest,
+    MessageCommand,
+    RemoteCommandReceipt,
     RemoteEvent,
+    RemoteEventPage,
     RemoteRunnerPublic,
     RemoteSessionPublic,
+    RunnerCommand,
+    RunnerCommandAck,
     RunnerEvent,
+    RunnerRegistration,
+)
+from gateway.schemas.remote import (
+    RemoteCommand as ClientCommand,
 )
 from gateway.services.remote._lifecycle import next_session_state
-from gateway.services.remote._sealing import new_session_key, open_session_key, seal, unseal
+from gateway.services.remote._sealing import (
+    new_session_key,
+    open_session_key,
+    seal,
+    seal_text,
+    unseal,
+    unseal_text,
+)
 
 _EVENT: TypeAdapter[RemoteEvent] = TypeAdapter(RemoteEvent)
 # Facts only the gateway can know: that a session exists, and that its runner stopped reporting.
 _GATEWAY_EVENTS = frozenset({RemoteEventType.SESSION_CREATED, RemoteEventType.SESSION_RUNNER_LOST})
-MAX_EVENTS_PER_READ = 500
+ONLINE_WITHIN = timedelta(seconds=60)
+OFFLINE_AFTER = timedelta(minutes=5)
+# A message its runner claimed this long ago and never answered no longer holds the session busy.
+CLAIM_LEASE = timedelta(minutes=2)
+POLL_INTERVAL_S = 1.0
+MAX_COMMANDS_PER_POLL = 50
+_INTERRUPTIBLE = frozenset(
+    {RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL, RemoteSessionState.UNKNOWN}
+)
+_IDLE = frozenset({RemoteSessionState.CREATED, RemoteSessionState.READY})
+_ENDED = frozenset({RemoteSessionState.FAILED, RemoteSessionState.CLOSED})
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def reachability(last_seen_at: datetime | None, now: datetime) -> RunnerReachability:
+    if last_seen_at is None or now - last_seen_at > OFFLINE_AFTER:
+        return RunnerReachability.OFFLINE
+    if now - last_seen_at > ONLINE_WITHIN:
+        return RunnerReachability.STALE
+    return RunnerReachability.ONLINE
+
+
+def _receipt(command: RemoteCommand) -> RemoteCommandReceipt:
+    return RemoteCommandReceipt(
+        command_id=command.command_id,
+        kind=RunnerCommandKind(command.kind),
+        status=RemoteCommandStatus(command.status),
+        error=command.error,
+        created_at=command.created_at,
+    )
+
+
+def _agent(runner: RemoteRunner, agent: str) -> AgentDescriptor | None:
+    for descriptor in runner.agents:
+        if descriptor.get("agent") == agent:
+            return AgentDescriptor.model_validate(descriptor)
+    return None
 
 
 class RemoteSessionService:
@@ -44,26 +116,56 @@ class RemoteSessionService:
         *,
         keys: ContentKeyPort | None,
         clock: Callable[[], datetime] = _utcnow,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._uow = uow
         self._repos = repositories
         self._keys = keys
         self._clock = clock
+        self._sleep = sleep
 
-    async def register_runner(self, user_id: str, workspace_id: uuid.UUID, label: str) -> RemoteRunnerPublic:
+    async def register_runner(
+        self, user_id: str, workspace_id: uuid.UUID, registration: RunnerRegistration
+    ) -> RemoteRunnerPublic:
         async with self._uow:
             runner = await self._repos.runners.add(
-                user_id=user_id, workspace_id=workspace_id, label=label, seen_at=self._clock()
+                user_id=user_id,
+                workspace_id=workspace_id,
+                label=registration.label,
+                seen_at=self._clock(),
+                agents=[agent.model_dump(mode="json") for agent in registration.agents],
+                projects=list(dict.fromkeys(registration.projects)),
             )
-            return RemoteRunnerPublic.model_validate(runner)
+            return self._runner_public(runner)
 
-    async def create_session(
-        self, user_id: str, *, runner_id: str, project_id: str, agent: str, model: str | None
-    ) -> RemoteSessionPublic:
+    async def refresh_runner(
+        self, user_id: str, runner_id: str, registration: RunnerRegistration
+    ) -> RemoteRunnerPublic:
         async with self._uow:
-            runner = await self._repos.runners.get_owned(runner_id, user_id)
-            if runner is None:
-                raise RemoteRunnerNotFoundError()
+            runner = await self._owned_runner(runner_id, user_id)
+            runner = await self._repos.runners.update(
+                runner,
+                {
+                    "label": registration.label,
+                    "agents": [agent.model_dump(mode="json") for agent in registration.agents],
+                    "projects": list(dict.fromkeys(registration.projects)),
+                    "last_seen_at": self._clock(),
+                },
+            )
+            return self._runner_public(runner)
+
+    async def list_runners(self, user_id: str) -> list[RemoteRunnerPublic]:
+        async with self._uow:
+            return [self._runner_public(runner) for runner in await self._repos.runners.list_owned(user_id)]
+
+    async def create_session(self, user_id: str, request: CreateRemoteSessionRequest) -> RemoteSessionPublic:
+        """Queues a ``start`` for the runner, which reports ``session.ready`` once its agent is up."""
+        async with self._uow:
+            runner = await self._owned_runner(request.runner_id, user_id)
+            if request.project_id not in runner.projects:
+                raise RemoteSessionRefusedError(f"runner {runner.id} does not offer project {request.project_id}")
+            if _agent(runner, request.agent) is None:
+                raise RemoteSessionRefusedError(f"runner {runner.id} does not offer agent {request.agent}")
             session_id = new_remote_session_id()
             key = await new_session_key(self._keys, workspace_id=runner.workspace_id, session_id=session_id)
             session = await self._repos.sessions.add(
@@ -71,9 +173,9 @@ class RemoteSessionService:
                 user_id=user_id,
                 workspace_id=runner.workspace_id,
                 runner_id=runner.id,
-                project_id=project_id,
-                agent=agent,
-                model=model,
+                project_id=request.project_id,
+                agent=request.agent,
+                model=request.model,
                 content_key_wrapper=key.wrapper,
                 content_key_wrapped=key.wrapped,
                 now=self._clock(),
@@ -82,22 +184,89 @@ class RemoteSessionService:
                 event_id=f"evt_{uuid.uuid4().hex}",
                 type=RemoteEventType.SESSION_CREATED,
                 occurred_at=self._clock(),
-                payload={"runner_id": runner.id, "project_id": project_id, "agent": agent, "model": model},
+                payload={
+                    "runner_id": runner.id,
+                    "project_id": request.project_id,
+                    "agent": request.agent,
+                    "model": request.model,
+                },
             )
             await self._append(session.id, user_id, key.plaintext, [created])
-            return RemoteSessionPublic.model_validate(session)
+            await self._repos.commands.add(
+                session_id=session.id,
+                command_id=f"cmd_{uuid.uuid4().hex}",
+                kind=RunnerCommandKind.START,
+                sealed_text=None,
+                now=self._clock(),
+            )
+            return self._session_public(session, runner)
 
     async def get_session(self, user_id: str, session_id: str) -> RemoteSessionPublic:
         async with self._uow:
-            session = await self._repos.sessions.get_owned(session_id, user_id)
-            if session is None:
-                raise RemoteSessionNotFoundError()
-            return RemoteSessionPublic.model_validate(session)
+            session = await self._owned_session(session_id, user_id)
+            runner = await self._repos.runners.get_owned(session.runner_id, user_id)
+            return self._session_public(session, runner)
 
     async def list_sessions(self, user_id: str, *, limit: int = 50) -> list[RemoteSessionPublic]:
         async with self._uow:
             sessions = await self._repos.sessions.list_owned(user_id, limit=limit)
-            return [RemoteSessionPublic.model_validate(session) for session in sessions]
+            runners = {runner.id: runner for runner in await self._repos.runners.list_owned(user_id)}
+            return [self._session_public(session, runners.get(session.runner_id)) for session in sessions]
+
+    async def send_command(self, user_id: str, session_id: str, command: ClientCommand) -> RemoteCommandReceipt:
+        """Sending a ``command_id`` again returns the first command's receipt, whatever the session's
+        state is now.
+        """
+        async with self._uow:
+            session = await self._repos.sessions.lock_owned(session_id, user_id)
+            if session is None:
+                raise RemoteSessionNotFoundError()
+            existing = await self._repos.commands.get_in_session(session_id, command.command_id)
+            if existing is not None:
+                await self._check_same_command(session, existing, command)
+                return _receipt(existing)
+            state = RemoteSessionState(session.state)
+            sealed_text = None
+            if state == RemoteSessionState.CLOSED:
+                raise RemoteCommandRefusedError("the session is closed")
+            if isinstance(command, MessageCommand):
+                if state in _ENDED:
+                    raise RemoteCommandRefusedError(f"the session is {state}")
+                busy = await self._repos.commands.has_pending_message(
+                    session_id, claimed_since=self._clock() - CLAIM_LEASE
+                )
+                if state not in _IDLE or busy:
+                    raise RemoteSessionBusyError()
+                key = await self._session_key(session)
+                sealed_text = seal_text(key, command.text, session_id=session_id, command_id=command.command_id)
+            elif command.kind == RemoteCommandKind.INTERRUPT:
+                if state not in _INTERRUPTIBLE:
+                    raise RemoteCommandRefusedError("no turn is running")
+                runner = await self._repos.runners.get_owned(session.runner_id, user_id)
+                agent = None if runner is None else _agent(runner, session.agent)
+                if agent is None or not agent.capabilities.interrupt:
+                    raise RemoteCommandRefusedError(f"{session.agent} cannot be interrupted")
+            queued = await self._repos.commands.add(
+                session_id=session_id,
+                command_id=command.command_id,
+                kind=RunnerCommandKind(command.kind),
+                sealed_text=sealed_text,
+                now=self._clock(),
+            )
+            return _receipt(queued)
+
+    async def poll_commands(self, user_id: str, runner_id: str, *, wait_s: float) -> list[RunnerCommand]:
+        """Claims what is queued for the runner, waiting up to ``wait_s`` for something to arrive.
+
+        Each check is its own Unit of Work, so no database connection is held while waiting.
+        """
+        deadline = self._clock() + timedelta(seconds=min(max(wait_s, 0.0), MAX_POLL_WAIT_S))
+        while True:
+            commands = await self._claim(user_id, runner_id)
+            remaining = (deadline - self._clock()).total_seconds()
+            if commands or remaining <= 0:
+                return commands
+            await self._sleep(min(POLL_INTERVAL_S, remaining))
 
     async def append_runner_events(
         self, user_id: str, runner_id: str, session_id: str, events: Sequence[RunnerEvent]
@@ -112,38 +281,47 @@ class RemoteSessionService:
         if refused:
             raise RemoteEventRefusedError(f"a runner cannot report {', '.join(refused)}")
         async with self._uow:
-            session = await self._repos.sessions.get_owned(session_id, user_id)
-            if session is None or session.runner_id != runner_id:
-                raise RemoteSessionNotFoundError()
-            key = await open_session_key(
-                self._keys,
-                wrapper=session.content_key_wrapper,
-                wrapped=session.content_key_wrapped,
-                workspace_id=session.workspace_id,
-                session_id=session.id,
-            )
-            return await self._append(session_id, user_id, key, events)
+            runner = await self._owned_runner(runner_id, user_id)
+            session = await self._runner_session(runner, session_id)
+            await self._repos.runners.update(runner, {"last_seen_at": self._clock()})
+            return await self._append(session_id, user_id, await self._session_key(session), events)
+
+    async def ack_command(
+        self, user_id: str, runner_id: str, session_id: str, command_id: str, ack: RunnerCommandAck
+    ) -> RemoteCommandReceipt:
+        """The first answer stands: answering a command again changes nothing."""
+        async with self._uow:
+            runner = await self._owned_runner(runner_id, user_id)
+            await self._runner_session(runner, session_id)
+            command = await self._repos.commands.get_in_session(session_id, command_id)
+            if command is None:
+                raise RemoteCommandNotFoundError()
+            if command.status == RemoteCommandStatus.QUEUED:
+                raise RemoteCommandRefusedError("the command was not delivered to this runner yet")
+            if command.status == RemoteCommandStatus.CLAIMED:
+                failed = ack.status == RemoteCommandStatus.FAILED
+                command = await self._repos.commands.update(
+                    command,
+                    {
+                        "status": ack.status,
+                        "error": (ack.error or "failed") if failed else None,
+                        "finished_at": self._clock(),
+                    },
+                )
+            return _receipt(command)
 
     async def read_events(
         self, user_id: str, session_id: str, *, after: int = 0, limit: int = MAX_EVENTS_PER_READ
-    ) -> list[RemoteEvent]:
+    ) -> RemoteEventPage:
         async with self._uow:
-            session = await self._repos.sessions.get_owned(session_id, user_id)
-            if session is None:
-                raise RemoteSessionNotFoundError()
+            session = await self._owned_session(session_id, user_id)
             rows = await self._repos.events.list_after(
                 session_id, max(after, 0), limit=min(max(limit, 1), MAX_EVENTS_PER_READ)
             )
             if not rows:
-                return []
-            key = await open_session_key(
-                self._keys,
-                wrapper=session.content_key_wrapper,
-                wrapped=session.content_key_wrapped,
-                workspace_id=session.workspace_id,
-                session_id=session.id,
-            )
-            return [
+                return RemoteEventPage(events=[], last_sequence=session.last_sequence)
+            key = await self._session_key(session)
+            events = [
                 _EVENT.validate_python(
                     {
                         "schema_version": REMOTE_SCHEMA_VERSION,
@@ -160,10 +338,110 @@ class RemoteSessionService:
                 )
                 for row in rows
             ]
+            return RemoteEventPage(events=events, last_sequence=session.last_sequence)
 
     async def purge_idle(self, retention_days: int) -> int:
         async with self._uow:
             return await self._repos.sessions.delete_idle_since(self._clock() - timedelta(days=retention_days))
+
+    async def _claim(self, user_id: str, runner_id: str) -> list[RunnerCommand]:
+        async with self._uow:
+            runner = await self._owned_runner(runner_id, user_id)
+            await self._repos.runners.update(runner, {"last_seen_at": self._clock()})
+            session_ids = await self._repos.sessions.open_ids_on_runner(runner.id)
+            claimed = await self._repos.commands.claim_queued(
+                session_ids, now=self._clock(), limit=MAX_COMMANDS_PER_POLL
+            )
+            sessions: dict[str, RemoteSession] = {}
+            keys: dict[str, bytes] = {}
+            delivered: list[RunnerCommand] = []
+            for command in claimed:
+                session = sessions.get(command.session_id) or await self._owned_session(command.session_id, user_id)
+                sessions[session.id] = session
+                kind = RunnerCommandKind(command.kind)
+                text = None
+                if command.sealed_text is not None:
+                    if session.id not in keys:
+                        keys[session.id] = await self._session_key(session)
+                    text = unseal_text(
+                        keys[session.id], command.sealed_text, session_id=session.id, command_id=command.command_id
+                    )
+                start = kind == RunnerCommandKind.START
+                delivered.append(
+                    RunnerCommand(
+                        session_id=session.id,
+                        command_id=command.command_id,
+                        kind=kind,
+                        project_id=session.project_id if start else None,
+                        agent=session.agent if start else None,
+                        model=session.model if start else None,
+                        text=text,
+                    )
+                )
+            return delivered
+
+    async def _owned_runner(self, runner_id: str, user_id: str) -> RemoteRunner:
+        runner = await self._repos.runners.get_owned(runner_id, user_id)
+        if runner is None:
+            raise RemoteRunnerNotFoundError()
+        return runner
+
+    async def _owned_session(self, session_id: str, user_id: str) -> RemoteSession:
+        session = await self._repos.sessions.get_owned(session_id, user_id)
+        if session is None:
+            raise RemoteSessionNotFoundError()
+        return session
+
+    async def _runner_session(self, runner: RemoteRunner, session_id: str) -> RemoteSession:
+        """A runner reaches only the sessions bound to it."""
+        session = await self._repos.sessions.get_owned(session_id, runner.user_id)
+        if session is None or session.runner_id != runner.id:
+            raise RemoteSessionNotFoundError()
+        return session
+
+    async def _session_key(self, session: RemoteSession) -> bytes:
+        return await open_session_key(
+            self._keys,
+            wrapper=session.content_key_wrapper,
+            wrapped=session.content_key_wrapped,
+            workspace_id=session.workspace_id,
+            session_id=session.id,
+        )
+
+    async def _check_same_command(
+        self, session: RemoteSession, existing: RemoteCommand, command: ClientCommand
+    ) -> None:
+        same = existing.kind == command.kind
+        if same and isinstance(command, MessageCommand) and existing.sealed_text is not None:
+            key = await self._session_key(session)
+            sent = unseal_text(key, existing.sealed_text, session_id=session.id, command_id=existing.command_id)
+            same = sent == command.text
+        if not same:
+            raise RemoteCommandIdReusedError()
+
+    def _runner_public(self, runner: RemoteRunner) -> RemoteRunnerPublic:
+        return RemoteRunnerPublic(
+            id=runner.id,
+            label=runner.label,
+            reachability=reachability(runner.last_seen_at, self._clock()),
+            last_seen_at=runner.last_seen_at,
+            agents=[AgentDescriptor.model_validate(agent) for agent in runner.agents],
+            projects=list(runner.projects),
+        )
+
+    def _session_public(self, session: RemoteSession, runner: RemoteRunner | None) -> RemoteSessionPublic:
+        return RemoteSessionPublic(
+            id=session.id,
+            runner_id=session.runner_id,
+            runner_reachability=reachability(None if runner is None else runner.last_seen_at, self._clock()),
+            project_id=session.project_id,
+            agent=session.agent,
+            model=session.model,
+            state=RemoteSessionState(session.state),
+            last_sequence=session.last_sequence,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+        )
 
     async def _append(self, session_id: str, user_id: str, key: bytes, events: Sequence[RunnerEvent]) -> list[int]:
         session = await self._repos.sessions.lock_owned(session_id, user_id)

@@ -36,3 +36,31 @@ class RemoteContentUnavailableError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__("Remote sessions cannot be read or written: no content key is available")
+
+
+class RemoteSessionRefusedError(TenancyValidationError):
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    error_code = "remote_session_refused"
+
+
+class RemoteSessionBusyError(TenancyConflictError):
+    error_code = "remote_session_busy"
+
+    def __init__(self) -> None:
+        super().__init__("A turn is running or queued; interrupt it or wait for it to end")
+
+
+class RemoteCommandRefusedError(TenancyConflictError):
+    error_code = "remote_command_refused"
+
+
+class RemoteCommandIdReusedError(TenancyConflictError):
+    error_code = "remote_command_id_reused"
+
+    def __init__(self) -> None:
+        super().__init__("This command id was already used for a different command in this session")
+
+
+class RemoteCommandNotFoundError(TenancyNotFoundError):
+    def __init__(self) -> None:
+        super().__init__("Remote command not found")
