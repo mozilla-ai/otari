@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import (
     JSON,
@@ -26,6 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.secret_fields import redact_secret_like_values
 
@@ -90,6 +91,18 @@ class WorkspaceMcpServer(Base):
     """
 
     __tablename__ = "workspace_mcp_servers"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "workspace_id",
+        "name",
+        "url",
+        "allowed_tools",
+        "enabled",
+        "everyone_tools",
+        "credential_mode",
+        "attach_by_default",
+    )
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_token",)
     __table_args__ = (
         # Duplicates are rejected at the database so two concurrent creates cannot both land.
         UniqueConstraint("workspace_id", "name", name="uq_workspace_mcp_servers_workspace_name"),

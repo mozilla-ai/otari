@@ -23,6 +23,7 @@ _SETTING_NAMES = frozenset(
         "agent_recommender_candidates",
         "aliases",
         "api_keys",
+        "audit_retention_days",
         "auto_migrate",
         "automatic_routing",
         "bootstrap",

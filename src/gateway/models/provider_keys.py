@@ -4,10 +4,12 @@ one never consults them.
 
 import uuid
 from datetime import datetime
+from typing import ClassVar
 
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, UniqueConstraint, false, text, true
 from sqlmodel import Field
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import CreatedAtMixin, PrimaryKeyMixin, UpdatedAtMixin, _timestamp_field
 from gateway.types.endpoint_auth import EndpointAuth
 
@@ -31,6 +33,24 @@ _ENDPOINT_AUTH_ALL_OR_NONE = (
 
 class OrgProviderKey(PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     __tablename__ = "org_provider_keys"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "provider",
+        "name",
+        "slug",
+        "api_base",
+        "endpoint_auth_method",
+        "endpoint_auth_header_name",
+        "endpoint_auth_expires_at",
+        "archived_at",
+        "is_org_default",
+        "zero_data_retention",
+    )
+    __audited_secrets__: ClassVar[tuple[str, ...]] = (
+        "encrypted_api_key",
+        "encrypted_client_args",
+        "encrypted_endpoint_auth_secret",
+    )
     __table_args__ = (
         UniqueConstraint("organization_id", "provider", "name", name="uq_org_provider_keys_org_provider_name"),
         # Enforced in the database so concurrent set-default calls have a real arbiter; a key with a
