@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 
 import type { OrganizationMember } from "@/client"
 import { useOrganizationMembers } from "@/shared/api/organizations"
@@ -61,4 +61,19 @@ export function useTeamUsers(): TeamUsers {
     () => teamUsers(members.data, isFailed),
     [members.data, isFailed],
   )
+}
+
+/**
+ * Whether a table draws its User column. Alone on the roster, it appears once
+ * a row belongs to someone who is not a member, and then stays for as long as
+ * the table is mounted, so paging and live refreshes do not make it come and go.
+ */
+export function useShowUserColumn(
+  userIds: Iterable<string | null | undefined>,
+): boolean {
+  const team = useTeamUsers()
+  const [hasSeenOthers, setHasSeenOthers] = useState(false)
+  const hasOthers = team.hasOthers(userIds)
+  if (hasOthers && !hasSeenOthers) setHasSeenOthers(true)
+  return team.isTeam || hasOthers || hasSeenOthers
 }

@@ -278,7 +278,8 @@ export function TeamHome({
   // The People cut is for telling people apart. Held, drawn but not shown,
   // until the roster and the usage that can name a departed member are read.
   const isPeopleHeld =
-    spend.reads.roster === "loading" || spend.reads.usage === "loading"
+    spend.reads.roster === "loading" ||
+    (!isTeam && spend.reads.usage === "loading")
   // Someone else's spend (a member since removed) is still a person to see;
   // spend with no person behind it is not.
   const hasPeople =

@@ -31,7 +31,7 @@ import {
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
-import { useTeamUsers } from "@/features/users/teamUsers"
+import { useShowUserColumn, useTeamUsers } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useSetPricing } from "@/shared/api/pricing"
 import {
@@ -150,7 +150,6 @@ function ActivityPageContent({
   // Who the people behind the owner ids are. The log already carries the alias
   // the gateway was told; the roster is who the person is, so it wins.
   const memberLabels = useMemberAttributionLabels()
-  const team = useTeamUsers()
   // Filter + pagination state lives in the URL, so a filtered view is shareable
   // and survives the back button. `patch` batches related changes into one entry.
   const url = useUrlState(URL_DEFAULTS)
@@ -490,7 +489,7 @@ function ActivityPageContent({
 
   const rows = usage.data ?? []
   // A member who has since left still owns old rows: someone to tell apart.
-  const showUser = team.isTeam || team.hasOthers(rows.map((one) => one.user_id))
+  const showUser = useShowUserColumn(rows.map((one) => one.user_id))
 
   // What the live control may report. A failed poll leaves the list unknown, not
   // unchanged: TanStack keeps the last successful payload, so without the

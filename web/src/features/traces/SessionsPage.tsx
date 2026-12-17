@@ -19,7 +19,7 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
-import { useTeamUsers } from "@/features/users/teamUsers"
+import { useShowUserColumn, useTeamUsers } from "@/features/users/teamUsers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   DEFAULT_TRACE_SORT,
@@ -332,9 +332,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     ? rowsOnPageOf(count.data?.count, page, pageSize)
     : undefined
   const withMarks = anyHarnessMark(rows)
-  const team = useTeamUsers()
   // A member who has since left still owns old rows: someone to tell apart.
-  const showUser = team.isTeam || team.hasOthers(rows.map((one) => one.user_id))
+  const showUser = useShowUserColumn(rows.map((one) => one.user_id))
   const tableColumns = useMemo(
     () => columns(peekId, withMarks, showUser),
     [peekId, withMarks, showUser],

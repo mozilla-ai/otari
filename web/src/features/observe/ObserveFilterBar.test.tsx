@@ -568,12 +568,19 @@ describe("ObserveFilterBar status by view", () => {
 
 describe("ObserveFilterBar User picker", () => {
   const solo = [organizationMember()]
+  const soloId = solo[0].attribution_user_id as string
 
-  it("is left out for one member", async () => {
-    mockApi({ members: solo })
+  it("is left out for one member who is the only user in the window", async () => {
+    mockApi({ members: solo, users: [soloId] })
     await renderBar("sessions")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(screen.getByRole("combobox", { name: "Model" })).toBeVisible()
+  })
+
+  it("is offered for one member when the window holds other users", async () => {
+    mockApi({ members: solo, users: [soloId, "end-user-7"] })
+    await renderBar("sessions")
+    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
   })
 
   it("is offered for two members", async () => {
@@ -614,7 +621,7 @@ describe("ObserveFilterBar User picker", () => {
   })
 
   it("keeps a user filter from the URL as a removable chip for one member", async () => {
-    mockApi({ members: solo })
+    mockApi({ members: solo, users: [soloId] })
     await renderBar("sessions", "?user_id=gone-user")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(

@@ -191,6 +191,10 @@ export function ObserveFilterBar({
     MODEL_BREAKDOWN,
     canRead && opened.has("model"),
   )
+  // Alone on the roster, the window's own users decide whether the picker has
+  // anyone to tell apart (a key acting for several end users, a member who has
+  // left), so that one read is made up front.
+  const asksWindowUsers = canRead && team.isResolved && !team.isTeam
   const entitySummary = useUsageSummary(
     entityFilters,
     "day",
@@ -198,7 +202,8 @@ export function ObserveFilterBar({
     canRead &&
       (opened.has("entity") ||
         apiKeys.length > 0 ||
-        (!isMine && users.length > 0)),
+        (!isMine && users.length > 0) ||
+        asksWindowUsers),
   )
 
   const modelOptions = realGroups(modelSummary.data?.by_model).map((group) => ({
@@ -297,9 +302,21 @@ export function ObserveFilterBar({
       : []),
   ]
 
-  // While the roster is unread the bar is drawn as it would be for a team but
-  // not shown, so a solo workspace's bar is never seen with a picker that goes.
-  const isHeld = !team.isResolved
+  // While what decides the User picker is unread the bar is drawn with it but
+  // not shown, so a bar is never seen with a picker that then goes.
+  const isWindowUsersFailed =
+    entitySummary.data === undefined &&
+    (entitySummary.errorUpdateCount > 0 || entitySummary.failureCount > 0)
+  const isWindowUsersPending =
+    asksWindowUsers && entitySummary.data === undefined && !isWindowUsersFailed
+  const isHeld = !team.isResolved || isWindowUsersPending
+  const offersUsers =
+    team.isTeam ||
+    isHeld ||
+    isWindowUsersFailed ||
+    team.hasOthers(
+      realGroups(entitySummary.data?.by_user).map((group) => group.key),
+    )
   return (
     <div
       className={isHeld ? "invisible pb-3" : "pb-3"}
@@ -348,7 +365,7 @@ export function ObserveFilterBar({
           isLoading={entitySummary.isLoading}
           onOpenChange={open("entity")}
         />
-        {isMine || !(team.isTeam || isHeld) ? null : (
+        {isMine || !offersUsers ? null : (
           <FilterMultiComboBox
             label="User"
             values={users}
