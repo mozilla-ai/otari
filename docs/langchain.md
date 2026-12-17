@@ -265,6 +265,12 @@ Import `OtariSearchRetriever` and `OtariWebLoader` from `langchain_otari`.
 They use the same [permissions and web access rules](#web-search-and-fetch)
 as the direct tools. Treat snippets and pages as untrusted data.
 
+For a shared service key, pass the same trusted `user=user_id` and any
+`end_user_budget_id=budget_id` to **all three** constructors, including
+`OtariRerank`. Each step is billed separately. Documents carry no billing
+identity. To reuse a chat model's key and gateway, each class also supports
+`from_chat(llm, ...)`.
+
 1. Set `search = OtariSearchRetriever(max_results=5)` and call
    `candidates = search.invoke(query)` or `await search.ainvoke(query)`.
    Each document contains a snippet, with `source` (the URL) and `title`

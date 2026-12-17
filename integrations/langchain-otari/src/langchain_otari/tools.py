@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from langchain_core.tools import BaseTool, ToolException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field
 
-from ._config import gateway_settings
-
-if TYPE_CHECKING:
-    from . import ChatOtari
+from ._config import _GatewayEndpoint
 
 _Response = TypeVar("_Response", bound=BaseModel)
-_Endpoint = TypeVar("_Endpoint", bound="_WebEndpoint")
 
 
 class _SearchInput(BaseModel):
@@ -44,45 +40,7 @@ class _FetchResponse(BaseModel):
     truncated: bool
 
 
-class _WebEndpoint(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-    api_key: SecretStr = Field(exclude=True, repr=False)
-    base_url: str = Field(exclude=True, repr=False)
-    user: str | None = Field(
-        default=None, min_length=1, max_length=256, strict=True, exclude=True, repr=False, frozen=True
-    )
-    end_user_budget_id: str | None = Field(
-        default=None, pattern=r"^[!-~]+$", strict=True, exclude=True, repr=False, frozen=True
-    )
-    _endpoint: ClassVar[str]
-
-    def __init__(self, **kwargs: Any) -> None:
-        if kwargs.get("end_user_budget_id") is not None and kwargs.get("user") is None:
-            raise ValueError("end_user_budget_id requires a user.")
-        super().__init__(**gateway_settings(kwargs))
-
-    @classmethod
-    def from_chat(cls: type[_Endpoint], chat: ChatOtari, **kwargs: Any) -> _Endpoint:
-        """Use the chat model's resolved Otari key and API root without rereading the environment."""
-        if {"api_key", "base_url", "openai_api_key", "openai_api_base"}.intersection(kwargs):
-            raise ValueError("Configure the gateway on ChatOtari when using from_chat().")
-        if not chat.openai_api_base or not isinstance(chat.openai_api_key, SecretStr):
-            raise ValueError("from_chat() requires a resolved API root and a static Otari key.")
-        return cls(api_key=chat.openai_api_key, base_url=chat.openai_api_base, **kwargs)
-
-    def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any]) -> httpx.Request:
-        headers = {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}
-        if self.end_user_budget_id is not None:
-            headers["Otari-End-User-Budget"] = self.end_user_budget_id
-        if self.user is not None:
-            body["user"] = self.user
-        return client.build_request(
-            "POST",
-            f"{self.base_url.rstrip('/')}/{self._endpoint}",
-            headers=headers,
-            json=body,
-        )
-
+class _WebEndpoint(_GatewayEndpoint):
     def _post(self, body: dict[str, Any], schema: type[_Response]) -> _Response:
         try:
             with httpx.Client(timeout=30) as client:
