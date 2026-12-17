@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 import click
 import httpx
 
-from otari_agent import _codex_catalog, _hermes, _opencode, ui
+from otari_agent import _codex_catalog, _hermes, _opencode, _opencode_migration, ui
 from otari_agent import _coding_models as picker
 from otari_agent._approval import (
     Approval as Approval,
@@ -1437,6 +1437,8 @@ def _connect(
                 if tool.id == "claude-code":
                     item = _configure_claude_code(base, store, offered, list(chat), pending=pending)
                 elif tool.id == "opencode":
+                    for notice in _opencode_migration.picker_warnings(binary=shutil.which(tool.binary)):
+                        say(ui.warn(notice))
                     text = _opencode.configuration(base, chosen, offered)
                     item = _configure_opencode(text, pending=pending)
                     opencode_snapshot = _opencode.snapshot_id(base, key, text)
@@ -1972,6 +1974,8 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
     env = dict(os.environ)
     if tool.id == "opencode":
         major = _opencode.major_version(binary)
+        for notice in _opencode_migration.picker_warnings(major):
+            click.echo(notice, err=True)
         config = _refresh_opencode(manifest, key, config, major, arguments)
         arguments = _opencode.launch_args(major, arguments)
         env["OTARI_API_KEY"] = key
