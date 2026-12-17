@@ -13,6 +13,7 @@ from sqlalchemy import (
     Select,
     String,
     and_,
+    bindparam,
     case,
     delete,
     func,
@@ -477,7 +478,7 @@ def _sum(expr: Any, zero: Any = 0) -> Any:
 def usage_cells(
     dialect: str,
     *,
-    ids: Collection[str] | None = None,
+    by_ids: bool = False,
     start: datetime | None = None,
     end: datetime | None = None,
     workspace_ids: Collection[uuid.UUID] | None = None,
@@ -488,6 +489,7 @@ def usage_cells(
     sum of the per-row expressions the summaries read, so a cell built here and a
     summary over the same rows agree. Ordered so two writers upserting overlapping
     cells lock them in the same order rather than deadlocking on each other.
+    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution.
     """
     key: list[tuple[str, Any]] = [
         ("workspace_id", UsageLog.workspace_id),
@@ -523,8 +525,8 @@ def usage_cells(
         ("deployment_paid_cost", _sum(deployment_paid_cost_expr(), 0.0)),
     ]
     where: list[ColumnElement[bool]] = []
-    if ids is not None:
-        where.append(UsageLog.id.in_(list(ids)))
+    if by_ids:
+        where.append(UsageLog.id.in_(bindparam("ids", expanding=True)))
     if start is not None:
         where.append(UsageLog.timestamp >= start)
     if end is not None:

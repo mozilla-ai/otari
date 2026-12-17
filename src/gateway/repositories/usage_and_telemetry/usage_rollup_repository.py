@@ -14,12 +14,13 @@ A cell is built by one ``INSERT ... SELECT ... GROUP BY`` over the usage log
 cell and a pass over its rows agree by construction.
 """
 
+import functools
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Never
+from typing import Any, Never, cast
 
-from sqlalchemy import Connection, Select, delete, event, func, inspect, select
+from sqlalchemy import Connection, Select, Table, delete, event, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,8 +42,10 @@ _LOCK_ID = 7_394_211_603
 def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
     """Write ``cells`` into ``usage_hourly``: added to what a cell holds, or replacing it."""
     insert = postgresql_insert if dialect == "postgresql" else sqlite_insert
-    statement = insert(UsageHourly).from_select(list(cells.selected_columns.keys()), cells)
-    table = inspect(UsageHourly)
+    table = cast(Table, UsageHourly.__table__)
+    # On the table rather than the entity, so a session executing it with parameters runs it as
+    # written instead of as an ORM bulk insert.
+    statement = insert(table).from_select(list(cells.selected_columns.keys()), cells)
     key = [column.name for column in table.primary_key]
     return statement.on_conflict_do_update(
         index_elements=key,
@@ -52,6 +55,12 @@ def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
             if column.name not in key
         },
     )
+
+
+@functools.cache
+def _add_statement(dialect: str) -> Any:
+    # Built once: a fresh build of this statement costs about a millisecond of CPU per flush.
+    return _upsert(dialect, usage_cells(dialect, by_ids=True), replace=False)
 
 
 def _chunks(ids: Sequence[str]) -> list[Sequence[str]]:
@@ -79,9 +88,9 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
 
     async def add_rows(self, ids: Sequence[str]) -> None:
         """Add usage rows already written, by id, to their cells. For an insert that bypasses the ORM."""
-        dialect = dialect_name(self.db)
+        statement = _add_statement(dialect_name(self.db))
         for chunk in _chunks(ids):
-            await self.db.execute(_upsert(dialect, usage_cells(dialect, ids=chunk), replace=False))
+            await self.db.execute(statement, {"ids": list(chunk)})
 
     async def rebuild(
         self, start_hour: int, end_hour: int, *, workspace_ids: Collection[uuid.UUID] | None = None
@@ -153,9 +162,9 @@ def _add_flushed(session: Session, _flush_context: UOWTransaction) -> None:
     if not ids:
         return
     connection: Connection = session.connection()
-    dialect = connection.dialect.name
+    statement = _add_statement(connection.dialect.name)
     for chunk in _chunks(ids):
-        connection.execute(_upsert(dialect, usage_cells(dialect, ids=chunk), replace=False))
+        connection.execute(statement, {"ids": list(chunk)})
 
 
 def install_usage_rollup() -> None:
