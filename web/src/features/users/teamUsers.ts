@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type { OrganizationMembers } from "@/client"
 import { useSessionCaller } from "@/shared/api/auth"
 import { useOrganizationMembersPage } from "@/shared/api/organizations"
+import { useUserColumnState } from "./UserColumnContext"
 
 /** Pending invitations are listed with active members, so a probe of two could mistake invitations for a team. */
 const PROBE_SIZE = 10
@@ -61,8 +62,9 @@ export function useTeamUsers(): TeamUsers {
  * Whether a table draws its User column. Alone on the roster, it appears once
  * a loaded row belongs to someone other than the viewer, and then stays while
  * the table pages or refreshes within the same `scope`. A new scope starts
- * over, and rows kept on screen from the previous query (`isPlaceholder`) do
- * not count.
+ * over once its rows arrive, and until then the last answer holds, so
+ * `isPlaceholder` rows neither count nor flip the column. The answer is also
+ * reported to a `UserColumnProvider` for the filter bar.
  */
 export function useShowUserColumn(
   userIds: Iterable<string | null | undefined>,
@@ -70,7 +72,18 @@ export function useShowUserColumn(
 ): boolean {
   const team = useTeamUsers()
   const [seenIn, setSeenIn] = useState<string>()
+  const [last, setLast] = useState(false)
   const hasOthers = !isPlaceholder && team.hasOthers(userIds)
   if (hasOthers && seenIn !== scope) setSeenIn(scope)
-  return team.isTeam || hasOthers || seenIn === scope
+  const show = isPlaceholder
+    ? team.isTeam || last
+    : team.isTeam || hasOthers || seenIn === scope
+  if (!isPlaceholder && show !== last) setLast(show)
+  const state = useUserColumnState()
+  const report = state?.report
+  useEffect(() => {
+    report?.(show)
+    return () => report?.(false)
+  }, [show, report])
+  return show
 }

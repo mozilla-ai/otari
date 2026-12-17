@@ -194,6 +194,17 @@ describe("a spender past the summary's top rows", () => {
     )
     expect(whole.find((row) => row.id === "key:k-quiet")?.isFolded).toBeFalsy()
   })
+
+  it("leaves out a deleted key that only made free requests", () => {
+    const rows = keyRows(
+      [group({ key: "k-gone", cost: 0, requests: 4 })],
+      [],
+      () => undefined,
+      () => NO_LIMITS,
+      false,
+    )
+    expect(rows.find((row) => row.id === "key:k-gone")).toBeUndefined()
+  })
 })
 
 describe("a key past its expiry", () => {

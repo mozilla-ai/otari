@@ -194,6 +194,27 @@ describe("Home, the People cut", () => {
     ).toBeVisible()
   })
 
+  it("checks no option while a link to People is held", async () => {
+    const mock = mockHome({ members: [ADA], byUser: [spender("u-ada", 10)] })
+    const answer = mock.getMockImplementation() as typeof fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mock.mockImplementation(async (input, init) => {
+      if (String(input).includes("/organizations/me/members")) await held
+      return answer(input, init)
+    })
+    await renderHome("/?by=people")
+    const group = await screen.findByRole("radiogroup", {
+      name: "Break down by",
+    })
+    for (const radio of within(group).getAllByRole("radio")) {
+      expect(radio).not.toBeChecked()
+    }
+    release()
+  })
+
   it("keeps the other cuts usable while the roster is read", async () => {
     const mock = mockHome({ members: [ADA, WEI] })
     const answer = mock.getMockImplementation() as typeof fetch

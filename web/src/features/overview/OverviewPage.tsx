@@ -20,6 +20,7 @@ import {
 import { useViewWorkspaceFilter } from "@/features/observe/viewWorkspace"
 import { SetupGuide } from "@/features/onboarding/SetupGuide"
 import { CreateOrganizationForm } from "@/features/organization/CreateOrganizationForm"
+import { UserColumnProvider } from "@/features/users/UserColumnContext"
 import { useHostedProviders } from "@/shared/api/hostedProviders"
 import { useModels } from "@/shared/api/models"
 import { useDeploymentOperator } from "@/shared/api/organizations"
@@ -206,39 +207,41 @@ function SessionsLayout() {
     isMobile && (hasValue(search.request) || hasValue(search.peek))
 
   return (
-    <div className="flex flex-col">
-      <PageIntro
-        title="Traces"
-        action={
-          workspaceFilter ? (
-            <div inert={isCovered}>
-              <FilterSelect ariaLabel="Workspace" {...workspaceFilter} />
+    <UserColumnProvider>
+      <div className="flex flex-col">
+        <PageIntro
+          title="Traces"
+          action={
+            workspaceFilter ? (
+              <div inert={isCovered}>
+                <FilterSelect ariaLabel="Workspace" {...workspaceFilter} />
+              </div>
+            ) : undefined
+          }
+        />
+        <div inert={isCovered}>
+          {tabs.length > 1 ? (
+            <div className="pb-5">
+              <ViewTabs
+                label="Traces views"
+                tabs={tabs.map((tab) => ({
+                  to: tab.path,
+                  label: tab.label,
+                  search: searchFor(tab),
+                }))}
+                current={current?.path ?? ""}
+              />
             </div>
-          ) : undefined
-        }
-      />
-      <div inert={isCovered}>
-        {tabs.length > 1 ? (
-          <div className="pb-5">
-            <ViewTabs
-              label="Traces views"
-              tabs={tabs.map((tab) => ({
-                to: tab.path,
-                label: tab.label,
-                search: searchFor(tab),
-              }))}
-              current={current?.path ?? ""}
+          ) : null}
+          {current?.view ? (
+            <ObserveFilterBar
+              view={current.view}
+              usageAvailable={hasSurface("usage")}
             />
-          </div>
-        ) : null}
-        {current?.view ? (
-          <ObserveFilterBar
-            view={current.view}
-            usageAvailable={hasSurface("usage")}
-          />
-        ) : null}
+          ) : null}
+        </div>
+        <Outlet />
       </div>
-      <Outlet />
-    </div>
+    </UserColumnProvider>
   )
 }

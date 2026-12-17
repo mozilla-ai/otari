@@ -1,8 +1,12 @@
 import { useLocation } from "@tanstack/react-router"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useEffect } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
+import {
+  UserColumnProvider,
+  useUserColumnState,
+} from "@/features/users/UserColumnContext"
 import { API_ROOT } from "@/shared/api/client"
 import { localMidnightIso } from "@/shared/helpers/timeRange"
 import {
@@ -40,6 +44,12 @@ afterEach(() => {
 function UrlProbe() {
   const { searchStr } = useLocation()
   return <output aria-label="Search in the URL">{searchStr}</output>
+}
+
+function ReportsUserColumn() {
+  const report = useUserColumnState()?.report
+  useEffect(() => report?.(true), [report])
+  return null
 }
 
 const PATHS: Record<ObserveView, string> = {
@@ -600,8 +610,8 @@ describe("ObserveFilterBar User picker", () => {
     expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
   })
 
-  it("holds only its own slot until the roster is read", async () => {
-    const { mock } = mockApi({ members: TEAM })
+  it("draws the solo layout until the roster says there is a team", async () => {
+    const { mock } = mockApi({ members: TEAM, deploymentOperator: false })
     const answer = mock.getMockImplementation() as typeof fetch
     let release: () => void = () => {}
     const held = new Promise<void>((resolve) => {
@@ -613,17 +623,23 @@ describe("ObserveFilterBar User picker", () => {
     })
     renderPage(<ObserveFilterBar view="sessions" />, "/traces")
 
-    const model = await screen.findByRole("combobox", { name: "Model" })
-    expect(model.closest("[inert]")).toBeNull()
-    expect(
-      screen.getByRole("combobox", { name: "User" }).closest("[inert]"),
-    ).not.toBeNull()
+    await screen.findByRole("combobox", { name: "Model" })
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
+    expect(document.querySelector("[inert]")).toBeNull()
     release()
-    await waitFor(() =>
-      expect(
-        screen.getByRole("combobox", { name: "User" }).closest("[inert]"),
-      ).toBeNull(),
+    expect(await screen.findByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("is offered to one member when the table beside it draws a User column", async () => {
+    mockApi({ members: solo, deploymentOperator: false })
+    renderPage(
+      <UserColumnProvider>
+        <ObserveFilterBar view="sessions" />
+        <ReportsUserColumn />
+      </UserColumnProvider>,
+      "/traces",
     )
+    expect(await screen.findByRole("combobox", { name: "User" })).toBeVisible()
   })
 
   it("reads no window of users to decide", async () => {

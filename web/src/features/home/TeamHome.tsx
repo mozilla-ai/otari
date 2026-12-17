@@ -842,7 +842,7 @@ export function TeamHome({
                 label="Break down by"
                 size="md"
                 options={offered}
-                value={shownCut ?? ""}
+                value={isCutHeld ? "" : (shownCut ?? "")}
                 onChange={pickCut}
               />
             )}

@@ -10,6 +10,7 @@ import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { STATUS_OPTIONS } from "@/features/activity/activityModel"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
 import { useTeamUsers } from "@/features/users/teamUsers"
+import { useUserColumnState } from "@/features/users/UserColumnContext"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useUsageScope, useUsageSummary } from "@/shared/api/usage"
 import { providerDisplayName } from "@/shared/helpers/providers"
@@ -77,6 +78,7 @@ export function ObserveFilterBar({
   const memberLabels = useMemberAttributionLabels()
   const team = useTeamUsers()
   const usageScope = useUsageScope()
+  const isUserColumnShown = useUserColumnState()?.isShown ?? false
   const workspaceId = useViewWorkspace() || undefined
 
   const status = url.get("status")
@@ -298,9 +300,8 @@ export function ObserveFilterBar({
       : []),
   ]
 
-  const offersUsers = usageScope.isDeploymentWide || team.isTeam
-  const isUserSlotKnown =
-    usageScope.isReady && (usageScope.isDeploymentWide || team.isResolved)
+  const offersUsers =
+    usageScope.isDeploymentWide || team.isTeam || isUserColumnShown
   return (
     <div className="pb-3">
       <FilterChips
@@ -345,22 +346,17 @@ export function ObserveFilterBar({
           isLoading={entitySummary.isLoading}
           onOpenChange={open("entity")}
         />
-        {isMine || (isUserSlotKnown && !offersUsers) ? null : (
-          <div
-            className={isUserSlotKnown ? undefined : "invisible"}
-            inert={!isUserSlotKnown}
-          >
-            <FilterMultiComboBox
-              label="User"
-              values={users}
-              onChange={(values) => patch({ user_id: values })}
-              allowsCustom
-              placeholder="All users"
-              options={userOptions}
-              isLoading={entitySummary.isLoading}
-              onOpenChange={open("entity")}
-            />
-          </div>
+        {isMine || !offersUsers ? null : (
+          <FilterMultiComboBox
+            label="User"
+            values={users}
+            onChange={(values) => patch({ user_id: values })}
+            allowsCustom
+            placeholder="All users"
+            options={userOptions}
+            isLoading={entitySummary.isLoading}
+            onOpenChange={open("entity")}
+          />
         )}
         <FilterMultiComboBox
           label="Model"

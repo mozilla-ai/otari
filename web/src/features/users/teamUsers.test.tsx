@@ -195,4 +195,13 @@ describe("useShowUserColumn", () => {
     rerender([rowsOf("alice", "gone"), scope("b")])
     expect(result.current).toBe(true)
   })
+
+  it("holds its last answer while the next query's rows are pending", async () => {
+    const { result, rerender } = mount([rowsOf("alice", "gone"), scope("a")])
+    await waitFor(() => expect(result.current).toBe(true))
+    rerender([rowsOf("alice"), scope("b", true)])
+    expect(result.current).toBe(true)
+    rerender([rowsOf("alice"), scope("b")])
+    expect(result.current).toBe(false)
+  })
 })

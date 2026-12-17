@@ -245,11 +245,7 @@ export function keyRows(
     })
   }
   for (const row of usage) {
-    if (
-      (row.cost <= 0 && row.requests <= 0) ||
-      (!row.is_other && claimed.has(row.key))
-    )
-      continue
+    if (row.cost <= 0 || (!row.is_other && claimed.has(row.key))) continue
     rows.push({
       id: row.is_other ? "key:other" : `key:${row.key ?? "none"}`,
       filterKey: row.is_other ? null : row.key,
