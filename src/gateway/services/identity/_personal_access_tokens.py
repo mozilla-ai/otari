@@ -98,6 +98,11 @@ class PersonalAccessTokenService:
         access, refresh = MCP_ACCESS_TOKEN_PREFIX + generate_token(), MCP_REFRESH_TOKEN_PREFIX + generate_token()
         now = self.clock()
         async with self.uow:
+            # The blocklist's lock before the account lock, as a block takes it exclusive: a block
+            # commits either before this (and is read here) or after it (and deletes the token).
+            email = await self.users.email_of(user_id)
+            if email and await self.blocklist.blocked_among({email}):
+                return None
             owner = await self.users.get_locked(user_id)
             if owner is None or not owner.is_active:
                 return None
@@ -129,12 +134,14 @@ class PersonalAccessTokenService:
             row = await self.tokens.find_by_refresh_hash_locked(presented)
             if row is None:
                 await self.tokens.delete_by_previous_refresh_hash(presented)
+                await self.tokens.delete_sign_in_for_retired_refresh(presented)
                 return None
             if row.client_id != client_id or row.expires_at is None or row.expires_at <= now:
                 return None
             if await self._live_owner(row) is None:
                 return None
             access_expires_at = min(now + MCP_ACCESS_TOKEN_LIFETIME, row.expires_at)
+            await self.tokens.retire_refresh_hashes(row.id, presented, row.previous_refresh_token_hash)
             await self.tokens.rotate(
                 row.id,
                 token_hash=hash_token(access),

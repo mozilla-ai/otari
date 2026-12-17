@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.identity import PersonalAccessToken
+from gateway.models.identity import PersonalAccessToken, RetiredMcpRefreshToken
 from gateway.repositories.base_repository import BaseRepository
 
 _DELETE_CHUNK = 1000
@@ -96,6 +96,32 @@ class PersonalAccessTokenRepository(BaseRepository[PersonalAccessToken, Never, N
             .with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def retire_refresh_hashes(self, token_id: uuid.UUID, *refresh_hashes: str | None) -> None:
+        """Keep every hash this sign-in rotates out, not only the latest one on its row."""
+        for refresh_hash in refresh_hashes:
+            if not refresh_hash:
+                continue
+            existing = await self.db.execute(
+                select(col(RetiredMcpRefreshToken.refresh_token_hash)).where(
+                    col(RetiredMcpRefreshToken.refresh_token_hash) == refresh_hash
+                )
+            )
+            if existing.scalar_one_or_none() is not None:
+                continue
+            self.db.add(RetiredMcpRefreshToken(refresh_token_hash=refresh_hash, token_id=token_id))
+
+    async def delete_sign_in_for_retired_refresh(self, refresh_token_hash: str) -> None:
+        token_id = (
+            await self.db.execute(
+                select(col(RetiredMcpRefreshToken.token_id)).where(
+                    col(RetiredMcpRefreshToken.refresh_token_hash) == refresh_token_hash
+                )
+            )
+        ).scalar_one_or_none()
+        if token_id is None:
+            return
+        await self.db.execute(delete(PersonalAccessToken).where(col(PersonalAccessToken.id) == token_id))
 
     async def delete_by_previous_refresh_hash(self, refresh_token_hash: str) -> bool:
         result = await self.db.execute(
