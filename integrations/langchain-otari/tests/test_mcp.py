@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from langchain_core.load import dumps
+from langchain_core.tools import ToolException
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langchain_otari import ChatOtari, OtariMCPToolkit
+
+SERVER = str(uuid4())
+SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}
+CATALOG = {
+    "server_id": SERVER,
+    "server_revision": "rev-1",
+    "tools": [{"name": name, "input_schema": SCHEMA} for name in ("a.b", "a/b", "x" * 256)],
+}
+RESULT = {"content": [{"type": "text", "text": "ok"}], "structuredContent": {"number": 42}, "isError": False}
+
+
+@pytest.fixture
+def requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    monkeypatch.setenv("OTARI_API_KEY", "project-secret")
+    monkeypatch.setenv("OTARI_BASE_URL", "https://gateway.example/api/v1/")
+    seen = []
+
+    def send(client: httpx.Client | httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=CATALOG if request.method == "GET" else RESULT)
+
+    async def asend(client: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        return send(client, request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
+    return seen
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_exact_execution(requests: list[httpx.Request], asynchronous: bool) -> None:
+    arguments = {"title": "approved", "self": 1, "tool_name": "other", "server_revision": "other", "api_key": "arg"}
+    approvals = []
+
+    def approve(*args: Any) -> bool:
+        approvals.append(args)
+        return args == (SERVER, "rev-1", "a/b", arguments)
+
+    chat = ChatOtari(model="alias", base_url="https://chat.example/v1/", api_key="chat-secret")
+    kit = OtariMCPToolkit.from_chat(chat, server_id=SERVER, authorize=approve)
+    assert not requests
+    tools = asyncio.run(kit.aget_tools()) if asynchronous else kit.get_tools()
+    assert len({tool.name for tool in tools}) == 3
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", tool.name) for tool in tools)
+    tool = tools[1]
+    assert convert_to_openai_tool(tool)["function"]["parameters"] == SCHEMA
+    for serialized in (repr(kit), kit.model_dump_json(), repr(tool), dumps(tool), tool.model_dump_json()):
+        assert "chat-secret" not in serialized and "chat.example" not in serialized
+    assert len(requests) == 1
+    assert str(requests[0].url) == f"https://chat.example/v1/mcp/servers/{SERVER}/tools"
+    with pytest.raises(ToolException, match="denied"):
+        tools[0].invoke(arguments)
+    assert len(requests) == 1
+    ids = set()
+    for _ in range(2):
+        result = asyncio.run(tool.ainvoke(arguments)) if asynchronous else tool.invoke(arguments)
+        assert result == RESULT
+        request = requests[-1]
+        assert request.method == "POST"
+        assert str(request.url) == "https://chat.example/v1/mcp/execute"
+        body = json.loads(request.content)
+        ids.add(UUID(body.pop("client_execution_id")))
+        assert body == {"mcp_server_id": SERVER, "server_revision": "rev-1", "tool_name": "a/b", "arguments": arguments}
+    assert len(ids) == 2
+    assert len(approvals) == len(requests) == 3
+    assert all(r.headers["authorization"] == "Bearer chat-secret" for r in requests)
+
+
+def test_policy_snapshot(requests: list[httpx.Request]) -> None:
+    def approve(server: str, revision: str, name: str, args: dict[str, Any]) -> bool:
+        args["nested"].clear()
+        return True
+
+    tool = OtariMCPToolkit(server_id=SERVER, authorize=approve).get_tools()[0]
+    call = {"type": "tool_call", "name": tool.name, "id": "call-1", "args": {"nested": {"a": 1}}}
+    assert tool.invoke(call).tool_call_id == "call-1"
+    assert json.loads(requests[-1].content)["arguments"] == {"nested": {"a": 1}}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"server_id": str(uuid4())},
+        {"server_revision": ""},
+        {"tools": CATALOG["tools"] * 2},
+        {"tools": [{"name": "bad", "input_schema": {"type": "string"}}]},
+        {"tools": [{"name": "bad", "input_schema": "project-secret"}]},
+    ],
+)
+def test_invalid_catalog(
+    monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request], change: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=CATALOG | change))
+    with pytest.raises(ToolException) as error:
+        OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()
+    assert "project-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "message"),
+    [
+        (409, {"execution_state": "not_started"}, "not_started"),
+        (502, {"execution_state": "outcome_unknown"}, "outcome_unknown"),
+        (200, {"isError": True, "content": []}, "tool error"),
+        (200, {}, "outcome_unknown"),
+        (0, {}, "outcome_unknown"),
+    ],
+)
+def test_no_retry(
+    monkeypatch: pytest.MonkeyPatch, requests: list[httpx.Request], status: int, data: dict[str, Any], message: str
+) -> None:
+    tool = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()[0]
+
+    def send(client: httpx.Client, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if not status:
+            raise httpx.ReadTimeout("project-secret")
+        return httpx.Response(status, json=data | {"detail": "project-secret"})
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    with pytest.raises(ToolException, match=message) as error:
+        tool.invoke({})
+    assert "project-secret" not in str(error.value)
+    assert len(requests) == 2
+
+
+def test_managed_servers() -> None:
+    extra = {"other": True}
+    model = ChatOtari(model="alias", api_key="key", mcp_server_ids=[SERVER], extra_body=extra)
+    assert json.loads(dumps(model))["kwargs"]["mcp_server_ids"] == [SERVER]
+    assert model._get_request_payload("hi")["extra_body"] == {**extra, "mcp_server_ids": [SERVER]}
+    assert model._get_request_payload("hi", mcp_server_ids=[])["extra_body"] == {**extra, "mcp_server_ids": []}
+    assert model._get_request_payload("hi", mcp_server_ids=None)["extra_body"] == extra == {"other": True}
+    for invalid in (["bad"], [SERVER] * 51):
+        with pytest.raises(ValueError):
+            model._get_request_payload("hi", mcp_server_ids=invalid)
+
+
+def test_wrong_target_and_policy_failure(requests: list[httpx.Request]) -> None:
+    def approve(*args: Any) -> bool:
+        raise RuntimeError("project-secret")
+
+    tool = OtariMCPToolkit(server_id=SERVER, authorize=approve).get_tools()[0]
+    call = {"type": "tool_call", "name": "other", "id": "call-1", "args": {}}
+    with pytest.raises(ToolException, match="Mismatched"):
+        asyncio.run(tool.ainvoke(call))
+    with pytest.raises(ToolException, match="authorization failed") as error:
+        tool.invoke({})
+    assert "project-secret" not in str(error.value)
+    assert len(requests) == 1

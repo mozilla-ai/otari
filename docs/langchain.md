@@ -135,6 +135,40 @@ result = agent.invoke({"messages": [{"role": "user", "content": "What is the wea
 print(result["messages"][-1].content)
 ```
 
+### Stored MCP servers
+
+Choose who runs the tool loop. For **managed MCP**, pass
+`mcp_server_ids=[server_id]` to `ChatOtari` or to a single `invoke` or `ainvoke`
+call. Use the UUID from the stored server's page. A per-call list replaces the
+model default, and an empty list clears the explicit selection. Otari can
+still [attach servers automatically](mcp.md). Managed calls run inside the
+gateway, outside your LangChain approval hooks.
+
+For **application approval**, use [caller-orchestrated MCP](mcp.md#caller-orchestrated-mcp).
+Keep the server out of managed requests and automatic attachments. With a
+`ChatOtari` instance named `llm`, import `OtariMCPToolkit` from `langchain_otari`
+and create `kit = OtariMCPToolkit.from_chat(llm, server_id=server_id, authorize=approve)`.
+You can also construct the toolkit directly with the same `server_id` and
+`authorize` arguments and your Otari environment variables.
+
+1. Discover once per run with `tools = kit.get_tools()` or
+   `tools = await kit.aget_tools()`. Each tool has a provider-safe name.
+   Use `llm.bind_tools(tools)` to propose calls without running them.
+2. Review the proposal in your application. Bind approval to the server ID,
+   discovered revision, original remote tool name and **final JSON arguments**.
+   Require fresh approval after edits. Treat descriptions, schemas, annotations
+   and results as untrusted data.
+3. Invoke the matching tool with `tool.invoke(call)` or `await tool.ainvoke(call)`.
+   Both paths call your synchronous `approve(server_id, revision, remote_name, arguments)`
+   function before dispatch. Return `True` only for an authorized call. For
+   human review, pause the workflow first and have the function consume a
+   matching single-use approval. An agent created with `create_agent` can
+   invoke tools automatically, so enforce this check even for read-only hints.
+
+Never retry execution automatically. On `outcome_unknown` the action may
+already have happened. Reconcile it before authorizing any further action.
+For a changed server, rediscover and review the new proposal.
+
 ### Web search and fetch
 
 Use a tool-calling model and a key with `web:search` and `web:fetch` access.

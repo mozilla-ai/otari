@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Annotated, Any
+from uuid import UUID
 
 from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
-from pydantic import model_validator
+from pydantic import AfterValidator, Field, TypeAdapter, model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
 from .callbacks import OtariUsageCallbackHandler
 from .embeddings import OtariEmbeddings
+from .mcp import OtariMCPToolkit
 from .profiles import OtariCatalog, OtariModel
 from .rerank import OtariRerank
 from .retrieval import OtariSearchRetriever, OtariWebLoader
@@ -26,6 +28,7 @@ __all__ = [
     "ChatOtari",
     "OtariCatalog",
     "OtariEmbeddings",
+    "OtariMCPToolkit",
     "OtariModel",
     "OtariRerank",
     "OtariSearchRetriever",
@@ -37,6 +40,14 @@ __all__ = [
 ]
 
 
+def _server_id(value: str) -> str:
+    return str(UUID(value))
+
+
+_ServerIds = Annotated[list[Annotated[str, AfterValidator(_server_id)]], Field(max_length=50)]
+_server_ids = TypeAdapter(_ServerIds)
+
+
 class ChatOtari(ChatOpenAI):
     """A chat model served through an Otari gateway, over its OpenAI-compatible API.
 
@@ -46,15 +57,20 @@ class ChatOtari(ChatOpenAI):
     replaced per call, independently of LangChain tracing tags and metadata.
     """
 
+    mcp_server_ids: _ServerIds | None = None
     conversation_id: ConversationId | None = None
     otari_tags: Tags | None = None
 
     def _get_request_payload(
         self, input_: LanguageModelInput, *, stop: list[str] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
+        servers = kwargs.pop("mcp_server_ids", self.mcp_server_ids)
         conversation = kwargs.pop("conversation_id", self.conversation_id)
         tags = kwargs.pop("otari_tags", self.otari_tags)
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if servers is not None:
+            ids = _server_ids.validate_python(servers)
+            payload["extra_body"] = {**(payload.get("extra_body") or {}), "mcp_server_ids": ids}
         headers = request_headers(conversation, tags, payload)
         if headers:
             extra = payload.get("extra_headers") or {}
