@@ -9,6 +9,7 @@ import { FilterMultiComboBox } from "@/design-system/navigation/FilterMultiCombo
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { STATUS_OPTIONS } from "@/features/activity/activityModel"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
+import { useTeamUsers } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useUsageSummary } from "@/shared/api/usage"
 import { providerDisplayName } from "@/shared/helpers/providers"
@@ -74,6 +75,7 @@ export function ObserveFilterBar({
 }) {
   const url = useUrlState(URL_DEFAULTS)
   const memberLabels = useMemberAttributionLabels()
+  const team = useTeamUsers()
   const workspaceId = useViewWorkspace() || undefined
 
   const status = url.get("status")
@@ -295,8 +297,15 @@ export function ObserveFilterBar({
       : []),
   ]
 
+  // While the roster is unread the bar is drawn as it would be for a team but
+  // not shown, so a solo workspace's bar is never seen with a picker that goes.
+  const isHeld = !team.isResolved
   return (
-    <div className="pb-3">
+    <div
+      className={isHeld ? "invisible pb-3" : "pb-3"}
+      aria-hidden={isHeld || undefined}
+      inert={isHeld}
+    >
       <FilterChips
         alwaysOpen
         chips={chips}
@@ -339,7 +348,7 @@ export function ObserveFilterBar({
           isLoading={entitySummary.isLoading}
           onOpenChange={open("entity")}
         />
-        {isMine ? null : (
+        {isMine || !(team.isTeam || isHeld) ? null : (
           <FilterMultiComboBox
             label="User"
             values={users}

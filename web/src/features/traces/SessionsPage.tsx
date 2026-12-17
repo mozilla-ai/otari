@@ -19,6 +19,7 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
+import { useTeamUsers } from "@/features/users/teamUsers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   DEFAULT_TRACE_SORT,
@@ -125,7 +126,8 @@ export function windowTotals(count: {
 /** Inside the Overview the page waits for its scope, so it never fetches the wrong one. */
 export function SessionsPage({ embedded = false }: { embedded?: boolean }) {
   const { isResolved } = useObserveScope(embedded)
-  return isResolved ? (
+  const team = useTeamUsers()
+  return isResolved && team.isResolved ? (
     <SessionsPageContent embedded={embedded} />
   ) : (
     <PageLoading />
@@ -330,9 +332,12 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     ? rowsOnPageOf(count.data?.count, page, pageSize)
     : undefined
   const withMarks = anyHarnessMark(rows)
+  const team = useTeamUsers()
+  // A member who has since left still owns old rows: someone to tell apart.
+  const showUser = team.isTeam || team.hasOthers(rows.map((one) => one.user_id))
   const tableColumns = useMemo(
-    () => columns(peekId, withMarks),
-    [peekId, withMarks],
+    () => columns(peekId, withMarks, showUser),
+    [peekId, withMarks, showUser],
   )
   const openIndex = rows.findIndex((session) => session.trace_id === peekId)
   // The read's own summary once it lands: the list is a snapshot, and a
