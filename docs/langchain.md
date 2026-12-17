@@ -61,8 +61,12 @@ For async calls, use `await llm.ainvoke(...)`. To switch models, change
 | Selector | How Otari routes the request |
 | --- | --- |
 | `openai:gpt-4o` | Send the request to the named provider. |
-| `openai/gpt-4o` | Let Otari [choose a provider](models.md#automatic-provider-selection) for this model. |
+| `openai/gpt-oss-120b` | Let Otari [choose a provider](models.md#automatic-provider-selection) for this model. |
 | Alias or [routing policy](routing.md) name | Use the target or fallback order configured on your gateway. |
+
+If a catalog ID also names a [legacy provider offering](models.md#catalog-spellings),
+Otari tries that offering first. For example, `openai/gpt-4o` prefers the
+`openai` instance when it serves `gpt-4o`.
 
 Tool calling, streaming and structured output depend on the selected model.
 
@@ -212,8 +216,9 @@ print(llm.with_structured_output(Weather).invoke("It is 21 degrees Celsius in Pa
 
 ## Streaming
 
-For Chat Completions, look for routing details on the first chunk and
-token counts on the usage chunk. The same chunk includes cost when priced.
+For Chat Completions, the first chunk includes routing details unless you
+stream structured output with `response_format`. In both cases, the usage
+chunk includes token counts and, when priced, the cost.
 
 
 ```python

@@ -17,13 +17,18 @@ Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
 dashboard and export it:
 
 ```bash
-export OTARI_API_KEY=<your-otari-key>
+export OTARI_API_KEY="your-otari-key"
 ```
 
 On otari.ai, the key is all you need, as long as your organization has credit or
-its own provider keys (otherwise requests answer `402`). For EU accounts, set
-`OTARI_BASE_URL=https://eu.api.otari.ai/api/v1`. For a gateway you run,
-use a key it issued and also export its API root:
+its own provider keys (otherwise requests answer `402`). For EU accounts, export
+the regional API root before starting Python.
+
+```bash
+export OTARI_BASE_URL=https://eu.api.otari.ai/api/v1
+```
+
+For a gateway you run, use a key it issued and export its API root.
 
 ```bash
 export OTARI_BASE_URL=http://localhost:8000/api/v1   # your gateway's URL plus /api/v1
@@ -171,7 +176,8 @@ except PermissionDeniedError as exc:
 
 A successful run prints two request IDs and one final reply. Look up each
 ID in **Requests** to compare the attempts for that step. Use a unique
-`conversation_id` of up to 512 printable ASCII characters for each run.
+`conversation_id` for each run. It must contain 1 to 512 printable ASCII
+characters and cannot start or end with a space.
 
 To see a fallback, replace `openai:gpt-4o` with a [routing policy](routing.md)
 that has a backup. A skipped candidate does not count as an attempt, so check
@@ -180,7 +186,7 @@ For Chat Completions streams, routing arrives on the first chunk and the
 [USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
 chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
 
-Structured output streams can omit routing headers. The Responses API does
+Streams with `response_format` omit routing headers. The Responses API does
 not expose normalized cost through this adapter. LangChain cache hits can
 replay the original request's metadata. Use Otari's usage records for totals.
 
