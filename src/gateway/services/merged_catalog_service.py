@@ -1038,8 +1038,9 @@ async def apply_organization_pricing(
     """
     if organization_id is None:
         return
+    # Normalized because a model priced only under its legacy spelling is listed under that spelling.
     keys = {
-        obj.id: normalize_pricing_key(config, aliases[obj.id]) if obj.id in aliases else obj.id
+        obj.id: normalize_pricing_key(config, aliases.get(obj.id, obj.id))
         for obj in models
         if obj.pricing_source != "dynamic"
     }
