@@ -130,6 +130,9 @@ export function WebSearchPage() {
     !settings.isPending &&
     (settings.data?.require_pricing !== true ||
       reads.every((read) => !read.isPending))
+  const inventoryError =
+    (!searchList.data && searchList.error) ||
+    (!fetchList.data && fetchList.error)
 
   const openAdd = (kind: WebToolKind) => {
     setOpenCount((count) => count + 1)
@@ -191,7 +194,9 @@ export function WebSearchPage() {
       <ErrorBanner
         error={searchCatalog.error ?? fetchCatalog.error ?? setDefault.error}
       />
-      {isLayoutKnown ? (
+      {inventoryError ? (
+        <ErrorBanner error={inventoryError} />
+      ) : isLayoutKnown ? (
         <>
           {isUnpriced && settings.data?.require_pricing === true ? (
             <InfoBanner tone="warning">

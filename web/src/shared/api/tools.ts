@@ -160,19 +160,40 @@ export function useClearSandboxCredential() {
   )
 }
 
-// Search tools served by POST /v1/search: the editable rows plus the read-only
-// config-file entries, so the page can show every tool a caller could name.
-// `fetch` lists the fetch instances instead, `builtin_fetch` among them.
+// The tool dialogs need the full inventory for name suggestions and provider warnings.
 export function useSearchTools(
   kind: "search" | "fetch" = "search",
   enabled = true,
 ) {
   return useQuery({
     queryKey: [SEARCH_TOOLS, kind],
-    queryFn: () =>
-      apiFetch<SearchToolsResponse>(
-        kind === "search" ? "/search-tools" : "/search-tools?kind=fetch",
-      ),
+    queryFn: async (): Promise<SearchToolsResponse> => {
+      const params = new URLSearchParams()
+      if (kind === "fetch") params.set("kind", kind)
+      const firstPath = params.size
+        ? `/search-tools?${params}`
+        : "/search-tools"
+      let page = await apiFetch<SearchToolsResponse>(firstPath)
+      const config = page.config
+      const stored = new Map(page.stored.map((tool) => [tool.name, tool]))
+      let skip = 0
+      while (page.has_more) {
+        if (page.stored.length === 0) {
+          throw new Error("The gateway returned an empty page of stored tools.")
+        }
+        skip += page.stored.length
+        params.set("skip", String(skip))
+        page = await apiFetch<SearchToolsResponse>(`/search-tools?${params}`)
+        for (const tool of page.stored) stored.set(tool.name, tool)
+      }
+      return {
+        stored: [...stored.values()],
+        config: config.map((tool) =>
+          stored.has(tool.name) ? { ...tool, shadowed: true } : tool,
+        ),
+        has_more: false,
+      }
+    },
     staleTime: 60_000,
     enabled,
   })

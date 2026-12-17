@@ -29,6 +29,7 @@ interface Request {
 }
 
 const SEARCH_TOOLS: SearchToolsResponse = {
+  has_more: false,
   stored: [
     {
       name: "exa",
@@ -76,6 +77,7 @@ const withExaPrice = (
 })
 
 const FETCH_TOOLS: SearchToolsResponse = {
+  has_more: false,
   stored: [
     {
       name: "tabstack",
@@ -190,6 +192,9 @@ function mockApi(
     requirePricing?: boolean
     /** The search tools as the listing gives them, prices included. */
     searchTools?: SearchToolsResponse
+    toolPages?: Partial<
+      Record<"search" | "fetch", Record<number, SearchToolsResponse>>
+    >
     /** The rates in force, keyed `kind:model_key`; anything else answers 404. */
     rates?: Record<string, PricingResponse>
     settings?: Record<string, ToolSettingField["value"]>
@@ -253,10 +258,17 @@ function mockApi(
           201,
         )
       }
+      const kind =
+        path.searchParams.get("kind") === "fetch" ? "fetch" : "search"
+      const pages = opts.toolPages?.[kind]
+      if (pages) {
+        const page = pages[Number(path.searchParams.get("skip") ?? 0)]
+        return page
+          ? jsonResponse(page)
+          : jsonResponse({ detail: "Could not load the next tool page." }, 500)
+      }
       return jsonResponse(
-        path.searchParams.get("kind") === "fetch"
-          ? FETCH_TOOLS
-          : (opts.searchTools ?? SEARCH_TOOLS),
+        kind === "fetch" ? FETCH_TOOLS : (opts.searchTools ?? SEARCH_TOOLS),
       )
     }
     if (path.pathname.startsWith(`${API_ROOT}/search-tools/`)) {
@@ -359,6 +371,67 @@ afterEach(() => {
 })
 
 describe("WebSearchPage", () => {
+  it("uses later pages for tool rows, taken names, and the default fetch warning", async () => {
+    const user = userEvent.setup()
+    const searchConfig = [
+      ...SEARCH_TOOLS.config,
+      { ...SEARCH_TOOLS.config[0], name: "exa", shadowed: true },
+    ]
+    mockApi({
+      settings: { web_fetch_default_tool: "tabstack" },
+      toolPages: {
+        search: {
+          0: {
+            stored: [{ ...SEARCH_TOOLS.stored[0], name: "alpha" }],
+            config: searchConfig,
+            has_more: true,
+          },
+          1: { ...SEARCH_TOOLS, config: searchConfig },
+        },
+        fetch: {
+          0: {
+            ...FETCH_TOOLS,
+            stored: [{ ...FETCH_TOOLS.stored[0], name: "alpha-fetch" }],
+            has_more: true,
+          },
+          1: FETCH_TOOLS,
+        },
+      },
+    })
+    await renderPage()
+
+    expect(await findRow("Search tools", "exa")).toBeInTheDocument()
+    const local = await findRow("Search tools", "local")
+    expect(within(local).getByText("config.yml")).toBeInTheDocument()
+    expect(await findRow("Fetch tools", "tabstack")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Add search tool" }))
+    const dialog = await screen.findByRole("dialog")
+    await pickOption(user, "Provider", "exa", dialog)
+    expect(
+      within(dialog).getByText(/leave blank to name it exa-2/),
+    ).toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+  })
+
+  it("reports a later page error before making tool management available", async () => {
+    mockApi({
+      toolPages: { search: { 0: { ...SEARCH_TOOLS, has_more: true } } },
+    })
+    await renderPage()
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the next tool page.",
+    )
+    expect(
+      screen.queryByRole("button", { name: "Add search tool" }),
+    ).not.toBeInTheDocument()
+  })
+
   it("refuses a caller who does not operate the deployment without asking for its tools", async () => {
     const requests = mockApi({ operator: false })
     await renderPage()
