@@ -837,7 +837,7 @@ def normalize_pricing_key(config: GatewayConfig, raw_key: str) -> str:
     unchanged.
     """
     split = split_selector(raw_key)
-    if split is not None and split[0] in config.providers:
+    if split is not None and (split[0] in config.providers or _hosted_names(split[0]) is not None):
         return f"{split[0]}:{split[1]}"
     try:
         provider, model = AnyLLM.split_model_provider(raw_key)
