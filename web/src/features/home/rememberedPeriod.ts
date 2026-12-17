@@ -5,9 +5,6 @@ import {
 } from "@/shared/helpers/rememberedChoice"
 import type { DashboardSearch } from "@/shared/helpers/search"
 
-// The period this browser last picked on Activity, which the team and member
-// views both offer.
-
 const STORAGE_KEY = "otari.home.period"
 
 /** The last picked period, or undefined when none is stored or valid. */

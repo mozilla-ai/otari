@@ -72,7 +72,7 @@ describe("searchWithRememberedRange", () => {
     expect(searchWithRememberedRange("requests", {})).toBeUndefined()
   })
 
-  it("lets a range, a start or an end in the URL win", () => {
+  it("lets a range, a start, an end or an open session in the URL win", () => {
     rememberRange("7d")
 
     for (const search of [
@@ -81,6 +81,7 @@ describe("searchWithRememberedRange", () => {
       { range: "" },
       { start_date: "2026-10-01T00:00:00.000Z" },
       { end_date: "2026-10-02T00:00:00.000Z" },
+      { peek: "trace-1" },
     ]) {
       expect(searchWithRememberedRange("requests", search)).toBeUndefined()
     }
@@ -105,6 +106,7 @@ async function open(url: string) {
   })
   await router.load()
   return {
+    router,
     path: router.state.location.pathname,
     search: router.state.location.search,
     // A replace leaves the one entry the router started with.
@@ -157,5 +159,39 @@ describe("opening Requests and Sessions", () => {
     })
 
     expect((await open("/requests")).search).toEqual({})
+  })
+
+  it("leaves a search change on the open page alone, whatever another tab stored", async () => {
+    for (const path of ["/requests", "/traces"] as const) {
+      localStorage.clear()
+      const { router } = await open(path)
+      expect(router.state.location.search).toEqual({})
+
+      rememberRange("7d")
+      await router.navigate({ to: path, search: { model: "gpt-4o" } })
+
+      expect(router.state.location.search).toEqual({ model: "gpt-4o" })
+    }
+  })
+
+  it("applies the memory when the page is entered from another one", async () => {
+    rememberRange("7d")
+    const { router } = await open("/people")
+
+    await router.navigate({ to: "/requests", search: { model: "gpt-4o" } })
+
+    expect(router.state.location.pathname).toBe("/requests")
+    expect(router.state.location.search).toEqual({
+      model: "gpt-4o",
+      range: "7d",
+    })
+  })
+
+  it("opens a linked session on the default window", async () => {
+    rememberRange("1h")
+
+    const landed = await open("/traces?peek=trace-1&span=s1")
+
+    expect(landed.search).toEqual({ peek: "trace-1", span: "s1" })
   })
 })

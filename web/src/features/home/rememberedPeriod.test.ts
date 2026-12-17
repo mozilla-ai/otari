@@ -95,6 +95,7 @@ async function open(url: string) {
   })
   await router.load()
   return {
+    router,
     path: router.state.location.pathname,
     search: router.state.location.search,
     entries: history.length,
@@ -132,5 +133,24 @@ describe("opening Activity", () => {
       throw new DOMException("blocked", "SecurityError")
     })
     expect((await open("/")).search).toEqual({})
+  })
+
+  it("leaves a search change on the open page alone, whatever another tab stored", async () => {
+    const { router } = await open("/")
+    expect(router.state.location.search).toEqual({})
+
+    rememberPeriod("7d")
+    await router.navigate({ to: "/", search: { by: "models" } })
+
+    expect(router.state.location.search).toEqual({ by: "models" })
+  })
+
+  it("applies the memory when Activity is entered from another page", async () => {
+    rememberPeriod("7d")
+    const { router } = await open("/people")
+
+    await router.navigate({ to: "/" })
+
+    expect(router.state.location.search).toEqual({ period: "7d" })
   })
 })

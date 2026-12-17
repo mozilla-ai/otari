@@ -6,12 +6,8 @@ import type { DashboardSearch } from "@/shared/helpers/search"
 import { findPreset } from "@/shared/helpers/timeRange"
 import { type ObserveView, rangesFor } from "./observeSearch"
 
-// The time range preset this browser last picked on Requests or Sessions. The
-// two are tabs of one view that already carry a window between them, so they
-// share one memory.
-//
-// Presets only. A custom window is two absolute dates, which are stale the next
-// day; the preset is the habit worth keeping.
+// Requests and Sessions share one remembered preset. A custom window is not
+// remembered.
 
 type RememberedView = Exclude<ObserveView, "usage">
 
@@ -32,8 +28,8 @@ export function rememberRange(key: string): void {
 
 /**
  * The search a view should be opened with so it lands on the remembered preset,
- * or undefined when the URL already names a window or nothing differs from the
- * default. Any `range`, `start_date` or `end_date` in the URL wins.
+ * or undefined when the URL already names a window or a session to open, or
+ * nothing differs from the default.
  */
 export function searchWithRememberedRange(
   view: RememberedView,
@@ -42,7 +38,8 @@ export function searchWithRememberedRange(
   if (
     search.range !== undefined ||
     search.start_date !== undefined ||
-    search.end_date !== undefined
+    search.end_date !== undefined ||
+    search.peek !== undefined
   ) {
     return undefined
   }
