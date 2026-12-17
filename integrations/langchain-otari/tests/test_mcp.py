@@ -30,7 +30,7 @@ def requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     seen = []
 
     def send(client: httpx.Client | httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
-        assert client.timeout.read == (30 if request.method == "GET" else 60)
+        assert request.extensions["timeout"]["read"] == (30 if request.method == "GET" else 60)
         seen.append(request)
         return httpx.Response(200, json=CATALOG if request.method == "GET" else RESULT)
 

@@ -84,9 +84,9 @@ class OtariMCPToolkit(BaseToolkit):
             raise ValueError("from_chat() requires a resolved API root and a static Otari key.")
         return cls(server_id=server_id, authorize=authorize, api_key=chat.openai_api_key, base_url=chat.openai_api_base)
 
-    def _request(self, body: dict[str, Any] | None = None) -> httpx.Request:
+    def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any] | None = None) -> httpx.Request:
         endpoint = "execute" if body is not None else f"servers/{self.server_id}/tools"
-        return httpx.Request(
+        return client.build_request(
             "POST" if body is not None else "GET",
             f"{self.base_url.rstrip('/')}/mcp/{endpoint}",
             headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}"},
@@ -96,14 +96,14 @@ class OtariMCPToolkit(BaseToolkit):
     def _send(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
             with httpx.Client(timeout=60 if body is not None else 30) as client:
-                return client.send(self._request(body))
+                return client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
 
     async def _asend(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
             async with httpx.AsyncClient(timeout=60 if body is not None else 30) as client:
-                return await client.send(self._request(body))
+                return await client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
 
