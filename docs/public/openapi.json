@@ -65878,6 +65878,93 @@
         ]
       }
     },
+    "/api/v1/remote/sessions/{session_id}/events/stream": {
+      "get": {
+        "description": "Follow a session's events as Server-Sent Events: those already recorded, then each as it arrives.\n\nEach message's `id` is the event's sequence and its `data` the event as JSON, so a client that\nreconnects with `Last-Event-ID` misses none and gets none twice. A comment line is sent every\n15 seconds while the session is quiet. The stream ends after a closed session's last event, or\nafter 5 minutes: reconnect to keep following. Agent text in events is untrusted: render it as text.",
+        "operationId": "remote-stream_remote_session_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send events after this sequence.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Send events after this sequence.",
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Set by a reconnecting EventSource; wins over `after` when later.",
+            "in": "header",
+            "name": "last-event-id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set by a reconnecting EventSource; wins over `after` when later.",
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Stream Remote Session Events",
+        "tags": [
+          "remote"
+        ],
+        "x-otari-key-scopes": [
+          "remote:control"
+        ]
+      }
+    },
     "/api/v1/rerank": {
       "post": {
         "description": "Rerank documents by relevance to a query.\n\nBilling: a model priced per request (``unit: request``) is charged per\nsearch unit the provider reports, or for one unit when it reports none. A\nmodel priced per token is charged on the input tokens the provider reports.\n\n``usage`` carries what the gateway metered: the provider's tokens, the\nsearch units billed when the model is priced per request, and, when the\nrequest was priced, ``cost_usd`` and ``pricing_source`` as a completion's\nusage does. ``meta`` is the provider's own billing report, unchanged.\n\nAuthentication modes:\n- Master key + user field: Use specified user (must exist)\n- API key + user field: Use specified user (must exist)\n- API key without user field: Use the shared \"default\" user",

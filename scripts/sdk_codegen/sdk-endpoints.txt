@@ -722,4 +722,5 @@ GET /api/v1/remote/sessions                                                   # 
 POST /api/v1/remote/sessions                                                  # Remote: not yet wrapped
 GET /api/v1/remote/sessions/{session_id}                                      # Remote: not yet wrapped
 GET /api/v1/remote/sessions/{session_id}/events                               # Remote: not yet wrapped
+GET /api/v1/remote/sessions/{session_id}/events/stream                        # Remote: not yet wrapped
 POST /api/v1/remote/sessions/{session_id}/commands                            # Remote: not yet wrapped

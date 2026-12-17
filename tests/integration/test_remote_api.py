@@ -1,7 +1,11 @@
 """Otari Remote's HTTP API: clients drive sessions, runners claim commands and report events."""
 
 import asyncio
-from collections.abc import Callable, Generator
+import json
+import threading
+from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +22,8 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.remote import RemoteCommand
 from gateway.models.tenancy import OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.tenancy import User as TenancyUser
+from gateway.services.remote import _service as remote_service
+from gateway.services.remote._signals import SESSION_SIGNALS
 from gateway.services.secret_box import generate_secret_key
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayLink
@@ -351,6 +357,103 @@ def remote_off(test_config: GatewayConfig) -> Generator[TestClient]:
 def test_with_remote_off_the_api_is_not_served(remote_off: TestClient) -> None:
     assert remote_off.get(f"{REMOTE}/sessions").status_code == 404
     assert remote_off.post(f"{REMOTE}/runners", json=REGISTRATION).status_code == 404
+
+
+def _stream(
+    client: TestClient,
+    member: _Member,
+    session_id: str,
+    *,
+    headers: dict[str, str] | None = None,
+    **params: Any,
+) -> list[tuple[int, dict[str, Any]]]:
+    """Each Server-Sent Event as (id, event), read until the gateway ends the stream."""
+    received: list[tuple[int, dict[str, Any]]] = []
+    path = f"{REMOTE}/sessions/{session_id}/events/stream"
+    with client.stream("GET", path, params=params, headers={**member.control, **(headers or {})}) as response:
+        assert response.status_code == 200, response.read()
+        assert response.headers["content-type"].startswith("text/event-stream")
+        fields: dict[str, str] = {}
+        for line in response.iter_lines():
+            if line.startswith(("id: ", "data: ")):
+                name, _, value = line.partition(": ")
+                fields[name] = value
+            elif not line and fields:
+                received.append((int(fields["id"]), json.loads(fields["data"])))
+                fields = {}
+    return received
+
+
+def _turn(turn: str, command_id: str) -> list[dict[str, Any]]:
+    return [
+        _event(f"evt_{turn}_s", "turn.started", {"command_id": command_id, "text": "Run the tests"}, turn),
+        _event(f"evt_{turn}_d", "agent.message.delta", {"message_id": f"msg_{turn}", "text": "All "}, turn),
+        _event(f"evt_{turn}_m", "agent.message", {"message_id": f"msg_{turn}", "text": "All tests pass."}, turn),
+        _event(f"evt_{turn}_c", "turn.completed", {}, turn),
+    ]
+
+
+def test_a_stream_replays_a_closed_session_and_resumes_after_the_last_event_id(
+    client: TestClient, member: Callable[[str], _Member]
+) -> None:
+    alice = member("alice@example.com")
+    runner_id, session_id = _ready(client, alice)
+    _report(client, alice, runner_id, session_id, *_turn("turn_1", "cmd_first01"))
+    _report(client, alice, runner_id, session_id, _event("evt_closed", "session.closed", {}))
+
+    replayed = _stream(client, alice, session_id)
+    resumed = _stream(client, alice, session_id, headers={"Last-Event-ID": "4"}, after=2)
+
+    assert [sequence for sequence, _ in replayed] == [1, 2, 3, 4, 5, 6, 7]
+    assert [event["sequence"] for _, event in replayed] == [1, 2, 3, 4, 5, 6, 7]
+    assert [event["type"] for _, event in replayed][-2:] == ["turn.completed", "session.closed"]
+    assert replayed[4][1]["payload"] == {"message_id": "msg_turn_1", "text": "All tests pass."}
+    assert resumed == replayed[4:]
+    assert _stream(client, alice, session_id, after=7) == []
+
+
+def test_two_clients_following_one_session_see_the_same_events_as_they_arrive(
+    client: TestClient, member: Callable[[str], _Member], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test client hands a streamed body over only once it ends, so the followers are known to be
+    open by their watching the session, and the session closes to end them.
+    """
+    monkeypatch.setattr(remote_service, "STREAM_MAX_S", 10.0)
+    watching = threading.Semaphore(0)
+    watch = SESSION_SIGNALS.watch
+
+    @contextmanager
+    def counted(session_id: str) -> Iterator[asyncio.Event]:
+        with watch(session_id) as woken:
+            watching.release()
+            yield woken
+
+    monkeypatch.setattr(SESSION_SIGNALS, "watch", counted)
+    alice = member("alice@example.com")
+    runner_id, session_id = _ready(client, alice)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        followers = [pool.submit(_stream, client, alice, session_id) for _ in range(2)]
+        assert watching.acquire(timeout=10) and watching.acquire(timeout=10)
+        _report(client, alice, runner_id, session_id, *_turn("turn_1", "cmd_first01"))
+        _report(client, alice, runner_id, session_id, _event("evt_closed", "session.closed", {}))
+        phone, laptop = (follower.result(timeout=15) for follower in followers)
+
+    assert phone == laptop
+    assert [sequence for sequence, _ in phone] == [1, 2, 3, 4, 5, 6, 7]
+
+
+def test_only_the_owner_follows_a_session_and_only_with_the_control_scope(
+    client: TestClient, member: Callable[[str], _Member]
+) -> None:
+    alice = member("alice@example.com")
+    _, session_id = _ready(client, alice)
+    bob = member("bob@example.com")
+    path = f"{REMOTE}/sessions/{session_id}/events/stream"
+
+    assert client.get(path, headers=bob.control).status_code == 404
+    assert client.get(path, headers=alice.run).status_code == 403
+    assert client.get(path, headers={**alice.control, "Last-Event-ID": "not-a-sequence"}).status_code == 422
 
 
 class _ThroughTestClient(httpx.AsyncBaseTransport):
