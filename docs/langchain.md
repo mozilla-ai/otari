@@ -230,6 +230,12 @@ print(llm.with_structured_output(Weather).invoke("It is 21 degrees Celsius in Pa
 
 ## Images and audio
 
+All four media classes accept `user` and `end_user_budget_id`. With a service
+key, supply these from trusted application settings so the gateway applies
+the end user's budget. For a master key, supply an existing `user`. Use
+`OtariTextToSpeech.from_chat(llm, model="openai:tts-1", voice="alloy", user=user_id)`
+or the other classes' `from_chat` methods to reuse the chat gateway and key.
+
 Give an agent an image or speech tool and keep the resulting bytes in your
 application. The model sees a short status message. To get the bytes when
 calling a tool yourself, pass a LangChain tool call with an ID to `invoke`

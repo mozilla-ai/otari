@@ -4,38 +4,38 @@ from __future__ import annotations
 
 import base64
 from collections.abc import AsyncIterator, Iterator
-from typing import Any, ClassVar, Literal
+from typing import ClassVar, Literal
 
 import httpx
 from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
 from langchain_core.tools import BaseTool, ToolException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field
 
-from ._config import gateway_settings
+from ._config import _GatewayEndpoint
 
 _MIB = 1024 * 1024
 _Upload = tuple[str, bytes, str]
 
 
-class _Media(BaseModel):
+class _Media(_GatewayEndpoint):
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     model: str = Field(min_length=1)
-    api_key: SecretStr = Field(exclude=True, repr=False)
-    base_url: str = Field(exclude=True, repr=False)
-    _endpoint: ClassVar[str]
     _limit: ClassVar[int]
     _content_type: ClassVar[str] = "application/json"
 
-    def __init__(self, *, model: str, **kwargs: Any) -> None:
-        super().__init__(model=model, **gateway_settings(kwargs))
-
-    def _request(self, fields: dict[str, str], files: dict[str, _Upload] | None = None) -> httpx.Request:
+    def _media_request(self, fields: dict[str, str], files: dict[str, _Upload] | None = None) -> httpx.Request:
         body = {"model": self.model, **fields}
+        headers = {"Authorization": f"Bearer {self.api_key.get_secret_value()}", "Accept-Encoding": "identity"}
+        if self.user is not None:
+            body["user"] = self.user
+        if self.end_user_budget_id is not None:
+            headers["Otari-End-User-Budget"] = self.end_user_budget_id
         return httpx.Request(
             "POST",
             f"{self.base_url.rstrip('/')}/{self._endpoint}",
-            headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}", "Accept-Encoding": "identity"},
+            headers=headers,
+            extensions={"timeout": httpx.Timeout(120).as_dict()},
             json=None if files else body,
             data=body if files else None,
             files=files,
@@ -57,7 +57,7 @@ class _Media(BaseModel):
 
     def _send(self, request: httpx.Request) -> bytearray:
         data = bytearray()
-        with httpx.Client(timeout=120) as client:
+        with httpx.Client() as client:
             response = client.send(request, stream=True)
             try:
                 self._check(response)
@@ -69,7 +69,7 @@ class _Media(BaseModel):
 
     async def _asend(self, request: httpx.Request) -> bytearray:
         data = bytearray()
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient() as client:
             response = await client.send(request, stream=True)
             try:
                 self._check(response)
@@ -138,7 +138,7 @@ class OtariImageGeneration(_ImageTool):
     _endpoint = "images/generations"
 
     def _build(self, prompt: str) -> httpx.Request:
-        return self._request({"prompt": prompt, "response_format": "b64_json"})
+        return self._media_request({"prompt": prompt, "response_format": "b64_json"})
 
 
 class OtariImageEdit(_ImageTool):
@@ -150,7 +150,7 @@ class OtariImageEdit(_ImageTool):
     _endpoint = "images/edits"
 
     def _build(self, prompt: str) -> httpx.Request:
-        return self._request(
+        return self._media_request(
             {"prompt": prompt, "response_format": "b64_json"}, {"image": ("image.png", self.image, "image/png")}
         )
 
@@ -167,7 +167,7 @@ class OtariTextToSpeech(_MediaTool):
     _limit = 25 * _MIB
 
     def _build(self, text: str) -> httpx.Request:
-        return self._request({"input": text, "voice": self.voice, "response_format": "mp3"})
+        return self._media_request({"input": text, "voice": self.voice, "response_format": "mp3"})
 
     def _result(self, data: bytearray) -> tuple[str, bytes]:
         if not data:
@@ -188,7 +188,7 @@ class OtariAudioTranscriptionLoader(_Media, BaseLoader):
     _limit = 4 * _MIB
 
     def _build(self) -> httpx.Request:
-        return self._request(
+        return self._media_request(
             {"response_format": "json"},
             {"file": (f"audio.{self.audio_format}", self.audio, "application/octet-stream")},
         )
