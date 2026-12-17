@@ -200,7 +200,8 @@ Install `langchain-otari[sandbox]` on Python 3.11+ and pass an `OtariSandbox`
 from `langchain_otari.sandbox` as the `backend` to `create_deep_agent`.
 Commands and file operations share one [held sandbox](tools.md#running-code-without-a-model)
 and count as direct code execution requests. The gateway needs a sandbox
-with container reuse, Bash, and Python 3. The key needs `code:execute` and `files:read`.
+with container reuse, Bash, and Python 3. The sandbox needs `code:execute` and
+`files:read`. If you use the same key for `ChatOtari`, it also needs `inference:run`.
 When enabled, the [Files API](files.md) can retain workspace files after the container expires.
 See the [sandbox example](https://github.com/mozilla-ai/otari/tree/main/integrations/langchain-otari#run-a-deep-agent-in-a-sandbox).
 

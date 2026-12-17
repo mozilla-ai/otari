@@ -138,8 +138,9 @@ before giving an agent access.
 
 On Python 3.11+, install the optional [Deep Agents sandbox](https://docs.langchain.com/oss/python/integrations/sandboxes)
 backend with `pip install 'langchain-otari[sandbox]'`. Your gateway needs code
-execution and container reuse enabled, an environment with Bash and Python 3, and a key with
-`code:execute` and `files:read`.
+execution and container reuse enabled and an environment with Bash and Python 3.
+The sandbox needs `code:execute` and `files:read`. The example also needs
+`inference:run` for `ChatOtari`.
 
 ```python
 from deepagents import create_deep_agent
@@ -165,7 +166,8 @@ With a service key, pass the same `user` when resuming the session.
 Shell commands and file operations use [direct code execution](https://github.com/mozilla-ai/otari/blob/main/docs/tools.md#running-code-without-a-model).
 Each request that reaches the sandbox can incur a charge, including failed commands.
 Command output is capped at 3 MiB, or 750 KiB if the compressed output exceeds 750 KiB.
-Downloads exceeding the remaining 512 KiB batch allowance return a per-file error.
+Large file batches can span multiple requests. Downloads share a 512 KiB allowance
+per `download_files` call. Files exceeding the remaining allowance return a per-file error.
 
 ## Embed and rerank documents
 

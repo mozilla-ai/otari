@@ -44,11 +44,14 @@ def _otari_shell(command):
         print(json.dumps([status, len(output) > limit, base64.b64encode(packed).decode()]))
 """
 
+# 8192 result rows at up to 36 bytes each fit alongside 512 KiB of base64-encoded
+# file content (including per-file padding) under Boxd's 1 MiB stdout limit.
+_TRANSFER_CHUNK_SIZE = 8192
+
 _TRANSFER = """
-def _otari_transfer(files):
+def _otari_transfer(files, remaining):
     import base64, json
     from pathlib import Path
-    remaining = 512 * 1024
     results = []
     for name, data in files:
         try:
@@ -152,13 +155,25 @@ class OtariSandbox(BaseSandbox):
             raise ValueError("Invalid or oversized Otari sandbox response.")
         return ExecuteResponse(output=output.decode(errors="replace"), exit_code=status, truncated=truncated)
 
-    def _transfer(self, files: list[tuple[str, str | None]]) -> list[tuple[str | None, str | None]]:
-        if not files:
-            return []
-        result = self._run(f"{_TRANSFER}\n_otari_transfer({files!r})")
-        if result.exit_code != 0:
-            raise RuntimeError("Otari sandbox file transfer failed.")
-        return json.loads(result.output)
+    def _transfer(self, files: list[tuple[str, str | None]]) -> list[tuple[str | None, bytes | None]]:
+        remaining = 512 * 1024
+        results = []
+        for start in range(0, len(files), _TRANSFER_CHUNK_SIZE):
+            chunk = files[start : start + _TRANSFER_CHUNK_SIZE]
+            result = self._run(f"{_TRANSFER}\n_otari_transfer({chunk!r}, {remaining})")
+            if result.exit_code != 0:
+                raise RuntimeError("Otari sandbox file transfer failed.")
+            rows = json.loads(result.output)
+            if len(rows) != len(chunk):
+                raise ValueError("Unexpected number of Otari sandbox file results.")
+            for error, data in rows:
+                content = base64.b64decode(data, validate=True) if data is not None else None
+                if content is not None:
+                    remaining -= len(content)
+                    if remaining < 0:
+                        raise ValueError("Oversized Otari sandbox file response.")
+                results.append((error, content))
+        return results
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """Write binary files, creating parent directories as needed."""
@@ -171,8 +186,6 @@ class OtariSandbox(BaseSandbox):
         """Read up to 512 KiB per batch, reporting oversized files individually."""
         results = self._transfer([(path, None) for path in paths])
         return [
-            FileDownloadResponse(
-                path=path, error=error, content=base64.b64decode(data, validate=True) if data is not None else None
-            )
-            for path, (error, data) in zip(paths, results, strict=True)
+            FileDownloadResponse(path=path, error=error, content=content)
+            for path, (error, content) in zip(paths, results, strict=True)
         ]

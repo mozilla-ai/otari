@@ -30,6 +30,7 @@ def requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, 
         process = subprocess.run(
             [sys.executable, "-"], input=json["code"], cwd=tmp_path, capture_output=True, text=True, timeout=10
         )
+        assert len(process.stdout.encode()) <= 1024 * 1024
         return httpx.Response(
             200,
             request=httpx.Request("POST", url),
@@ -154,3 +155,28 @@ def test_large_read_frames(requests: list[dict[str, Any]], tmp_path: Path) -> No
     result = asyncio.run(sandbox.aread(str(text)))
     assert result.file_data is not None
     assert result.file_data["content"] == text.read_text()
+
+
+def test_large_download_batch_shares_limit(requests: list[dict[str, Any]], tmp_path: Path) -> None:
+    data = bytes(512 * 1024 - 1)
+    (tmp_path / "large").write_bytes(data)
+    (tmp_path / "two").write_bytes(b"ab")
+    (tmp_path / "one").write_bytes(b"c")
+    paths = ["large", *(["missing"] * 40330), "two", "one"]
+    results = OtariSandbox().download_files(paths)
+    assert len(requests) > 1
+    assert [r.path for r in results] == paths
+    assert results[0].content == data
+    assert all(r.error == "file_not_found" for r in results[1:-2])
+    assert results[-2].error == "download_limit_exceeded"
+    assert results[-1].content == b"c"
+
+
+def test_large_upload_batch(requests: list[dict[str, Any]], tmp_path: Path) -> None:
+    files = [(".", b"")] * 40330 + [("last", b"done")]
+    results = OtariSandbox().upload_files(files)
+    assert len(requests) > 1
+    assert len(results) == len(files)
+    assert all(r.error == "is_directory" for r in results[:-1])
+    assert results[-1].error is None
+    assert (tmp_path / "last").read_bytes() == b"done"
