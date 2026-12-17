@@ -1,8 +1,10 @@
 """The task budget: what `otari hook` tells an agent about it, how the cache is refreshed, and `otari task`."""
 
+import contextlib
 import json
 import os
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -293,6 +295,132 @@ def test_a_session_is_not_held_back_before_the_budget_is_spent(work: tuple[Path,
     root, home = work
     _state(home, 3.9, 4.0)
 
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_the_call_before_a_tool_is_held_back_when_the_next_step_would_pass_the_budget(
+    work: tuple[Path, Path],
+) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    assert _answer(root, home, "PreToolUse") is None
+
+    _state(home, 2.5, 4.0)
+    held = _output(_answer(root, home, "PreToolUse"))
+
+    assert held["permissionDecision"] == "deny"
+    assert "$2.50 of the $4.00 budget" in held["permissionDecisionReason"]
+    assert "Do not retry it yet" in held["permissionDecisionReason"]
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_a_session_paused_before_the_budget_is_spent_is_not_stopped_again_when_it_is(work: tuple[Path, Path]) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    _answer(root, home, "PreToolUse")
+    _state(home, 2.5, 4.0)
+    assert _answer(root, home, "PreToolUse") is not None
+
+    _state(home, 4.5, 4.0)
+
+    assert _answer(root, home, "PreToolUse") is None
+    assert _answer(root, home, "PostToolUse") is None
+
+
+def test_a_session_is_not_held_back_when_the_next_step_fits_the_budget(work: tuple[Path, Path]) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    _answer(root, home, "PostToolUse")
+    _state(home, 2.0, 4.0)
+
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_only_the_last_step_counts(work: tuple[Path, Path]) -> None:
+    root, home = work
+    for spent in (0.0, 2.0, 2.5):
+        _state(home, spent, 4.2)
+        held = _answer(root, home, "PreToolUse")
+
+    assert held is None
+
+
+def test_the_spend_between_two_reads_made_far_apart_is_not_a_step(work: tuple[Path, Path]) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    _age(next(budget_dir(_SERVER, home).glob("*.state")), 3600)
+    _answer(root, home, "UserPromptSubmit")
+    _state(home, 2.5, 4.0)
+
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_a_step_is_measured_from_the_read_before_it_when_the_spend_stood_still(work: tuple[Path, Path]) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    state = next(budget_dir(_SERVER, home).glob("*.state"))
+    _age(state, 3600)
+    _answer(root, home, "PreToolUse")
+    _state(home, 1.0, 4.0)
+    _answer(root, home, "PreToolUse")
+    _state(home, 2.5, 4.0)
+
+    assert _output(_answer(root, home, "PreToolUse"))["permissionDecision"] == "deny"
+
+
+def test_a_step_is_forgotten_when_the_next_read_comes_much_later(work: tuple[Path, Path]) -> None:
+    root, home = work
+    for spent in (1.0, 2.0):
+        _state(home, spent, 4.0)
+        _age(next(budget_dir(_SERVER, home).glob("*.state")), 3600)
+        _answer(root, home, "PreToolUse")
+    _state(home, 3.2, 4.0)
+
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_a_step_is_forgotten_when_the_same_read_is_used_much_later(work: tuple[Path, Path]) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    _answer(root, home, "PostToolUse")
+    _state(home, 2.5, 4.0)
+    _answer(root, home, "PostToolUse")
+    _age(next(budget_dir(_SERVER, home).glob("*.state")), 3600)
+
+    assert _answer(root, home, "PreToolUse") is None
+
+
+def test_a_hook_acts_on_the_spend_it_reads_once_it_holds_the_marker(
+    work: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+    exclusive = task_budget._exclusive  # noqa: SLF001
+
+    @contextlib.contextmanager
+    def refreshed_meanwhile(directory: Path, name: str, *, wait: bool) -> Iterator[bool]:
+        with exclusive(directory, name, wait=wait) as owned:
+            if name.endswith(".heard"):
+                _state(home, 4.0, 4.0)
+            yield owned
+
+    monkeypatch.setattr(task_budget, "_exclusive", refreshed_meanwhile)
+
+    assert _output(_answer(root, home, "PreToolUse"))["permissionDecision"] == "deny"
+
+
+def test_a_step_that_cannot_be_recorded_does_not_change_the_answer(
+    work: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, home = work
+    _state(home, 1.0, 4.0)
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(report, "_write_entry", fail)
+
+    assert "(25%)" in _output(_answer(root, home, "UserPromptSubmit"))["additionalContext"]
     assert _answer(root, home, "PreToolUse") is None
 
 

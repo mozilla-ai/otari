@@ -41,6 +41,8 @@ _FILE_MAX_AGE_S = 30 * 24 * 3600
 _LAUNCH_TIMEOUT_S = 2
 # The shares of a budget an agent hears about once each, between prompts.
 _THRESHOLDS = (50, 80, 100)
+# Two reads further apart than this say nothing about what the agent's next step costs.
+_STEP_WITHIN_S = 600
 _SPENT = 100
 _PROMPT = "UserPromptSubmit"
 _BEFORE_TOOL = "PreToolUse"
@@ -68,6 +70,17 @@ def _read(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _read_at(path: Path) -> tuple[dict[str, Any], float]:
+    """What `path` holds and when it was written, both from one open file: a writer can replace the path in between."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            written = os.fstat(handle.fileno()).st_mtime
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return {}, 0.0
+    return (value if isinstance(value, dict) else {}), written
 
 
 def _age(path: Path) -> float:
@@ -186,11 +199,29 @@ def _heard(path: Path, task: str) -> dict[str, Any]:
     return kept if kept.get("task") == task and isinstance(kept.get("level"), int) else {"level": 0}
 
 
+def _step(heard: Mapping[str, Any], spent: float, read_at: float) -> float:
+    """How much the spend last grew between two reads this session saw close together: what its next step may cost."""
+    seen, before = _number(heard.get("seen")), _number(heard.get("read"))
+    apart = max(read_at - before, time.time() - read_at) if before is not None else 0.0
+    if seen is None or before is None or apart > _STEP_WITHIN_S:
+        return 0.0
+    return spent - seen if spent > seen else _number(heard.get("step")) or 0.0
+
+
 def _pause(branch: str, spent: float, limit: float) -> str:
+    if spent < limit:
+        found = (
+            f"about {_usd(spent)} of the {_usd(limit)} budget for {_named(branch)} is spent, and the next step "
+            "will probably pass it"
+        )
+        tell = "how much of the budget is left"
+    else:
+        found = f"the {_usd(limit)} budget for {_named(branch)} is spent (about {_usd(spent)} so far)"
+        tell = "the budget is spent"
     return (
-        f"Otari task budget: the {_usd(limit)} budget for {_named(branch)} is spent (about {_usd(spent)} so far). "
-        "This tool call was held back once so you stop here. Do not retry it yet. Tell the user the budget is "
-        "spent, say what is left to do, and ask whether to continue. The user can raise the budget with "
+        f"Otari task budget: {found}. "
+        f"This tool call was held back once so you stop here. Do not retry it yet. Tell the user {tell}, "
+        "say what is left to do, and ask whether to continue. The user can raise the budget with "
         "`otari task budget <usd>`. If the user says to continue, carry on: the next call is not held back."
     )
 
@@ -234,7 +265,8 @@ def hook_answer(
     Every prompt gets the budget and the spend, and a session whose prompt came
     before the first read gets it at its first tool call. After a tool call, the agent
     hears once each time the spend passes a threshold. Before one, the call is
-    denied once when the budget ran out since the last prompt, so the agent
+    denied once when the budget ran out since the last prompt, or when the spend
+    grew so fast that the next step would pass it, so the agent
     stops in the middle of a long turn and asks. A budget the user raises can
     pause the session again. Never raises: an answer that cannot be made must
     not change what the hook does.
@@ -251,17 +283,6 @@ def hook_answer(
             return None
         directory = budget_dir(server, home)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        state = _read(_state_path(directory, context))
-        # A refresh that cannot be queued must not cost the agent the budget already read.
-        with contextlib.suppress(OSError):
-            _ask(directory, context, state, spawn=spawn)
-        spent = _number(state.get("spent_usd"))
-        if spent is None:
-            return None
-        limit = _number(state.get("limit_usd"))
-        # A budget of zero is spent, as the notice says; none at all is not.
-        is_spent = limit is not None and (limit <= 0 or spent >= limit)
-        level = _SPENT if is_spent else _level(spent / limit * 100) if limit else 0
         task = _task_key(context)
         # One record per task, so a pause on one branch is not forgotten by a notice on another.
         heard_path = directory / f"{hashlib.sha256(session_id.encode()).hexdigest()[:32]}.{task}.heard"
@@ -270,25 +291,45 @@ def hook_answer(
         with _exclusive(directory, heard_path.name, wait=False) as owned:
             if not owned:
                 return None
+            # Read under the lock: a hook that read before it and wrote after another would put an older spend back.
+            state, read_at = _read_at(_state_path(directory, context))
+            # A refresh that cannot be queued must not cost the agent the budget already read.
+            with contextlib.suppress(OSError):
+                _ask(directory, context, state, spawn=spawn)
+            spent = _number(state.get("spent_usd"))
+            if spent is None:
+                return None
+            limit = _number(state.get("limit_usd"))
+            # A budget of zero is spent, as the notice says; none at all is not.
+            is_spent = limit is not None and (limit <= 0 or spent >= limit)
+            level = _SPENT if is_spent else _level(spent / limit * 100) if limit else 0
             heard = _heard(heard_path, task)
             kept = heard.get("paused")
             # Every amount that paused the session, so a budget set back to one of them does not pause it again.
             paused: list[Any] = kept if isinstance(kept, list) else []
+            step = _step(heard, spent, read_at)
+            if (heard.get("seen"), heard.get("read")) != (spent, read_at):
+                heard = {**heard, "task": task, "seen": spent, "read": read_at, "step": step}
+                with contextlib.suppress(OSError):
+                    report._write_entry(directory, heard_path.name, heard)  # noqa: SLF001
 
             def remember(amounts: list[Any]) -> bool:
                 try:
                     report._write_entry(  # noqa: SLF001
                         directory,
                         heard_path.name,
-                        {"task": task, "level": level, "paused": amounts, "told": True},
+                        {**heard, "task": task, "level": level, "paused": amounts, "told": True},
                     )
                 except OSError:
                     return False
                 return True
 
             if event == _BEFORE_TOOL:
-                if limit is None or not is_spent or limit in paused:
+                near = limit is not None and step > 0 and spent + step >= limit
+                if limit is None or not (is_spent or near) or limit in paused:
                     return None
+                # The session was asked about this budget, so it hears nothing more of it between prompts.
+                level = _SPENT
                 # A pause that cannot be recorded would repeat on every call, so then there is none.
                 if not remember([*paused, limit]):
                     return None
