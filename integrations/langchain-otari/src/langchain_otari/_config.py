@@ -17,6 +17,17 @@ _Endpoint = TypeVar("_Endpoint", bound="_GatewayEndpoint")
 DEFAULT_BASE_URL = "https://api.otari.ai/api/v1"
 
 
+def is_loopback_http(url: httpx.URL) -> bool:
+    if url.scheme != "http":
+        return False
+    if url.host == "localhost":
+        return True
+    try:
+        return ip_address(url.host).is_loopback
+    except ValueError:
+        return False
+
+
 def _validate_gateway_url(value: str) -> None:
     try:
         url = httpx.URL(value)
@@ -24,14 +35,9 @@ def _validate_gateway_url(value: str) -> None:
         raise ValueError("Invalid Otari gateway URL.") from None
     if not url.host or url.userinfo or url.scheme not in {"https", "http"}:
         raise ValueError("Use an HTTP or HTTPS Otari gateway URL without embedded credentials.")
-    if url.scheme == "https" or url.host == "localhost":
+    if url.scheme == "https" or is_loopback_http(url):
         return
-    try:
-        if ip_address(url.host).is_loopback:
-            return
-    except ValueError:
-        pass
-    if str(value) != os.getenv("OTARI_TRUSTED_HTTP_BASE_URL"):
+    if str(value) not in os.getenv("OTARI_TRUSTED_HTTP_BASE_URL", "").split():
         raise ValueError("Use HTTPS or explicitly trust this gateway with OTARI_TRUSTED_HTTP_BASE_URL.")
 
 

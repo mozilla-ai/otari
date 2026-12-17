@@ -325,3 +325,37 @@ def test_cleartext_gateway_requires_exact_trust(requests, monkeypatch):
     monkeypatch.delenv("OTARI_TRUSTED_HTTP_BASE_URL")
     with pytest.raises(ValueError, match="HTTPS"):
         OtariMCPToolkit.from_chat(model, server_id=SERVER, authorize=lambda *_: True)
+
+
+def test_multiple_trusted_http_gateways(requests, monkeypatch):
+    roots = ["http://first.internal/v1", "http://second.internal/v1/"]
+    monkeypatch.setenv("OTARI_TRUSTED_HTTP_BASE_URL", " ".join(roots))
+    for root in roots:
+        model = ChatOtari(model="alias", base_url=root)
+        OtariMCPToolkit.from_chat(model, server_id=SERVER, authorize=lambda *_: True)
+    with pytest.raises(ValueError, match="HTTPS"):
+        ChatOtari(model="alias", base_url=roots[0] + "/other")
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_loopback_mcp_ignores_environment_proxy(monkeypatch, asynchronous, host):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("NO_PROXY", "")
+    kit = OtariMCPToolkit(api_key="key", base_url=f"http://{host}:8000/v1", server_id=SERVER, authorize=lambda *_: True)
+
+    def send(client, request):
+        assert not client.trust_env
+        return httpx.Response(200, json=CATALOG if request.method == "GET" else RESULT)
+
+    async def asend(client, request):
+        return send(client, request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
+    if asynchronous:
+        tool = asyncio.run(kit.aget_tools())[0]
+        assert asyncio.run(tool.ainvoke({"title": "test"})) == RESULT
+    else:
+        tool = kit.get_tools()[0]
+        assert tool.invoke({"title": "test"}) == RESULT

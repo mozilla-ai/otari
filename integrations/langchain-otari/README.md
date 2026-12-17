@@ -36,8 +36,10 @@ or self-hosted gateways, set `OTARI_BASE_URL` before making a request.
 Use HTTPS for all adapters. HTTP works on `localhost` and loopback IPs.
 For an internal HTTP gateway on a trusted network, set
 `OTARI_TRUSTED_HTTP_BASE_URL` to the exact gateway URL, including its path
-and any trailing slash. This opt-in sends credentials and request data in
-cleartext. Keep it unset on untrusted networks.
+and any trailing slash. Separate multiple exact URLs with spaces. This
+opt-in sends credentials and request data in cleartext. Keep it unset on
+untrusted networks. The MCP toolkit bypasses environment proxies for
+loopback HTTP. For other adapters, include local hosts in `NO_PROXY`.
 
 Explicit `api_key` and `base_url` arguments override the environment.
 The integration never falls back to `OPENAI_API_KEY`.

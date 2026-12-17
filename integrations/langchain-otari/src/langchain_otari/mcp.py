@@ -16,7 +16,7 @@ import httpx
 from langchain_core.tools import BaseTool, BaseToolkit, ToolException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from ._config import gateway_settings
+from ._config import gateway_settings, is_loopback_http
 
 if TYPE_CHECKING:
     from . import ChatOtari
@@ -213,14 +213,18 @@ class OtariMCPToolkit(BaseToolkit):
 
     def _send(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
-            with httpx.Client(timeout=60 if body is not None else 30) as client:
+            with httpx.Client(
+                timeout=60 if body is not None else 30, trust_env=not is_loopback_http(httpx.URL(self.base_url))
+            ) as client:
                 return client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
 
     async def _asend(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
-            async with httpx.AsyncClient(timeout=60 if body is not None else 30) as client:
+            async with httpx.AsyncClient(
+                timeout=60 if body is not None else 30, trust_env=not is_loopback_http(httpx.URL(self.base_url))
+            ) as client:
                 return await client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
