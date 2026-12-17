@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import ceil
@@ -798,18 +798,32 @@ async def _held_handle(
                 scoped_budgets=scoped,
                 ceiling_held=ceiling_held,
                 ttl_seconds=ttl_seconds,
+                commit=False,
             )
+            if reservation_id is not None:
+                await db.commit()
         except SQLAlchemyError:
             # Leave the session usable for the caller's own settlement writes; a
             # failed commit otherwise poisons it for the rest of the request.
             with contextlib.suppress(SQLAlchemyError):
                 await db.rollback()
-            logger.warning(
-                "Could not write the reservation ledger row for user %s; the hold is live but "
-                "unledgered, so it settles through the handle and is not reclaimable by the sweep.",
-                user_id,
-                exc_info=True,
-            )
+            # A commit can land and still report failure; the handle then settles through that row,
+            # or the sweep would release its holds a second time.
+            if reservation_id is not None:
+                try:
+                    if not await ledger.recorded(db, reservation_id, user_id=user_id):
+                        reservation_id = None
+                except SQLAlchemyError:
+                    with contextlib.suppress(SQLAlchemyError):
+                        await db.rollback()
+                    reservation_id = None
+            if reservation_id is None:
+                logger.warning(
+                    "Could not write the reservation ledger row for user %s; the hold is live but "
+                    "unledgered, so it settles through the handle and is not reclaimable by the sweep.",
+                    user_id,
+                    exc_info=True,
+                )
     return ReservationHandle(
         user_id=user_id,
         estimate=user_held.amount,
@@ -1375,37 +1389,33 @@ async def hold_tool_call(
 ) -> Decimal | None:
     """All or nothing: a refusal gives back growth on ceilings that had room so the ledger matches
     counters. The commit ends the transaction so no budget row stays locked across the next
-    provider call; on DB error the handle is restored.
+    provider call. On a DB error the handle keeps every hold that committed, so its settlement or
+    refund gives them back.
     """
     held = max(to_usd(amount), ZERO) * calls
     held_tokens = max(tokens, 0) * calls
     before = replace(handle)
     try:
-        try:
-            await increase_reservation(
-                db,
-                handle,
-                estimate=max(handle.estimate, handle.scoped_estimate) + held,
-                tokens=max(handle.token_estimate, handle.scoped_token_estimate) + held_tokens if held_tokens else 0,
-                model_is_free=model_is_free,
-                strategy=strategy,
-            )
-        except HTTPException:
-            # The ceilings are grown before the per-user leg, so a refusal there leaves them grown.
-            await release_scoped(
-                db,
-                handle.scoped_budget_ids,
-                handle.scoped_estimate - before.scoped_estimate,
-                tokens=handle.scoped_token_estimate - before.scoped_token_estimate,
-                commit=False,
-            )
-            handle.scoped_estimate = before.scoped_estimate
-            handle.scoped_token_estimate = before.scoped_token_estimate
-            await db.commit()
-            return None
+        await increase_reservation(
+            db,
+            handle,
+            estimate=max(handle.estimate, handle.scoped_estimate) + held,
+            tokens=max(handle.token_estimate, handle.scoped_token_estimate) + held_tokens if held_tokens else 0,
+            model_is_free=model_is_free,
+            strategy=strategy,
+        )
+    except HTTPException:
+        # The ceilings are grown before the per-user leg, so a refusal there leaves them grown.
+        await release_scoped(
+            db,
+            handle.scoped_budget_ids,
+            handle.scoped_estimate - before.scoped_estimate,
+            tokens=handle.scoped_token_estimate - before.scoped_token_estimate,
+            commit=False,
+        )
         await db.commit()
-    except DATABASE_ERRORS:
-        for item in fields(handle):
-            setattr(handle, item.name, getattr(before, item.name))
-        raise
+        handle.scoped_estimate = before.scoped_estimate
+        handle.scoped_token_estimate = before.scoped_token_estimate
+        return None
+    await db.commit()
     return held

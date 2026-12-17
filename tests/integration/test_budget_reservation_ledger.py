@@ -36,6 +36,7 @@ from gateway.models.budgets import (
 from gateway.models.users import User
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets import (
+    hold_tool_call,
     increase_reservation,
     reconcile_reservation,
     refund_reservation,
@@ -43,7 +44,7 @@ from gateway.services.budgets import (
 )
 
 from .conftest import _to_async_url
-from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _scoped, move
+from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _request_counters, _scoped, move
 
 
 @pytest_asyncio.fixture
@@ -774,3 +775,65 @@ async def test_a_top_up_that_first_holds_the_user_leg_marks_its_row(async_db: As
     row = await async_db.get_one(BudgetReservation, handle.reservation_id)
     await async_db.refresh(row)
     assert (row.user_reserved, row.estimate, row.token_estimate) == (True, Decimal(2), 100)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_hold_whose_ledger_grow_fails_is_still_given_back_by_the_refund(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    """Both legs commit their growth before the row is grown, so a failed grow leaves them held."""
+    await _with_budget(async_db, tenancy)
+    cap = await _scoped(async_db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id, user_id = cap.id, tenancy.user_id
+    handle = await reserve_budget(async_db, user_id, 1.0, scope=tenancy.scope())
+
+    with (
+        patch.object(ledger, "grow", side_effect=OperationalError("UPDATE", None, Exception("connection lost"))),
+        pytest.raises(OperationalError),
+    ):
+        await hold_tool_call(async_db, handle, Decimal("0.5"), strategy="for_update")
+    await async_db.rollback()
+
+    await refund_reservation(async_db, handle)
+    assert (await _user(async_db, user_id)).reserved == Decimal("0.000000")
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_row_whose_commit_landed_but_failed_is_not_released_twice_by_the_sweep(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    """With no per-user budget the row commits on its own, after the ceiling's hold."""
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id, user_id, scope = cap.id, tenancy.user_id, tenancy.scope()
+    real_commit = async_db.commit
+    commits = 0
+
+    async def commit_landing_then_failing() -> None:
+        nonlocal commits
+        commits += 1
+        await real_commit()
+        # The first commit is the ceiling's hold; the second is the ledger row.
+        if commits == 2:
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    with patch.object(async_db, "commit", side_effect=commit_landing_then_failing):
+        handle = await reserve_budget(async_db, user_id, 2.0, scope=scope)
+    (row,) = await _rows(async_db, user_id)
+    assert row.status == RESERVATION_ACTIVE
+
+    await reconcile_reservation(async_db, handle, 1.0)
+    later = await reserve_budget(async_db, user_id, 4.0, scope=scope)
+    assert later.reservation_id is not None
+    row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await async_db.commit()
+    await ledger.sweep_expired(async_db, batch_size=10)
+
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(4.0)
+    assert await _request_counters(async_db, cap_id) == (1, 1)

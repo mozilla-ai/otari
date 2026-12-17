@@ -595,6 +595,41 @@ async def test_a_provider_failure_is_a_502_with_its_safe_fields_and_a_refund() -
 
 
 @pytest.mark.asyncio
+async def test_a_provider_failure_whose_usage_row_fails_is_still_a_502_with_a_refund() -> None:
+    ledger, gates = _Ledger(), _Gates(failing_writer=ConnectionRefusedError("the log database is gone"))
+    failing = {"provider_options": {"error": "http_error", "error_status": 503}}
+
+    with pytest.raises(DirectToolCallError) as failed:
+        await _search(ledger=ledger, gates=gates, request=failing)
+
+    assert failed.value.status_code == 502
+    assert ledger.steps[-1] == ("refund", "hold")
+
+
+@pytest.mark.asyncio
+async def test_a_provider_failure_canceled_while_its_row_is_written_is_still_refunded() -> None:
+    ledger, gates = _Ledger(), _Gates()
+    writing, release = asyncio.Event(), asyncio.Event()
+    record = gates.record
+
+    async def wedged(usage: DirectToolUsage) -> None:
+        writing.set()
+        await release.wait()
+        await record(usage)
+
+    gates.record = wedged  # type: ignore[method-assign]
+    failing = {"provider_options": {"error": "http_error", "error_status": 503}}
+    task = asyncio.create_task(_search(ledger=ledger, gates=gates, request=failing))
+    await asyncio.wait_for(writing.wait(), 5)
+    task.cancel()
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ledger.steps[-1] == ("refund", "hold")
+
+
+@pytest.mark.asyncio
 async def test_a_canceled_call_is_refunded() -> None:
     ledger = _Ledger()
 
