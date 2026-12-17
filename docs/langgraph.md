@@ -268,9 +268,20 @@ unchanged. No local spend counter, retry or substitute answer is added.
 
 ### Check human messages before calling the model
 
+**Chat input guardrails run too late to protect disclosure to a moderation
+provider.** Enable this middleware only if your application can enforce the
+applicable input policy before sending text to the moderation provider.
+Otherwise leave it disabled and use gateway guardrails on chat.
+
+Supply a synchronous `authorize(model, texts, context)` function that checks
+the moderation model, the full tuple of human messages and the trusted
+`OtariContext` (or `None` when absent). Only an explicit `True` permits
+dispatch. A denial raises `OtariModerationBlocked` before either request.
+Policy exceptions also stop both calls.
+
 Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
 `langchain_otari.middleware`. Add
-`OtariModerationMiddleware(model="openai:omni-moderation-latest")` after
+`OtariModerationMiddleware(model="openai:omni-moderation-latest", authorize=authorize)` after
 `OtariMiddleware()` in the list above. Choose a moderation model available
 on your gateway. This makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every

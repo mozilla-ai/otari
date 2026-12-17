@@ -23,7 +23,16 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 @pytest.fixture(params=[False, True], ids=["sync", "async"])
 def invoke(request):
-    def run(respond, *, tools=None, moderate=False, context=OtariContext(user="alice"), content="hello", **kwargs):
+    def run(
+        respond,
+        *,
+        tools=None,
+        moderate=False,
+        authorize=lambda *_: True,
+        context=OtariContext(user="alice"),
+        content="hello",
+        **kwargs,
+    ):
         async def exercise():
             transport = httpx.MockTransport(respond)
             async with httpx.AsyncClient(transport=transport) as async_client:
@@ -39,7 +48,9 @@ def invoke(request):
                     )
                     middleware = [OtariMiddleware()]
                     if moderate:
-                        middleware.append(OtariModerationMiddleware(model="openai:omni-moderation-latest"))
+                        middleware.append(
+                            OtariModerationMiddleware(model="openai:omni-moderation-latest", authorize=authorize)
+                        )
                     agent = create_agent(model, tools=tools, middleware=middleware, context_schema=OtariContext)
                     state = {"messages": [{"role": "user", "content": "earlier"}, {"role": "user", "content": content}]}
                     config = {"metadata": {"user": "untrusted", "conversation_id": "private"}, "tags": ["private"]}
@@ -181,7 +192,7 @@ def test_replace_blocked_message_in_checkpoint():
         model = ChatOtari(model="alias", api_key="key", http_client=client)
         agent = create_agent(
             model,
-            middleware=[OtariModerationMiddleware(model="moderation")],
+            middleware=[OtariModerationMiddleware(model="moderation", authorize=lambda *_: True)],
             checkpointer=InMemorySaver(),
         )
         config = {"configurable": {"thread_id": "thread"}}
@@ -189,3 +200,32 @@ def test_replace_blocked_message_in_checkpoint():
             agent.invoke({"messages": [{"role": "user", "id": "turn", "content": "blocked"}]}, config)
         result = agent.invoke({"messages": [{"role": "user", "id": "turn", "content": "replacement"}]}, config)
         assert result["messages"][-1].content == "ok"
+
+
+def test_empty_context_tags_remove_raw_headers(invoke):
+    def respond(request):
+        assert "Otari-Tags" not in request.headers
+        assert request.headers["Other"] == "kept"
+        choice = {"message": {"role": "assistant", "content": "ok"}, "index": 0, "finish_reason": "stop"}
+        return httpx.Response(200, json={"id": "answer", "model": "alias", "choices": [choice]})
+
+    invoke(
+        respond,
+        context=OtariContext(otari_tags={}),
+        model_kwargs={"extra_headers": {"oTaRi-TaGs": "team=old", "Other": "kept"}},
+    )
+
+
+@pytest.mark.parametrize("decision", [False, None, 1])
+def test_moderation_requires_explicit_disclosure_approval(invoke, decision):
+    def unexpected(request):
+        pytest.fail("unexpected network call")
+
+    def policy(model, texts, context):
+        assert model == "openai:omni-moderation-latest"
+        assert texts == ("earlier", "hello")
+        assert context.user == "alice"
+        return decision
+
+    with pytest.raises(OtariModerationBlocked, match="disclosure"):
+        invoke(unexpected, moderate=True, authorize=policy)

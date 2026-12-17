@@ -41,7 +41,7 @@ class OtariGuardrailViolation(RuntimeError):
 
 
 class OtariModerationBlocked(RuntimeError):
-    """A human message was flagged by the moderation model."""
+    """The application denied disclosure or the moderation model flagged a human message."""
 
 
 @contextmanager
@@ -91,10 +91,9 @@ def _attributed(request: ModelRequest) -> ModelRequest:
         reserved.add("otari-tags")
     if any(key.lower() in reserved for key in model.default_headers or {}):
         raise ValueError("A default header conflicts with OtariContext")
-    if headers:
+    if reserved:
         existing = settings.get("extra_headers", model.model_kwargs.get("extra_headers")) or {}
-        names = {name.lower() for name in headers}
-        settings["extra_headers"] = {k: v for k, v in existing.items() if k.lower() not in names} | headers
+        settings["extra_headers"] = {k: v for k, v in existing.items() if k.lower() not in reserved} | headers
     return request.override(model_settings=settings)
 
 
@@ -127,10 +126,11 @@ def _check_results(response: Any, count: int) -> None:
 class OtariModerationMiddleware(AgentMiddleware):
     """Check all plain-text human messages before each ChatOtari call."""
 
-    def __init__(self, *, model: str) -> None:
+    def __init__(self, *, model: str, authorize: Callable[[str, tuple[str, ...], OtariContext | None], bool]) -> None:
         if not model.strip():
             raise ValueError("A moderation model is required")
         self.model = model
+        self.authorize = authorize
 
     def _body(self, request: ModelRequest) -> dict[str, Any]:
         texts = [message.content for message in request.messages if isinstance(message, HumanMessage)]
@@ -138,7 +138,12 @@ class OtariModerationMiddleware(AgentMiddleware):
             raise ValueError("Otari moderation requires nonempty plain-text human messages")
         body: dict[str, Any] = {"model": self.model, "input": texts}
         context = request.runtime.context
-        if isinstance(context, OtariContext) and context.user is not None:
+        if context is not None and not isinstance(context, OtariContext):
+            raise TypeError("Pass a trusted OtariContext as the agent context")
+        # Chat guardrails run after this separate provider call.
+        if self.authorize(body["model"], tuple(texts), context) is not True:
+            raise OtariModerationBlocked("Application policy denied moderation disclosure")
+        if context is not None and context.user is not None:
             body["user"] = context.user
         return body
 
