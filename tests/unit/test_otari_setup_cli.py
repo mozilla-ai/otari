@@ -4206,6 +4206,49 @@ def test_offline_picker_requires_a_matching_key_and_no_recent_denial(
     assert len(launched) == 1
 
 
+@pytest.mark.parametrize("folder", ["otari", "model-providers/otari"])
+def test_hermes_warns_about_an_old_provider_without_changing_it(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    manifest = home / ".hermes" / "plugins" / folder / "plugin.yaml"
+    manifest.parent.mkdir(parents=True)
+    original = "name: otari\nversion: 0.1.0\n"
+    manifest.write_text(original)
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[1:] == ["--version"]
+        return subprocess.CompletedProcess(argv, 0, "Hermes Agent v0.22.5", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("hermes"))
+    assert setup.exit_code == 0, setup.output
+    assert "hermes plugins update otari" in setup.output
+    launch = runner.invoke(cli, ["hermes"])
+    assert launch.exit_code == 0 and launched
+    assert "0.2.0" in launch.stderr and "hermes plugins update otari" in launch.stderr
+    listing = runner.invoke(cli, ["hermes", "--list-models"])
+    assert listing.exit_code == 0 and "plugins update" not in listing.output
+    assert manifest.read_text() == original
+
+
+@pytest.mark.parametrize("version", ["0.2.0", "0.10.0"])
+def test_hermes_current_plugin_needs_no_warning(home: Path, version: str) -> None:
+    directory = home / ".hermes" / "plugins" / "otari"
+    directory.mkdir(parents=True)
+    (directory / "plugin.yml").write_text(f'version: "{version}"')
+    assert _hermes.picker_warning() is None
+
+
+@pytest.mark.parametrize("contents", [None, "version: [", "version: unknown", "[]"])
+def test_hermes_unreadable_version_is_advisory(home: Path, contents: str | None) -> None:
+    directory = home / ".hermes" / "plugins" / "otari"
+    directory.mkdir(parents=True)
+    if contents:
+        (directory / "plugin.yaml").write_text(contents)
+    assert "Could not verify" in (_hermes.picker_warning() or "")
+
+
 def test_hermes_install_checks_version_preserves_existing_provider_and_never_gives_installer_a_key(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
