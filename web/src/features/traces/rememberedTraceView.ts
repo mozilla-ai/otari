@@ -21,7 +21,6 @@ export function readRememberedNavView(): NavView {
   }
 }
 
-/** Remember the chosen view. Best-effort. */
 export function rememberNavView(view: NavView): void {
   try {
     window.localStorage.setItem(KEY, view)

@@ -7,6 +7,11 @@ import { traceDetail, traceSpan, traceSummary } from "@/tests/traceFixtures"
 import { toTrace } from "./fromApi"
 import { TracePeek } from "./TracePeek"
 
+// The peek remembers its view in localStorage, so no test may inherit one.
+afterEach(() => {
+  window.localStorage.clear()
+})
+
 it("shows provider-run details and unavailable timing without opening private content", async () => {
   const user = userEvent.setup()
   const trace = toTrace(
@@ -69,7 +74,6 @@ describe("remembered navigator view", () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
-    window.localStorage.clear()
   })
 
   it("starts on Tree for someone who never chose", () => {
