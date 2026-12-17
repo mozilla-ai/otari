@@ -13,11 +13,6 @@ parameters, and schemas.
 | otari.ai, an account in the European Union | `https://eu.api.otari.ai/api` |
 | Your own gateway | `https://<your-otari-host>/api`, or `http://localhost:8000/api` on your own machine |
 
-The dashboard reaches the API at `https://otari.ai/api` as well, but programs
-use the hosts above: the CDN in front of the dashboard's host ends a response
-it has waited about 30 seconds for with an HTML `504` and no `Otari-Request-ID`,
-while the gateway finishes the request and bills it.
-
 Every endpoint lives under the base URL, at `/v1/...`: an OpenAI-style request
 goes to `<base URL>/v1/chat/completions`, an Anthropic-style one to
 `<base URL>/v1/messages`. SDKs append their own paths, so each takes the base

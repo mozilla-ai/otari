@@ -118,6 +118,17 @@ function apiUrl(path: string): string {
   return `${requestPolicy().origin}${API_ROOT}${path}`
 }
 
+/**
+ * A URL the gateway returned, made loadable from this page. The gateway names
+ * its own resources by root-relative path, which a page reaching the API on
+ * another origin would otherwise resolve against its own host.
+ */
+export function gatewayUrl(url: string): string {
+  return url.startsWith("/") && !url.startsWith("//")
+    ? `${requestPolicy().origin}${url}`
+    : url
+}
+
 // Every management request goes out through here, so the one decision about
 // where the API is and which credential reaches it is made once. A caller's
 // own `credentials` is kept, which nothing here passes today.

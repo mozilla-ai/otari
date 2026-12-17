@@ -320,8 +320,8 @@ def approve_key(
 
 
 def require_cli_app(client: httpx.Client, url: str) -> str:
-    """Returns the issuer approvals name, which can differ from `url`: otari.ai's US API is
-    api.otari.ai but approvals come from otari.ai.
+    """Returns the issuer approvals name, which can differ from `url` where a deployment's public
+    address is not its API's host.
     """
     response = client.get(
         f"{url}{API_ROOT}/oauth/apps/clients",
