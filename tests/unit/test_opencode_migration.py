@@ -99,3 +99,29 @@ def test_non_file_config_does_not_hide_helper_warning(config: Path) -> None:
     helper.touch()
     (warning,) = picker_warnings()
     assert "otari-metadata.js" in warning
+
+
+def test_oversized_inline_config_cannot_override_file_settings(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config.write_text('{"plugin":["opencode-models-discovery"]}')
+    override = '{"provider":{"otari":{"options":{"modelsDiscovery":{"enabled":false}}}}}'
+    monkeypatch.setattr("otari_agent._opencode_migration._MAX_SIZE", len(override))
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", override)
+    assert not list(picker_warnings(1))
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", override + " ")
+    assert list(picker_warnings(1))
+
+
+def test_unreadable_plugin_directory_does_not_hide_other_helpers(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    helper = config.parent / "plugin" / "otari-metadata.js"
+    helper.parent.mkdir()
+    helper.touch()
+    is_file = Path.is_file
+
+    def restricted(path: Path) -> bool:
+        if path.parent == config.parent / "plugins":
+            raise PermissionError
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", restricted)
+    (warning,) = picker_warnings()
+    assert "otari-metadata.js" in warning
