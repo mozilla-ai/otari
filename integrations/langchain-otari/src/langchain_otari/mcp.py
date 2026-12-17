@@ -7,6 +7,7 @@ import json
 import re
 import warnings
 from collections.abc import Callable
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from uuid import UUID, uuid4
@@ -126,12 +127,17 @@ def _expand_schema(root: dict[str, Any]) -> dict[str, Any]:
             charge(len(json.dumps(node)))
             return node
         result = {}
+        if depth and not literal and not schema_map and "$id" in node:
+            raise ValueError
         if not literal and not schema_map and "$ref" in node:
             ref = node["$ref"]
             if not isinstance(ref, str):
                 raise ValueError
             charge(len(ref))
             result = expand(_pointer(root, ref), depth + 1)
+            # A sibling constraint and its referenced counterpart must both hold.
+            if any(key in result and result[key] != value for key, value in node.items()):
+                raise ValueError
         for key, value in node.items():
             if not literal and not schema_map and key in ("$ref", "$defs", "definitions"):
                 continue
@@ -277,7 +283,7 @@ class _MCPTool(BaseTool):
         """Pass the expanded schema to a chat model without another reference resolution pass."""
         return {
             "type": "function",
-            "function": {"name": self.name, "description": self.description, "parameters": self.args_schema},
+            "function": {"name": self.name, "description": self.description, "parameters": deepcopy(self.args_schema)},
         }
 
     def _check_call(self, value: Any) -> None:

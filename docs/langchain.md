@@ -43,6 +43,12 @@ or your own gateway.
 | otari.ai EU | `https://eu.api.otari.ai/api/v1` |
 | Local example | `http://localhost:8000/api/v1` |
 
+Use HTTPS for all adapters. HTTP works on `localhost` and loopback IPs.
+For an internal HTTP gateway on a trusted network, set
+`OTARI_TRUSTED_HTTP_BASE_URL` to the exact gateway URL, including its path
+and any trailing slash. This opt-in sends credentials and request data in
+cleartext. Keep it unset on untrusted networks.
+
 Explicit `api_key` and `base_url` arguments override the environment.
 `ChatOtari` never reads `OPENAI_API_KEY`.
 
@@ -140,7 +146,9 @@ print(result["messages"][-1].content)
 Choose who runs the tool loop. For **managed MCP**, pass
 `mcp_server_ids=[server_id]` to `ChatOtari` or to a single `invoke` or `ainvoke`
 call. Use the UUID from the stored server's page. A per-call list replaces the
-model default, and an empty list clears the explicit selection. Otari can
+model default, and an empty list clears the explicit selection. Supplying
+both the named option and `extra_body.mcp_server_ids` raises an error.
+To use the raw list instead of a default, pass `mcp_server_ids=None`. Otari can
 still [attach servers automatically](mcp.md). Managed calls run inside the
 gateway, outside your LangChain approval hooks.
 
@@ -157,7 +165,8 @@ You can also construct the toolkit directly with the same `server_id` and
    arguments and skips incompatible schemas with a warning naming the alias.
    Local JSON pointers to objects are expanded within a depth limit of 32
    and a per-tool work limit that counts repeated references. Invalid,
-   recursive or oversized schemas are skipped. Treat a catalog with warnings
+   recursive or oversized schemas are skipped, as are nested `$id` resources
+   and conflicting constraints beside a reference. Treat a catalog with warnings
    as incomplete.
    Use `llm.bind_tools(tools)` to propose calls without running them.
    For other OpenAI-compatible chat adapters, pass

@@ -31,6 +31,7 @@ def test_arguments_win_over_the_environment(monkeypatch: pytest.MonkeyPatch) -> 
     """Explicit arguments take precedence over the environment."""
     monkeypatch.setenv("OTARI_BASE_URL", "https://otari.example.com/api/v1")
     monkeypatch.setenv("OTARI_API_KEY", "otari-key")
+    monkeypatch.setenv("OTARI_TRUSTED_HTTP_BASE_URL", "http://gateway:8000/api/v1")
     llm = ChatOtari(model="openai:gpt-4o", base_url="http://gateway:8000/api/v1", api_key="explicit-key")
     assert llm.openai_api_base == "http://gateway:8000/api/v1"
     assert llm.root_client.api_key == "explicit-key"

@@ -33,6 +33,12 @@ or self-hosted gateways, set `OTARI_BASE_URL` before making a request.
 | Otari EU | `https://eu.api.otari.ai/api/v1` |
 | Local example | `http://localhost:8000/api/v1` |
 
+Use HTTPS for all adapters. HTTP works on `localhost` and loopback IPs.
+For an internal HTTP gateway on a trusted network, set
+`OTARI_TRUSTED_HTTP_BASE_URL` to the exact gateway URL, including its path
+and any trailing slash. This opt-in sends credentials and request data in
+cleartext. Keep it unset on untrusted networks.
+
 Explicit `api_key` and `base_url` arguments override the environment.
 The integration never falls back to `OPENAI_API_KEY`.
 

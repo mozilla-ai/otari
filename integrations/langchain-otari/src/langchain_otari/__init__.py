@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
-from pydantic import AfterValidator, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
@@ -59,6 +59,8 @@ class ChatOtari(ChatOpenAI):
     replaced per call, independently of LangChain tracing tags and metadata.
     """
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     mcp_server_ids: _ServerIds | None = None
     conversation_id: ConversationId | None = None
     otari_tags: Tags | None = None
@@ -66,7 +68,7 @@ class ChatOtari(ChatOpenAI):
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Runnable[LanguageModelInput, AIMessage]:
         # LangChain's generic converter also dereferences literal JSON in MCP defaults and property maps.
         return super().bind_tools(
-            [tool.as_openai_tool() if isinstance(tool, _MCPTool) else tool for tool in tools], **kwargs
+            [tool.as_openai_tool()["function"] if isinstance(tool, _MCPTool) else tool for tool in tools], **kwargs
         )
 
     def _get_request_payload(
@@ -77,6 +79,8 @@ class ChatOtari(ChatOpenAI):
         tags = kwargs.pop("otari_tags", self.otari_tags)
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         if servers is not None:
+            if "mcp_server_ids" in (payload.get("extra_body") or {}):
+                raise ValueError("Set mcp_server_ids directly or in extra_body, not both.")
             ids = _server_ids.validate_python(servers)
             payload["extra_body"] = {**(payload.get("extra_body") or {}), "mcp_server_ids": ids}
         headers = request_headers(conversation, tags, payload)

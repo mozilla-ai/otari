@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from langchain_openai import OpenAIEmbeddings
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from ._config import gateway_settings
 
@@ -24,6 +24,8 @@ class OtariEmbeddings(OpenAIEmbeddings):
     For asymmetric retrieval, set `document_input_type` and `query_input_type`
     to the provider's corresponding input types.
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     model: str = Field(min_length=1)
     chunk_size: int = Field(default=96, gt=0)

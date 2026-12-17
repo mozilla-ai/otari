@@ -236,6 +236,9 @@ def test_bad_references_do_not_hide_other_tools(monkeypatch, requests, asynchron
         {"$ref": None},
         {"$ref": 5},
         {"$ref": "#/missing"},
+        {"properties": {"payload": {"$id": "urn:child", "type": "object"}}},
+        {"$defs": {"A": {"required": ["y"]}}, "$ref": "#/$defs/A", "required": ["x"]},
+        {"$defs": {"A": SCHEMA}, "$ref": "#/$defs/A", "properties": {"x": {"type": "integer"}}},
         {"$ref": "#/allOf/01", "allOf": [SCHEMA, SCHEMA]},
         {"$ref": "#/allOf/1", "allOf": [SCHEMA]},
         {"$ref": "#/allOf/-1", "allOf": [SCHEMA]},
@@ -281,3 +284,44 @@ def test_schema_pointer_preserves_literals_and_argument_names(monkeypatch, reque
     assert tool.args == expected
     bound = ChatOtari(model="alias").bind_tools([tool])
     assert bound.kwargs["tools"][0]["function"]["parameters"]["properties"] == expected
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_strict_binding_preserves_original_schema(requests, strict):
+    tool = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()[0]
+    bound = ChatOtari(model="alias").bind_tools([tool], strict=strict)
+    function = bound.kwargs["tools"][0]["function"]
+    assert function["strict"] is strict
+    if strict:
+        assert function["parameters"]["additionalProperties"] is False
+    assert tool.args_schema == SCHEMA
+
+
+def test_conflicting_managed_server_selectors(requests):
+    raw = {"mcp_server_ids": [str(uuid4())]}
+    model = ChatOtari(model="alias", mcp_server_ids=[SERVER])
+    with pytest.raises(ValueError, match="mcp_server_ids"):
+        model._get_request_payload("hi", extra_body=raw)
+    assert model._get_request_payload("hi", extra_body=raw, mcp_server_ids=None)["extra_body"] == raw
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_local_gateway_http(requests, host):
+    model = ChatOtari(model="alias", base_url=f"http://{host}:8000/api/v1")
+    OtariMCPToolkit.from_chat(model, server_id=SERVER, authorize=lambda *_: True)
+
+
+def test_cleartext_gateway_requires_exact_trust(requests, monkeypatch):
+    root = "http://internal.example/api/v1"
+    monkeypatch.setenv("OTARI_BASE_URL", root)
+    monkeypatch.setenv("OTARI_TRUSTED_HTTP_BASE_URL", root + "/other")
+    with pytest.raises(ValueError, match="HTTPS"):
+        ChatOtari(model="alias")
+    with pytest.raises(ValueError, match="HTTPS"):
+        OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True)
+    monkeypatch.setenv("OTARI_TRUSTED_HTTP_BASE_URL", root)
+    model = ChatOtari(model="alias")
+    OtariMCPToolkit.from_chat(model, server_id=SERVER, authorize=lambda *_: True)
+    monkeypatch.delenv("OTARI_TRUSTED_HTTP_BASE_URL")
+    with pytest.raises(ValueError, match="HTTPS"):
+        OtariMCPToolkit.from_chat(model, server_id=SERVER, authorize=lambda *_: True)

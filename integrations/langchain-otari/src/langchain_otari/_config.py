@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import httpx
@@ -16,11 +17,32 @@ _Endpoint = TypeVar("_Endpoint", bound="_GatewayEndpoint")
 DEFAULT_BASE_URL = "https://api.otari.ai/api/v1"
 
 
+def _validate_gateway_url(value: str) -> None:
+    try:
+        url = httpx.URL(value)
+    except (httpx.InvalidURL, TypeError):
+        raise ValueError("Invalid Otari gateway URL.") from None
+    if not url.host or url.userinfo or url.scheme not in {"https", "http"}:
+        raise ValueError("Use an HTTP or HTTPS Otari gateway URL without embedded credentials.")
+    if url.scheme == "https" or url.host == "localhost":
+        return
+    try:
+        if ip_address(url.host).is_loopback:
+            return
+    except ValueError:
+        pass
+    if str(value) != os.getenv("OTARI_TRUSTED_HTTP_BASE_URL"):
+        raise ValueError("Use HTTPS or explicitly trust this gateway with OTARI_TRUSTED_HTTP_BASE_URL.")
+
+
 def gateway_settings(values: dict[str, Any]) -> dict[str, Any]:
     """Resolve Otari credentials before the parent model can read OpenAI defaults."""
     settings = values.copy()
     if not (settings.get("base_url") or settings.get("openai_api_base")):
         settings["base_url"] = os.getenv("OTARI_BASE_URL") or DEFAULT_BASE_URL
+    for field in ("base_url", "openai_api_base"):
+        if settings.get(field):
+            _validate_gateway_url(settings[field])
     if "api_key" not in settings and "openai_api_key" not in settings:
         settings["api_key"] = os.getenv("OTARI_API_KEY")
     api_key = settings.get("api_key", settings.get("openai_api_key"))
