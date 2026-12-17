@@ -32,6 +32,7 @@ from otari_agent import _common, _hermes, _opencode
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
+from otari_agent._pi_tools import pi_otari_version
 from otari_agent.cli import cli
 from otari_agent.setup import KeyStore
 
@@ -1096,6 +1097,33 @@ def test_pi_does_not_update_or_warn_about_an_unknown_version(
         assert result.exit_code == 0, result.output
         assert "extra models" not in result.output
     assert pi_launched and not pi.argvs
+
+
+def test_rejected_setup_leaves_the_existing_pi_extension_alone(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def reject(*args: Any, **kwargs: Any) -> None:
+        raise otari_setup.SetupError("Could not save settings")
+
+    monkeypatch.setattr(otari_setup, "_write_manifest", reject)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code != 0 and "Could not save settings" in result.output
+    assert not pi.argvs
+    assert pi_otari_version() == (0, 10, 1)
+
+
+def test_pi_update_cannot_undo_a_successful_setup(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def unavailable(argv: list[str]) -> None:
+        assert argv == ["pi", "update", otari_setup.PI_OTARI]
+        assert "pi" in read_manifest()
+        raise FileNotFoundError
+
+    monkeypatch.setattr(otari_setup, "run_tool", unavailable)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "pi update" in result.output and "pi" in read_manifest()
 
 
 def test_setup_warns_when_pi_update_leaves_an_old_version(pi: _Pi) -> None:

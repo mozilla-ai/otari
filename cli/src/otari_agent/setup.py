@@ -572,8 +572,16 @@ def _configure_opencode(text: str, *, pending: dict[Path, str] | None = None) ->
     return Configured("opencode", "OpenCode", "opencode", [config])
 
 
+def _pi_picker_version() -> tuple[int, ...] | None:
+    # Picker compatibility is advisory. Routing still requires valid package metadata.
+    try:
+        return pi_otari_version()
+    except (OSError, SetupError):
+        return None
+
+
 def _pi_otari_present() -> bool:
-    return pi_otari_version() is not None or pi_package_listed(PI_OTARI)
+    return _pi_picker_version() is not None or pi_package_listed(PI_OTARI)
 
 
 def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
@@ -592,17 +600,26 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
             raise tool_error("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
-    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
-        minimum = ".".join(map(str, PI_OTARI_MIN_PICKER_VERSION))
-        message = f"  Pi may show extra models. Picker filtering needs pi-otari {minimum} or later."
-        if pi_package_source() == PI_OTARI:
-            say(ui.dim("  Updating pi-otari for model picker filtering..."))
-            done = run_tool(["pi", "update", PI_OTARI])
-            if done.returncode != 0 or (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
-                say(ui.warn(f"{message} Run pi update {PI_OTARI} and check the installed version."))
-        else:
-            say(ui.warn(f"{message} Update your manually managed copy or version pin in Pi."))
     return Configured("pi", "Pi", "pi", []), {"installed": installed}
+
+
+def _update_pi_picker(say: Any) -> None:
+    found = _pi_picker_version()
+    if found is None or found >= PI_OTARI_MIN_PICKER_VERSION:
+        return
+    minimum = ".".join(map(str, PI_OTARI_MIN_PICKER_VERSION))
+    message = f"  Pi may show extra models. Picker filtering needs pi-otari {minimum} or later."
+    try:
+        if pi_package_source() != PI_OTARI:
+            say(ui.warn(f"{message} Update your manually managed copy or version pin in Pi."))
+            return
+        say(ui.dim("  Updating pi-otari for model picker filtering..."))
+        done = run_tool(["pi", "update", PI_OTARI])
+        if done.returncode == 0 and (_pi_picker_version() or ()) >= PI_OTARI_MIN_PICKER_VERSION:
+            return
+    except OSError:
+        pass
+    say(ui.warn(f"{message} Run pi update {PI_OTARI} and check the installed version."))
 
 
 def _installed(tools: tuple[Tool, ...]) -> list[Tool]:
@@ -1485,6 +1502,9 @@ def _connect(
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
                 )
+        # A package update cannot be rolled back with the profiles.
+        if pi_record is not None:
+            _update_pi_picker(say)
         if not reused:
             claude_router_key(key)
             prefix = "" if adopted is not None else "Approved. "
@@ -2086,7 +2106,7 @@ def pi(arguments: tuple[str, ...]) -> None:
             named += [name for name in candidates if name not in named]
             env["OTARI_MODELS"] = ",".join(named)
             env["OTARI_MODELS_ONLY"] = "1"
-            if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
+            if (found := _pi_picker_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
                 click.echo("Pi may show extra models. Run otari setup --tool pi to check pi-otari.", err=True)
         _exec("pi", ["pi", *arguments], env)
 

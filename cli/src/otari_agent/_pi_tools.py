@@ -63,7 +63,8 @@ def pi_extension_version(install_dir: Path) -> tuple[int, ...] | None:
 
 
 def pi_otari_version() -> tuple[int, ...] | None:
-    return pi_extension_version(pi_dir() / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari")
+    package = pi_dir() / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    return parse_semver(str(read_json_dict(package).get("version", "")))
 
 
 def pi_package_source(extension: str = PI_OTARI_SOURCE) -> str | None:
