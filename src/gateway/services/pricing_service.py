@@ -358,7 +358,11 @@ async def _find_by_model_key(db: AsyncSession, model_key: str, as_of: datetime) 
 
 def _canonical_key_form(model_key: str) -> str:
     instance, separator, model = model_key.partition("/")
-    return f"{instance}:{model}" if separator and ":" not in model_key else model_key
+    # A colon in the model id is still a legacy slash key. A colon before the first slash is already
+    # canonical (``openrouter:meta/llama-3``).
+    if separator and ":" not in instance:
+        return f"{instance}:{model}"
+    return model_key
 
 
 async def rates_in_force(
@@ -393,32 +397,55 @@ async def rates_in_force(
     return in_force[:limit]
 
 
-async def _keys_shadowed_by_their_canonical_form(db: AsyncSession) -> set[str]:
-    """Legacy keys shadowed by their canonical form are excluded in SQL, since dropping rows after
-    the window would make a short page and a wrong count.
+async def _keys_shadowed_by_their_canonical_form(db: AsyncSession, as_of: datetime) -> set[str]:
+    """Legacy keys shadowed by a canonical form that is in force are excluded in SQL, since dropping
+    rows after the window would make a short page and a wrong count. A canonical row that has not
+    taken effect is excluded while the legacy rate is the one in force, so the page stays one row.
     """
 
-    legacy = set(
-        (
-            await db.scalars(
-                select(distinct(ModelPricing.model_key)).where(
-                    ModelPricing.model_key.like("%/%"),
-                    ModelPricing.model_key.notlike("%:%"),
-                )
-            )
-        ).all()
+    candidates = set(
+        (await db.scalars(select(distinct(ModelPricing.model_key)).where(ModelPricing.model_key.like("%/%")))).all()
     )
+    legacy = {key: form for key in candidates if (form := _canonical_key_form(key)) != key}
     if not legacy:
         return set()
-    canonical = {key: _canonical_key_form(key) for key in legacy}
-    wanted = sorted(set(canonical.values()))
-    present: set[str] = set()
-    for start in range(0, len(wanted), _KEY_CHUNK):
-        chunk = wanted[start : start + _KEY_CHUNK]
-        present.update(
+    forms = sorted(set(legacy.values()))
+    in_force_forms: set[str] = set()
+    any_forms: set[str] = set()
+    for start in range(0, len(forms), _KEY_CHUNK):
+        chunk = forms[start : start + _KEY_CHUNK]
+        any_forms.update(
             (await db.scalars(select(distinct(ModelPricing.model_key)).where(ModelPricing.model_key.in_(chunk)))).all()
         )
-    return {key for key, form in canonical.items() if form in present}
+        in_force_forms.update(
+            (
+                await db.scalars(
+                    select(distinct(ModelPricing.model_key)).where(
+                        ModelPricing.model_key.in_(chunk),
+                        ModelPricing.effective_at <= as_of,
+                    )
+                )
+            ).all()
+        )
+    legacy_keys = sorted(legacy)
+    in_force_legacy: set[str] = set()
+    for start in range(0, len(legacy_keys), _KEY_CHUNK):
+        chunk = legacy_keys[start : start + _KEY_CHUNK]
+        in_force_legacy.update(
+            (
+                await db.scalars(
+                    select(distinct(ModelPricing.model_key)).where(
+                        ModelPricing.model_key.in_(chunk),
+                        ModelPricing.effective_at <= as_of,
+                    )
+                )
+            ).all()
+        )
+    shadowed = {key for key, form in legacy.items() if form in in_force_forms}
+    for key, form in legacy.items():
+        if key in in_force_legacy and form in any_forms and form not in in_force_forms:
+            shadowed.add(form)
+    return shadowed
 
 
 def _outside_providers(providers: Collection[str]) -> ColumnElement[bool]:
@@ -515,7 +542,7 @@ async def current_rates_page(
     """
 
     lookup_time = normalize_effective_at(as_of)
-    shadowed = await _keys_shadowed_by_their_canonical_form(db)
+    shadowed = await _keys_shadowed_by_their_canonical_form(db, lookup_time)
     # One grouped pass: MIN is the earliest row and COALESCE reaches it only when none has taken
     # effect; FULL OUTER JOIN is not portable to SQLite.
     chosen = (

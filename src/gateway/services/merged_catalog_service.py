@@ -332,13 +332,14 @@ async def get_pricing_map(
     provider_filter: str | None = None,
     model_keys: Sequence[str] | None = None,
 ) -> dict[str, ModelPricing]:
-    """Model-kind rows only: a search or fetch tool's own price is not a model."""
+    """Model-kind rows at the rate in force: a later version is not current, and a tool price is not a model."""
+    lookup_time = normalize_effective_at(None)
     latest_effective = (
         select(
             ModelPricing.model_key.label("model_key"),
             func.max(ModelPricing.effective_at).label("effective_at"),
         )
-        .where(ModelPricing.kind == MODEL_KIND)
+        .where(ModelPricing.kind == MODEL_KIND, ModelPricing.effective_at <= lookup_time)
         .group_by(ModelPricing.model_key)
         .subquery()
     )
@@ -755,7 +756,11 @@ async def build_merged_catalog(
     # expose the hidden name.
     legacy_tool_keys = legacy_tool_price_keys(config)
     for model_key, pricing in pricing_map.items():
-        if model_key in merged or normalize_pricing_key(config, model_key) in alias_targets:
+        canonical = normalize_pricing_key(config, model_key)
+        if model_key in merged or canonical in alias_targets:
+            continue
+        # Settlement bills the canonical spelling, so the legacy key is not listed beside it.
+        if canonical != model_key and canonical in pricing_map:
             continue
         if withheld_as_unadvertised(config, scope, model_key):
             continue
