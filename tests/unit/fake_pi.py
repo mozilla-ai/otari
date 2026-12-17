@@ -1,9 +1,11 @@
 """A stand-in for ``pi --mode rpc``, speaking the records real Pi 1.10 sends.
 
-A prompt's text picks what it does: ``tool:<path>`` reads a file, ``error`` fails at the provider,
-``slow`` streams until aborted, ``dialog`` asks the client to confirm first, ``/handled`` is consumed
-by an extension, and ``exit`` stops the process. Anything else is answered with ``You said: <text>``.
-``--model refuse`` refuses every prompt, as Pi does with no model to use.
+A prompt's text picks what it does: ``tool:<path>`` reads a file, ``change:<command>`` runs bash
+once Otari's gate extension is answered, ``error`` fails at the provider, ``slow`` streams until
+aborted, ``dialog`` asks the client to confirm first, ``/handled`` is consumed by an extension,
+``extensions`` names the extensions Pi was started with, and ``exit`` stops the process. Anything
+else is answered with ``You said: <text>``. ``--model refuse`` refuses every prompt, as Pi does with
+no model to use.
 """
 
 import json
@@ -91,6 +93,30 @@ def run(text: str) -> None:
             }
         )
         stop = "aborted"
+    elif text.startswith("change:"):
+        command = text.removeprefix("change:")
+        asked = json.dumps({"tool": "bash", "summary": command})
+        send(
+            {
+                "type": "extension_ui_request",
+                "id": "ui-gate",
+                "method": "confirm",
+                "title": "otari-remote-approval",
+                "message": asked,
+            }
+        )
+        with answered:
+            answered.wait_for(lambda: "ui-gate" in answers)
+        if answers.pop("ui-gate").get("confirmed") is True:
+            args = {"command": command}
+            send({"type": "tool_execution_start", "toolCallId": "call-bash", "toolName": "bash", "args": args})
+            send({"type": "tool_execution_end", "toolCallId": "call-bash", "toolName": "bash", "isError": False})
+            reply(f"ran {command}")
+        else:
+            reply("blocked")
+    elif text == "extensions":
+        flags = [sys.argv[i + 1] for i, arg in enumerate(sys.argv[:-1]) if arg in ("-e", "--extension")]
+        reply(" ".join(flags))
     elif text == "dialog":
         send({"type": "extension_ui_request", "id": "ui-1", "method": "confirm", "title": "Allow rm -rf?"})
         with answered:

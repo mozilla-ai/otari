@@ -54,10 +54,10 @@ def project(tmp_path: Path) -> Project:
     return Project("demo", tmp_path)
 
 
-async def _started(project: Project, *, model: str | None = None) -> tuple[Runner, _Recorder]:
+async def _started(project: Project, *, model: str | None = None, mode: str | None = None) -> tuple[Runner, _Recorder]:
     recorder = _Recorder()
     runner = Runner({project.id: project}, [PiAdapter(command=_FAKE_PI)], recorder)
-    await runner.create_session("rs_pi", project_id="demo", agent="pi", model=model)
+    await runner.create_session("rs_pi", project_id="demo", agent="pi", model=model, mode=mode)
     return runner, recorder
 
 
@@ -148,6 +148,50 @@ async def test_a_dialog_from_an_extension_is_declined_rather_than_left_waiting(p
     await _turn(runner, "dialog")
 
     assert recorder.of("agent.message")[0]["payload"]["text"] == "declined"
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pi_runs_with_otaris_gate_extension(project: Project) -> None:
+    runner, recorder = await _started(project)
+
+    await _turn(runner, "extensions")
+
+    [answer] = recorder.of("agent.message")
+    assert answer["payload"]["text"] == str(pi_module.GATE_EXTENSION)
+    assert pi_module.GATE_EXTENSION.is_file()
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("approved", "answer"), [(True, "ran rm -rf build"), (False, "blocked")])
+async def test_a_call_the_gate_holds_waits_for_its_user(project: Project, approved: bool, answer: str) -> None:
+    runner, recorder = await _started(project)
+    await runner.send_message("rs_pi", command_id="cmd_client_0001", text="change:rm -rf build")
+    async with asyncio.timeout(_TIMEOUT):
+        while not recorder.of("approval.requested"):
+            await asyncio.sleep(0.01)
+    [asked] = recorder.of("approval.requested")
+
+    await runner.decide("rs_pi", asked["payload"]["approval_id"], approved=approved)
+    await runner.wait_idle("rs_pi", _TIMEOUT)
+
+    assert (asked["payload"]["tool"], asked["payload"]["summary"]) == ("bash", "rm -rf build")
+    assert bool(recorder.of("tool.started")) is approved
+    assert recorder.of("agent.message")[0]["payload"]["text"] == answer
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "answer"), [("auto", "ran rm -rf build"), ("plan", "blocked")])
+async def test_the_mode_answers_the_gate_without_asking(project: Project, mode: str, answer: str) -> None:
+    runner, recorder = await _started(project, mode=mode)
+
+    await _turn(runner, "change:rm -rf build")
+
+    assert not recorder.of("approval.requested")
+    assert recorder.of("agent.message")[0]["payload"]["text"] == answer
     await runner.shutdown()
 
 
