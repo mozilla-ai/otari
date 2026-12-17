@@ -67,6 +67,8 @@ def test_media_tool(
         assert request.extensions["timeout"] == httpx.Timeout(180).as_dict()
         assert request.headers["Otari-End-User-Budget"] == "budget-id"
         assert request.headers["authorization"] == "Bearer chat-secret"
+        assert request.headers["user-agent"]
+        assert request.headers["accept-encoding"] == "identity"
         if endpoint == "audio/speech":
             assert json.loads(request.content) == {
                 "user": "trusted",
@@ -115,6 +117,8 @@ def test_transcription(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> N
     def respond(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://gateway.example/api/v1/audio/transcriptions"
         assert request.headers["authorization"] == "Bearer project-secret"
+        assert request.headers["user-agent"]
+        assert request.headers["accept-encoding"] == "identity"
         assert request.extensions["timeout"] == httpx.Timeout(120).as_dict()
         assert request.headers["Otari-End-User-Budget"] == "budget-id"
         assert b'name="user"\r\n\r\ntrusted' in request.content

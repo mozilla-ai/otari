@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "langchain-otari"
 # Bumped by hand in a PR, then published by otari-integrations-release.yml (RELEASE.md).
-version = "0.2.0"
+version = "0.3.0"
 description = "LangChain chat and embedding models served through an Otari gateway"
 readme = "README.md"
 requires-python = ">=3.10"

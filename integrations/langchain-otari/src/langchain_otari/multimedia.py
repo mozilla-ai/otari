@@ -59,6 +59,7 @@ class _Media(_GatewayEndpoint):
     def _send(self, request: httpx.Request) -> bytearray:
         data = bytearray()
         with httpx.Client() as client:
+            request.headers["User-Agent"] = client.headers["User-Agent"]
             response = client.send(request, stream=True)
             try:
                 self._check(response)
@@ -71,6 +72,7 @@ class _Media(_GatewayEndpoint):
     async def _asend(self, request: httpx.Request) -> bytearray:
         data = bytearray()
         async with httpx.AsyncClient() as client:
+            request.headers["User-Agent"] = client.headers["User-Agent"]
             response = await client.send(request, stream=True)
             try:
                 self._check(response)
