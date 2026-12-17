@@ -1,10 +1,11 @@
 import uuid
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import ClassVar, TypedDict
 
 from sqlalchemy import JSON, ForeignKey, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.tenancy import OrganizationMemberRole, WorkspaceMemberRole
 
@@ -20,6 +21,8 @@ class OrganizationInvitation(Base):
     """An accepted or canceled invitation has no row. ``next_send_at`` is None when no email is due."""
 
     __tablename__ = "organization_invitation"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("email", "role", "workspace_assignments", "expires_at")
     __table_args__ = (
         UniqueConstraint("organization_id", "email", name="uq_organization_invitation_organization_email"),
         Index("ix_organization_invitation_expires_at", "expires_at"),

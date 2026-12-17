@@ -63,6 +63,7 @@
 * [Configure guardrails](configure-guardrails.md)
 * [Host your own guardrail](host-your-own-guardrail.md)
 * [Track spend per end user](end-users.md)
+* [Audit log](audit-log.md)
 
 ## Organize
 

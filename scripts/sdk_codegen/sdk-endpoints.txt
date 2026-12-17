@@ -436,6 +436,8 @@ DELETE /api/v1/scoped-budgets/{budget_id}                       # not yet wrappe
 # and an SDK caller holds a workspace key rather than an operator identity, so
 # there is nothing here for a shell to wrap.
 GET /api/v1/admin/access                                        # dashboard-only
+GET /api/v1/admin/audit-events                                  # dashboard-only
+GET /api/v1/admin/audit-events/export                           # dashboard-only
 DELETE /api/v1/admin/blocked-emails/{entry_id}                  # dashboard-only
 GET /api/v1/admin/blocked-emails                                # dashboard-only
 POST /api/v1/admin/blocked-emails                               # dashboard-only
@@ -521,6 +523,8 @@ POST /api/v1/organizations/me/spend-ceilings                    # dashboard-only
 GET /api/v1/organizations/me/spend-ceilings/mine                # dashboard-only
 PATCH /api/v1/organizations/me/spend-ceilings/{ceiling_id}      # dashboard-only
 DELETE /api/v1/organizations/me/spend-ceilings/{ceiling_id}     # dashboard-only
+GET /api/v1/organizations/me/audit-events                       # dashboard-only
+GET /api/v1/organizations/me/audit-events/export                # dashboard-only
 GET /api/v1/organizations/me/guardrails                         # operator surface
 POST /api/v1/organizations/me/guardrails                        # operator surface
 PATCH /api/v1/organizations/me/guardrails/{guardrail_id}        # operator surface
