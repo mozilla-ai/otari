@@ -461,23 +461,36 @@ class _ThroughTestClient(httpx.AsyncBaseTransport):
 
     def __init__(self, client: TestClient) -> None:
         self._client = client
+        self._in_flight: set[object] = set()
+
+    async def drained(self) -> None:
+        """Waits for requests a cancelled runner abandoned: their threads run on, and the gateway never hears."""
+        while self._in_flight:
+            await asyncio.sleep(0.05)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         headers = {name: value for name, value in request.headers.items() if name in ("authorization", "content-type")}
-        answered = await asyncio.to_thread(
-            self._client.request, request.method, str(request.url), content=await request.aread(), headers=headers
-        )
+        content = await request.aread()
+
+        token = object()
+
+        def forward() -> Any:
+            try:
+                return self._client.request(request.method, str(request.url), content=content, headers=headers)
+            finally:
+                self._in_flight.discard(token)
+
+        self._in_flight.add(token)
+        answered = await asyncio.to_thread(forward)
         return httpx.Response(
             answered.status_code, headers={"content-type": answered.headers["content-type"]}, content=answered.content
         )
 
 
-def _runner_link(client: TestClient, member: _Member, tmp_path: Path) -> GatewayLink:
+def _runner_link(client: TestClient, member: _Member, tmp_path: Path, bridge: _ThroughTestClient) -> GatewayLink:
     (tmp_path / "work").mkdir(exist_ok=True)
     http = httpx.AsyncClient(
-        base_url=str(client.base_url),
-        headers={"Authorization": member.run[API_KEY_HEADER]},
-        transport=_ThroughTestClient(client),
+        base_url=str(client.base_url), headers={"Authorization": member.run[API_KEY_HEADER]}, transport=bridge
     )
     return GatewayLink(
         http,
@@ -509,7 +522,8 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
     client: TestClient, member: Callable[[str], _Member], tmp_path: Path
 ) -> None:
     carol = member("carol@example.com")
-    link = _runner_link(client, carol, tmp_path)
+    bridge = _ThroughTestClient(client)
+    link = _runner_link(client, carol, tmp_path, bridge)
     serving = asyncio.create_task(link.run())
     async with asyncio.timeout(15):
         while link.runner_id is None:
@@ -549,8 +563,9 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
         await serving
     stopped = await _until_state(client, carol, session_id, "failed")
     assert stopped[-1]["payload"] == {"error": "runner_stopped"}
+    await bridge.drained()
 
-    restarted = _runner_link(client, carol, tmp_path)
+    restarted = _runner_link(client, carol, tmp_path, bridge)
     serving = asyncio.create_task(restarted.run())
     closed = await _call(
         client,
