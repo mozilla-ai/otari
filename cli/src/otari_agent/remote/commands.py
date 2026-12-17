@@ -8,7 +8,7 @@ import shutil
 import signal
 import socket
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import click
@@ -18,6 +18,7 @@ from otari_agent._common import SetupError, state_dir
 from otari_agent.remote import contract
 from otari_agent.remote.adapters import AgentAdapter
 from otari_agent.remote.client import encrypted_or_local
+from otari_agent.remote.codex import CodexAdapter
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayError, GatewayLink
 from otari_agent.remote.pi import PiAdapter
@@ -26,7 +27,7 @@ from otari_agent.remote.runner import Runner, RunnerError
 
 TRY_TIMEOUT_S = 300.0
 KEY_ENV = "OTARI_RUNNER_KEY"
-AGENTS = ("pi", "fake")
+AGENTS = ("pi", "codex", "fake")
 # Reach pi from the runner's own environment, besides what Otari's setup gives it.
 PI_INHERITED_ENV = ("PI_CODING_AGENT_DIR",)
 
@@ -55,7 +56,25 @@ def projects_command() -> None:
 
 
 def _adapters(names: Sequence[str]) -> list[AgentAdapter]:
-    return [_pi_adapter() if name == "pi" else FakeAdapter() for name in dict.fromkeys(names)]
+    built: dict[str, Callable[[], AgentAdapter]] = {"pi": _pi_adapter, "codex": _codex_adapter, "fake": FakeAdapter}
+    return [built[name]() for name in dict.fromkeys(names)]
+
+
+def _codex_adapter() -> CodexAdapter:
+    """Codex on Otari with this machine's key. It is offered only once `otari setup` connected Codex."""
+    from otari_agent.setup import codex_remote_home
+
+    command = shutil.which("codex")
+    if command is None:
+        raise click.ClickException(
+            "codex is not installed: no `codex` command was found. Install it, then run: otari setup"
+        )
+    try:
+        home = codex_remote_home()
+    except SetupError as exc:
+        raise click.ClickException(exc.format_message()) from exc
+    click.echo("codex will use Otari, as `otari setup` configured it.", err=True)
+    return CodexAdapter(command=[command], home=home)
 
 
 def _pi_adapter() -> PiAdapter:
