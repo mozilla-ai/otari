@@ -359,7 +359,11 @@ async def _find_by_model_key(db: AsyncSession, model_key: str, as_of: datetime) 
 
 def _canonical_key_form(model_key: str) -> str:
     instance, separator, model = model_key.partition("/")
-    return f"{instance}:{model}" if separator and ":" not in model_key else model_key
+    # A colon in the model id is still a legacy slash key. A colon before the first slash is already
+    # canonical (``openrouter:meta/llama-3``).
+    if separator and ":" not in instance:
+        return f"{instance}:{model}"
+    return model_key
 
 
 async def rates_in_force(
@@ -394,32 +398,44 @@ async def rates_in_force(
     return in_force[:limit]
 
 
-async def _keys_shadowed_by_their_canonical_form(db: AsyncSession) -> set[str]:
-    """Legacy keys shadowed by their canonical form are excluded in SQL, since dropping rows after
-    the window would make a short page and a wrong count.
+async def _keys_shadowed_by_their_canonical_form(db: AsyncSession, as_of: datetime) -> set[str]:
+    """Shadowed keys are excluded in SQL, since dropping rows after the window would make a short page
+    and a wrong count. A model stored under both spellings is listed under its canonical key, unless
+    only the legacy key has a rate in force.
     """
 
-    legacy = set(
+    candidates = set(
         (
             await db.scalars(
                 select(distinct(ModelPricing.model_key)).where(
-                    ModelPricing.model_key.like("%/%"),
-                    ModelPricing.model_key.notlike("%:%"),
+                    ModelPricing.kind == MODEL_KIND, ModelPricing.model_key.like("%/%")
                 )
             )
         ).all()
     )
+    legacy = {key: form for key in candidates if (form := _canonical_key_form(key)) != key}
     if not legacy:
         return set()
-    canonical = {key: _canonical_key_form(key) for key in legacy}
-    wanted = sorted(set(canonical.values()))
-    present: set[str] = set()
-    for start in range(0, len(wanted), _KEY_CHUNK):
-        chunk = wanted[start : start + _KEY_CHUNK]
-        present.update(
-            (await db.scalars(select(distinct(ModelPricing.model_key)).where(ModelPricing.model_key.in_(chunk)))).all()
+    keys = sorted({*legacy, *legacy.values()})
+    stored: set[str] = set()
+    in_force: set[str] = set()
+    for start in range(0, len(keys), _KEY_CHUNK):
+        chunk = keys[start : start + _KEY_CHUNK]
+        result = await db.execute(
+            select(ModelPricing.model_key, func.max(case((ModelPricing.effective_at <= as_of, 1), else_=0)))
+            .where(ModelPricing.kind == MODEL_KIND, ModelPricing.model_key.in_(chunk))
+            .group_by(ModelPricing.model_key)
         )
-    return {key for key, form in canonical.items() if form in present}
+        for model_key, live in result.all():
+            stored.add(model_key)
+            if live:
+                in_force.add(model_key)
+    shadowed: set[str] = set()
+    for key, form in legacy.items():
+        if form not in stored:
+            continue
+        shadowed.add(form if key in in_force and form not in in_force else key)
+    return shadowed
 
 
 def _outside_providers(providers: Collection[str]) -> ColumnElement[bool]:
@@ -516,7 +532,7 @@ async def current_rates_page(
     """
 
     lookup_time = normalize_effective_at(as_of)
-    shadowed = await _keys_shadowed_by_their_canonical_form(db)
+    shadowed = await _keys_shadowed_by_their_canonical_form(db, lookup_time)
     # One grouped pass: MIN is the earliest row and COALESCE reaches it only when none has taken
     # effect; FULL OUTER JOIN is not portable to SQLite.
     chosen = (
@@ -528,7 +544,7 @@ async def current_rates_page(
                 func.min(ModelPricing.effective_at),
             ).label("effective_at"),
         )
-        .where(ModelPricing.model_key.notin_(shadowed) if shadowed else true())
+        .where(or_(ModelPricing.kind != MODEL_KIND, ModelPricing.model_key.notin_(shadowed)) if shadowed else true())
         .where(_outside_providers(hidden_providers))
         .group_by(ModelPricing.kind, ModelPricing.model_key)
         .subquery()
