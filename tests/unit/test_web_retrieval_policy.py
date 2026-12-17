@@ -139,8 +139,8 @@ def test_url_length_limit_is_enforced_before_parsing() -> None:
         ("192.0.2.1.", "192.0.2.1", True),
         ("2001:0db8:0:0::1", "2001:db8::1", True),
         ("[2001:0db8::1]", "2001:db8::1", True),
-        ("134744072", "8.8.8.8", True),
-        ("0x08080808", "8.8.8.8", True),
+        ("134744072", "134744072", False),
+        ("0x08080808", "0x08080808", False),
     ],
 )
 def test_domain_rule_canonicalization(value: str, expected: str, is_ip: bool) -> None:
@@ -192,6 +192,31 @@ def test_ip_rule_matches_only_exact_canonical_literal() -> None:
     assert domain_rule_matches(rule, canonicalize_host("2001:db8::1"))
     assert not domain_rule_matches(rule, canonicalize_host("2001:db8::2"))
     assert not domain_rule_matches(rule, canonicalize_host("example.com"))
+
+
+@pytest.mark.parametrize(
+    ("rule", "host"),
+    [
+        ("8.8.8.8", "134744072"),
+        ("8.8.8.8", "0x08080808"),
+        ("134744072", "8.8.8.8"),
+        ("0x08080808", "134744072"),
+    ],
+    ids=["dotted-rule-decimal-host", "dotted-rule-hex-host", "decimal-rule-dotted-host", "hex-rule-decimal-host"],
+)
+def test_ip_rule_matches_every_spelling_of_its_address(rule: str, host: str) -> None:
+    assert domain_rule_matches(canonicalize_domain_rule(rule), canonicalize_host(host))
+
+
+def test_shorthand_rule_keeps_its_dns_suffix_reading() -> None:
+    rule = canonicalize_domain_rule("10.1")
+
+    assert domain_rule_matches(rule, canonicalize_host("svc.10.1"))
+    assert not domain_rule_matches(rule, canonicalize_host("10.0.0.2"))
+
+
+def test_read_domain_list_stores_a_shorthand_rule_as_written() -> None:
+    assert read_domain_list(["134744072", "0X08080808"]) == ("134744072", "0x08080808")
 
 
 def test_allowed_intersection_retains_narrower_dns_scopes() -> None:

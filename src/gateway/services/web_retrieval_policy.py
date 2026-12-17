@@ -40,6 +40,13 @@ class CanonicalHost:
         return self.ip is not None
 
     @property
+    def address(self) -> IPAddress | None:
+        """A numeric shorthand stays a name, so stored rules, proxy exclusions and the URL keep its
+        spelling, but it still names the address a resolver reads it as.
+        """
+        return self.ip if self.ip is not None else _ipv4_shorthand(self.value)
+
+    @property
     def url_host(self) -> str:
         if isinstance(self.ip, ipaddress.IPv6Address):
             return f"[{self.value}]"
@@ -83,12 +90,8 @@ def _contains_control_character(value: str) -> bool:
     return any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
 
 
-def _ip_literal(value: str) -> IPAddress | None:
-    """A dotted or IPv6 literal, or an IPv4 shorthand a resolver reads as one address, such as ``127.1``."""
-    try:
-        return ipaddress.ip_address(value)
-    except ValueError:
-        pass
+def _ipv4_shorthand(value: str) -> ipaddress.IPv4Address | None:
+    """The address a resolver reads a numeric name such as ``127.1`` or ``0x7f000001`` as."""
     if not _IPV4_SHORTHAND.fullmatch(value):
         return None
     try:
@@ -106,7 +109,10 @@ def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValida
     if "%" in value and ":" in value:
         raise error_type("scoped IPv6 addresses are not allowed")
 
-    parsed_ip = _ip_literal(value)
+    try:
+        parsed_ip = ipaddress.ip_address(value)
+    except ValueError:
+        parsed_ip = None
     if parsed_ip is not None:
         return CanonicalHost(value=parsed_ip.compressed, ip=parsed_ip)
 
@@ -120,8 +126,9 @@ def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValida
     if not canonical_candidate or ".." in canonical_candidate:
         raise error_type("hostname contains an empty label")
 
-    mapped_ip = _ip_literal(canonical_candidate)
-    if mapped_ip is None:
+    try:
+        mapped_ip = ipaddress.ip_address(canonical_candidate)
+    except ValueError:
         return CanonicalHost(value=canonical_candidate)
     return CanonicalHost(value=mapped_ip.compressed, ip=mapped_ip)
 
@@ -236,8 +243,11 @@ def read_domain_list(value: object) -> tuple[str, ...] | None:
 
 
 def domain_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
+    address = rule.address
+    if address is not None and address == host.address:
+        return True
     if rule.is_ip or host.is_ip:
-        return rule.ip is not None and host.ip is not None and rule.ip == host.ip
+        return False
     return host.value == rule.value or host.value.endswith(f".{rule.value}")
 
 

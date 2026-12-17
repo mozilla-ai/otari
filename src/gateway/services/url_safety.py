@@ -47,6 +47,25 @@ def redact_url_secrets(value: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
+def redact_chained_url_secrets(value: str) -> str:
+    """fsspec chains URLs with ``::`` and each link can carry its own credentials. A ``::`` inside a
+    password splits it across two links, so a chain with a link that does not stand alone is masked whole.
+    """
+    links = value.split("::")
+    if not all(_is_whole_link(link) for link in links):
+        return "***"
+    return "::".join(redact_url_secrets(link) for link in links)
+
+
+def _is_whole_link(link: str) -> bool:
+    try:
+        parts = urlsplit(link)
+        _ = parts.port
+    except ValueError:
+        return False
+    return bool(parts.netloc) or "@" not in link.partition("/")[0]
+
+
 class UnsafeURLError(ValueError): ...
 
 

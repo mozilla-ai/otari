@@ -35,6 +35,7 @@ from gateway.exceptions.tools_exceptions import (
     WebSearchKeyNameRequiredError,
     WebSearchKeyNotArchivedError,
     WebSearchKeyNotFoundError,
+    WebSearchKeyOptionsSealedError,
     WebSearchKeyOptionsUnreadableError,
     WebSearchKeySettingRefusedError,
     WebSearchKeyUnknownProviderError,
@@ -296,7 +297,7 @@ class WebSearchKeyService:
                     # this deployment cannot open may still hold one, and no request can replace it.
                     stored_options = readable_mapping(key.encrypted_options)
                     if stored_options is None and key.encrypted_options is not None:
-                        raise WebSearchKeyOptionsUnreadableError
+                        raise WebSearchKeyOptionsSealedError
                     stored_options_follow = stored_secrets_survive(
                         stored_options,
                         request.options,
@@ -317,8 +318,9 @@ class WebSearchKeyService:
                     values["fetch_tool"] = _validated_fetch_tool(kind, request.fetch_tool)
                 if "options" in request.model_fields_set:
                     stored_options = readable_mapping(key.encrypted_options)
-                    if restore_is_unsafe(stored_options, request.options, sealed=key.encrypted_options is not None):
-                        raise WebSearchKeyOptionsUnreadableError
+                    sealed = key.encrypted_options is not None
+                    if restore_is_unsafe(stored_options, request.options, sealed=sealed):
+                        raise WebSearchKeyOptionsSealedError if sealed else WebSearchKeyOptionsUnreadableError
                     options = restore_redacted_values(request.options, stored_options) or None
                     _check_options(kind, provider, options)
                     values["encrypted_options"] = _encrypted_options(options)

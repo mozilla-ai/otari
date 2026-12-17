@@ -16,6 +16,7 @@ from gateway.core.settings.tools import ToolKind
 from gateway.exceptions.tools_exceptions import (
     WebSearchCredentialRefusedError,
     WebSearchKeyIncompleteError,
+    WebSearchKeyOptionsSealedError,
     WebSearchKeyOptionsUnreadableError,
     WebSearchKeySettingRefusedError,
     WebSearchKeyUnknownProviderError,
@@ -470,31 +471,57 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
 
 
-@pytest.mark.asyncio
-async def test_a_key_whose_options_ciphertext_is_unreadable_is_not_moved(
-    _secret_key: None,
-) -> None:
-    organization_id = uuid.uuid4()
-    row = OrgWebSearchKey(
+def _key_with_options(encrypted_options: str | None) -> OrgWebSearchKey:
+    return OrgWebSearchKey(
         id=uuid.uuid4(),
-        organization_id=organization_id,
+        organization_id=uuid.uuid4(),
         kind="search",
         provider="exa",
         name="ours",
         api_base=None,
         encrypted_api_key=None,
-        encrypted_options="ciphertext-no-configured-key-opens",
+        encrypted_options=encrypted_options,
         last4=None,
         is_org_default=False,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-    user = SimpleNamespace(id=uuid.uuid4(), active_organization_id=organization_id)
 
-    with pytest.raises(WebSearchKeyOptionsUnreadableError):
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("encrypted_options", "request_body", "refusal"),
+    [
+        (
+            "ciphertext-no-configured-key-opens",
+            {"api_base": "https://8.8.8.8/v1"},
+            WebSearchKeyOptionsSealedError,
+        ),
+        (
+            "ciphertext-no-configured-key-opens",
+            {"api_base": "https://8.8.8.8/v1", "options": {"effort": "standard"}},
+            WebSearchKeyOptionsSealedError,
+        ),
+        ("ciphertext-no-configured-key-opens", {"options": {"effort": "standard"}}, WebSearchKeyOptionsSealedError),
+        (None, {"options": {"effort": "***"}}, WebSearchKeyOptionsUnreadableError),
+    ],
+    ids=["move", "move-with-full-options", "options-only", "mask-with-nothing-stored"],
+)
+async def test_unreadable_options_are_refused_with_a_reason_the_caller_can_act_on(
+    _secret_key: None,
+    encrypted_options: str | None,
+    request_body: dict[str, Any],
+    refusal: type[Exception],
+) -> None:
+    row = _key_with_options(encrypted_options)
+    user = SimpleNamespace(id=uuid.uuid4(), active_organization_id=row.organization_id)
+
+    with pytest.raises(refusal) as refused:
         await _service(row).update_key(
             user=user,  # type: ignore[arg-type]
             key_id=row.id,
-            request=OrgWebSearchKeyUpdateRequest(api_base="https://8.8.8.8/v1"),
+            request=OrgWebSearchKeyUpdateRequest(**request_body),
         )
+    assert type(refused.value) is refusal
     assert row.api_base is None
+    assert row.encrypted_options == encrypted_options

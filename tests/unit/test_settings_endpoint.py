@@ -301,6 +301,22 @@ def test_config_view_redacts_url_credentials() -> None:
             "simplecache::sftp://deploy:s3cr3t-pw@files.internal/otari",
             "simplecache::sftp://deploy:***@files.internal/otari",
         ),
+        ("sftp://deploy:s3cr3t::pw@files.internal/otari", "***"),
+        ("sftp://deploy::s3cr3t-pw@files.internal/otari", "***"),
+        ("sftp://deploy:12::s3cr3t-pw@files.internal/otari", "***"),
+        ("sftp://deploy:s3cr3t::pw@[bad/path", "***"),
+        ("sftp://deploy:s3cr3t-pw::s3://bucket/otari", "***"),
+        ("simplecache::file:///srv/otari@files", "simplecache::file:///srv/otari@files"),
+    ],
+    ids=[
+        "single",
+        "chained",
+        "colon-split",
+        "empty-password-split",
+        "numeric-split",
+        "unparseable",
+        "no-host",
+        "at-in-path",
     ],
 )
 def test_files_url_credentials_are_redacted_in_the_settings_view(files_url: str, shown: str) -> None:
