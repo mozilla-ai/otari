@@ -81,13 +81,17 @@ async def record(
     return reservation_id
 
 
-async def recorded(db: AsyncSession, reservation_id: str, *, user_id: str) -> bool:
+async def landed(db: AsyncSession, reservation_id: str, *, user_id: str) -> bool:
     """For a row whose commit reported failure: True when it landed. Otherwise a released row
-    under the same id takes its place, so the original can never land later.
+    under the same id takes its place, so the original can never land later. Never commits.
     """
-    fenced = await ReservationRepository(db).add_released_unless_exists(reservation_id, user_id=user_id)
+    return not await ReservationRepository(db).add_released_unless_exists(reservation_id, user_id=user_id)
+
+
+async def recorded(db: AsyncSession, reservation_id: str, *, user_id: str) -> bool:
+    found = await landed(db, reservation_id, user_id=user_id)
     await db.commit()
-    return not fenced
+    return found
 
 
 async def release_unrecorded(
