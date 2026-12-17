@@ -23,6 +23,26 @@ Otari publishes `mzdotai/otari` on Docker Hub. For local setup, use the
 - Pin an image version, [verify it](#verify-the-image), and test migrations
   before upgrading.
 
+### Gate pods on migrations
+
+A deployment that starts pods with `--no-auto-migrate` and applies migrations
+from a separate Job can hold a pod until that Job has run:
+
+```yaml
+initContainers:
+  - name: wait-for-migrations
+    image: mzdotai/otari:<tag>
+    command: ["otari", "migrate", "--check", "--timeout", "60"]
+```
+
+`otari migrate --check` exits 0 once the database is at the revision the image
+ships, and 1 otherwise. `--timeout` bounds the wait in seconds
+(`OTARI_MIGRATION_CHECK_TIMEOUT_S`); `--interval` sets the gap between checks
+(`OTARI_MIGRATION_CHECK_INTERVAL_S`, default 5). A database stamped with
+revisions this image does not ship is reported ready only when it holds tables
+Otari's migrations create, which is a newer release's schema during a rollback.
+Another application's database fails at once instead of waiting out the timeout.
+
 ### Behind a reverse proxy
 
 Set `forwarded_allow_ips` (`OTARI_FORWARDED_ALLOW_IPS`) to the proxy's
