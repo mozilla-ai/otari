@@ -329,3 +329,20 @@ def test_an_entry_normalizes_its_supported_countries() -> None:
 def test_an_entry_with_a_value_that_is_no_country_code_is_refused() -> None:
     with pytest.raises(ValueError, match=r"hosted_providers\.openai\.supported_countries"):
         _validated({"openai": {"api_key": KEY, "supported_countries": ["USA"]}})
+
+
+_HOSTED_EU = "hosted_providers:\n  openai-eu:\n    provider: openai\n    api_key: sk-config\n"
+
+
+def test_a_config_alias_may_target_a_configured_hosted_provider(tmp_path: Path) -> None:
+    config = _load(tmp_path, _HOSTED_EU + "aliases:\n  fast: openai-eu:gpt-4o\n")
+
+    assert config.aliases == {"fast": "openai-eu:gpt-4o"}
+
+
+def test_a_config_routing_policy_may_target_a_configured_hosted_provider(tmp_path: Path) -> None:
+    config = _load(
+        tmp_path, _HOSTED_EU + "routing:\n  policies:\n    fast:\n      select:\n        - default: openai-eu:gpt-4o\n"
+    )
+
+    assert config.routing.policies["fast"].default_target == "openai-eu:gpt-4o"

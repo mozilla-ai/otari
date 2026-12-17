@@ -1448,6 +1448,8 @@ class DecisionQuote:
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    provider_type: str | None = None
+    """The type ``provider`` is an instance of, where its name need not say it."""
 
 
 @dataclass(frozen=True)
@@ -1539,7 +1541,7 @@ class SelectorDecision:
             self._provider, self._model = resolve_decision_provider(self._config, self._request.model)
         except UnknownDecisionProviderError as exc:
             raise DecisionUnavailableError(str(exc)) from exc
-        return DecisionQuote(provider=self._provider.name, model=self._model)
+        return DecisionQuote(provider=self._provider.name, model=self._model, provider_type=self._provider.provider)
 
     async def dispatch(self) -> DecisionOutcome[DecisionResponse]:
         if self._provider is None:
@@ -1670,7 +1672,13 @@ async def run_decision(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
     try:
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
-        ensure_provider_country(config, gate, quote.served_by or provider_name)
+        ensure_provider_country(
+            config,
+            gate,
+            quote.served_by or provider_name,
+            quote.provider_type,
+            type_decides=quote.provider_type is not None,
+        )
     except CountryNotServedError as exc:
         refused = country_not_supported(exc, quoted)
         await log_rejection(str(refused.detail), row_model=model, row_provider=provider_name, status_code=403)
