@@ -11,6 +11,10 @@ import type { SearchProviderInfo } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  TablePagination,
+  type TablePaginationProps,
+} from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { Badge } from "@/design-system/indicators/Badge"
@@ -300,6 +304,7 @@ function ToolDetail({
 export function WebToolsTable({
   kind,
   rows,
+  pagination,
   providers,
   defaultName,
   fetchDefault,
@@ -315,6 +320,7 @@ export function WebToolsTable({
 }: {
   kind: WebToolKind
   rows: readonly WebToolTableRow[]
+  pagination: TablePaginationProps
   /** This kind's catalog, for the marks a provider earns its tools. */
   providers: readonly SearchProviderInfo[]
   /** The tool a default names, or `""`. */
@@ -336,7 +342,13 @@ export function WebToolsTable({
   const copy = COPY[kind]
   const providerOf = (tool: WebToolRow) =>
     providers.find((entry) => entry.id === tool.provider)
-  const toolCount = rows.filter((row) => row.type === "tool").length
+  const configCount = rows.filter(
+    (row) =>
+      row.type === "tool" &&
+      (row.tool.source === "config" || row.tool.source === "builtin"),
+  ).length
+  const toolCount =
+    pagination.total === null ? undefined : pagination.total + configCount
 
   // Fetch names builtin_fetch outright, since a cleared setting falls back to
   // the configuration file's, which may name another tool; builtin_fetch is
@@ -502,6 +514,7 @@ export function WebToolsTable({
           ) : null
         }
       />
+      <TablePagination {...pagination} />
     </SettingsGroup>
   )
 }

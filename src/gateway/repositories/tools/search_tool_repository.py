@@ -2,7 +2,7 @@ from collections.abc import Collection, Sequence
 from typing import Any, cast
 
 from pydantic import BaseModel
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,10 @@ class SearchToolRepository(BaseRepository[SearchToolCredential, BaseModel, BaseM
         )
         rows = (await self.db.execute(stmt)).scalars().all()
         return rows[:limit], len(rows) > limit
+
+    async def count_by_kind(self, kind: str) -> int:
+        stmt = select(func.count()).select_from(SearchToolCredential).where(SearchToolCredential.kind == kind)
+        return (await self.db.execute(stmt)).scalar_one()
 
     async def stored_names_among(self, kind: str, *, names: Collection[str]) -> set[str]:
         """Return matching stored names for ``kind``, regardless of the listing cap."""

@@ -26,6 +26,7 @@ function mockApi({ operator = false } = {}) {
     }
     if (operator && url.includes(`${API_ROOT}/search-tools?kind=fetch`)) {
       return json({
+        stored_total: 0,
         has_more: false,
         stored: [],
         config: [
@@ -36,6 +37,7 @@ function mockApi({ operator = false } = {}) {
     }
     if (operator && url.includes(`${API_ROOT}/search-tools`)) {
       return json({
+        stored_total: 1,
         has_more: false,
         stored: [{ name: "news", kind: "search", provider: "exa" }],
         config: [

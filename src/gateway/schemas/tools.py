@@ -400,6 +400,7 @@ class SearchToolsResponse(pydantic.BaseModel):
 
     stored: list[ListedSearchToolSchema]
     config: list[ConfigSearchToolSchema]
+    stored_total: int = pydantic.Field(description="Total number of stored instances of the requested kind.")
     has_more: bool = pydantic.Field(description="Whether more stored instances follow this page.")
 
 

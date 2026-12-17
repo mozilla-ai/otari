@@ -28784,11 +28784,17 @@
             },
             "title": "Stored",
             "type": "array"
+          },
+          "stored_total": {
+            "description": "Total number of stored instances of the requested kind.",
+            "title": "Stored Total",
+            "type": "integer"
           }
         },
         "required": [
           "stored",
           "config",
+          "stored_total",
           "has_more"
         ],
         "title": "SearchToolsResponse",
@@ -66440,7 +66446,7 @@
     },
     "/api/v1/search-tools": {
       "get": {
-        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains editable rows for the requested kind in ascending name order.\nWhen ``has_more`` is true, add the number of returned stored rows to ``skip`` to\nrequest the next page.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it is on another page.\nFor API keys, the response exposes only ``last4``.",
+        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains editable rows for the requested kind in ascending name order.\nWhen ``has_more`` is true, add the number of returned stored rows to ``skip`` to\nrequest the next page. ``stored_total`` counts stored rows across all pages.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it is on another page.\nFor API keys, the response exposes only ``last4``.",
         "operationId": "search-tools-list_all_search_tools",
         "parameters": [
           {

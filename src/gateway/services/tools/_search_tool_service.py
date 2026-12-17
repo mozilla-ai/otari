@@ -153,6 +153,7 @@ class SearchToolService:
         from_config = config_file_tools(self.config, kind)
         async with self.uow:
             stored, has_more = await self.tools.list_by_kind(kind, skip=skip, limit=limit)
+            stored_total = await self.tools.count_by_kind(kind) if skip or has_more else len(stored)
             stored_names = {row.name for row in stored}
             if has_more and skip == 0 and limit == MAX_LIST_SEARCH_TOOLS:
                 logger.warning(
@@ -205,7 +206,7 @@ class SearchToolService:
                         price_source=source,
                     )
                 )
-        return SearchToolsResponse(stored=listed, config=configured, has_more=has_more)
+        return SearchToolsResponse(stored=listed, config=configured, stored_total=stored_total, has_more=has_more)
 
     async def catalog(
         self, organization_id: uuid.UUID | None, caller: SearchCatalogCaller | None, *, skip: int, limit: int

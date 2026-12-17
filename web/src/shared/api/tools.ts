@@ -1,4 +1,5 @@
 import {
+  keepPreviousData,
   type QueryClient,
   useIsFetching,
   useIsMutating,
@@ -160,6 +161,30 @@ export function useClearSandboxCredential() {
   )
 }
 
+function fetchSearchTools(kind: "search" | "fetch", skip = 0, limit?: number) {
+  const params = new URLSearchParams()
+  if (kind === "fetch") params.set("kind", kind)
+  if (skip) params.set("skip", String(skip))
+  if (limit !== undefined) params.set("limit", String(limit))
+  return apiFetch<SearchToolsResponse>(
+    params.size ? `/search-tools?${params}` : "/search-tools",
+  )
+}
+
+export function useSearchToolsPage(
+  kind: "search" | "fetch",
+  { page, pageSize }: { page: number; pageSize: number },
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: [SEARCH_TOOLS, kind, page, pageSize],
+    queryFn: () => fetchSearchTools(kind, page * pageSize, pageSize),
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+    enabled,
+  })
+}
+
 // The tool dialogs need the full inventory for name suggestions and provider warnings.
 export function useSearchTools(
   kind: "search" | "fetch" = "search",
@@ -168,12 +193,7 @@ export function useSearchTools(
   return useQuery({
     queryKey: [SEARCH_TOOLS, kind],
     queryFn: async (): Promise<SearchToolsResponse> => {
-      const params = new URLSearchParams()
-      if (kind === "fetch") params.set("kind", kind)
-      const firstPath = params.size
-        ? `/search-tools?${params}`
-        : "/search-tools"
-      let page = await apiFetch<SearchToolsResponse>(firstPath)
+      let page = await fetchSearchTools(kind)
       const config = page.config
       const stored = new Map(page.stored.map((tool) => [tool.name, tool]))
       let skip = 0
@@ -182,8 +202,7 @@ export function useSearchTools(
           throw new Error("The gateway returned an empty page of stored tools.")
         }
         skip += page.stored.length
-        params.set("skip", String(skip))
-        page = await apiFetch<SearchToolsResponse>(`/search-tools?${params}`)
+        page = await fetchSearchTools(kind, skip)
         for (const tool of page.stored) stored.set(tool.name, tool)
       }
       return {
@@ -191,6 +210,7 @@ export function useSearchTools(
         config: config.map((tool) =>
           stored.has(tool.name) ? { ...tool, shadowed: true } : tool,
         ),
+        stored_total: stored.size,
         has_more: false,
       }
     },
