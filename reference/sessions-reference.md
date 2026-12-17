@@ -201,6 +201,66 @@ private, shareable, and erasable under the same access rules as other tool
 content. Only bounded normalized fields are kept, never opaque provider search
 payloads such as Anthropic's `encrypted_content`.
 
+### Provider-run web fetch
+
+Anthropic's native web fetches appear for requests made through the Messages
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the fetch: send Anthropic's dated `web_fetch_<date>` declaration with
+`Otari-Web-Fetch: provider`. A fetch Otari runs is a timed tool span instead,
+never also a `provider-run` node.
+
+Each fetch is one `web_fetch` node, marked `provider-run`, under the model
+attempt that made it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). A fetch error reports
+Anthropic's error code, such as `url_not_accessible`. Where the request keeps
+content, its input is `{"type": "fetch", "url": "..."}`; keeping tool output
+also adds the fetched page's URL, title, and retrieval time. The fetched page's
+text is never kept.
+
+Anthropic charges no fee for a fetch beyond tokens, so a `web_fetch` node shows
+no charge and the model request's search charges are unchanged.
+
+### Provider-run code execution
+
+Code that Anthropic runs in its own sandbox appears for Anthropic's dated
+`code_execution_<date>` declaration on Messages, Chat Completions, and
+Responses. Code that OpenAI runs appears for `code_interpreter` on the
+Responses endpoint. These nodes appear only when the provider runs the code:
+the [code-execution executor](tools.md#code-execution-executor) decides who
+does. Under `auto`, Otari forwards Anthropic's declaration on Messages. On
+Chat Completions and Responses, it forwards the declaration only when no
+sandbox is configured. To request forwarding on either endpoint, send
+`Otari-Code-Execution: provider` if the workspace has not pinned an executor.
+Code Otari runs in its own sandbox is a timed tool span instead, never also a
+`provider-run` node.
+
+Each call is one node marked `provider-run` under the model attempt that made
+it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). Anthropic names each call
+`bash_code_execution` (a shell command) or `text_editor_code_execution` (a file
+viewed, created, or edited), or `code_execution` (Python) for
+`code_execution_20250522`; OpenAI's is a `code_interpreter` node. An
+Anthropic error reports its error code, such as `unavailable` or
+`file_not_found`; a failed OpenAI call is an error with no code.
+
+Where the request keeps content, the input is the code or command:
+`{"type": "bash", "command": "..."}`, `{"type": "text_editor", "command":
+"create", "path": "...", "file_text": "..."}`, or `{"type": "python", "code":
+"..."}`. Keeping tool output also adds the result: the return code, stderr, and
+stdout of a command, what an editor command reported, or OpenAI's logs and
+image URLs. Anthropic's encrypted stdout is never kept, and OpenAI includes
+outputs only when the request asks for `code_interpreter_call.outputs`. Input
+and output each stay within the trace content limit of 4,000 characters; a
+longer stdout, file, or log is cut from its end, so the result keeps its
+beginning. Produced file IDs and container IDs are never kept.
+
+These nodes show no charge: the provider bills a container session, not a run.
+The model request lists the session under **Tool charges**, labeled
+`<provider>:code_execution` with its sessions marked as estimated, or as not
+priced where no price applies
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)).
+
 ### Search charge
 
 A `web_search` node can show what Otari charged for that one search: `search
@@ -209,8 +269,8 @@ a search the provider ran both can. The figure is the per-search rate of the
 charge line on its model request's usage, not a share of a total. It is never
 added to a span, turn, or session cost, and never to a tool-cost estimate,
 because the model request's cost already includes it. The model request lists
-its web search charges under **Search charges**, with each line's searches and
-cost.
+its web search charges under **Tool charges**, with each line's searches and
+cost, beside any container sessions its provider ran code in.
 
 A node shows a figure only when all of these hold:
 
@@ -408,15 +468,12 @@ included. This is narrower than [who sees a session](#who-sees-a-session): a
 workspace owner can open colleagues' sessions on the **Traces** page, but their
 Tasks tab lists only their own branches.
 
-The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
-than the tab. Like the usage reads, it covers every workspace of the
-organization for an organization owner or admin, joined or not, and for
-everyone else the workspaces they belong to. So without a `user_id` filter, a
-workspace member also gets the task totals of colleagues in that workspace:
-repository, branch and cost, never content. The detail read,
-`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
-each session of the branch with its user, trace id and cost. The tab adds the
-user filter for everyone but an organization owner or admin.
+The API behind the tab follows [session visibility](#who-sees-a-session).
+`GET /api/v1/organizations/me/receipts` totals the cost of each branch using
+only sessions you can see. For example, if two members worked on the same
+branch, each sees their own share and a workspace admin sees both.
+`GET /api/v1/organizations/me/receipts/detail` lists the same sessions with
+their user, trace ID and cost.
 
 ## Who reads content
 

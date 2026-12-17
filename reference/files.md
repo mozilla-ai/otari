@@ -433,7 +433,7 @@ as text instead, set `supports_image: false` for it in `model_capabilities`.
 
 ## Configuration
 
-See [config.example.yml](https://github.com/mozilla-ai/otari/blob/v0.76.0/config.example.yml) for the full list. Key knobs:
+See [config.example.yml](https://github.com/mozilla-ai/otari/blob/v0.77.0/config.example.yml) for the full list. Key knobs:
 
 - `files_api_enabled` (formerly `files_enabled`, which still works and logs a
   deprecation warning), `files_backend`, `files_max_bytes`,
@@ -561,9 +561,10 @@ Excel files (`.docx`, `.pptx`, `.xlsx`) are read with the Python standard librar
 come out as Markdown: headings, list items and tables are kept, formatting is not.
 HTML, Markdown, CSV, JSON and other text files are read as text. A legacy binary Office
 file (`.doc`, `.ppt`, `.xls`) is not extracted. Extracted text stops at 16 MiB, a PDF is
-read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB is not
-extracted. OCR is optional; install the
-`ocr` extra (`uv sync --extra ocr` in a checkout) to enable it.
+read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB,
+declares a DTD, or carries far more markup than an Office application writes is not
+extracted. OCR is optional; install the `ocr` extra
+(`uv sync --extra ocr` in a checkout) to enable it.
 
 ## Upgrading
 

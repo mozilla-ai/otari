@@ -679,6 +679,13 @@ runs natively against an Anthropic model, and the same request against an open
 model runs on the sandbox, with the same `server_tool_use` and
 `code_execution_tool_result` blocks coming back.
 
+For Responses requests to Anthropic, use
+`{"type": "code_execution_20250825", "name": "code_execution"}` and
+`Otari-Code-Execution: provider` to forward the tool through Chat Completions.
+With `auto`, Otari uses its own sandbox if configured. Provider runs appear in
+[Sessions](sessions-reference.md#provider-run-code-execution), not as client
+function calls.
+
 Fallbacks are decided the same way, one attempt at a time. A routing policy or
 catalog ID that falls back from Claude to Claude on Vertex or Bedrock sends
 Anthropic its own tool, and only if Anthropic fails before any output does the
@@ -765,6 +772,52 @@ into Otari's store under the provider's own ID. See
 the provider issued addresses the provider's container, not the sandbox; to keep
 Otari's sandbox across turns, see
 [Reusing a sandbox across requests](#reusing-a-sandbox-across-requests).
+
+### Code a provider runs itself
+
+Code a model's provider runs in its own container is billed by the provider by
+container time, and no provider reports that time in its response. Otari counts
+one session per distinct provider container in a request and adds it to
+the row as a `code_execution` call labeled `<provider>:code_execution`. A priced
+session is an estimate, and its charge line says so (`"per": "session",
+"estimate": true`):
+
+- Anthropic: a Messages response that ran code, or loaded the request's files
+  into a container, names that container (`container.id`, on `message_delta`
+  when streamed); its `usage` counts no code execution. Anthropic bills $0.05 per
+  container hour with a 5-minute minimum, but each organization's first 1,550
+  container hours a month are free, and the response does not say which
+  sessions were. So Anthropic's sessions have no default price: they are counted
+  at no cost until an operator, or an organization on its own key, prices
+  `anthropic:code_execution`. A deployment that pays Anthropic itself and is past
+  the free hours should set that row, or its budgets will not see the charge
+  ($0.0041667 is the 5-minute minimum). Code execution in a request that also
+  forwards `web_search_20260209`, `web_fetch_20260209` or a later version to
+  Anthropic is free, and is not added.
+- OpenAI: a Responses response lists a `code_interpreter_call` item per run,
+  each naming its `container_id`, and its `usage` counts none. Each container
+  named is one session. OpenAI bills $0.03 per 20-minute session of a 1 GB
+  container, by the minute with a 5-minute minimum, so a session is priced at
+  $0.0075. A larger `memory_limit` (4 GB, 16 GB, 64 GB) costs 4, 16 or 64 times
+  as much and is not read, so set an operator row for it.
+- Gemini charges nothing for code execution beyond the model's tokens, so
+  nothing is added.
+
+A session is priced at, in order:
+
+1. the operator's `<provider>:code_execution` row, such as
+   `anthropic:code_execution`, per session; an organization's override prices
+   the sessions on its own provider key, as it prices the call's tokens;
+2. with `default_pricing` on, OpenAI's minimum charge above;
+3. otherwise no cost; the sessions stay on the row, and the trace lists them as
+   not priced.
+
+The sessions count toward `usage.tool_cost_usd` and the budget like the
+provider's own searches, and, like them, are part of the model call rather than
+a gateway-run tool. A gateway tool loop counts each container once across all
+rounds, including hidden rounds. Reusing the container in a separate request
+counts it again. Code Otari runs on its own sandbox is priced under
+`otari:code_execution`, never also as `<provider>:code_execution`.
 
 ### Per-workspace code policy
 

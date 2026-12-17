@@ -110,10 +110,12 @@ To list only the open-weight models, ask the catalog for
 `GET /api/v1/catalog/models?capability=open_weights`. Each entry's `selectors`
 are the names to configure.
 
-Codex looks up context windows, reasoning options and tool support by exact model
-name. An Otari model name may not match, and then Codex uses fallback values. If
-that matters, set `model_catalog_json` as the Codex configuration reference
-describes, built for your Codex version.
+With a Codex version that supports `codex debug models --bundled`, `otari codex`
+refreshes the Otari profile's [model picker](setup-coding-tools.md#manage-the-model-picker)
+at launch. It reads the installed binary's built-in instructions and hidden
+models and supplies Otari IDs, context windows, input types and reasoning
+levels. For a CLI without a readable bundled catalog the launcher keeps the
+native picker. Use `otari models` and pass `-m <id>` to select a model.
 
 ## Troubleshooting
 
