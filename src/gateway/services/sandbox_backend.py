@@ -400,9 +400,9 @@ class SandboxBackend:
                 await self._containers.record(self.lease)
             except Exception:  # noqa: BLE001 - bookkeeping must not fail a completed run
                 logger.warning("could not record container lease %s", self.lease.container_id, exc_info=True)
-        elif self._resume is not None:
-            # Resumed and not held: nothing records a lease, so the admission claim is handed back
-            # here rather than waiting out its TTL.
+                self.lease = None
+        if self.lease is None and self._resume is not None:
+            # Without a successful upsert the admission claim would otherwise last until its TTL.
             try:
                 await self._containers.release(self._resume)
             except Exception:  # noqa: BLE001 - the claim expires on its own either way
