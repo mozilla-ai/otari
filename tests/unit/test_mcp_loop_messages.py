@@ -1075,13 +1075,13 @@ def _tool_use_block_start(index: int, tool_id: str, name: str) -> ContentBlockSt
     )
 
 
-def _server_tool_use_block_start(index: int, tool_id: str, name: str) -> ContentBlockStartEvent:
+def _web_search_block_start(index: int, tool_id: str) -> ContentBlockStartEvent:
     return ContentBlockStartEvent(
         type="content_block_start",
         index=index,
         content_block=cast(
             Any,
-            BetaServerToolUseBlock(type="server_tool_use", id=tool_id, name=name, input={}, caller=None),
+            BetaServerToolUseBlock(type="server_tool_use", id=tool_id, name="web_search", input={}, caller=None),
         ),
     )
 
@@ -2554,7 +2554,7 @@ async def test_stream_replays_a_server_tool_input_that_arrived_as_json_deltas(
         [
             _async_iter(
                 _msg_start_event(),
-                _server_tool_use_block_start(0, "srvtoolu_1", "web_search"),
+                _web_search_block_start(0, "srvtoolu_1"),
                 _input_json_delta(0, '{"query": '),
                 _input_json_delta(0, '"otari"}'),
                 _content_block_stop(0),
