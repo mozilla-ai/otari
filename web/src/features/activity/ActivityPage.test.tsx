@@ -1665,6 +1665,7 @@ describe("ActivityPage user naming", () => {
           user_alias: "Alice Example",
         }),
       ],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 
@@ -1705,6 +1706,7 @@ describe("ActivityPage user naming", () => {
     // twice or replace it with a shortened form.
     mockApi({
       rows: [entry({ user_id: "ci-bot", user_alias: "ci-bot" })],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 

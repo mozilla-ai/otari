@@ -41,10 +41,12 @@ const spender = (key: string, cost: number) => ({
 function mockHome({
   members,
   byUser = [],
+  isUsageFailing = false,
 }: {
   /** Undefined answers the roster with a refusal. */
   members?: OrganizationMember[]
   byUser?: ReturnType<typeof spender>[]
+  isUsageFailing?: boolean
 }) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input).slice(API_ROOT.length).split("?")[0]
@@ -59,6 +61,8 @@ function mockHome({
         : Response.json({ detail: "no" }, { status: 403 })
     }
     if (path.endsWith("/usage/summary")) {
+      if (isUsageFailing)
+        return Response.json({ detail: "no" }, { status: 403 })
       return Response.json({
         totals: usageTotals({ cost: 10, request_count: 9 }),
         series: [],
@@ -138,6 +142,30 @@ describe("Home, the People cut", () => {
     expect(await cutNames()).not.toContain("People")
   })
 
+  it("is offered when a member who has left only made free requests", async () => {
+    mockHome({
+      members: [ADA],
+      byUser: [spender("u-ada", 6), spender("u-gone", 0)],
+    })
+    await renderHome()
+    expect(await cutNames()).toContain("People")
+  })
+
+  it("is offered for a departed user whose id is the word none", async () => {
+    mockHome({
+      members: [ADA],
+      byUser: [spender("u-ada", 6), spender("none", 4)],
+    })
+    await renderHome()
+    expect(await cutNames()).toContain("People")
+  })
+
+  it("is offered when the usage cannot be read", async () => {
+    mockHome({ members: [ADA], isUsageFailing: true })
+    await renderHome()
+    expect(await cutNames()).toContain("People")
+  })
+
   it("is offered when the roster cannot be read", async () => {
     mockHome({ members: undefined })
     await renderHome()
@@ -147,6 +175,19 @@ describe("Home, the People cut", () => {
   it("opens a link to it on API keys for one member", async () => {
     mockHome({ members: [ADA], byUser: [spender("u-ada", 10)] })
     await renderHome("/?by=people")
+    await cutNames()
+    expect(
+      await screen.findByRole("grid", { name: "Spend by api keys" }),
+    ).toBeVisible()
+  })
+
+  it("draws no People table for a link to it while the reads are pending", async () => {
+    mockHome({ members: [ADA], byUser: [spender("u-ada", 10)] })
+    await renderHome("/?by=people")
+    // The table is loading, not People, until the reads say whether it stays.
+    const grids = screen.queryAllByRole("grid", { name: "Spend by people" })
+    for (const grid of grids)
+      expect(within(grid).queryByText("Ada Lovelace")).toBeNull()
     await cutNames()
     expect(
       await screen.findByRole("grid", { name: "Spend by api keys" }),

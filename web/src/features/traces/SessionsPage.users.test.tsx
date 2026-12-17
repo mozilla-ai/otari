@@ -39,7 +39,8 @@ describe("SessionsPage User column", () => {
   it("is left out for one member", async () => {
     const { table } = await renderSessions({
       members: [alice],
-      traces: [traceSummary()],
+      callerId: "alice",
+      traces: [traceSummary({ user_id: "alice" })],
     })
     expect(headers(table)).not.toContain("User")
   })
@@ -52,9 +53,10 @@ describe("SessionsPage User column", () => {
     expect(headers(table)).toContain("User")
   })
 
-  it("is drawn when a member who has left still owns a session", async () => {
+  it("is drawn when a session belongs to someone other than the viewer", async () => {
     const { table } = await renderSessions({
       members: [alice],
+      callerId: "alice",
       traces: [
         traceSummary({ trace_id: "t-1", user_id: "alice" }),
         traceSummary({ trace_id: "t-2", user_id: "gone-user" }),
@@ -76,7 +78,7 @@ describe("SessionsPage User column", () => {
     await waitFor(() => expect(headers(table)).toContain("User"))
   })
 
-  it("holds the page until the roster is read, so the column never changes", async () => {
+  it("draws the page before the roster answers, then adds the column", async () => {
     const { mock } = mockApi({
       members: [alice, bob],
       traces: [traceSummary()],
@@ -92,10 +94,10 @@ describe("SessionsPage User column", () => {
     })
     renderPage(<SessionsPage />, "/traces")
 
-    expect(await screen.findByRole("status")).toBeInTheDocument()
-    expect(screen.queryByRole("grid", { name: "Sessions" })).toBeNull()
-    release()
     const table = await screen.findByRole("grid", { name: "Sessions" })
-    expect(headers(table)).toContain("User")
+    await within(table).findAllByRole("row", { name: /claude-code/ })
+    expect(headers(table)).not.toContain("User")
+    release()
+    await waitFor(() => expect(headers(table)).toContain("User"))
   })
 })

@@ -275,16 +275,16 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
-  // The People cut is for telling people apart. Held, drawn but not shown,
-  // until the roster and the usage that can name a departed member are read.
+  // The People cut tells people apart, so it waits on the two reads Home
+  // already makes and is offered when either one cannot rule a second person out.
   const isPeopleHeld =
     spend.reads.roster === "loading" ||
     (!isTeam && spend.reads.usage === "loading")
-  // Someone else's spend (a member since removed) is still a person to see;
-  // spend with no person behind it is not.
   const hasPeople =
+    isTeam ||
     spend.reads.roster === "failed" ||
-    spend.people.filter((row) => row.id !== "user:none").length > 1
+    spend.reads.usage === "failed" ||
+    spend.hasOtherSpenders
   const hasSurface = useSurfaces()
   const cuts = CUTS.filter(
     (one) =>
@@ -329,6 +329,9 @@ export function TeamHome({
               : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
+  // A link to People waits with the cut it names, rather than drawing a table
+  // that then gives way to API keys.
+  const isCutHeld = isPeopleHeld && cut.value === "people"
   // A workspace's own total is the whole organization's when none is picked.
   const tableTotal =
     cut.value === "workspaces"
@@ -872,9 +875,13 @@ export function TeamHome({
                 key={cut.value}
                 ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
                 columns={columns}
-                rows={isLoading || shownCut === undefined ? [] : visible}
+                rows={
+                  isLoading || isCutHeld || shownCut === undefined
+                    ? []
+                    : visible
+                }
                 getRowKey={(row) => row.id}
-                isLoading={isLoading || shownCut === undefined}
+                isLoading={isLoading || isCutHeld || shownCut === undefined}
                 loadingRows={loadingRows}
                 emptyContent={
                   <EmptyMessage>

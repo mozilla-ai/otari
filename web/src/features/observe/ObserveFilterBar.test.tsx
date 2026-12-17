@@ -57,8 +57,8 @@ async function renderBar(view: ObserveView, search = "") {
     `${PATHS[view]}${search}`,
   )
   await screen.findByText("Time range")
-  // The bar is held, hidden, until the roster has been read.
-  await screen.findByRole("combobox", { name: "Model" })
+  // The User picker's slot is held until the roster has been read.
+  await waitFor(() => expect(document.querySelector("[inert]")).toBeNull())
 }
 
 // The pickers read their options only once a menu opens, so a test about those
@@ -568,19 +568,12 @@ describe("ObserveFilterBar status by view", () => {
 
 describe("ObserveFilterBar User picker", () => {
   const solo = [organizationMember()]
-  const soloId = solo[0].attribution_user_id as string
 
-  it("is left out for one member who is the only user in the window", async () => {
-    mockApi({ members: solo, users: [soloId] })
+  it("is left out for one member", async () => {
+    mockApi({ members: solo })
     await renderBar("sessions")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(screen.getByRole("combobox", { name: "Model" })).toBeVisible()
-  })
-
-  it("is offered for one member when the window holds other users", async () => {
-    mockApi({ members: solo, users: [soloId, "end-user-7"] })
-    await renderBar("sessions")
-    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
   })
 
   it("is offered for two members", async () => {
@@ -601,7 +594,7 @@ describe("ObserveFilterBar User picker", () => {
     expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
   })
 
-  it("is held out of view and reach until the roster is read", async () => {
+  it("holds only its own slot until the roster is read", async () => {
     const { mock } = mockApi({ members: TEAM })
     const answer = mock.getMockImplementation() as typeof fetch
     let release: () => void = () => {}
@@ -613,15 +606,34 @@ describe("ObserveFilterBar User picker", () => {
       return answer(input, init)
     })
     renderPage(<ObserveFilterBar view="sessions" />, "/traces")
-    await screen.findByText("Time range")
 
-    expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull()
+    const model = await screen.findByRole("combobox", { name: "Model" })
+    expect(model.closest("[inert]")).toBeNull()
+    expect(
+      screen.getByRole("combobox", { name: "User" }).closest("[inert]"),
+    ).not.toBeNull()
     release()
-    expect(await screen.findByRole("combobox", { name: "User" })).toBeVisible()
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "User" }).closest("[inert]"),
+      ).toBeNull(),
+    )
+  })
+
+  it("reads no window of users to decide", async () => {
+    const { calls } = mockApi({ members: solo })
+    await renderBar("sessions")
+    expect(summaryReads(calls)).toHaveLength(0)
+  })
+
+  it("is not drawn under scope=mine, whoever is on the roster", async () => {
+    mockTeamApi({ callerId: "33333333-3333-3333-3333-333333333333" })
+    await renderBar("sessions", "?scope=mine")
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
   })
 
   it("keeps a user filter from the URL as a removable chip for one member", async () => {
-    mockApi({ members: solo, users: [soloId] })
+    mockApi({ members: solo })
     await renderBar("sessions", "?user_id=gone-user")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(

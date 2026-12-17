@@ -335,6 +335,11 @@ export interface Spend {
   previousCost: number | undefined
   series: UsageSeriesPoint[]
   people: SpendRow[]
+  /**
+   * Whether the window holds requests from someone who is not an active member,
+   * at no cost too, which `people` leaves out.
+   */
+  hasOtherSpenders: boolean
   keys: SpendRow[]
   models: SpendRow[]
   providers: SpendRow[]
@@ -421,6 +426,11 @@ export function useSpend(
     }
   }
 
+  const activeIds = new Set(
+    memberList
+      .filter((member) => member.status === "active")
+      .flatMap((member) => [member.user_id, member.attribution_user_id]),
+  )
   const summary = current.data
   const organizationId = context?.organization?.id
   const organizationLimits = limitsOf("organization", organizationId)
@@ -444,6 +454,9 @@ export function useSpend(
           : UNKNOWN_LIMITS,
       canSetLimits,
       { isUnread, isRosterRead: reads.roster === "ready" },
+    ),
+    hasOtherSpenders: (summary?.by_user ?? []).some(
+      (row) => row.is_other || (row.key !== null && !activeIds.has(row.key)),
     ),
     keys: keyRows(
       summary?.by_api_key ?? [],

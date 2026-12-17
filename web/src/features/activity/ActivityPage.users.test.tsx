@@ -26,7 +26,11 @@ const headers = () =>
 
 describe("ActivityPage User column", () => {
   it("is left out for one member", async () => {
-    mockApi({ rows: [entry()], members: [alice] })
+    mockApi({
+      rows: [entry({ user_id: "alice" })],
+      members: [alice],
+      callerId: "alice",
+    })
     renderPage(<ActivityPage />, "/activity?range=24h")
     await screen.findByText("gpt-4o")
     expect(headers()).not.toContain("User")
@@ -39,13 +43,14 @@ describe("ActivityPage User column", () => {
     expect(headers()).toContain("User")
   })
 
-  it("is drawn when a member who has left still owns a request", async () => {
+  it("is drawn when a request belongs to someone other than the viewer", async () => {
     mockApi({
       rows: [
         entry({ id: "r1", user_id: "alice" }),
         entry({ id: "r2", user_id: "gone-user" }),
       ],
       members: [alice],
+      callerId: "alice",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
     await screen.findAllByText("gpt-4o")
@@ -65,6 +70,24 @@ describe("ActivityPage User column", () => {
     )
     renderPage(<ActivityPage />, "/activity?range=24h")
     await screen.findByText("gpt-4o")
+    await waitFor(() => expect(headers()).toContain("User"))
+  })
+
+  it("draws the table before the roster answers, then adds the column", async () => {
+    const { mock } = mockApi({ rows: [entry()], members: [alice, bob] })
+    const answer = mock.getMockImplementation() as typeof fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mock.mockImplementation(async (input, init) => {
+      if (/\/organizations\/me\/members/.test(String(input))) await held
+      return answer(input, init)
+    })
+    renderPage(<ActivityPage />, "/activity?range=24h")
+    await screen.findByText("gpt-4o")
+    expect(headers()).not.toContain("User")
+    release()
     await waitFor(() => expect(headers()).toContain("User"))
   })
 })

@@ -31,7 +31,7 @@ import {
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
-import { useShowUserColumn, useTeamUsers } from "@/features/users/teamUsers"
+import { useShowUserColumn } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useSetPricing } from "@/shared/api/pricing"
 import {
@@ -132,8 +132,7 @@ export function ActivityPage({
 } = {}) {
   const observe = useObserveScope(embedded)
   const workspace = useSelectedWorkspace()
-  const team = useTeamUsers()
-  return observe.isResolved && workspace.isSettled && team.isResolved ? (
+  return observe.isResolved && workspace.isSettled ? (
     <ActivityPageContent embedded={embedded} observe={observe} />
   ) : (
     <PageLoading />
@@ -488,7 +487,6 @@ function ActivityPageContent({
   }))
 
   const rows = usage.data ?? []
-  // A member who has since left still owns old rows: someone to tell apart.
   const showUser = useShowUserColumn(rows.map((one) => one.user_id))
 
   // What the live control may report. A failed poll leaves the list unknown, not
