@@ -221,3 +221,36 @@ def test_sign_in_handoff(monkeypatch, requests, discovery):
             tool.invoke({})
     assert caught.value.sign_in_url.get_secret_value() == link
     assert "private" not in repr(caught.value) + str(caught.value) + repr(vars(caught.value))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_bad_references_do_not_hide_other_tools(monkeypatch, requests, asynchronous):
+    definitions = {"leaf": {"type": "string", "description": "x" * 2048}}
+    previous = "leaf"
+    for index in range(10):
+        child = {"$ref": f"#/$defs/{previous}"}
+        previous = str(index)
+        definitions[previous] = {"type": "object", "properties": {"a": child, "b": child}}
+    shared = {"$defs": definitions, "$ref": f"#/$defs/{previous}"}
+    invalid = [
+        {"$ref": None},
+        {"$ref": 5},
+        {"$ref": "#/missing"},
+        {"$defs": {"loop": {"$ref": "#/$defs/loop"}}, "$ref": "#/$defs/loop"},
+        shared,
+        {"$defs": definitions, "properties": {"nested": {"$ref": shared["$ref"]}}},
+    ]
+    tools = [{"name": f"bad{i}", "input_schema": schema} for i, schema in enumerate(invalid)]
+    tools.append({"name": "good", "input_schema": SCHEMA})
+    catalog = CATALOG | {"tools": tools}
+
+    async def asend(*_):
+        return httpx.Response(200, json=catalog)
+
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=catalog))
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
+    kit = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True)
+    with pytest.warns(UserWarning, match="invalid or oversized") as caught:
+        (tool,) = asyncio.run(kit.aget_tools()) if asynchronous else kit.get_tools()
+    assert len(caught) == len(invalid)
+    assert convert_to_openai_tool(tool)["function"]["parameters"] == SCHEMA

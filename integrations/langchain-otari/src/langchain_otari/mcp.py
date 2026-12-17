@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 
 import httpx
 from langchain_core.tools import BaseTool, BaseToolkit, ToolException
-from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ._config import gateway_settings
@@ -59,6 +58,49 @@ class _Catalog(BaseModel):
     server_revision: str = Field(pattern=r"^[A-Za-z0-9._:\-]{1,128}$")
     tools: list[_Definition]
     warnings: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _expand_schema(root: dict[str, Any]) -> dict[str, Any]:
+    """Inline local object references before LangChain converts the tool schema."""
+    # A small catalog can reference the same subtree many times. Charge each
+    # visit, including pointer traversal, before constructing the expanded tree.
+    remaining = 64 * 1024
+
+    def charge(size: int) -> None:
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise ValueError
+
+    def expand(node: Any, depth: int) -> Any:
+        if depth > 32:
+            raise ValueError
+        charge(1)
+        if isinstance(node, list):
+            return [expand(item, depth + 1) for item in node]
+        if not isinstance(node, dict):
+            charge(len(json.dumps(node)))
+            return node
+        result = {}
+        if "$ref" in node:
+            ref = node["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#/"):
+                raise ValueError
+            charge(len(ref))
+            target = root
+            for part in ref[2:].split("/"):
+                target = target.get(part.replace("~1", "/").replace("~0", "~"))
+                if not isinstance(target, dict):
+                    raise ValueError
+            result = expand(target, depth + 1)
+        for key, value in node.items():
+            if key == "$ref" or (depth == 0 and key in ("$defs", "definitions")):
+                continue
+            charge(len(json.dumps(key)) + 1)
+            result[key] = expand(value, depth + 1)
+        return result
+
+    return expand(root, 0)
 
 
 def _alias(server_id: UUID, name: str) -> str:
@@ -156,12 +198,11 @@ class OtariMCPToolkit(BaseToolkit):
             schema = definition.input_schema
             if alias in tools:
                 raise ToolException("Ambiguous MCP tool name.")
-            if "$ref" in schema:
-                try:
-                    schema = dereference_refs(schema)
-                except (KeyError, ValueError, TypeError, IndexError, RecursionError):
-                    warnings.warn(f"Skipping MCP tool {alias} with an invalid schema reference.", stacklevel=3)
-                    continue
+            try:
+                schema = _expand_schema(schema)
+            except ValueError:
+                warnings.warn(f"Skipping MCP tool {alias} with an invalid or oversized schema.", stacklevel=3)
+                continue
             if (
                 not isinstance(schema, dict)
                 or schema.get("type", "object") != "object"

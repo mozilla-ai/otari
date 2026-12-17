@@ -155,7 +155,10 @@ You can also construct the toolkit directly with the same `server_id` and
    `tools = await kit.aget_tools()`. Each tool has a provider-safe name.
    Discovery warns if the gateway omitted tools. The toolkit expects object
    arguments and skips incompatible schemas with a warning naming the alias.
-   Treat a catalog with warnings as incomplete.
+   Local JSON pointers to objects are expanded within a depth limit of 32
+   and a per-tool work limit that counts repeated references. Invalid,
+   recursive or oversized schemas are skipped. Treat a catalog with warnings
+   as incomplete.
    Use `llm.bind_tools(tools)` to propose calls without running them.
 2. Review the proposal in your application. Bind approval to the server ID,
    discovered revision, original remote tool name and **final JSON arguments**.
