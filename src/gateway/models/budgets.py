@@ -13,6 +13,9 @@ from gateway.models.money import UsdCost
 # + held`` near it overflows into a 500; holds are clamped too.
 MAX_COUNT_LIMIT = 1_000_000_000_000_000
 
+# About ten years: a longer period overflows now + timedelta(seconds=...) into a 500.
+MAX_BUDGET_DURATION_SEC = 10 * 365 * 24 * 3600
+
 # rpm_limit and tpm_limit are 32-bit columns, so a larger value fails on commit rather than validation.
 MAX_MINUTE_LIMIT = 2_147_483_647
 

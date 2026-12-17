@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, case, distinct, func, inspect, not_, or_, 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.metered_pricing import priced_per_request
+from gateway.core.metered_pricing import RATE_FIELDS, priced_per_request, to_decimal
 from gateway.log_config import logger
 from gateway.models.pricing import (
     MODEL_KIND,
@@ -551,7 +551,15 @@ async def current_rates_page(
 
 
 def is_free_pricing(pricing: ModelPricing | None) -> bool:
-    return pricing is not None and pricing.input_price_per_million == 0 and pricing.output_price_per_million == 0
+    """A rate is free only when nothing it bills has a price: cache reads, cache writes and every
+    tier bill on their own even when the text rates are zero.
+    """
+    if pricing is None:
+        return False
+    tiers = [tier for tier in pricing.pricing_tiers or () if isinstance(tier, dict)]
+    return all(not to_decimal(getattr(pricing, field)) for field in RATE_FIELDS) and all(
+        not to_decimal(tier.get(field)) for tier in tiers for field in RATE_FIELDS
+    )
 
 
 async def find_model_pricing(

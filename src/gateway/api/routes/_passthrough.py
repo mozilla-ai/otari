@@ -460,7 +460,9 @@ async def run_passthrough(
                 db,
                 user_id,
                 estimated_cost,
-                model=model,
+                # Freeness is priced on the resolved target once there is one, as the request is billed.
+                model=model if row_provider is None else row_model,
+                pricing_provider=row_provider,
                 strategy=config.budget_strategy,
                 counts_toward_budget=not budget_exempt,
                 scope=BudgetScopeRequest(api_key=api_key, provider_instance=row_provider),

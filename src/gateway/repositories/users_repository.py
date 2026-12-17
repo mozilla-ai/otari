@@ -283,6 +283,9 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, User)
 
+    async def exists(self, user_id: str) -> bool:
+        return (await self.db.execute(select(User.user_id).where(User.user_id == user_id))).first() is not None
+
     async def ensure_app_key_owner(self, user_id: str, alias: str) -> bool:
         """Deletion locks the same row before sweeping its keys; a competing creator may win the
         insert, so read and lock the current state after the savepoint.
