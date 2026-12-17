@@ -32,8 +32,9 @@ def test_v1_default_and_per_provider_overrides(config: Path, monkeypatch: pytest
         assert bool(list(picker_warnings(1))) is enabled
 
 
-def test_v2_only_warns_for_otari_and_respects_overrides(config: Path, tmp_path: Path) -> None:
-    config.write_text('{"plugins":["opencode-models-discovery@2.5.0"]}')
+@pytest.mark.parametrize("entry", ["opencode-models-discovery@2.5.0", {"package": "opencode-models-discovery"}])
+def test_v2_only_warns_for_otari_and_respects_overrides(config: Path, tmp_path: Path, entry: object) -> None:
+    config.write_text(json.dumps({"plugins": [entry]}))
     custom = tmp_path / "custom"
     custom.mkdir()
     for name, enabled in (("elsewhere", True), ("otari", True), ("otari", False)):
@@ -51,6 +52,9 @@ def test_v2_only_warns_for_otari_and_respects_overrides(config: Path, tmp_path: 
         b'{"provider":{"otari":{"options":{"modelsDiscovery":{"enabled":true}}}}}',
         b"\xff",
         b"[" * 2000,
+        b'{"plugin":["opencode-models-discovery"]}' + b"/*x " * 16384,
+        b'{"plugin":["opencode-models-discovery"]} /*',
+        b'{"plugin":["opencode-models-discovery"]} "',
         b'{"plugin":["opencode-models-discovery"]}' + b" " * (2**20),
     ],
 )

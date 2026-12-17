@@ -14,11 +14,14 @@ from otari_agent._common import home_dir
 _MAX_SIZE = 2**20
 # Keep quoted strings intact, including URLs and escaped quotes inside JSONC.
 _STRING = r'"(?:[^"\\]|\\.)*"'
-_COMMENT = re.compile(_STRING + r"|//[^\r\n]*|/\*.*?\*/", re.DOTALL)
+# Match a stray opener at the same offset so an unterminated token fails on its first scan.
+_COMMENT = re.compile(_STRING + r'|//[^\r\n]*|/\*.*?\*/|/\*|"', re.DOTALL)
 _TRAILING_COMMA = re.compile(_STRING + r"|,(?=\s*[}\]])")
 
 
 def _keep_string(match: re.Match[str]) -> str:
+    if match[0] in ('"', "/*"):
+        raise ValueError("Unterminated JSONC token")
     return match[0] if match[0].startswith('"') else " "
 
 
@@ -50,6 +53,8 @@ def _discovery_plugin(entries: object) -> bool:
         for entry in entries:
             if isinstance(entry, list) and entry:
                 entry = entry[0]
+            elif isinstance(entry, dict):
+                entry = entry.get("package")
             if isinstance(entry, str) and entry.removeprefix("npm:").split("@", 1)[0] == "opencode-models-discovery":
                 return True
     return False
