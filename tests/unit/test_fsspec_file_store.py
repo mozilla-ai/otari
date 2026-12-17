@@ -210,7 +210,7 @@ async def test_a_cancelled_fsspec_upload_removes_the_blob_after_its_close_upload
     task = asyncio.create_task(store.put_stream(ref, _chunks()))
     assert await asyncio.to_thread(fs.close_started.wait, 5)
 
-    # Cancelling detaches the wait on close. The upload thread keeps running.
+    # Canceling detaches the wait on close. The upload thread keeps running.
     task.cancel()
     await asyncio.to_thread(fs.discarded.wait, 0.2)
     fs.release_close.set()

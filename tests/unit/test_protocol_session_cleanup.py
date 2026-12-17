@@ -1,4 +1,4 @@
-"""Cancelling a protocol sandbox request while its cleanup DELETE runs still ends the session."""
+"""Canceling a protocol sandbox request while its cleanup DELETE runs still ends the session."""
 
 from __future__ import annotations
 
