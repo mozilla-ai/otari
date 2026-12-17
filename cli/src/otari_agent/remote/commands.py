@@ -1,18 +1,28 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import logging
+import os
+import signal
+import socket
 import sys
+import urllib.parse
 from typing import Any
 
 import click
+import httpx
 
+from otari_agent._common import state_dir
 from otari_agent.remote import contract
 from otari_agent.remote.fake import FakeAdapter
+from otari_agent.remote.link import GatewayError, GatewayLink
 from otari_agent.remote.projects import ProjectError, config_path, load_projects
 from otari_agent.remote.runner import Runner, RunnerError
 
 TRY_TIMEOUT_S = 120.0
+KEY_ENV = "OTARI_RUNNER_KEY"
 
 
 def _projects_or_exit() -> dict[str, Any]:
@@ -36,6 +46,74 @@ def projects_command() -> None:
         return
     for project in projects.values():
         click.echo(f"{project.id}\t{project.path}")
+
+
+@runner.command("start")
+@click.option(
+    "--url",
+    envvar="OTARI_URL",
+    default="http://localhost:8000",
+    show_default=True,
+    help="Base URL of the Otari gateway.",
+)
+@click.option("--label", help="How clients name this runner. Default: this machine's name.")
+@click.option(
+    "--allow-http", is_flag=True, help="Send the runner's key over plain HTTP to a gateway on another machine."
+)
+def start_command(url: str, label: str | None, allow_http: bool) -> None:
+    """Run the sessions an Otari gateway's clients start on this machine, until Ctrl-C.
+
+    The runner's key is read from OTARI_RUNNER_KEY: a member's API key with the remote:run scope.
+    Agents work only in the projects listed by `otari runner projects`.
+    """
+    key = os.environ.get(KEY_ENV)
+    if not key:
+        raise click.ClickException(f"Set {KEY_ENV} to a member's API key with the remote:run scope.")
+    if not allow_http and not _encrypted_or_local(url):
+        raise click.ClickException(f"{url} is plain HTTP on another machine. Use https, or pass --allow-http.")
+    projects = _projects_or_exit()
+    if not projects:
+        raise click.ClickException(f"No projects configured. Add them to {config_path()}.")
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    remote_logger = logging.getLogger("otari_agent.remote")
+    remote_logger.addHandler(handler)
+    remote_logger.setLevel(logging.INFO)
+    try:
+        asyncio.run(_serve(url, key, label or socket.gethostname()[:64] or "runner", projects))
+    except GatewayError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        click.echo("Runner stopped.", err=True)
+
+
+def _encrypted_or_local(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return True
+    host = parts.hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+async def _serve(url: str, key: str, label: str, projects: dict[str, Any]) -> None:
+    current = asyncio.current_task()
+    if current is not None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, current.cancel)
+    headers = {"Authorization": f"Bearer {key}"}
+    async with httpx.AsyncClient(base_url=url.rstrip("/"), headers=headers, timeout=30.0) as client:
+        link = GatewayLink(
+            client,
+            label=label,
+            projects=projects,
+            adapters=[FakeAdapter()],
+            state_path=state_dir() / "remote-runner.json",
+        )
+        await link.run()
 
 
 @runner.command("try")

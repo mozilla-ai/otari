@@ -1,10 +1,13 @@
 """Otari Remote's HTTP API: clients drive sessions, runners claim commands and report events."""
 
+import asyncio
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -16,6 +19,9 @@ from gateway.models.remote import RemoteCommand
 from gateway.models.tenancy import OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.secret_box import generate_secret_key
+from otari_agent.remote.fake import FakeAdapter
+from otari_agent.remote.link import GatewayLink
+from otari_agent.remote.projects import Project
 
 from .conftest import build_test_client, declared_test_providers, shared_test_config
 
@@ -345,3 +351,116 @@ def remote_off(test_config: GatewayConfig) -> Generator[TestClient]:
 def test_with_remote_off_the_api_is_not_served(remote_off: TestClient) -> None:
     assert remote_off.get(f"{REMOTE}/sessions").status_code == 404
     assert remote_off.post(f"{REMOTE}/runners", json=REGISTRATION).status_code == 404
+
+
+class _ThroughTestClient(httpx.AsyncBaseTransport):
+    """Hands a runner's requests to the test client, whose app runs on an event loop of its own."""
+
+    def __init__(self, client: TestClient) -> None:
+        self._client = client
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        headers = {name: value for name, value in request.headers.items() if name in ("authorization", "content-type")}
+        answered = await asyncio.to_thread(
+            self._client.request, request.method, str(request.url), content=await request.aread(), headers=headers
+        )
+        return httpx.Response(
+            answered.status_code, headers={"content-type": answered.headers["content-type"]}, content=answered.content
+        )
+
+
+def _runner_link(client: TestClient, member: _Member, tmp_path: Path) -> GatewayLink:
+    (tmp_path / "work").mkdir(exist_ok=True)
+    http = httpx.AsyncClient(
+        base_url=str(client.base_url),
+        headers={"Authorization": member.run[API_KEY_HEADER]},
+        transport=_ThroughTestClient(client),
+    )
+    return GatewayLink(
+        http,
+        label="laptop",
+        projects={"prj_otari": Project("prj_otari", tmp_path / "work")},
+        adapters=[FakeAdapter()],
+        state_path=tmp_path / "runner.json",
+        poll_wait=0.2,
+    )
+
+
+async def _call(client: TestClient, method: str, path: str, member: _Member, **kwargs: Any) -> Any:
+    return await asyncio.to_thread(client.request, method, path, headers=member.control, **kwargs)
+
+
+async def _until_state(client: TestClient, member: _Member, session_id: str, state: str) -> list[dict[str, Any]]:
+    """The session's events, once it is in ``state``."""
+    async with asyncio.timeout(15):
+        while True:
+            snapshot = (await _call(client, "GET", f"{REMOTE}/sessions/{session_id}", member)).json()
+            if snapshot["state"] == state:
+                page = await _call(client, "GET", f"{REMOTE}/sessions/{session_id}/events", member)
+                return list(page.json()["events"])
+            await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_across_restarts(
+    client: TestClient, member: Callable[[str], _Member], tmp_path: Path
+) -> None:
+    carol = member("carol@example.com")
+    link = _runner_link(client, carol, tmp_path)
+    serving = asyncio.create_task(link.run())
+    async with asyncio.timeout(15):
+        while link.runner_id is None:
+            await asyncio.sleep(0.01)
+    runner_id = link.runner_id
+
+    created = await _call(
+        client,
+        "POST",
+        f"{REMOTE}/sessions",
+        carol,
+        json={"runner_id": runner_id, "project_id": "prj_otari", "agent": "fake"},
+    )
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    await _until_state(client, carol, session_id, "ready")
+    sent = await _call(
+        client, "POST", f"{REMOTE}/sessions/{session_id}/commands", carol, json=_message("cmd_hello01", "hello there")
+    )
+    assert sent.status_code == 202, sent.text
+
+    async with asyncio.timeout(15):
+        while (events := await _until_state(client, carol, session_id, "ready"))[-1]["type"] != "turn.completed":
+            await asyncio.sleep(0.05)
+    types = [event["type"] for event in events]
+    assert types[:3] == ["session.created", "session.ready", "turn.started"]
+    assert types[-2:] == ["agent.message", "turn.completed"]
+    assert {event["type"] for event in events[3:-2]} == {"agent.message.delta"}
+    assert events[-2]["payload"]["text"] == "You said: hello there"
+    resent = await _call(
+        client, "POST", f"{REMOTE}/sessions/{session_id}/commands", carol, json=_message("cmd_hello01", "hello there")
+    )
+    assert resent.json()["status"] == "done"
+
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving
+    stopped = await _until_state(client, carol, session_id, "failed")
+    assert stopped[-1]["payload"] == {"error": "runner_stopped"}
+
+    restarted = _runner_link(client, carol, tmp_path)
+    serving = asyncio.create_task(restarted.run())
+    closed = await _call(
+        client,
+        "POST",
+        f"{REMOTE}/sessions/{session_id}/commands",
+        carol,
+        json={"command_id": "cmd_close01", "kind": "close"},
+    )
+    assert closed.status_code == 202, closed.text
+    await _until_state(client, carol, session_id, "closed")
+    assert restarted.runner_id == runner_id
+    runners = (await _call(client, "GET", f"{REMOTE}/runners", carol)).json()
+    assert [(runner["id"], runner["reachability"]) for runner in runners] == [(runner_id, "online")]
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving

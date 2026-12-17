@@ -103,7 +103,11 @@ class Runner:
         if session.turn_id is not None:
             await agent.interrupt()
 
-    async def close(self, session_id: str) -> None:
+    def hosts(self, session_id: str) -> bool:
+        return session_id in self._sessions
+
+    async def close(self, session_id: str, *, failure: str | None = None) -> None:
+        """Stops the session's agent. The session closes, or fails with ``failure`` when one is given."""
         session = self._sessions.pop(session_id, None)
         if session is None:
             return
@@ -111,16 +115,19 @@ class Runner:
         if session.agent is not None:
             await session.agent.close()
         session.idle.set()
-        await self._sink(session_id, contract.runner_event(contract.SESSION_CLOSED, {}))
+        if failure is None:
+            await self._sink(session_id, contract.runner_event(contract.SESSION_CLOSED, {}))
+        elif not session.failed:
+            await self._sink(session_id, contract.runner_event(contract.SESSION_FAILED, {"error": failure}))
 
     async def wait_idle(self, session_id: str, timeout: float) -> None:
         session = self._sessions.get(session_id)
         if session is not None:
             await asyncio.wait_for(session.idle.wait(), timeout)
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, failure: str | None = None) -> None:
         for session_id in list(self._sessions):
-            await self.close(session_id)
+            await self.close(session_id, failure=failure)
 
     def _live(self, session_id: str) -> tuple[_Session, AgentSession]:
         session = self._sessions.get(session_id)
