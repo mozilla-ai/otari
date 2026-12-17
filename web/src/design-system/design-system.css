@@ -603,8 +603,8 @@
 }
 /* A KPI figure that would overrun its cell shrinks to fit it, and one that
  * fits keeps the role's 30px. Fira Code's figures advance 0.6em, so
- * `--figure-chars` of them fill the cell's content width (the cell is the
- * container) at the size below; `KpiCell` sets the count from the value. */
+ * `--figure-chars` of them fill the cell's content width (the figure's
+ * wrapper is the container) at the size below; `KpiCell` sets the count from the value. */
 .otari-kpi-figure {
   font-size: min(1.875rem, calc(100cqi / (var(--figure-chars, 1) * 0.6)));
 }
