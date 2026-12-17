@@ -38,6 +38,7 @@ TRANSITIONS: MappingProxyType[_S, MappingProxyType[_E, _S]] = MappingProxyType(
                 _E.SESSION_READY: _S.READY,
                 **_TURN_ENDED,
                 _E.APPROVAL_REQUESTED: _S.WAITING_APPROVAL,
+                _E.APPROVAL_RESOLVED: _S.RUNNING,
                 **_ENDING,
             },
             _S.FAILED: {_E.SESSION_CLOSED: _S.CLOSED},
@@ -50,6 +51,9 @@ TRANSITIONS: MappingProxyType[_S, MappingProxyType[_E, _S]] = MappingProxyType(
 # lost mid-turn can still deliver what the agent wrote before the loss.
 ACTIVITY_EVENTS = frozenset({_E.AGENT_MESSAGE_DELTA, _E.AGENT_MESSAGE, _E.TOOL_STARTED, _E.TOOL_COMPLETED})
 _ACTIVE_STATES = frozenset({_S.RUNNING, _S.WAITING_APPROVAL, _S.UNKNOWN})
+# A setting that moves no state, taken while the session is open.
+SETTING_EVENTS = frozenset({_E.SESSION_MODE_CHANGED})
+_OPEN_STATES = frozenset({_S.CREATED, _S.READY, *_ACTIVE_STATES})
 
 
 def next_session_state(state: RemoteSessionState | None, event: RemoteEventType) -> RemoteSessionState:
@@ -58,8 +62,8 @@ def next_session_state(state: RemoteSessionState | None, event: RemoteEventType)
         if event is _E.SESSION_CREATED:
             return _S.CREATED
         raise RemoteSessionTransitionError(state, event)
-    if event in ACTIVITY_EVENTS:
-        if state in _ACTIVE_STATES:
+    if event in ACTIVITY_EVENTS or event in SETTING_EVENTS:
+        if state in (_ACTIVE_STATES if event in ACTIVITY_EVENTS else _OPEN_STATES):
             return state
         raise RemoteSessionTransitionError(state, event)
     next_state = TRANSITIONS[state].get(event)

@@ -7343,10 +7343,13 @@ export interface paths {
         put?: never;
         /**
          * Send Remote Command
-         * @description Queue a message, an interrupt or a close for the session's runner.
+         * @description Queue a message, an interrupt, a close, a decision on a waiting tool call, or a mode switch for
+         *     the session's runner.
          *
          *     A message is refused with 409 while a turn is running or queued, and an interrupt while none
-         *     is. Sending the same `command_id` again returns the first command's receipt.
+         *     is. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and
+         *     each approval takes one decision. Sending the same `command_id` again returns the first
+         *     command's receipt.
          */
         post: operations["remote-send_remote_command"];
         delete?: never;
@@ -12219,6 +12222,24 @@ export interface components {
             outcome: components["schemas"]["ApprovalOutcome"];
         };
         /**
+         * ApproveCommand
+         * @description Lets the tool call waiting on ``approval_id`` run. Taken once, and only while it waits.
+         */
+        ApproveCommand: {
+            /** Approval Id */
+            approval_id: string;
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "approve";
+        };
+        /**
          * AudioContent
          * @description Audio provided to or from an LLM.
          */
@@ -14513,6 +14534,8 @@ export interface components {
              * @description One of the agents the runner advertises.
              */
             agent: string;
+            /** @description Defaults to ``approval`` for an agent that can hold a tool call, and to ``auto`` for one that cannot, which takes no other mode. */
+            mode?: components["schemas"]["RemoteSessionMode"] | null;
             /** Model */
             model?: string | null;
             /**
@@ -14892,6 +14915,24 @@ export interface components {
              * @description The account's password. Required when the account has one.
              */
             current_password?: string | null;
+        };
+        /**
+         * DenyCommand
+         * @description Refuses the tool call waiting on ``approval_id``. Taken once, and only while it waits.
+         */
+        DenyCommand: {
+            /** Approval Id */
+            approval_id: string;
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "deny";
         };
         /**
          * DeploymentAdminAccessPublic
@@ -23523,7 +23564,7 @@ export interface components {
         /** RemoteEventPage */
         RemoteEventPage: {
             /** Events */
-            events: (components["schemas"]["SessionCreated"] | components["schemas"]["SessionReady"] | components["schemas"]["SessionRunnerLost"] | components["schemas"]["SessionFailed"] | components["schemas"]["SessionClosed"] | components["schemas"]["TurnStarted"] | components["schemas"]["TurnCompleted"] | components["schemas"]["TurnInterrupted"] | components["schemas"]["TurnFailed"] | components["schemas"]["ApprovalRequested"] | components["schemas"]["ApprovalResolved"] | components["schemas"]["AgentMessageDelta"] | components["schemas"]["AgentMessage"] | components["schemas"]["ToolStarted"] | components["schemas"]["ToolCompleted"])[];
+            events: (components["schemas"]["SessionCreated"] | components["schemas"]["SessionReady"] | components["schemas"]["SessionRunnerLost"] | components["schemas"]["SessionFailed"] | components["schemas"]["SessionClosed"] | components["schemas"]["SessionModeChanged"] | components["schemas"]["TurnStarted"] | components["schemas"]["TurnCompleted"] | components["schemas"]["TurnInterrupted"] | components["schemas"]["TurnFailed"] | components["schemas"]["ApprovalRequested"] | components["schemas"]["ApprovalResolved"] | components["schemas"]["AgentMessageDelta"] | components["schemas"]["AgentMessage"] | components["schemas"]["ToolStarted"] | components["schemas"]["ToolCompleted"])[];
             /**
              * Last Sequence
              * @description The session's latest sequence when this page was read.
@@ -23534,7 +23575,7 @@ export interface components {
          * RemoteEventType
          * @enum {string}
          */
-        RemoteEventType: "session.created" | "session.ready" | "session.runner_lost" | "session.failed" | "session.closed" | "turn.started" | "turn.completed" | "turn.interrupted" | "turn.failed" | "approval.requested" | "approval.resolved" | "agent.message.delta" | "agent.message" | "tool.started" | "tool.completed";
+        RemoteEventType: "session.created" | "session.ready" | "session.runner_lost" | "session.failed" | "session.closed" | "session.mode_changed" | "turn.started" | "turn.completed" | "turn.interrupted" | "turn.failed" | "approval.requested" | "approval.resolved" | "agent.message.delta" | "agent.message" | "tool.started" | "tool.completed";
         /** RemoteRunnerPublic */
         RemoteRunnerPublic: {
             /** Agents */
@@ -23549,6 +23590,15 @@ export interface components {
             projects: string[];
             reachability: components["schemas"]["RunnerReachability"];
         };
+        /**
+         * RemoteSessionMode
+         * @description What a session's agent may do without asking. The runner enforces it, not the client.
+         *
+         *     ``approval`` holds each tool call that changes something until its user decides, ``plan`` refuses
+         *     those calls, and ``auto`` runs them. Reading tools run in every mode.
+         * @enum {string}
+         */
+        RemoteSessionMode: "approval" | "plan" | "auto";
         /**
          * RemoteSessionPublic
          * @description A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date.
@@ -23565,6 +23615,7 @@ export interface components {
             id: string;
             /** Last Sequence */
             last_sequence: number;
+            mode: components["schemas"]["RemoteSessionMode"];
             /** Model */
             model: string | null;
             /** Project Id */
@@ -24014,15 +24065,18 @@ export interface components {
         };
         /**
          * RunnerCommand
-         * @description A command as its runner receives it. ``start`` carries the session's project, agent and model;
-         *     ``message`` carries the text.
+         * @description A command as its runner receives it. ``start`` carries the session's project, agent, model and
+         *     mode; ``message`` carries the text, ``approve`` and ``deny`` the approval, ``set_mode`` the mode.
          */
         RunnerCommand: {
             /** Agent */
             agent?: string | null;
+            /** Approval Id */
+            approval_id?: string | null;
             /** Command Id */
             command_id: string;
             kind: components["schemas"]["RunnerCommandKind"];
+            mode?: components["schemas"]["RemoteSessionMode"] | null;
             /** Model */
             model?: string | null;
             /** Project Id */
@@ -24056,7 +24110,7 @@ export interface components {
          *     when a session is created.
          * @enum {string}
          */
-        RunnerCommandKind: "start" | "message" | "interrupt" | "close";
+        RunnerCommandKind: "start" | "message" | "interrupt" | "close" | "approve" | "deny" | "set_mode";
         /**
          * RunnerEvent
          * @description An event as a runner reports it: the gateway gives it its session and sequence, then checks the
@@ -24981,6 +25035,11 @@ export interface components {
         SessionCreatedPayload: {
             /** Agent */
             agent: string;
+            /**
+             * @description Sessions created before modes existed ran every tool, as ``auto`` does.
+             * @default auto
+             */
+            mode: components["schemas"]["RemoteSessionMode"];
             /** Model */
             model?: string | null;
             /**
@@ -25024,6 +25083,44 @@ export interface components {
              * @enum {string}
              */
             type: "session.failed";
+        };
+        /** SessionModeChanged */
+        SessionModeChanged: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["SessionModeChangedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.mode_changed";
+        };
+        /** SessionModeChangedPayload */
+        SessionModeChangedPayload: {
+            mode: components["schemas"]["RemoteSessionMode"];
         };
         /**
          * SessionModelPublic
@@ -25144,6 +25241,24 @@ export interface components {
              * @enum {string}
              */
             type: "session.runner_lost";
+        };
+        /**
+         * SetModeCommand
+         * @description Switches the session's mode for the tool calls that follow. Switching to ``auto`` approves a
+         *     call that is waiting, and switching to ``plan`` denies it.
+         */
+        SetModeCommand: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "set_mode";
+            mode: components["schemas"]["RemoteSessionMode"];
         };
         /**
          * SetPasswordRequest
@@ -42017,7 +42132,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MessageCommand"] | components["schemas"]["InterruptCommand"] | components["schemas"]["CloseCommand"];
+                "application/json": components["schemas"]["MessageCommand"] | components["schemas"]["InterruptCommand"] | components["schemas"]["CloseCommand"] | components["schemas"]["ApproveCommand"] | components["schemas"]["DenyCommand"] | components["schemas"]["SetModeCommand"];
             };
         };
         responses: {

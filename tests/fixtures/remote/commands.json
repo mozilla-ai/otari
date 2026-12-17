@@ -13,6 +13,21 @@
     {
       "command_id": "cmd_client_0003",
       "kind": "close"
+    },
+    {
+      "command_id": "cmd_client_0004",
+      "kind": "approve",
+      "approval_id": "apr_02"
+    },
+    {
+      "command_id": "cmd_client_0005",
+      "kind": "deny",
+      "approval_id": "apr_01"
+    },
+    {
+      "command_id": "cmd_client_0006",
+      "kind": "set_mode",
+      "mode": "plan"
     }
   ]
 }

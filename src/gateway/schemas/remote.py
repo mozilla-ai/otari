@@ -13,6 +13,7 @@ from gateway.models.remote import (
     RemoteCommandKind,
     RemoteCommandStatus,
     RemoteEventType,
+    RemoteSessionMode,
     RemoteSessionState,
     RunnerCommandKind,
     RunnerReachability,
@@ -52,6 +53,14 @@ class SessionCreatedPayload(_Payload):
     project_id: Identifier = Field(description="A project the runner advertises. Its path never leaves the runner.")
     agent: Identifier
     model: str | None = Field(default=None, max_length=256)
+    mode: RemoteSessionMode = Field(
+        default=RemoteSessionMode.AUTO,
+        description="Sessions created before modes existed ran every tool, as ``auto`` does.",
+    )
+
+
+class SessionModeChangedPayload(_Payload):
+    mode: RemoteSessionMode
 
 
 class SessionReadyPayload(_Payload):
@@ -135,6 +144,11 @@ class SessionClosed(_RemoteEvent):
     payload: EmptyPayload
 
 
+class SessionModeChanged(_RemoteEvent):
+    type: Literal[RemoteEventType.SESSION_MODE_CHANGED]
+    payload: SessionModeChangedPayload
+
+
 class TurnStarted(_RemoteEvent):
     type: Literal[RemoteEventType.TURN_STARTED]
     turn_id: Identifier
@@ -201,6 +215,7 @@ RemoteEvent = Annotated[
     | SessionRunnerLost
     | SessionFailed
     | SessionClosed
+    | SessionModeChanged
     | TurnStarted
     | TurnCompleted
     | TurnInterrupted
@@ -234,7 +249,33 @@ class CloseCommand(_Command):
     kind: Literal[RemoteCommandKind.CLOSE]
 
 
-RemoteCommand = Annotated[MessageCommand | InterruptCommand | CloseCommand, Field(discriminator="kind")]
+class ApproveCommand(_Command):
+    """Lets the tool call waiting on ``approval_id`` run. Taken once, and only while it waits."""
+
+    kind: Literal[RemoteCommandKind.APPROVE]
+    approval_id: Identifier
+
+
+class DenyCommand(_Command):
+    """Refuses the tool call waiting on ``approval_id``. Taken once, and only while it waits."""
+
+    kind: Literal[RemoteCommandKind.DENY]
+    approval_id: Identifier
+
+
+class SetModeCommand(_Command):
+    """Switches the session's mode for the tool calls that follow. Switching to ``auto`` approves a
+    call that is waiting, and switching to ``plan`` denies it.
+    """
+
+    kind: Literal[RemoteCommandKind.SET_MODE]
+    mode: RemoteSessionMode
+
+
+RemoteCommand = Annotated[
+    MessageCommand | InterruptCommand | CloseCommand | ApproveCommand | DenyCommand | SetModeCommand,
+    Field(discriminator="kind"),
+]
 
 
 class AgentCapabilities(BaseModel):
@@ -298,6 +339,13 @@ class CreateRemoteSessionRequest(BaseModel):
     project_id: Identifier = Field(description="One of the projects the runner advertises.")
     agent: Identifier = Field(description="One of the agents the runner advertises.")
     model: str | None = Field(default=None, min_length=1, max_length=256)
+    mode: RemoteSessionMode | None = Field(
+        default=None,
+        description=(
+            "Defaults to ``approval`` for an agent that can hold a tool call, and to ``auto`` for one that cannot,"
+            " which takes no other mode."
+        ),
+    )
 
 
 class RemoteSessionPublic(BaseModel):
@@ -312,6 +360,7 @@ class RemoteSessionPublic(BaseModel):
     agent: str
     model: str | None
     state: RemoteSessionState
+    mode: RemoteSessionMode
     last_sequence: int
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -333,8 +382,8 @@ class RemoteCommandReceipt(BaseModel):
 
 
 class RunnerCommand(BaseModel):
-    """A command as its runner receives it. ``start`` carries the session's project, agent and model;
-    ``message`` carries the text.
+    """A command as its runner receives it. ``start`` carries the session's project, agent, model and
+    mode; ``message`` carries the text, ``approve`` and ``deny`` the approval, ``set_mode`` the mode.
     """
 
     session_id: str
@@ -343,7 +392,9 @@ class RunnerCommand(BaseModel):
     project_id: str | None = None
     agent: str | None = None
     model: str | None = None
+    mode: RemoteSessionMode | None = None
     text: str | None = None
+    approval_id: str | None = None
 
 
 class RunnerCommandBatch(BaseModel):

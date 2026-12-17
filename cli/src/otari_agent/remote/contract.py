@@ -12,6 +12,7 @@ from typing import Any
 SESSION_READY = "session.ready"
 SESSION_FAILED = "session.failed"
 SESSION_CLOSED = "session.closed"
+SESSION_MODE_CHANGED = "session.mode_changed"
 TURN_STARTED = "turn.started"
 TURN_COMPLETED = "turn.completed"
 TURN_INTERRUPTED = "turn.interrupted"
@@ -28,6 +29,7 @@ RUNNER_EVENT_TYPES = frozenset(
         SESSION_READY,
         SESSION_FAILED,
         SESSION_CLOSED,
+        SESSION_MODE_CHANGED,
         TURN_STARTED,
         TURN_COMPLETED,
         TURN_INTERRUPTED,
@@ -41,6 +43,15 @@ RUNNER_EVENT_TYPES = frozenset(
     }
 )
 TURN_ENDS = frozenset({TURN_COMPLETED, TURN_INTERRUPTED, TURN_FAILED})
+
+MODE_APPROVAL = "approval"
+MODE_PLAN = "plan"
+MODE_AUTO = "auto"
+MODES = frozenset({MODE_APPROVAL, MODE_PLAN, MODE_AUTO})
+
+APPROVED = "approved"
+DENIED = "denied"
+EXPIRED = "expired"
 
 MAX_TEXT_CHARS = 64_000
 MAX_SUMMARY_CHARS = 500

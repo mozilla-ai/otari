@@ -143,6 +143,43 @@ async def test_a_session_started_from_the_gateway_runs_a_turn_and_reports_it_in_
 
 
 @pytest.mark.asyncio
+async def test_a_decision_from_the_gateway_answers_the_waiting_call_once(project: Project, tmp_path: Path) -> None:
+    gateway = _Gateway()
+    gateway.queued = [
+        _command("start", "cmd_start", project_id="demo", agent="fake", mode="approval"),
+        _command("message", "cmd_change", text="change: rm -rf build"),
+    ]
+    link = _link(gateway, project, tmp_path / "runner.json")
+
+    decided = False
+
+    def decide_once_asked() -> bool:
+        nonlocal decided
+        asked = [event for event in gateway.events if event["type"] == "approval.requested"]
+        if asked and not decided:
+            decided = True
+            approval_id = asked[0]["payload"]["approval_id"]
+            gateway.queued += [
+                _command("approve", "cmd_approve", approval_id=approval_id),
+                _command("deny", "cmd_deny", approval_id=approval_id),
+                _command("set_mode", "cmd_plan", mode="plan"),
+            ]
+        return {"cmd_approve", "cmd_deny", "cmd_plan"} <= set(gateway.acks()) and any(
+            event["type"] == "turn.completed" for event in gateway.events
+        )
+
+    await _serve(link, decide_once_asked)
+
+    acks = gateway.acks()
+    assert acks["cmd_approve"] == {"status": "done"}
+    assert acks["cmd_deny"] == {"status": "failed", "error": "approval_not_pending"}
+    assert acks["cmd_plan"] == {"status": "done"}
+    types = [event["type"] for event in gateway.events]
+    assert types.index("approval.resolved") < types.index("tool.started")
+    assert "session.mode_changed" in types
+
+
+@pytest.mark.asyncio
 async def test_a_restarted_runner_keeps_its_id_and_fails_the_sessions_it_no_longer_hosts(
     project: Project, tmp_path: Path
 ) -> None:

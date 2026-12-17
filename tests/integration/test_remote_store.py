@@ -18,17 +18,21 @@ from gateway.api.deps.remote import build_remote_session_service
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.remote_exceptions import (
+    RemoteCommandRefusedError,
     RemoteContentUnavailableError,
     RemoteEventRefusedError,
     RemoteRunnerNotFoundError,
     RemoteSessionNotFoundError,
+    RemoteSessionRefusedError,
     RemoteSessionTransitionError,
 )
 from gateway.models.remote import (
+    RemoteApproval,
     RemoteCommandKind,
     RemoteEventType,
     RemoteSession,
     RemoteSessionEvent,
+    RemoteSessionMode,
     RemoteSessionState,
 )
 from gateway.models.users import User as BillingUser
@@ -36,10 +40,13 @@ from gateway.ports.content_key_port import ContentKeyPort
 from gateway.repositories.remote import RemoteRepositories
 from gateway.schemas.remote import (
     AgentDescriptor,
+    ApproveCommand,
     CreateRemoteSessionRequest,
+    DenyCommand,
     MessageCommand,
     RunnerEvent,
     RunnerRegistration,
+    SetModeCommand,
 )
 from gateway.services.remote import RemoteSessionService
 from gateway.services.remote._signals import SessionSignals
@@ -112,19 +119,26 @@ def _registration(label: str) -> RunnerRegistration:
             "capabilities": {"interrupt": True, "steer": False, "resume": False, "approvals": False},
         }
     )
-    return RunnerRegistration(label=label, agents=[pi], projects=["prj_otari"])
+    gated = AgentDescriptor.model_validate(
+        {
+            "agent": "gated",
+            "label": "Gated",
+            "capabilities": {"interrupt": True, "steer": False, "resume": False, "approvals": True},
+        }
+    )
+    return RunnerRegistration(label=label, agents=[pi, gated], projects=["prj_otari"])
 
 
 def _service(db: AsyncSession, keys: ContentKeyPort | None) -> RemoteSessionService:
     return build_remote_session_service(UnitOfWork(db), keys)
 
 
-async def _started(db: AsyncSession, keys: ContentKeyPort, owner: _Owner) -> tuple[str, str]:
+async def _started(db: AsyncSession, keys: ContentKeyPort, owner: _Owner, *, agent: str = "pi") -> tuple[str, str]:
     """A runner of ``owner``'s and a session on it, returned as (runner id, session id)."""
     service = _service(db, keys)
     runner = await service.register_runner(owner.user_id, owner.workspace_id, _registration("laptop"))
     session = await service.create_session(
-        owner.user_id, CreateRemoteSessionRequest(runner_id=runner.id, project_id="prj_otari", agent="pi")
+        owner.user_id, CreateRemoteSessionRequest(runner_id=runner.id, project_id="prj_otari", agent=agent)
     )
     return runner.id, session.id
 
@@ -147,6 +161,7 @@ async def test_a_new_session_records_session_created_as_its_first_event(
         "project_id": "prj_otari",
         "agent": "pi",
         "model": None,
+        "mode": "auto",
     }
 
 
@@ -506,3 +521,191 @@ async def test_following_a_closed_session_from_its_end_sends_nothing_and_ends(
     stream = await _following(async_db, keys).follow_events(owner.user_id, session_id, after=closed[-1])
 
     assert [event async for event in stream] == []
+
+
+async def _waiting(
+    db: AsyncSession, keys: ContentKeyPort, owner: _Owner, *, expires_in: timedelta = timedelta(minutes=5)
+) -> tuple[str, str]:
+    """A session of an agent that holds tool calls, with one waiting as ``apr_01``: (runner id, session id)."""
+    runner_id, session_id = await _started(db, keys, owner, agent="gated")
+    events = [
+        _event(RemoteEventType.SESSION_READY, {}),
+        _event(RemoteEventType.TURN_STARTED, {"command_id": "cmd_client_0001", "text": "Clean up"}, turn_id="turn_01"),
+        _event(
+            RemoteEventType.APPROVAL_REQUESTED,
+            {
+                "approval_id": "apr_01",
+                "tool": "bash",
+                "summary": "rm -rf build/",
+                "expires_at": (datetime.now(UTC) + expires_in).isoformat(),
+            },
+            turn_id="turn_01",
+        ),
+    ]
+    await _service(db, keys).append_runner_events(owner.user_id, runner_id, session_id, events)
+    return runner_id, session_id
+
+
+async def _approval(db: AsyncSession, session_id: str) -> RemoteApproval:
+    db.expire_all()
+    return (
+        await db.execute(
+            select(RemoteApproval).where(
+                RemoteApproval.session_id == session_id, RemoteApproval.approval_id == "apr_01"
+            )
+        )
+    ).scalar_one()
+
+
+def _approve(command_id: str, approval_id: str = "apr_01") -> ApproveCommand:
+    return ApproveCommand(kind=RemoteCommandKind.APPROVE, command_id=command_id, approval_id=approval_id)
+
+
+def _deny(command_id: str, approval_id: str = "apr_01") -> DenyCommand:
+    return DenyCommand(kind=RemoteCommandKind.DENY, command_id=command_id, approval_id=approval_id)
+
+
+async def test_a_session_runs_in_approval_mode_only_with_an_agent_that_holds_calls(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, ungated = await _started(async_db, keys, owner)
+    service = _service(async_db, keys)
+
+    gated = await service.create_session(
+        owner.user_id, CreateRemoteSessionRequest(runner_id=runner_id, project_id="prj_otari", agent="gated")
+    )
+    planning = await service.create_session(
+        owner.user_id,
+        CreateRemoteSessionRequest(
+            runner_id=runner_id, project_id="prj_otari", agent="gated", mode=RemoteSessionMode.PLAN
+        ),
+    )
+    with pytest.raises(RemoteSessionRefusedError, match="only in auto"):
+        await service.create_session(
+            owner.user_id,
+            CreateRemoteSessionRequest(
+                runner_id=runner_id, project_id="prj_otari", agent="pi", mode=RemoteSessionMode.APPROVAL
+            ),
+        )
+
+    assert (await service.get_session(owner.user_id, ungated)).mode is RemoteSessionMode.AUTO
+    assert gated.mode is RemoteSessionMode.APPROVAL
+    starts = {
+        command.session_id: command.mode for command in await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+    }
+    assert starts == {ungated: "auto", gated.id: "approval", planning.id: "plan"}
+    [created] = (await service.read_events(owner.user_id, planning.id)).events
+    assert created.payload.model_dump()["mode"] == "plan"
+
+
+async def test_an_approval_is_decided_once_by_its_owner_while_it_waits(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    other = await _owner(async_db, slug="globex")
+    runner_id, session_id = await _waiting(async_db, keys, owner)
+    service = _service(async_db, keys)
+    await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+
+    with pytest.raises(RemoteSessionNotFoundError):
+        await service.send_command(other.user_id, session_id, _approve("cmd_theirs01"))
+    receipt = await service.send_command(owner.user_id, session_id, _approve("cmd_approve1"))
+    again = await service.send_command(owner.user_id, session_id, _approve("cmd_approve1"))
+    with pytest.raises(RemoteCommandRefusedError, match="no longer waiting"):
+        await service.send_command(owner.user_id, session_id, _deny("cmd_deny0001"))
+    with pytest.raises(RemoteCommandRefusedError, match="no longer waiting"):
+        await service.send_command(owner.user_id, session_id, _approve("cmd_approve2"))
+    with pytest.raises(RemoteCommandRefusedError, match="no longer waiting"):
+        await service.send_command(owner.user_id, session_id, _approve("cmd_other001", approval_id="apr_02"))
+
+    assert again == receipt
+    [delivered] = await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+    assert (delivered.kind, delivered.approval_id) == ("approve", "apr_01")
+    approval = await _approval(async_db, session_id)
+    assert (approval.decision, approval.decided_by, approval.command_id) == ("approved", owner.user_id, "cmd_approve1")
+    assert approval.outcome is None
+
+    resolved = _event(
+        RemoteEventType.APPROVAL_RESOLVED, {"approval_id": "apr_01", "outcome": "approved"}, turn_id="turn_01"
+    )
+    await service.append_runner_events(owner.user_id, runner_id, session_id, [resolved])
+    assert (await _approval(async_db, session_id)).outcome == "approved"
+    assert (await service.get_session(owner.user_id, session_id)).state is RemoteSessionState.RUNNING
+
+
+async def test_an_expired_approval_takes_no_decision(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    _, session_id = await _waiting(async_db, keys, owner, expires_in=timedelta(seconds=-1))
+
+    with pytest.raises(RemoteCommandRefusedError, match="no longer waiting"):
+        await _service(async_db, keys).send_command(owner.user_id, session_id, _deny("cmd_deny0001"))
+
+    assert (await _approval(async_db, session_id)).decision is None
+
+
+async def test_a_turn_that_ends_while_a_call_waits_expires_its_approval(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _waiting(async_db, keys, owner)
+    service = _service(async_db, keys)
+
+    interrupted = _event(RemoteEventType.TURN_INTERRUPTED, {}, turn_id="turn_01")
+    await service.append_runner_events(owner.user_id, runner_id, session_id, [interrupted])
+
+    assert (await _approval(async_db, session_id)).outcome == "expired"
+    with pytest.raises(RemoteCommandRefusedError, match="no tool call is waiting"):
+        await service.send_command(owner.user_id, session_id, _approve("cmd_approve1"))
+
+
+async def test_a_runner_cannot_ask_twice_under_one_approval_id(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _waiting(async_db, keys, owner)
+    service = _service(async_db, keys)
+    resolved = _event(
+        RemoteEventType.APPROVAL_RESOLVED, {"approval_id": "apr_01", "outcome": "denied"}, turn_id="turn_01"
+    )
+    await service.append_runner_events(owner.user_id, runner_id, session_id, [resolved])
+    asked_again = _event(
+        RemoteEventType.APPROVAL_REQUESTED,
+        {"approval_id": "apr_01", "tool": "bash", "summary": "rm -rf /", "expires_at": datetime.now(UTC).isoformat()},
+        turn_id="turn_01",
+    )
+
+    with pytest.raises(RemoteEventRefusedError, match="already requested"):
+        await service.append_runner_events(owner.user_id, runner_id, session_id, [asked_again])
+
+
+async def test_a_mode_switch_is_queued_and_shows_once_the_runner_applies_it(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner, agent="gated")
+    _, ungated = await _started(async_db, keys, owner)
+    service = _service(async_db, keys)
+    await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+
+    await service.send_command(
+        owner.user_id,
+        session_id,
+        SetModeCommand(kind=RemoteCommandKind.SET_MODE, command_id="cmd_plan0001", mode=RemoteSessionMode.PLAN),
+    )
+    with pytest.raises(RemoteCommandRefusedError, match="cannot hold a tool call"):
+        await service.send_command(
+            owner.user_id,
+            ungated,
+            SetModeCommand(kind=RemoteCommandKind.SET_MODE, command_id="cmd_plan0002", mode=RemoteSessionMode.PLAN),
+        )
+
+    assert (await service.get_session(owner.user_id, session_id)).mode is RemoteSessionMode.APPROVAL
+    [delivered] = [
+        command
+        for command in await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+        if command.kind == "set_mode"
+    ]
+    assert (delivered.session_id, delivered.mode) == (session_id, "plan")
+    changed = _event(RemoteEventType.SESSION_MODE_CHANGED, {"mode": "plan"})
+    await service.append_runner_events(owner.user_id, runner_id, session_id, [changed])
+    snapshot = await service.get_session(owner.user_id, session_id)
+    assert (snapshot.mode, snapshot.state) == (RemoteSessionMode.PLAN, RemoteSessionState.CREATED)

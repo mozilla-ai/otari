@@ -148,14 +148,27 @@ async def _serve(url: str, key: str, label: str, projects: dict[str, Any], adapt
 @click.option("--agent", default="fake", type=click.Choice(AGENTS), show_default=True)
 @click.option("--model", help="The model the agent uses, as the agent names it.")
 @click.option("--interrupt-after", type=float, help="Interrupt the turn after this many seconds.")
+@click.option(
+    "--mode",
+    type=click.Choice([contract.MODE_AUTO, contract.MODE_PLAN]),
+    default=contract.MODE_AUTO,
+    show_default=True,
+    help="Run the agent's changing tool calls, or refuse them. Nobody is here to approve one.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print each event as a JSON line.")
 def try_command(
-    project_id: str, message: str, agent: str, model: str | None, interrupt_after: float | None, as_json: bool
+    project_id: str,
+    message: str,
+    agent: str,
+    model: str | None,
+    interrupt_after: float | None,
+    mode: str,
+    as_json: bool,
 ) -> None:
     """Run one turn on this machine, with no gateway, and print the session's events."""
     projects = _projects_or_exit()
     adapter = _adapters([agent])[0]
-    failed = asyncio.run(_try(projects, adapter, project_id, message, model, interrupt_after, as_json))
+    failed = asyncio.run(_try(projects, adapter, project_id, message, model, mode, interrupt_after, as_json))
     sys.exit(1 if failed else 0)
 
 
@@ -165,6 +178,7 @@ async def _try(
     project_id: str,
     message: str,
     model: str | None,
+    mode: str,
     interrupt_after: float | None,
     as_json: bool,
 ) -> bool:
@@ -191,7 +205,7 @@ async def _try(
     local = Runner(projects, [adapter], show)
     session_id = contract.new_id("rs_local")
     try:
-        await local.create_session(session_id, project_id=project_id, agent=adapter.name, model=model)
+        await local.create_session(session_id, project_id=project_id, agent=adapter.name, model=model, mode=mode)
         if failed:
             return True
         await local.send_message(session_id, command_id=contract.new_id("cmd"), text=message)

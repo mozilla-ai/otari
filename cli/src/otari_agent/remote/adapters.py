@@ -13,9 +13,17 @@ Emit = Callable[[dict[str, Any]], Awaitable[None]]
 OnExit = Callable[[int], Awaitable[None]]
 """Called once with the exit code when the agent process ends on its own."""
 
+Gate = Callable[[str, str], Awaitable[bool]]
+"""Asks whether a tool call that changes something may run, given the tool's name and a one-line
+summary of the call. The session's mode answers, or its user does; ``False`` means the agent must not
+run the call. An adapter calls it only when its agent holds the call until the answer.
+"""
+
 
 @dataclass(frozen=True)
 class Capabilities:
+    """``approvals`` means the agent holds each tool call that changes something until ``Gate`` answers."""
+
     interrupt: bool
     steer: bool
     resume: bool
@@ -43,4 +51,4 @@ class AgentAdapter(Protocol):
     label: str
     capabilities: Capabilities
 
-    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit) -> AgentSession: ...
+    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit, gate: Gate) -> AgentSession: ...

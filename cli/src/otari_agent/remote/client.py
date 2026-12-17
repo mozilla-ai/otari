@@ -82,12 +82,14 @@ class RemoteClient:
     async def session(self, session_id: str) -> dict[str, Any]:
         return dict(await self._call("GET", f"/sessions/{session_id}"))
 
-    async def create(self, runner_id: str, project_id: str, agent: str, model: str | None) -> dict[str, Any]:
-        body = {"runner_id": runner_id, "project_id": project_id, "agent": agent, "model": model}
+    async def create(
+        self, runner_id: str, project_id: str, agent: str, model: str | None, mode: str | None = None
+    ) -> dict[str, Any]:
+        body = {"runner_id": runner_id, "project_id": project_id, "agent": agent, "model": model, "mode": mode}
         return dict(await self._call("POST", "/sessions", json=body))
 
-    async def command(self, session_id: str, kind: str, text: str | None = None) -> dict[str, Any]:
-        body: dict[str, Any] = {"command_id": contract.new_id("cmd"), "kind": kind}
+    async def command(self, session_id: str, kind: str, text: str | None = None, **fields: str) -> dict[str, Any]:
+        body: dict[str, Any] = {"command_id": contract.new_id("cmd"), "kind": kind, **fields}
         if text is not None:
             body["text"] = text
         return dict(await self._call("POST", f"/sessions/{session_id}/commands", json=body))
@@ -138,6 +140,7 @@ class Transcript:
         self._mid_line = False
         self.state = "created"
         self.waiting: set[str] = set()
+        self.approval: str | None = None
 
     @property
     def running(self) -> bool:
@@ -162,7 +165,19 @@ class Transcript:
             return
         self.end_line()
         if kind == "session.created":
-            self.note(f"session {event['session_id']}: {payload.get('agent')} in {payload.get('project_id')}")
+            where = f"{payload.get('agent')} in {payload.get('project_id')}"
+            self.note(f"session {event['session_id']}: {where}, {payload.get('mode', contract.MODE_AUTO)} mode")
+        elif kind == contract.SESSION_MODE_CHANGED:
+            self.note(f"{payload['mode']} mode")
+        elif kind == contract.APPROVAL_REQUESTED:
+            self.state = "waiting_approval"
+            self.approval = payload["approval_id"]
+            self.note(f"{plain(payload['tool'])} wants to run: {plain(payload['summary'])}. /approve or /deny")
+        elif kind == contract.APPROVAL_RESOLVED:
+            self.state = "running"
+            if self.approval == payload["approval_id"]:
+                self.approval = None
+            self.note(_OUTCOMES.get(payload["outcome"], payload["outcome"]))
         elif kind == contract.SESSION_READY:
             self.state = "ready"
             self.note("ready")
@@ -177,6 +192,7 @@ class Transcript:
             self.note("the tool failed")
         elif kind in contract.TURN_ENDS:
             self.state = "ready"
+            self.approval = None
             if kind == contract.TURN_INTERRUPTED:
                 self.note("interrupted")
             elif kind == contract.TURN_FAILED:
@@ -203,7 +219,17 @@ class Transcript:
             self._mid_line = False
 
 
-HELP = "Type a message and press Enter. /interrupt stops a turn, /close ends the session, /detach leaves it running."
+_OUTCOMES = {
+    contract.APPROVED: "approved",
+    contract.DENIED: "denied",
+    contract.EXPIRED: "no answer in time, so denied",
+}
+
+HELP = (
+    "Type a message and press Enter. /approve or /deny answers a tool call that waits,"
+    " /mode approval|plan|auto sets what may run without asking, /interrupt stops a turn,"
+    " /close ends the session, /detach leaves it running."
+)
 
 
 async def attach(
@@ -235,10 +261,10 @@ async def attach(
                 settled.clear()
         settled.set()
 
-    async def send(kind: str, text: str | None = None) -> None:
+    async def send(kind: str, text: str | None = None, **fields: str) -> None:
         nonlocal closing
         try:
-            receipt = await client.command(session_id, kind, text)
+            receipt = await client.command(session_id, kind, text, **fields)
         except ClientError as exc:
             transcript.note(str(exc))
             return
@@ -268,6 +294,17 @@ async def attach(
                 transcript.note(HELP)
             elif line == "/interrupt":
                 await send("interrupt")
+            elif line in ("/approve", "/deny"):
+                if transcript.approval is None:
+                    transcript.note("no tool call is waiting for a decision")
+                else:
+                    await send(line.removeprefix("/"), approval_id=transcript.approval)
+            elif line.startswith("/mode"):
+                mode = line.removeprefix("/mode").strip()
+                if mode in contract.MODES:
+                    await send("set_mode", mode=mode)
+                else:
+                    transcript.note("/mode takes approval, plan or auto")
             else:
                 if transcript.running or transcript.waiting:
                     transcript.note("sent when the turn ends")

@@ -28,6 +28,8 @@ class RemoteCommandRepository(BaseRepository[RemoteCommand, Never, Never]):
         kind: RunnerCommandKind,
         sealed_text: bytes | None,
         now: datetime,
+        approval_id: str | None = None,
+        mode: str | None = None,
     ) -> RemoteCommand:
         """The caller holds the session's row lock, so two commands cannot take one ordinal."""
         last = await self.db.scalar(
@@ -40,6 +42,8 @@ class RemoteCommandRepository(BaseRepository[RemoteCommand, Never, Never]):
             kind=kind,
             status=RemoteCommandStatus.QUEUED,
             sealed_text=sealed_text,
+            approval_id=approval_id,
+            mode=mode,
             created_at=now,
         )
         self.db.add(command)

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from otari_agent.remote import contract
-from otari_agent.remote.adapters import Capabilities, Emit, OnExit
+from otari_agent.remote.adapters import Capabilities, Emit, Gate, OnExit
 from otari_agent.remote.process import AgentProcessError, JsonlProcess
 
 READY_TIMEOUT_S = 60.0
@@ -194,7 +194,7 @@ class PiAdapter:
         self._env = dict(env or {})
         self.label = label
 
-    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit) -> PiSession:
+    async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit, gate: Gate) -> PiSession:
         argv = [*self._command, "--mode", "rpc"]
         if model is not None:
             if not _MODEL.fullmatch(model):

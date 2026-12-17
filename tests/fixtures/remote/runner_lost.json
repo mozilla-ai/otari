@@ -13,7 +13,8 @@
         "runner_id": "rn_laptop",
         "project_id": "prj_otari",
         "agent": "pi",
-        "model": "otari/claude-sonnet"
+        "model": "otari/claude-sonnet",
+        "mode": "auto"
       }
     },
     {
