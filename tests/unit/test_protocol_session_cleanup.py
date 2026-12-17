@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
+from gateway.adapters import code_execution_adapter
 from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter
 
 SANDBOX_URL = "http://sandbox:8080"
@@ -64,4 +65,26 @@ async def test_cancelling_while_the_cleanup_delete_is_in_flight_still_destroys_t
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 5)
     await asyncio.wait_for(transport.deleted.wait(), 1)
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_request_stops_waiting_for_a_delete_that_never_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _Transport()
+    _patch_client(monkeypatch, transport)
+    monkeypatch.setattr(code_execution_adapter, "_CANCELLED_CLEANUP_LIMIT_S", 0.1)
+
+    async def request() -> None:
+        async with ProtocolCodeExecutionAdapter(SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            pass
+
+    task = asyncio.create_task(request())
+    await asyncio.wait_for(transport.delete_started.wait(), 5)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert not transport.deleted.is_set()
     assert transport.closed

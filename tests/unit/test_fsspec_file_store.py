@@ -201,7 +201,7 @@ class _CloseUploads:
 async def test_a_cancelled_fsspec_upload_removes_the_blob_after_its_close_upload_finishes() -> None:
     store = FsspecFileStore("memory://cancelled-close")
     fs = _CloseUploads()
-    store._fs = fs  # type: ignore[assignment]
+    store._fs = fs
     ref = await store.allocate("file-closecancel01")
 
     async def _chunks() -> AsyncIterator[bytes]:

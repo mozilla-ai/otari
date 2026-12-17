@@ -56,6 +56,8 @@ _TOOL_KIND_BY_LANGUAGE: dict[str, str] = {"python": CODE_EXECUTION_TOOL}
 # Extra wall-clock the HTTP call gets over the exec budget, so the backend
 # always answers before the client read timeout fires.
 _EXEC_TIMEOUT_BUFFER_S = 10.0
+# A response that keeps trickling in resets httpx's read timeout, so a cancelled request needs its own bound.
+_CANCELLED_CLEANUP_LIMIT_S = 30.0
 
 
 def _contract_violation(exc: ValidationError) -> str:
@@ -138,12 +140,16 @@ async def _finish_cleanup(step: Awaitable[Any]) -> None:
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:
-        while not task.done():
+        deadline = asyncio.get_running_loop().time() + _CANCELLED_CLEANUP_LIMIT_S
+        while not task.done() and (left := deadline - asyncio.get_running_loop().time()) > 0:
             try:
-                await asyncio.wait({task})
+                await asyncio.wait({task}, timeout=left)
             except asyncio.CancelledError:
                 pass
-        if not task.cancelled():
+        if not task.done():
+            logger.warning("sandbox session cleanup gave up after %ss", _CANCELLED_CLEANUP_LIMIT_S)
+            task.cancel()
+        elif not task.cancelled():
             exc = task.exception()
             if isinstance(exc, httpx.HTTPError):
                 logger.warning("sandbox session cleanup failed", exc_info=exc)
