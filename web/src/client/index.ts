@@ -927,12 +927,16 @@ export type * from "./local"
 export type RemoteRunner = Schemas["RemoteRunnerPublic"]
 export type RemoteSession = Schemas["RemoteSessionPublic"]
 export type RemoteSessionState = Schemas["RemoteSessionState"]
+export type RemoteSessionMode = Schemas["RemoteSessionMode"]
 export type RemoteEventPage = Schemas["RemoteEventPage"]
 export type RemoteEvent = RemoteEventPage["events"][number]
 export type RemoteCommand =
   | Schemas["MessageCommand"]
   | Schemas["InterruptCommand"]
   | Schemas["CloseCommand"]
+  | Schemas["ApproveCommand"]
+  | Schemas["DenyCommand"]
+  | Schemas["SetModeCommand"]
 export type RemoteCommandReceipt = Schemas["RemoteCommandReceipt"]
 export type CreateRemoteSessionRequest = Schemas["CreateRemoteSessionRequest"]
 

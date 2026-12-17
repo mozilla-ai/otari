@@ -12,7 +12,7 @@ export function remoteSession(
     agent: "pi",
     model: null,
     state: "ready",
-    mode: "auto",
+    mode: "approval",
     runner_reachability: "online",
     last_sequence: 0,
     created_at: "2026-12-17T09:00:00Z",
@@ -34,7 +34,7 @@ export function remoteRunner(
         label: "Pi on Otari",
         capabilities: {
           interrupt: true,
-          approvals: false,
+          approvals: true,
           resume: false,
           steer: false,
         },

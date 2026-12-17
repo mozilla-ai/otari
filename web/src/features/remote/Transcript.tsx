@@ -1,8 +1,11 @@
 import { useEffect, useRef } from "react"
 
+import { Button } from "@/design-system/actions/Button"
 import { Dot } from "@/design-system/indicators/Dot"
 
-import type { TranscriptEntry } from "./sessionEvents"
+import type { ApprovalOutcome, TranscriptEntry } from "./sessionEvents"
+
+type Decide = (approvalId: string, isApproved: boolean) => void
 
 const TOOL_DOTS = {
   running: "bg-accent",
@@ -12,12 +15,17 @@ const TOOL_DOTS = {
 
 /**
  * A session's conversation. Agent text and tool summaries are untrusted, so
- * they render as plain text and never as markup.
+ * they render as plain text and never as markup. A tool call that waits for
+ * a decision offers Approve and Deny when `onDecide` is given.
  */
 export function Transcript({
   entries,
+  onDecide,
+  isDeciding = false,
 }: {
   entries: readonly TranscriptEntry[]
+  onDecide?: Decide
+  isDeciding?: boolean
 }) {
   const end = useFollowLatest(entries)
   return (
@@ -30,7 +38,11 @@ export function Transcript({
         <ol aria-label="Transcript" className="flex flex-col gap-4">
           {entries.map((entry) => (
             <li key={entry.key}>
-              <Entry entry={entry} />
+              <Entry
+                entry={entry}
+                onDecide={onDecide}
+                isDeciding={isDeciding}
+              />
             </li>
           ))}
         </ol>
@@ -74,7 +86,21 @@ function useFollowLatest(entries: readonly TranscriptEntry[]) {
   return end
 }
 
-function Entry({ entry }: { entry: TranscriptEntry }) {
+const OUTCOMES: Record<ApprovalOutcome, string> = {
+  approved: "Approved",
+  denied: "Denied",
+  expired: "Not answered in time, so denied",
+}
+
+function Entry({
+  entry,
+  onDecide,
+  isDeciding,
+}: {
+  entry: TranscriptEntry
+  onDecide?: Decide
+  isDeciding: boolean
+}) {
   switch (entry.kind) {
     case "prompt":
       return (
@@ -103,6 +129,41 @@ function Entry({ entry }: { entry: TranscriptEntry }) {
             <span className="text-danger">failed</span>
           ) : null}
         </p>
+      )
+    case "approval":
+      return (
+        <section
+          aria-label={`Approval for ${entry.tool}`}
+          className={`flex flex-col gap-2 rounded-lg border bg-surface px-4 py-3 ${entry.outcome ? "border-border" : "border-warning"}`}
+        >
+          <p className="text-caption">
+            {entry.outcome
+              ? OUTCOMES[entry.outcome]
+              : "The agent wants to run this. It waits for your decision."}
+          </p>
+          <p className="text-mono-caption break-all">
+            {`${entry.tool} ${entry.summary}`}
+          </p>
+          {!entry.outcome && onDecide ? (
+            <div className="flex gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                isDisabled={isDeciding}
+                onPress={() => onDecide(entry.approvalId, true)}
+              >
+                Approve
+              </Button>
+              <Button
+                size="sm"
+                isDisabled={isDeciding}
+                onPress={() => onDecide(entry.approvalId, false)}
+              >
+                Deny
+              </Button>
+            </div>
+          ) : null}
+        </section>
       )
     case "note":
       return (

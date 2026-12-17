@@ -1,4 +1,10 @@
-import type { RemoteEvent, RemoteSessionState } from "@/client"
+import type {
+  RemoteEvent,
+  RemoteSessionMode,
+  RemoteSessionState,
+} from "@/client"
+
+export type ApprovalOutcome = "approved" | "denied" | "expired"
 
 /** One thing the transcript shows, in the order the session's events put it. */
 export type TranscriptEntry =
@@ -11,14 +17,24 @@ export type TranscriptEntry =
       summary: string | null
       status: "running" | "done" | "failed"
     }
+  | {
+      kind: "approval"
+      key: string
+      approvalId: string
+      tool: string
+      summary: string
+      /** Undefined while the call waits for a decision. */
+      outcome?: ApprovalOutcome
+    }
   | { kind: "note"; key: string; text: string; isFailure: boolean }
 
 /**
  * Folds a session's events, oldest first, into its transcript.
  *
  * Deltas build a reply until the agent's whole message replaces them; a turn
- * that ends before the whole message keeps what streamed. Approvals are not
- * shown yet.
+ * that ends before the whole message keeps what streamed. A tool call that
+ * waits for a decision stays open until the runner says how it ended, or
+ * until its turn ends, which leaves it expired.
  */
 export function transcriptOf(
   events: readonly RemoteEvent[],
@@ -34,6 +50,7 @@ export function transcriptOf(
   const settle = () => {
     for (const entry of entries) {
       if (entry.kind === "reply") entry.isStreaming = false
+      if (entry.kind === "approval" && !entry.outcome) entry.outcome = "expired"
     }
   }
 
@@ -82,6 +99,25 @@ export function transcriptOf(
         }
         break
       }
+      case "approval.requested":
+        add({
+          kind: "approval",
+          key: `approval-${event.payload.approval_id}`,
+          approvalId: event.payload.approval_id,
+          tool: event.payload.tool,
+          summary: event.payload.summary,
+        })
+        break
+      case "approval.resolved": {
+        const approval = byKey.get(`approval-${event.payload.approval_id}`)
+        if (approval?.kind === "approval") {
+          approval.outcome = event.payload.outcome
+        }
+        break
+      }
+      case "session.mode_changed":
+        note(event, `Switched to ${event.payload.mode} mode`)
+        break
       case "turn.completed":
         settle()
         break
@@ -152,4 +188,16 @@ export const STATE_DOTS: Record<RemoteSessionState, string> = {
   unknown: "bg-warning",
   failed: "bg-danger",
   closed: "bg-text-subtle",
+}
+
+export const MODE_LABELS: Record<RemoteSessionMode, string> = {
+  approval: "Approval",
+  plan: "Plan",
+  auto: "Auto",
+}
+
+export const MODE_DESCRIPTIONS: Record<RemoteSessionMode, string> = {
+  approval: "Tool calls that change something wait for your approval.",
+  plan: "Tool calls that change something are refused.",
+  auto: "Tool calls run without asking.",
 }
