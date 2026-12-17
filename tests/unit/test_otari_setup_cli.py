@@ -48,6 +48,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
     monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.delenv("OTARI_URL", raising=False)
     monkeypatch.delenv("OTARI_MODELS", raising=False)
@@ -199,6 +201,36 @@ def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str,
     binary, argv, _ = launched[0]
     assert binary == "codex" and argv[:2] == ["codex", "--profile"]
     assert argv[2].startswith("otari-") and argv[3:] == ["exec", "--full-auto"]
+
+
+def test_opencode_migration_notices_leave_user_files_and_model_output_alone(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    root = home / ".config" / "opencode"
+    (root / "plugins").mkdir(parents=True, exist_ok=True)
+    metadata = root / "plugins" / "otari-metadata.js"
+    metadata.write_text("throw new Error('do not run')")
+    path = root / "opencode.jsonc"
+    original = r"""{
+      // Discovery was installed before the Otari launcher.
+      "plugins": [["opencode-models-discovery@2.5.0", {}]],
+      "providers": {"otari": {"settings": {
+        "baseURL": "https://example.test/a/*b*/", "apiKey": "private-value",
+        "modelsDiscovery": {"enabled": true, /* keep */},
+      }}},
+    }"""
+    path.write_text(original)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("opencode"))
+    assert setup.exit_code == 0, setup.output
+    launch = runner.invoke(cli, ["opencode", "models"])
+    assert launch.exit_code == 0 and launched
+    for output in (setup.output, launch.stderr):
+        assert "modelsDiscovery.enabled" in output and "otari-metadata.js" in output
+        assert "private-value" not in output
+    assert "modelsDiscovery" not in launch.stdout
+    assert path.read_text() == original
+    assert metadata.read_text() == "throw new Error('do not run')"
 
 
 def test_otari_opencode_hands_opencode_the_key_and_its_config(

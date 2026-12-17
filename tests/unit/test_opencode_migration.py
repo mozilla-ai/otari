@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from otari_agent._opencode_migration import picker_warnings
+
+
+@pytest.fixture
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    monkeypatch.delenv("OPENCODE_MODELS_DISCOVERY_DEFAULT_ENABLED", raising=False)
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "custom"))
+    root = tmp_path / "opencode"
+    root.mkdir()
+    return root / "opencode.json"
+
+
+def test_v1_default_and_per_provider_overrides(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config.write_text('{"plugin":["opencode-models-discovery"]}')
+    assert len(list(picker_warnings(1))) == 1
+    assert not list(picker_warnings(2))
+    monkeypatch.setenv("OPENCODE_MODELS_DISCOVERY_DEFAULT_ENABLED", "false")
+    assert not list(picker_warnings(1))
+    for enabled in (True, False):
+        options = {"modelsDiscovery": {"enabled": enabled}}
+        override = {"provider": {"otari": {"options": options}}}
+        monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(override))
+        assert bool(list(picker_warnings(1))) is enabled
+
+
+def test_v2_only_warns_for_otari_and_respects_overrides(config: Path, tmp_path: Path) -> None:
+    config.write_text('{"plugins":["opencode-models-discovery@2.5.0"]}')
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    for name, enabled in (("elsewhere", True), ("otari", True), ("otari", False)):
+        settings = {"modelsDiscovery": {"enabled": enabled}}
+        (custom / "opencode.jsonc").write_text(json.dumps({"providers": {name: {"settings": settings}}}))
+        assert bool(list(picker_warnings(2))) is (name == "otari" and enabled)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"// opencode-models-discovery\n{}",
+        b'{"plugin":["other-opencode-models-discovery"]}',
+        b'{"plugin":["opencode-models-discovery"],',
+        b'{"provider":{"otari":{"options":{"modelsDiscovery":{"enabled":true}}}}}',
+        b"\xff",
+        b"[" * 2000,
+        b'{"plugin":["opencode-models-discovery"]}' + b" " * (2**20),
+    ],
+)
+def test_unrelated_or_unreadable_config_is_silent(config: Path, contents: bytes) -> None:
+    config.write_bytes(contents)
+    assert not list(picker_warnings())
+
+
+def test_non_file_config_does_not_hide_helper_warning(config: Path) -> None:
+    config.mkdir()
+    helper = config.parent / "plugin" / "otari-metadata.js"
+    helper.parent.mkdir()
+    helper.touch()
+    (warning,) = picker_warnings()
+    assert "otari-metadata.js" in warning

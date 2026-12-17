@@ -55,6 +55,26 @@ already running service cannot reuse an old configuration. An explicit
 `--server` selects that server's settings. A plain `opencode` uses your own
 settings and does not refresh the Otari file.
 
+## Moving from a discovery plugin
+
+If extra models reappear, check whether `opencode-models-discovery` also
+loads the Otari catalog. To let Otari manage its own picker, set the following
+value to `false` in your OpenCode configuration. Keep discovery enabled for
+other providers that use it.
+
+- OpenCode 1 uses `provider.otari.options.modelsDiscovery.enabled`.
+- OpenCode 2 uses `providers.otari.settings.modelsDiscovery.enabled`.
+
+If you installed `otari-metadata.js` to fill in missing prices and limits,
+review it and move it outside the plugin directory if it duplicates Otari's
+metadata. Check any manually added Otari models you want to keep and use
+`otari models add ID` to include them in the managed picker.
+
+Setup and launch check your OpenCode user settings and custom
+`OPENCODE_CONFIG_DIR` for these conflicts. They leave your files unchanged.
+Check project settings separately. Restart with `otari opencode models` to
+verify the result.
+
 ## Set it up by hand
 
 The dashboard generates a snapshot for OpenCode 2. Choose **Use OpenCode 1 config**
