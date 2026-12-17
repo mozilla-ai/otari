@@ -3,9 +3,10 @@
 `otari hook` calls :func:`hook_answer` where it reports the branch, so the two
 share one switch: `otari receipts on`. The budget is read from a file on this
 machine and never from the network, so a tool call pays for a few small reads.
-The file is written by a detached process, the only one that reads the key. A
-hook that finds the file old asks for a new one and shows what it has, so the
-spend an agent sees can be one refresh behind.
+The file is written by a detached process, by `otari task`, and once by the
+launch that starts a session: the hook itself never reads the key. A hook that
+finds the file old asks for a new one and shows what it has, so the spend an
+agent sees can be one refresh behind.
 
 The budget is advice. Otari refuses no request for it: the key's own spending
 limit is the only wall.
@@ -21,6 +22,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -35,6 +37,8 @@ _REFRESH_EVERY_S = 10
 # How long an answer that held no budget stands: an Otari without the route, or a key that may not read it.
 _REFUSED_FOR_S = 600
 _FILE_MAX_AGE_S = 30 * 24 * 3600
+# The longest a launch waits for the budget before it starts the agent without one.
+_LAUNCH_TIMEOUT_S = 2
 # The shares of a budget an agent hears about once each, between prompts.
 _THRESHOLDS = (50, 80, 100)
 _SPENT = 100
@@ -342,6 +346,52 @@ def _fetch(get: Any, server: str, key: str, context: TaskContext, timeout: float
     usable = isinstance(body, dict) and "spent_usd" in body and _number(body["spent_usd"]) is not None
     usable = usable and (body.get("limit_usd") is None or _number(body["limit_usd"]) is not None)
     return shown(body, auto_off=_auto_off()) if usable else {}
+
+
+def read_before_launch(start: Path, env: Mapping[str, str], *, home: Path | None = None, get: Any = None) -> None:
+    """Read the budget of the branch checked out at `start` once, so a session's first prompt carries it.
+
+    `env` is what the session's hook will see. Returns after `_LAUNCH_TIMEOUT_S`
+    at most, whether or not the read is done. Never raises: a read that cannot
+    be made leaves the budget to the hook's own refresh.
+    """
+
+    def read() -> None:
+        with contextlib.suppress(Exception):
+            _read_for_launch(start, env, home, get)
+
+    # A timeout of the request bounds each chunk of a slow answer and not the whole of it, so the wait is bounded here.
+    worker = threading.Thread(target=read, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        # The system can refuse a new thread.
+        return
+    worker.join(_LAUNCH_TIMEOUT_S)
+
+
+def _read_for_launch(start: Path, env: Mapping[str, str], home: Path | None, get: Any) -> None:
+    if not task_context.enabled(env):
+        return
+    root = next((path for path in (start, *start.parents) if (path / ".git").exists()), None)
+    if root is None or not task_context.has_origin(root):
+        return
+    context = task_context.read_context(root)
+    target = task_context.destination(env) if context is not None else None
+    if context is None or target is None:
+        return
+    server, key = target
+    directory = budget_dir(server, home)
+    if _fresh(directory, context, _read(_state_path(directory, context))):
+        return
+    if get is None:
+        import httpx  # noqa: PLC0415
+
+        get = httpx.get
+    asked_at = time.time()
+    state = _fetch(get, server, key, context, _LAUNCH_TIMEOUT_S)
+    if state is not None:
+        write_state(server, context, state, home=home, read_at=asked_at)
 
 
 def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> bool:
