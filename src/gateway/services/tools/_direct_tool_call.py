@@ -623,14 +623,14 @@ class DirectToolService:
                     "Failed to record the failed %s for tool '%s': %s", kind, tool.name, type(record_exc).__name__
                 )
             finally:
-                await self._ledger.refund(hold)
+                await run_to_completion(self._ledger.refund(hold))
             log = logger.warning if isinstance(exc, DirectToolFailedError) and not exc.internal else logger.error
             log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc
         except BaseException:
-            await self._ledger.refund(hold)
+            await run_to_completion(self._ledger.refund(hold))
             raise
 
         # Rounded once, here, so the row and the settled spend agree.

@@ -609,20 +609,29 @@ async def test_a_provider_failure_whose_usage_row_fails_is_still_a_502_with_a_re
 @pytest.mark.asyncio
 async def test_a_provider_failure_canceled_while_its_row_is_written_is_still_refunded() -> None:
     ledger, gates = _Ledger(), _Gates()
-    writing, release = asyncio.Event(), asyncio.Event()
-    record = gates.record
+    writing, refunding, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    record, refund = gates.record, ledger.refund
 
-    async def wedged(usage: DirectToolUsage) -> None:
+    async def wedged_record(usage: DirectToolUsage) -> None:
         writing.set()
         await release.wait()
         await record(usage)
 
-    gates.record = wedged  # type: ignore[method-assign]
+    async def wedged_refund(hold: object) -> None:
+        refunding.set()
+        await asyncio.sleep(0.01)
+        await refund(hold)
+
+    gates.record = wedged_record  # type: ignore[method-assign]
+    ledger.refund = wedged_refund  # type: ignore[method-assign]
     failing = {"provider_options": {"error": "http_error", "error_status": 503}}
     task = asyncio.create_task(_search(ledger=ledger, gates=gates, request=failing))
     await asyncio.wait_for(writing.wait(), 5)
     task.cancel()
     release.set()
+    await asyncio.wait_for(refunding.wait(), 5)
+    # A cancel scope cancels again at every await, so the refund itself is cancelled too.
+    task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await task
