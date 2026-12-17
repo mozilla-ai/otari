@@ -102,7 +102,9 @@ def test_parallel_calls_share_container(requests: list[dict[str, Any]]) -> None:
 def test_no_fallback(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     def post(url: str, **kwargs: Any) -> httpx.Response:
         assert kwargs["json"]["container"] == "otari_cntr_existing"
-        return httpx.Response(status, request=httpx.Request("POST", url))
+        return httpx.Response(
+            status, request=httpx.Request("POST", url), headers={"Otari-Container-Id": "otari_cntr_other"}
+        )
 
     monkeypatch.setattr(httpx, "post", post)
     sandbox = OtariSandbox(api_key="test-key", container_id="otari_cntr_existing")
@@ -180,3 +182,90 @@ def test_large_upload_batch(requests: list[dict[str, Any]], tmp_path: Path) -> N
     assert all(r.error == "is_directory" for r in results[:-1])
     assert results[-1].error is None
     assert (tmp_path / "last").read_bytes() == b"done"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "missing_header", "server_error"])
+def test_uncertain_first_allocation_blocks_new_workspace(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    send = httpx.post
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        response = send(url, **kwargs)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("response lost")
+        if failure == "server_error":
+            return httpx.Response(502, request=response.request)
+        del response.headers["Otari-Container-Id"]
+        return response
+
+    monkeypatch.setattr(httpx, "post", post)
+    sandbox = OtariSandbox()
+    with pytest.raises((httpx.HTTPError, RuntimeError)):
+        sandbox.upload_files([("saved", b"first")])
+    assert (tmp_path / "saved").read_bytes() == b"first"
+    with pytest.raises(RuntimeError, match="uncertain"):
+        sandbox.execute("pwd")
+    assert len(requests) == 1
+
+
+def test_known_container_keeps_results_without_refresh(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    send = httpx.post
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        response = send(url, **kwargs)
+        del response.headers["Otari-Container-Id"]
+        return response
+
+    monkeypatch.setattr(httpx, "post", post)
+    sandbox = OtariSandbox(container_id="otari_cntr_test")
+    assert sandbox.upload_files([("note", b"hello")])[0].error is None
+    assert sandbox.execute("cat note").output == "hello"
+    assert sandbox.container_id == "otari_cntr_test"
+    assert [r["container"] for r in requests] == ["otari_cntr_test"] * 2
+
+
+@pytest.mark.parametrize("failure", ["request_refused", "outcome_unknown"])
+def test_partial_upload_preserves_acknowledged_writes(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    monkeypatch.setattr("langchain_otari.sandbox._TRANSFER_CHUNK_SIZE", 1)
+    send = httpx.post
+    sandbox = OtariSandbox()
+    calls = 0
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return send(url, **kwargs)
+        if failure == "request_refused":
+            return httpx.Response(409, request=httpx.Request("POST", url))
+        send(url, **kwargs)
+        raise httpx.ReadTimeout("response lost")
+
+    monkeypatch.setattr(httpx, "post", post)
+    results = sandbox.upload_files([("first", b"a"), ("second", b"b"), ("third", b"c")])
+    assert [r.error for r in results] == [None, failure, "not_attempted"]
+    assert calls == 2
+    assert (tmp_path / "first").read_bytes() == b"a"
+    assert (tmp_path / "second").exists() == (failure == "outcome_unknown")
+    assert not (tmp_path / "third").exists()
+
+
+def test_refused_first_request_does_not_bind_session(
+    requests: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = OtariSandbox()
+
+    def refuse(url: str, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(429, request=httpx.Request("POST", url))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx, "post", refuse)
+        with pytest.raises(httpx.HTTPStatusError):
+            sandbox.execute("pwd")
+    assert sandbox.execute("echo ready").output == "ready\n"
+    assert requests[0]["container"] == "auto"

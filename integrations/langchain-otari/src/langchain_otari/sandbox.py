@@ -105,6 +105,7 @@ class OtariSandbox(BaseSandbox):
         self._key = SecretStr(settings["api_key"])
         self._options = {k: v for k, v in {"user": user, "environment": environment}.items() if v is not None}
         self._container_id = container_id
+        self._allocation_uncertain = False
         self._id = container_id or str(uuid4())
         self._lock = Lock()
 
@@ -121,31 +122,42 @@ class OtariSandbox(BaseSandbox):
     def _run(self, code: str, timeout: int | None = None) -> ExecuteResponse:
         if timeout is not None and timeout < 1:
             raise ValueError("Otari requires a positive timeout in seconds.")
-        # Parallel agent calls must neither allocate separate containers nor race a busy one.
-        with self._lock:
-            body: dict[str, Any] = {**self._options, "code": code, "container": self._container_id or "auto"}
-            if timeout is not None:
-                body["timeout_seconds"] = timeout
-            response = httpx.post(
-                self._url,
-                headers={"Authorization": f"Bearer {self._key.get_secret_value()}"},
-                json=body,
-                timeout=(timeout or 60) + 30,
+        if self._allocation_uncertain:
+            raise RuntimeError(
+                "The first sandbox allocation is uncertain. Check its outcome before starting a new session."
             )
-            response.raise_for_status()
-            container = response.headers.get("Otari-Container-Id", "").strip()
+        body: dict[str, Any] = {**self._options, "code": code, "container": self._container_id or "auto"}
+        if timeout is not None:
+            body["timeout_seconds"] = timeout
+        # A lost response can strand a completed write in a workspace we cannot address.
+        self._allocation_uncertain = self._container_id is None
+        response = httpx.post(
+            self._url,
+            headers={"Authorization": f"Bearer {self._key.get_secret_value()}"},
+            json=body,
+            timeout=(timeout or 60) + 30,
+        )
+        if response.is_client_error:
+            self._allocation_uncertain = False
+        response.raise_for_status()
+        container = response.headers.get("Otari-Container-Id")
+        # A failed refresh omits the header even though the known container ran the command.
+        if container is not None or self._container_id is None:
+            container = (container or "").strip()
             if container.lower() in ("", "auto") or (self._container_id and container != self._container_id):
                 raise RuntimeError("Otari did not confirm the requested sandbox container.")
             self._container_id = container
-            result = response.json()
-            # Boxd can report a restarted interpreter on stderr alongside a successful frame.
-            if result["return_code"] not in (0, None) or not result["stdout"].strip():
-                return ExecuteResponse(output=result["stdout"] + result["stderr"], exit_code=result["return_code"] or 1)
-            return ExecuteResponse(output=result["stdout"], exit_code=0)
+            self._allocation_uncertain = False
+        result = response.json()
+        # Boxd can report a restarted interpreter on stderr alongside a successful frame.
+        if result["return_code"] not in (0, None) or not result["stdout"].strip():
+            return ExecuteResponse(output=result["stdout"] + result["stderr"], exit_code=result["return_code"] or 1)
+        return ExecuteResponse(output=result["stdout"], exit_code=0)
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         """Run Bash remotely, combining stderr and stdout in write order."""
-        result = self._run(f"{_SHELL}\n_otari_shell({command!r})", timeout)
+        with self._lock:
+            result = self._run(f"{_SHELL}\n_otari_shell({command!r})", timeout)
         if result.exit_code != 0:
             return result
         status, truncated, data = json.loads(result.output)
@@ -155,24 +167,38 @@ class OtariSandbox(BaseSandbox):
             raise ValueError("Invalid or oversized Otari sandbox response.")
         return ExecuteResponse(output=output.decode(errors="replace"), exit_code=status, truncated=truncated)
 
+    def _transfer_chunk(
+        self, chunk: list[tuple[str, str | None]], remaining: int
+    ) -> list[tuple[str | None, bytes | None]]:
+        result = self._run(f"{_TRANSFER}\n_otari_transfer({chunk!r}, {remaining})")
+        if result.exit_code != 0:
+            raise RuntimeError("Otari sandbox file transfer failed.")
+        rows = json.loads(result.output)
+        if len(rows) != len(chunk):
+            raise ValueError("Unexpected number of Otari sandbox file results.")
+        return [(error, base64.b64decode(data, validate=True) if data is not None else None) for error, data in rows]
+
     def _transfer(self, files: list[tuple[str, str | None]]) -> list[tuple[str | None, bytes | None]]:
         remaining = 512 * 1024
-        results = []
-        for start in range(0, len(files), _TRANSFER_CHUNK_SIZE):
-            chunk = files[start : start + _TRANSFER_CHUNK_SIZE]
-            result = self._run(f"{_TRANSFER}\n_otari_transfer({chunk!r}, {remaining})")
-            if result.exit_code != 0:
-                raise RuntimeError("Otari sandbox file transfer failed.")
-            rows = json.loads(result.output)
-            if len(rows) != len(chunk):
-                raise ValueError("Unexpected number of Otari sandbox file results.")
-            for error, data in rows:
-                content = base64.b64decode(data, validate=True) if data is not None else None
-                if content is not None:
-                    remaining -= len(content)
+        results: list[tuple[str | None, bytes | None]] = []
+        # Keep other commands on this instance out of the workspace between chunks.
+        with self._lock:
+            for start in range(0, len(files), _TRANSFER_CHUNK_SIZE):
+                chunk = files[start : start + _TRANSFER_CHUNK_SIZE]
+                try:
+                    rows = self._transfer_chunk(chunk, remaining)
+                    remaining -= sum(len(content) for _, content in rows if content is not None)
                     if remaining < 0:
                         raise ValueError("Oversized Otari sandbox file response.")
-                results.append((error, content))
+                except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                    if not results:
+                        raise
+                    refused = isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error
+                    error = "request_refused" if refused else "outcome_unknown"
+                    results.extend([(error, None)] * len(chunk))
+                    results.extend([("not_attempted", None)] * (len(files) - len(results)))
+                    break
+                results.extend(rows)
         return results
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:

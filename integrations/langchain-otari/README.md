@@ -169,6 +169,19 @@ Command output is capped at 3 MiB, or 750 KiB if the compressed output exceeds 7
 Large file batches can span multiple requests. Downloads share a 512 KiB allowance
 per `download_files` call. Files exceeding the remaining allowance return a per-file error.
 
+### Recovering from interrupted requests
+
+A command or upload can finish and incur a charge even if its response is lost.
+If the first allocation is uncertain, the instance blocks further requests to
+avoid silently switching workspaces. Check for side effects before starting a
+new session. With a known container ID, a completed operation still returns its
+result if the gateway cannot extend the lease. The previous expiry still applies.
+
+If a later transfer request fails, earlier files keep their individual results.
+The failed request reports `request_refused` for a client error or
+`outcome_unknown` if the operation may have run. Remaining files report
+`not_attempted`. Inspect the workspace before retrying uncertain writes.
+
 ## Embed and rerank documents
 
 Find two candidates by vector similarity, then rerank them to keep the best
