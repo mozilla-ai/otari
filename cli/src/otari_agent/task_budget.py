@@ -138,11 +138,15 @@ def forget_history_budgets(home: Path | None = None) -> None:
                 report._write_entry(path.parent, path.name, shown(kept, auto_off=True))  # noqa: SLF001
 
 
+def _fresh(directory: Path, context: TaskContext, state: Mapping[str, Any]) -> bool:
+    wait = _REFRESH_EVERY_S if "spent_usd" in state else _REFUSED_FOR_S
+    return _age(_state_path(directory, context)) < wait
+
+
 def _ask(directory: Path, context: TaskContext, state: Mapping[str, Any], *, spawn: bool) -> None:
     """Queue a request for a new read when the one kept is old, and start the process that makes it."""
-    wait = _REFRESH_EVERY_S if "spent_usd" in state else _REFUSED_FOR_S
     request = directory / f"{_task_key(context)}.json"
-    if _age(_state_path(directory, context)) < wait or _age(request) < _REFRESH_EVERY_S:
+    if _fresh(directory, context, state) or _age(request) < _REFRESH_EVERY_S:
         return
     report._write_entry(directory, request.name, {"repo": context.repo, "branch": context.branch})  # noqa: SLF001
     if secrets.randbelow(50) == 0:
@@ -317,6 +321,29 @@ def shown(body: Mapping[str, Any], *, auto_off: bool) -> dict[str, Any]:
     return kept
 
 
+def _fetch(get: Any, server: str, key: str, context: TaskContext, timeout: float) -> dict[str, Any] | None:
+    """The state to keep for `context`, empty when the answer is not a budget; None when Otari may answer later."""
+    try:
+        response = get(
+            f"{server}{BUDGET_PATH}",
+            params={"repo": context.repo, "branch": context.branch},
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - any transport failure is an answer that may come later
+        return None
+    status = response.status_code
+    if status in (408, 429) or status >= 500:  # noqa: PLR2004
+        return None
+    body: Any = {}
+    if status == 200:  # noqa: PLR2004
+        with contextlib.suppress(ValueError):
+            body = response.json()
+    usable = isinstance(body, dict) and "spent_usd" in body and _number(body["spent_usd"]) is not None
+    usable = usable and (body.get("limit_usd") is None or _number(body["limit_usd"]) is not None)
+    return shown(body, auto_off=_auto_off()) if usable else {}
+
+
 def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> bool:
     """Read the budget of every branch a hook asked about; False when Otari could not answer yet.
 
@@ -347,27 +374,10 @@ def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> boo
                 answered = False
             continue
         asked_at = time.time()
-        try:
-            response = get(
-                f"{server}{BUDGET_PATH}",
-                params={"repo": context.repo, "branch": context.branch},
-                headers={"Authorization": f"Bearer {key}"},
-                timeout=report._SEND_TIMEOUT_S,  # noqa: SLF001
-            )
-        except Exception:  # noqa: BLE001 - any transport failure leaves the request queued
+        state = _fetch(get, server, key, context, report._SEND_TIMEOUT_S)  # noqa: SLF001
+        if state is None:
             answered = False
             continue
-        status = response.status_code
-        if status in (408, 429) or status >= 500:  # noqa: PLR2004
-            answered = False
-            continue
-        body: Any = {}
-        if status == 200:  # noqa: PLR2004
-            with contextlib.suppress(ValueError):
-                body = response.json()
-        usable = isinstance(body, dict) and "spent_usd" in body and _number(body["spent_usd"]) is not None
-        usable = usable and (body.get("limit_usd") is None or _number(body["limit_usd"]) is not None)
-        state = shown(body, auto_off=_auto_off()) if usable else {}
         name = _state_path(queue, context).name
         try:
             with _exclusive(queue, name, wait=True):
