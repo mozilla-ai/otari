@@ -1135,6 +1135,18 @@ def test_setup_warns_when_pi_update_leaves_an_old_version(pi: _Pi) -> None:
     assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
 
 
+def test_setup_does_not_update_pi_when_it_cannot_check_the_pin(pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+    path = pi.pi_dir / "settings.json"
+    path.write_text("{invalid")
+
+    result = CliRunner().invoke(cli, _setup("pi"))
+
+    assert result.exit_code == 0, result.output
+    assert "0.11.0" in result.output
+    assert path.read_text() == "{invalid" and not pi.argvs
+
+
 def test_setup_preserves_a_pi_package_pin_with_extension_settings(pi: _Pi) -> None:
     pi.have(otari_setup.PI_OTARI, "0.10.1")
     path = pi.pi_dir / "settings.json"
