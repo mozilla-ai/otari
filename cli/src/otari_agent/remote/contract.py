@@ -4,6 +4,7 @@ package cannot import. A gateway test keeps the two in step.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -40,6 +41,10 @@ RUNNER_EVENT_TYPES = frozenset(
     }
 )
 TURN_ENDS = frozenset({TURN_COMPLETED, TURN_INTERRUPTED, TURN_FAILED})
+
+MAX_TEXT_CHARS = 64_000
+MAX_SUMMARY_CHARS = 500
+IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def new_id(prefix: str) -> str:

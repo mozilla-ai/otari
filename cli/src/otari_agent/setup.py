@@ -2055,34 +2055,46 @@ def pi(arguments: tuple[str, ...]) -> None:
     takes precedence over this one.
     """
     with _launching():
-        manifest, key = _connection()
-        url = manifest.get("url")
-        if not url or key is None:
-            raise SetupError("pi is not set up for Otari on this machine. Run: otari setup")
-        if shutil.which("pi") is None:
-            raise SetupError("pi is not installed: no `pi` command was found. Install it, then run: otari setup")
-        if not _pi_otari_present():
-            raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
-        env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
-        if receipts_on():
-            env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
-        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-        login = _read_state(pi_dir / "auth.json")
-        if login and login.get("otari"):
-            click.echo(
-                "pi has its own saved Otari login, which it uses instead of this machine's key. "
-                "Run /logout otari in pi to use this one.",
-                err=True,
-            )
-        elif "OTARI_MODELS" in env:
-            _refuse_an_unpayable_key(str(url), key)
-        else:
-            named = _launch_selection(manifest, key)
-            candidates = (manifest.get("routing") or {}).get("pi", {}).get("candidates", {})
-            named += [name for name in candidates if name not in named]
-            env["OTARI_MODELS"] = ",".join(named)
-            env["OTARI_MODELS_ONLY"] = "1"
-        _exec("pi", ["pi", *arguments], env)
+        _exec("pi", ["pi", *arguments], {**os.environ, **pi_environment()})
+
+
+def pi_environment() -> dict[str, str]:
+    """What pi needs in its environment to use Otari with this machine's key: the gateway, the key and
+    the models to offer. A ``SetupError`` with reason ``not_set_up`` means this machine has no Otari for pi.
+    """
+    manifest, key = _connection()
+    url = manifest.get("url")
+    if not url or key is None:
+        raise SetupError("pi is not set up for Otari on this machine. Run: otari setup", reason="not_set_up")
+    if shutil.which("pi") is None:
+        raise SetupError(
+            "pi is not installed: no `pi` command was found. Install it, then run: otari setup", reason="not_set_up"
+        )
+    if not _pi_otari_present():
+        raise SetupError(
+            "pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup", reason="not_set_up"
+        )
+    env = {"OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+    if receipts_on():
+        env[RECEIPTS_ENV] = os.environ.get(RECEIPTS_ENV, RECEIPTS_MANAGED)
+    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
+    login = _read_state(pi_dir / "auth.json")
+    if login and login.get("otari"):
+        click.echo(
+            "pi has its own saved Otari login, which it uses instead of this machine's key. "
+            "Run /logout otari in pi to use this one.",
+            err=True,
+        )
+    elif "OTARI_MODELS" in os.environ:
+        _refuse_an_unpayable_key(str(url), key)
+        env.update({name: os.environ[name] for name in ("OTARI_MODELS", "OTARI_MODELS_ONLY") if name in os.environ})
+    else:
+        named = _launch_selection(manifest, key)
+        candidates = (manifest.get("routing") or {}).get("pi", {}).get("candidates", {})
+        named += [name for name in candidates if name not in named]
+        env["OTARI_MODELS"] = ",".join(named)
+        env["OTARI_MODELS_ONLY"] = "1"
+    return env
 
 
 def _installed_as(parts: tuple[str, ...], folder: str) -> str:

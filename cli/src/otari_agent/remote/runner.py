@@ -71,11 +71,9 @@ class Runner:
                 emit=functools.partial(self._emit, session),
                 on_exit=functools.partial(self._exited, session),
             )
-        except AgentProcessError:
+        except AgentProcessError as exc:
             session.failed = True
-            await self._sink(
-                session_id, contract.runner_event(contract.SESSION_FAILED, {"error": "agent_start_failed"})
-            )
+            await self._sink(session_id, contract.runner_event(contract.SESSION_FAILED, {"error": exc.code}))
             return
         await self._sink(
             session_id,

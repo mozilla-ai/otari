@@ -5,24 +5,31 @@ import ipaddress
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import sys
 import urllib.parse
+from collections.abc import Sequence
 from typing import Any
 
 import click
 import httpx
 
-from otari_agent._common import state_dir
+from otari_agent._common import SetupError, state_dir
 from otari_agent.remote import contract
+from otari_agent.remote.adapters import AgentAdapter
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayError, GatewayLink
+from otari_agent.remote.pi import PiAdapter
 from otari_agent.remote.projects import ProjectError, config_path, load_projects
 from otari_agent.remote.runner import Runner, RunnerError
 
-TRY_TIMEOUT_S = 120.0
+TRY_TIMEOUT_S = 300.0
 KEY_ENV = "OTARI_RUNNER_KEY"
+AGENTS = ("pi", "fake")
+# Reach pi from the runner's own environment, besides what Otari's setup gives it.
+PI_INHERITED_ENV = ("PI_CODING_AGENT_DIR",)
 
 
 def _projects_or_exit() -> dict[str, Any]:
@@ -48,6 +55,29 @@ def projects_command() -> None:
         click.echo(f"{project.id}\t{project.path}")
 
 
+def _adapters(names: Sequence[str]) -> list[AgentAdapter]:
+    return [_pi_adapter() if name == "pi" else FakeAdapter() for name in dict.fromkeys(names)]
+
+
+def _pi_adapter() -> PiAdapter:
+    """Pi on Otari with this machine's key when `otari setup` connected pi, else on its own providers."""
+    from otari_agent.setup import pi_environment
+
+    command = shutil.which("pi")
+    if command is None:
+        raise click.ClickException("pi is not installed: no `pi` command was found. Install it, or pass --agent fake.")
+    env = {name: os.environ[name] for name in PI_INHERITED_ENV if name in os.environ}
+    try:
+        env.update(pi_environment())
+    except SetupError as exc:
+        if exc.reason != "not_set_up":
+            raise click.ClickException(exc.format_message()) from exc
+        click.echo(f"pi will use its own providers, not Otari: {exc.format_message()}", err=True)
+        return PiAdapter(command=[command], env=env, label="Pi (its own providers)")
+    click.echo(f"pi will use Otari at {env['OTARI_BASE_URL']}.", err=True)
+    return PiAdapter(command=[command], env=env, label="Pi on Otari")
+
+
 @runner.command("start")
 @click.option(
     "--url",
@@ -60,7 +90,16 @@ def projects_command() -> None:
 @click.option(
     "--allow-http", is_flag=True, help="Send the runner's key over plain HTTP to a gateway on another machine."
 )
-def start_command(url: str, label: str | None, allow_http: bool) -> None:
+@click.option(
+    "--agent",
+    "agents",
+    multiple=True,
+    default=("pi",),
+    show_default=True,
+    type=click.Choice(AGENTS),
+    help="An agent to offer; repeat for several.",
+)
+def start_command(url: str, label: str | None, allow_http: bool, agents: tuple[str, ...]) -> None:
     """Run the sessions an Otari gateway's clients start on this machine, until Ctrl-C.
 
     The runner's key is read from OTARI_RUNNER_KEY: a member's API key with the remote:run scope.
@@ -74,13 +113,14 @@ def start_command(url: str, label: str | None, allow_http: bool) -> None:
     projects = _projects_or_exit()
     if not projects:
         raise click.ClickException(f"No projects configured. Add them to {config_path()}.")
+    adapters = _adapters(agents)
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(message)s"))
     remote_logger = logging.getLogger("otari_agent.remote")
     remote_logger.addHandler(handler)
     remote_logger.setLevel(logging.INFO)
     try:
-        asyncio.run(_serve(url, key, label or socket.gethostname()[:64] or "runner", projects))
+        asyncio.run(_serve(url, key, label or socket.gethostname()[:64] or "runner", projects, adapters))
     except GatewayError as exc:
         raise click.ClickException(str(exc)) from exc
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -100,7 +140,7 @@ def _encrypted_or_local(url: str) -> bool:
         return False
 
 
-async def _serve(url: str, key: str, label: str, projects: dict[str, Any]) -> None:
+async def _serve(url: str, key: str, label: str, projects: dict[str, Any], adapters: Sequence[AgentAdapter]) -> None:
     current = asyncio.current_task()
     if current is not None:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, current.cancel)
@@ -110,7 +150,7 @@ async def _serve(url: str, key: str, label: str, projects: dict[str, Any]) -> No
             client,
             label=label,
             projects=projects,
-            adapters=[FakeAdapter()],
+            adapters=adapters,
             state_path=state_dir() / "remote-runner.json",
         )
         await link.run()
@@ -119,18 +159,28 @@ async def _serve(url: str, key: str, label: str, projects: dict[str, Any]) -> No
 @runner.command("try")
 @click.argument("project_id")
 @click.argument("message")
-@click.option("--agent", default="fake", type=click.Choice(["fake"]), show_default=True)
+@click.option("--agent", default="fake", type=click.Choice(AGENTS), show_default=True)
+@click.option("--model", help="The model the agent uses, as the agent names it.")
 @click.option("--interrupt-after", type=float, help="Interrupt the turn after this many seconds.")
 @click.option("--json", "as_json", is_flag=True, help="Print each event as a JSON line.")
-def try_command(project_id: str, message: str, agent: str, interrupt_after: float | None, as_json: bool) -> None:
+def try_command(
+    project_id: str, message: str, agent: str, model: str | None, interrupt_after: float | None, as_json: bool
+) -> None:
     """Run one turn on this machine, with no gateway, and print the session's events."""
     projects = _projects_or_exit()
-    failed = asyncio.run(_try(projects, project_id, message, interrupt_after, as_json))
+    adapter = _adapters([agent])[0]
+    failed = asyncio.run(_try(projects, adapter, project_id, message, model, interrupt_after, as_json))
     sys.exit(1 if failed else 0)
 
 
 async def _try(
-    projects: dict[str, Any], project_id: str, message: str, interrupt_after: float | None, as_json: bool
+    projects: dict[str, Any],
+    adapter: AgentAdapter,
+    project_id: str,
+    message: str,
+    model: str | None,
+    interrupt_after: float | None,
+    as_json: bool,
 ) -> bool:
     failed = False
     streaming = False
@@ -152,10 +202,10 @@ async def _try(
             details = " ".join(f"{key}={value}" for key, value in event["payload"].items() if key != "text")
             click.echo(f"[{event['type']}] {details}".rstrip())
 
-    local = Runner(projects, [FakeAdapter()], show)
+    local = Runner(projects, [adapter], show)
     session_id = contract.new_id("rs_local")
     try:
-        await local.create_session(session_id, project_id=project_id, agent="fake", model=None)
+        await local.create_session(session_id, project_id=project_id, agent=adapter.name, model=model)
         if failed:
             return True
         await local.send_message(session_id, command_id=contract.new_id("cmd"), text=message)
