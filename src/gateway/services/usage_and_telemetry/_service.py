@@ -8,12 +8,14 @@ from gateway.core.sql import utc_iso
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
+    Coverage,
     ServedTraffic,
     TaskContextRepository,
     UsageFilters,
     UsageLogRepository,
     UsageRollupRepository,
     UsageScope,
+    hour_of,
 )
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
@@ -116,29 +118,31 @@ class UsageService:
             await self._rollup.rebuild_hours(hours)
             await self._task_contexts.delete_for_users(user_ids)
 
-    async def refresh_rollup(self, *, now: datetime, recent_hours: int, backfill_hours: int) -> None:
-        """Rebuild the rollup's last ``recent_hours`` and the ``backfill_hours`` before what it covers.
+    async def refresh_rollup(self, *, now: datetime, settle: timedelta, recent_hours: int, backfill_hours: int) -> None:
+        """Build the hours closed at least ``settle`` ago, and the ``backfill_hours`` before what the rollup covers.
 
-        The recent hours are rebuilt every time, so a row no writer added to its cell
-        (one written by a deployment that predates the rollup, say) is in it within
-        a pass. Older history is filled a chunk per pass, newest first, and the
-        coverage moves back with each chunk. Another worker holding the lock means
-        this pass is already being done, so it is skipped.
+        The last ``recent_hours`` of them are built again every pass, so a row that
+        lands in an hour after it was built is in its cell within a pass. Older
+        history is filled a chunk per pass, newest first, and the coverage moves back
+        with each chunk. Another worker holding the lock means this pass is already
+        being done, so it is skipped.
         """
         async with self._uow:
             if not await self._rollup.try_lock():
                 return
-            current = int(now.timestamp()) // 3600
-            recent = current - recent_hours
-            await self._rollup.rebuild(recent, current + 1)
-            covered = await self._rollup.covered_from()
-            covered = recent if covered is None else min(covered, recent)
+            through = hour_of(now - settle)
+            coverage = await self._rollup.coverage()
+            recent = through - recent_hours
+            # Back to where the last pass stopped, should the worker have been down for longer.
+            start = recent if coverage is None else min(recent, coverage.through_hour)
+            await self._rollup.rebuild(start, through)
+            covered = start if coverage is None else min(coverage.from_hour, start)
             oldest = await self._usage_logs.oldest_hour()
             if oldest is not None and oldest < covered:
-                start = max(oldest, covered - backfill_hours)
-                await self._rollup.rebuild(start, covered)
-                covered = start
-            await self._rollup.set_covered_from(covered)
+                first = max(oldest, covered - backfill_hours)
+                await self._rollup.rebuild(first, covered)
+                covered = first
+            await self._rollup.set_coverage(Coverage(covered, through))
 
     async def record_task_context(
         self,

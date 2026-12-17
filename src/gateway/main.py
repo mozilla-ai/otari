@@ -236,7 +236,6 @@ from gateway.services.tools import (
     warn_about_tool_instances,
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
-from gateway.services.usage_and_telemetry import install_usage_rollup
 from gateway.services.vector_stores import adopt_operator_database_name, close_database_clients
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
@@ -1101,7 +1100,6 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         feature_workers: list[tuple[asyncio.Task[None], str]] = []
         init_db(config)
-        install_usage_rollup()
         await _use_local_secret_key(config)
         if (
             config.trace_content_enabled

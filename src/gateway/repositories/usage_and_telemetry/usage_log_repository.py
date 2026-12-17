@@ -539,11 +539,6 @@ def usage_cells(
     )
 
 
-def usage_ids(objects: Iterable[object]) -> list[str]:
-    """The ids of the usage rows among ``objects``, such as a session's new instances."""
-    return [obj.id for obj in objects if isinstance(obj, UsageLog)]
-
-
 def group_hours(rows: Iterable[Any]) -> dict[uuid.UUID, list[int]]:
     """``(workspace_id, hour)`` pairs gathered per workspace."""
     hours: dict[uuid.UUID, list[int]] = defaultdict(list)

@@ -1,4 +1,4 @@
-"""The hourly usage rollup on SQLite: cells kept by the flush match cells rebuilt from the rows.
+"""The hourly usage rollup on SQLite: cells built from the rows sum them, whether built by hour or by id.
 
 ``tests/integration/test_usage_rollup.py`` runs the same properties against Postgres.
 """
@@ -18,13 +18,14 @@ from sqlmodel import SQLModel
 import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.core.sql import insert_ignoring_duplicates
 from gateway.models.usage import UsageHourly, UsageLog
-from gateway.repositories.usage_and_telemetry import UsageLogRepository, UsageRollupRepository, install_usage_rollup
+from gateway.repositories.usage_and_telemetry import Coverage, UsageLogRepository, UsageRollupRepository
 from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S
 
 pytestmark = pytest.mark.asyncio
 
 _WORKSPACE = uuid.UUID("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 _HOUR = datetime(2026, 6, 1, 10, tzinfo=UTC)
+_FIRST = int(_HOUR.timestamp()) // HOUR_S
 
 
 def usage_row(row_id: str, at: datetime = _HOUR, **fields: Any) -> UsageLog:
@@ -76,7 +77,6 @@ async def cells(session: AsyncSession) -> list[tuple[Any, ...]]:
 
 @pytest_asyncio.fixture
 async def session() -> AsyncIterator[AsyncSession]:
-    install_usage_rollup()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
@@ -87,19 +87,18 @@ async def session() -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
-async def test_cells_kept_as_rows_are_flushed_match_cells_rebuilt_from_them(session: AsyncSession) -> None:
-    # Over several flushes, so later rows add to cells earlier ones made.
-    for make in ROWS[:4]:
-        session.add(make())
-        await session.flush()
-    session.add_all([make() for make in ROWS[4:]])
+async def build(session: AsyncSession) -> None:
+    await UsageRollupRepository(session).rebuild(_FIRST, _FIRST + 6)
     await session.commit()
-    kept = await cells(session)
 
-    hour = int(_HOUR.timestamp()) // HOUR_S
-    await UsageRollupRepository(session).rebuild(hour, hour + 2)
-    assert await cells(session) == kept
 
+async def test_written_rows_have_no_cells_until_their_hours_are_built(session: AsyncSession) -> None:
+    session.add_all([make() for make in ROWS])
+    await session.commit()
+    assert await cells(session) == []
+    await build(session)
+
+    hour = _FIRST
     rows = (await session.execute(select(UsageLog))).scalars().all()
     totals = (await session.execute(select(UsageHourly))).scalars().all()
     assert sum(cell.rows for cell in totals) == len(rows)
@@ -110,6 +109,7 @@ async def test_cells_kept_as_rows_are_flushed_match_cells_rebuilt_from_them(sess
 async def test_billed_tokens_follow_the_meters_and_absent_values_their_stand_ins(session: AsyncSession) -> None:
     session.add_all([ROWS[7](), ROWS[2]()])
     await session.commit()
+    await build(session)
     by_provider = {cell.provider: cell for cell in (await session.execute(select(UsageHourly))).scalars()}
 
     assert by_provider[""].user_id == ""
@@ -136,6 +136,7 @@ async def test_rows_written_outside_the_orm_are_added_by_id(session: AsyncSessio
 async def test_a_rebuild_removes_the_cells_of_rows_that_are_gone(session: AsyncSession) -> None:
     session.add_all([make() for make in ROWS])
     await session.commit()
+    await build(session)
     rollup = UsageRollupRepository(session)
 
     hours = await UsageLogRepository(session).hours_by_workspace(conditions=[UsageLog.id == "j"])
@@ -149,10 +150,10 @@ async def test_a_rebuild_removes_the_cells_of_rows_that_are_gone(session: AsyncS
 
 async def test_coverage_starts_unset_and_moves(session: AsyncSession) -> None:
     rollup = UsageRollupRepository(session)
-    assert await rollup.covered_from() is None
-    await rollup.set_covered_from(10)
-    await rollup.set_covered_from(4)
-    assert await rollup.covered_from() == 4
+    assert await rollup.coverage() is None
+    await rollup.set_coverage(Coverage(10, 12))
+    await rollup.set_coverage(Coverage(4, 13))
+    assert await rollup.coverage() == Coverage(4, 13)
     usage = UsageLogRepository(session)
     assert await usage.oldest_hour() is None
     session.add(ROWS[0]())
@@ -167,6 +168,7 @@ async def test_rebuilding_hours_leaves_the_hours_between_them_alone(session: Asy
         [usage_row("a"), usage_row("b", at=_HOUR + timedelta(hours=2)), usage_row("c", at=_HOUR + timedelta(hours=5))]
     )
     await session.commit()
+    await build(session)
     rollup = UsageRollupRepository(session)
 
     # Deleting the middle row without rebuilding its hour leaves the stale cell there,

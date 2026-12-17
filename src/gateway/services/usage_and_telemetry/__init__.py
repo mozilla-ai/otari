@@ -1,4 +1,4 @@
-from gateway.repositories.usage_and_telemetry import ServedTraffic, UsageFilters, UsageScope, install_usage_rollup
+from gateway.repositories.usage_and_telemetry import ServedTraffic, UsageFilters, UsageScope
 from gateway.services.usage_and_telemetry._rollup import UsageRollupRefresh
 from gateway.services.usage_and_telemetry._service import UsageService
 from gateway.services.usage_and_telemetry._speed import OfferingSpeed
@@ -25,7 +25,6 @@ __all__ = [
     "UsageService",
     "VideoUsageWriter",
     "dense_series",
-    "install_usage_rollup",
     "error_class_for",
     "parse_tag_filters",
     "resolve_window",

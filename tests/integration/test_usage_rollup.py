@@ -1,8 +1,8 @@
 """The hourly usage rollup on Postgres.
 
-Cells kept as rows are written match cells rebuilt from the rows, the summary
-totals read from cells match the totals read from rows, and the changes that
-rewrite rows already written leave their hours rebuilt.
+A refresh builds the hours that have closed, the summary totals read from cells
+match the totals read from rows, and the changes that rewrite rows already
+written leave their hours rebuilt.
 ``tests/unit/test_usage_rollup_sqlite.py`` covers the same cells on SQLite.
 """
 
@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, insert, inspect, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps.usage_and_telemetry import get_usage_service
@@ -22,11 +22,11 @@ from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageHourly, UsageLog
 from gateway.models.users import User
 from gateway.repositories.usage_and_telemetry import (
+    Coverage,
     UsageFilters,
     UsageLogRepository,
     UsageRollupRepository,
     UsageScope,
-    install_usage_rollup,
 )
 from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S
 
@@ -80,7 +80,6 @@ async def cells(session: AsyncSession) -> list[tuple[Any, ...]]:
 
 @pytest_asyncio.fixture
 async def workspace(async_db: AsyncSession) -> uuid.UUID:
-    install_usage_rollup()
     organization = Organization(name="Rollup", slug=f"rollup-{uuid.uuid4().hex[:8]}")
     async_db.add(organization)
     await async_db.flush()
@@ -90,26 +89,15 @@ async def workspace(async_db: AsyncSession) -> uuid.UUID:
     return workspace.id
 
 
-async def test_cells_kept_as_rows_are_written_match_cells_rebuilt_from_them(
-    async_db: AsyncSession, workspace: uuid.UUID
-) -> None:
-    rows = varied_rows(workspace)
-    for row in rows[:3]:
-        async_db.add(row)
-        await async_db.flush()
-    async_db.add_all(rows[3:])
-    await async_db.commit()
-    kept = await cells(async_db)
-
-    await UsageRollupRepository(async_db).rebuild(_FIRST, _FIRST + 2)
-    await async_db.commit()
-    assert await cells(async_db) == kept
-    assert {cell[1] for cell in kept} == {_FIRST, _FIRST + 1}
+async def build(session: AsyncSession) -> None:
+    await UsageRollupRepository(session).rebuild(_FIRST, _FIRST + 2)
+    await session.commit()
 
 
 async def test_cells_sum_to_the_totals_read_from_the_rows(async_db: AsyncSession, workspace: uuid.UUID) -> None:
     async_db.add_all(varied_rows(workspace))
     await async_db.commit()
+    await build(async_db)
     uow = UnitOfWork(async_db)
     async with uow:
         totals = await UsageLogRepository(uow).totals(
@@ -142,6 +130,7 @@ async def test_cells_sum_to_the_totals_read_from_the_rows(async_db: AsyncSession
 async def test_reassigning_an_owner_moves_their_hours(async_db: AsyncSession, workspace: uuid.UUID) -> None:
     async_db.add_all(varied_rows(workspace))
     await async_db.commit()
+    await build(async_db)
 
     await get_usage_service(UnitOfWork(async_db)).reassign_owner(["user-b"], "tombstone")
 
@@ -149,35 +138,44 @@ async def test_reassigning_an_owner_moves_their_hours(async_db: AsyncSession, wo
     assert "user-b" not in users
     assert "tombstone" in users
     kept = await cells(async_db)
-    await UsageRollupRepository(async_db).rebuild(_FIRST, _FIRST + 2)
-    await async_db.commit()
+    await build(async_db)
     assert await cells(async_db) == kept
 
 
-async def test_a_refresh_rebuilds_recent_hours_and_fills_history_a_chunk_at_a_time(
+async def test_a_refresh_builds_closed_hours_and_fills_history_a_chunk_at_a_time(
     async_db: AsyncSession, workspace: uuid.UUID
 ) -> None:
-    now = _HOUR + timedelta(days=3)
-    # Written by a statement no flush sees, as a deployment without the rollup would.
-    old = usage_row("old", workspace, at=_HOUR)
-    recent = usage_row("recent", workspace, at=now - timedelta(hours=1))
-    await async_db.execute(
-        insert(UsageLog),
-        [{key: value for key, value in vars(row).items() if not key.startswith("_")} for row in (old, recent)],
+    now = _HOUR + timedelta(days=3, minutes=10)
+    current = int(now.timestamp()) // HOUR_S
+    async_db.add_all(
+        [
+            usage_row("old", workspace, at=_HOUR),
+            usage_row("closed", workspace, at=now - timedelta(hours=1)),
+            usage_row("open", workspace, at=now - timedelta(minutes=1)),
+        ]
     )
     await async_db.commit()
     assert await cells(async_db) == []
 
-    async def refresh() -> int | None:
-        uow = UnitOfWork(async_db)
-        await get_usage_service(uow).refresh_rollup(now=now, recent_hours=6, backfill_hours=24)
-        return await UsageRollupRepository(async_db).covered_from()
+    async def refresh(at: datetime = now) -> Coverage | None:
+        await get_usage_service(UnitOfWork(async_db)).refresh_rollup(
+            now=at, settle=timedelta(minutes=5), recent_hours=6, backfill_hours=24
+        )
+        return await UsageRollupRepository(async_db).coverage()
 
-    current = int(now.timestamp()) // HOUR_S
-    assert await refresh() == current - 30
-    assert {cell.hour for cell in (await async_db.execute(select(UsageHourly))).scalars()} == {current - 1}
-    assert await refresh() == current - 54
-    # The third pass reaches the oldest row and stops there.
-    assert await refresh() == _FIRST
-    assert await refresh() == _FIRST
-    assert {cell.hour for cell in (await async_db.execute(select(UsageHourly))).scalars()} == {_FIRST, current - 1}
+    async def rows_by_hour() -> dict[int, int]:
+        return {cell.hour: cell.rows for cell in (await async_db.execute(select(UsageHourly))).scalars()}
+
+    assert await refresh() == Coverage(current - 30, current)
+    assert await rows_by_hour() == {current - 1: 1}
+
+    # Built again on the next pass, so a row landing in an hour already built is counted.
+    async_db.add(usage_row("late", workspace, at=now - timedelta(minutes=50)))
+    await async_db.commit()
+    assert await refresh() == Coverage(current - 54, current)
+    assert await rows_by_hour() == {current - 1: 2}
+
+    # Ten hours on, from where the last pass stopped; the backfill reaches the oldest row and stops there.
+    assert await refresh(now + timedelta(hours=10)) == Coverage(_FIRST, current + 10)
+    assert await refresh(now + timedelta(hours=10)) == Coverage(_FIRST, current + 10)
+    assert await rows_by_hour() == {_FIRST: 1, current - 1: 2, current: 1}

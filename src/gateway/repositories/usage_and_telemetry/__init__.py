@@ -16,12 +16,10 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     new_usage_row,
     settled_job_row,
 )
-from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
-    UsageRollupRepository,
-    install_usage_rollup,
-)
+from gateway.repositories.usage_and_telemetry.usage_rollup_repository import Coverage, UsageRollupRepository
 
 __all__ = [
+    "Coverage",
     "ReceiptRow",
     "ReceiptSessionRow",
     "RequestRows",
@@ -35,7 +33,6 @@ __all__ = [
     "UsageScope",
     "group_hours",
     "hour_of",
-    "install_usage_rollup",
     "new_usage_row",
     "settled_job_row",
 ]

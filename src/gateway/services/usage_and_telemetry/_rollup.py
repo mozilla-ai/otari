@@ -1,17 +1,18 @@
-"""Keep the hourly usage rollup complete: recent hours rebuilt, older history filled in."""
+"""Keep the hourly usage rollup complete: closed hours built, older history filled in."""
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.services.usage_and_telemetry._service import UsageService
 
-# Rebuilt on every pass. Writers keep cells exact as rows land, so this only has
-# to catch a row no writer added, such as one written by a deployment that
-# predates the rollup while a new one rolls out.
+# How long after an hour closes it is built: a usage row is stamped when its
+# request settles, and the batch log writer holds rows for seconds before writing them.
+SETTLE = timedelta(minutes=5)
+# Rebuilt on every pass, for a row that lands in an hour after it was built.
 RECENT_HOURS = 6
 # Filled per pass going back, so the first fill reads a week of the usage log at a
 # time rather than all of it at once. A week of the busiest deployment reads in
@@ -36,7 +37,7 @@ class UsageRollupRefresh:
         try:
             async with create_unit_of_work() as uow:
                 await self._build_service(uow).refresh_rollup(
-                    now=datetime.now(UTC), recent_hours=RECENT_HOURS, backfill_hours=BACKFILL_HOURS
+                    now=datetime.now(UTC), settle=SETTLE, recent_hours=RECENT_HOURS, backfill_hours=BACKFILL_HOURS
                 )
         except DATABASE_ERRORS as exc:
             logger.warning(

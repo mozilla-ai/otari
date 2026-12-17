@@ -1,10 +1,12 @@
 """Data access for ``usage_hourly``, the usage log summed by hour. Flushes, never commits.
 
-The cells are kept exact as the usage log changes:
+Requests write only their usage rows. The usage rollup worker builds each hour's
+cells once the hour has closed, and ``usage_hourly_coverage`` records the hours
+whose cells are complete. The cells are kept exact as rows already in those
+hours change:
 
-* every ORM insert of a usage row adds it to its cell in the same flush
-  (:func:`install_usage_rollup`), so a row and its cell commit or roll back together;
-* an insert that bypasses the ORM adds its rows with :meth:`UsageRollupRepository.add_rows`;
+* an insert that may land in a closed hour (external ingest carries its own
+  timestamps) adds its rows with :meth:`UsageRollupRepository.add_rows`;
 * a change to rows already written (an account's rows reassigned, imported rows
   repriced or deleted) rebuilds the hours it touched with
   :meth:`UsageRollupRepository.rebuild`.
@@ -17,20 +19,20 @@ cell and a pass over its rows agree by construction.
 import functools
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Never, cast
 
-from sqlalchemy import Connection, Select, Table, delete, event, func, select
+from sqlalchemy import Select, Table, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, UOWTransaction
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageHourly, UsageHourlyCoverage
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, usage_cells, usage_ids
+from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, usage_cells
 
 # Rows per statement when a flush adds many: the ids go into an ``IN`` list.
 _ADD_CHUNK = 500
@@ -59,7 +61,7 @@ def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
 
 @functools.cache
 def _add_statement(dialect: str) -> Any:
-    # Built once: a fresh build of this statement costs about a millisecond of CPU per flush.
+    # Built once: a fresh build of this statement costs about a millisecond of CPU.
     return _upsert(dialect, usage_cells(dialect, by_ids=True), replace=False)
 
 
@@ -76,6 +78,14 @@ def _hour_runs(hours: Iterable[int]) -> list[tuple[int, int]]:
         else:
             runs.append((hour, hour))
     return runs
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """Every usage row from ``from_hour`` up to, not including, ``through_hour`` is in a cell."""
+
+    from_hour: int
+    through_hour: int
 
 
 def _hour_start(hour: int) -> datetime:
@@ -141,33 +151,17 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
             return True
         return bool((await self.db.execute(select(func.pg_try_advisory_xact_lock(_LOCK_ID)))).scalar_one())
 
-    async def covered_from(self) -> int | None:
-        """The hour from which every usage row is in a cell, or None before any is built."""
+    async def coverage(self) -> Coverage | None:
+        """The hours whose cells hold every usage row, or None before any is built."""
         row = await self.db.get(UsageHourlyCoverage, _COVERAGE_ID)
-        return row.from_hour if row is not None else None
+        return Coverage(row.from_hour, row.through_hour) if row is not None else None
 
-    async def set_covered_from(self, hour: int) -> None:
+    async def set_coverage(self, coverage: Coverage) -> None:
         row = await self.db.get(UsageHourlyCoverage, _COVERAGE_ID)
         if row is None:
-            self.db.add(UsageHourlyCoverage(id=_COVERAGE_ID, from_hour=hour))
+            self.db.add(
+                UsageHourlyCoverage(id=_COVERAGE_ID, from_hour=coverage.from_hour, through_hour=coverage.through_hour)
+            )
         else:
-            row.from_hour = hour
+            row.from_hour, row.through_hour = coverage.from_hour, coverage.through_hour
         await self.db.flush()
-
-
-def _add_flushed(session: Session, _flush_context: UOWTransaction) -> None:
-    # After the flush, so the new rows are in the table to be read back, and on the
-    # flush's own connection, so the cells commit or roll back with them.
-    ids = usage_ids(session.new)
-    if not ids:
-        return
-    connection: Connection = session.connection()
-    statement = _add_statement(connection.dialect.name)
-    for chunk in _chunks(ids):
-        connection.execute(statement, {"ids": list(chunk)})
-
-
-def install_usage_rollup() -> None:
-    """Add every usage row an ORM session inserts to its cell. Idempotent."""
-    if not event.contains(Session, "after_flush", _add_flushed):
-        event.listen(Session, "after_flush", _add_flushed)

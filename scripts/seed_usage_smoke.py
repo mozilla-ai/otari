@@ -15,16 +15,15 @@ import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, delete
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import col
 
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.models.tenancy import Organization, Workspace
-from gateway.models.usage import UsageLog
+from gateway.models.usage import UsageHourly, UsageHourlyCoverage, UsageLog
 from gateway.models.users import User
-from gateway.repositories.usage_and_telemetry import install_usage_rollup
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 from gateway.services.pricing_service import gateway_tool_pricing_key
 
@@ -48,9 +47,6 @@ KEYS = [("key-prod", "alice"), ("key-staging", "bob"), ("key-batch", "carol")]
 engine = create_engine(URL)
 Session = sessionmaker(bind=engine)
 db = Session()
-# The seeded rows go back weeks, and a worker that has already covered those hours
-# never rebuilds them; the listener keeps their rollup cells in step as they land.
-install_usage_rollup()
 
 
 def default_workspace_id() -> uuid.UUID:
@@ -206,5 +202,9 @@ for _ in range(1500):
     )
     n += 1
 
+# The seeded rows go back weeks, into hours the rollup worker may already have built;
+# emptied, the rollup is built again over the worker's next passes.
+db.execute(delete(UsageHourly))
+db.execute(delete(UsageHourlyCoverage))
 db.commit()
 print(f"Seeded {n} usage rows into {URL} ({tool_rows} of them ran a gateway tool)")

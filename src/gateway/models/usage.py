@@ -244,12 +244,15 @@ class UsageHourly(Base):
 
 
 class UsageHourlyCoverage(Base):
-    """From which hour ``usage_hourly`` holds every row: one row, absent until the first hours are built."""
+    """The hours ``usage_hourly`` holds every row of, from ``from_hour`` up to ``through_hour``: one row, absent
+    until the first hours are built.
+    """
 
     __tablename__ = "usage_hourly_coverage"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     from_hour: Mapped[int] = mapped_column(BigInteger)
+    through_hour: Mapped[int] = mapped_column(BigInteger)
 
 
 class AgentTelemetry(Base):

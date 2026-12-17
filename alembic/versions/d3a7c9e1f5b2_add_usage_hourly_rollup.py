@@ -2,9 +2,9 @@
 
 ``usage_hourly`` sums the usage log by UTC hour and by every column a summary
 groups or filters by, so a summary over a month reads cells instead of every
-row. It starts empty: the usage rollup worker builds recent hours first and
-then fills older ones a chunk at a time, recording in
-``usage_hourly_coverage`` from which hour the cells are complete, so a deploy
+row. It starts empty: the usage rollup worker builds each hour once it has
+closed, and fills older ones a chunk at a time, recording in
+``usage_hourly_coverage`` which hours the cells are complete for, so a deploy
 never waits on a pass over the whole usage log.
 
 Revision ID: d3a7c9e1f5b2
@@ -81,6 +81,7 @@ def upgrade() -> None:
         "usage_hourly_coverage",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("from_hour", sa.BigInteger(), nullable=False),
+        sa.Column("through_hour", sa.BigInteger(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )
 
