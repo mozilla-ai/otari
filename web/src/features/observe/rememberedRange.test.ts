@@ -72,7 +72,7 @@ describe("searchWithRememberedRange", () => {
     expect(searchWithRememberedRange("requests", {})).toBeUndefined()
   })
 
-  it("lets a range, a start, an end or an open session in the URL win", () => {
+  it("lets a range, a start, an end, an open session or an open request in the URL win", () => {
     rememberRange("7d")
 
     for (const search of [
@@ -82,6 +82,7 @@ describe("searchWithRememberedRange", () => {
       { start_date: "2026-10-01T00:00:00.000Z" },
       { end_date: "2026-10-02T00:00:00.000Z" },
       { peek: "trace-1" },
+      { request: "req-1" },
     ]) {
       expect(searchWithRememberedRange("requests", search)).toBeUndefined()
     }

@@ -814,6 +814,27 @@ function ActivityPageContent({
     rememberRange(preset.key)
     applyPreset(preset)
   }
+  // The restored range stays in the URL even when it is the default: a bare URL
+  // reopens on the remembered range, not the one on screen.
+  const restoreExtent = (preset: RangePreset) => {
+    if (preset.key === range && !startParam && !endParam) {
+      applyPreset(preset)
+      return
+    }
+    navigate({
+      to: ".",
+      search: (prev) => {
+        const next: DashboardSearch = {
+          ...(prev as DashboardSearch),
+          range: preset.key,
+        }
+        delete next.start_date
+        delete next.end_date
+        return next
+      },
+      replace: true,
+    })
+  }
   const pickCustom = (startIso: string, endIso: string) =>
     url.patch({ start_date: startIso, end_date: endIso })
 
@@ -960,7 +981,7 @@ function ActivityPageContent({
             onPreset={pickPreset}
             onSelectRange={pickCustom}
             onSelectFull={() =>
-              extentPreset ? applyPreset(extentPreset) : undefined
+              extentPreset ? restoreExtent(extentPreset) : undefined
             }
             series={timelineSeries}
             bucket={extentBucket}

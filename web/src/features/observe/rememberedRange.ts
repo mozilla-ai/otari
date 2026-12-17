@@ -28,7 +28,8 @@ export function rememberRange(key: string): void {
 
 /**
  * The search a view should be opened with so it lands on the remembered preset,
- * or undefined when the URL already names a window or a session to open, or
+ * or undefined when the URL already names a window, a session or a request to
+ * open, or
  * nothing differs from the default.
  */
 export function searchWithRememberedRange(
@@ -39,7 +40,8 @@ export function searchWithRememberedRange(
     search.range !== undefined ||
     search.start_date !== undefined ||
     search.end_date !== undefined ||
-    search.peek !== undefined
+    search.peek !== undefined ||
+    search.request !== undefined
   ) {
     return undefined
   }
