@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from langchain_core.tools import BaseTool, BaseToolkit, ToolException
+from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ._config import gateway_settings
@@ -19,8 +20,32 @@ from ._config import gateway_settings
 if TYPE_CHECKING:
     from . import ChatOtari
 
-_Authorize = Callable[[str, str, str, dict[str, Any]], bool]
+_Authorize = Callable[[str, str, str, dict[str, Any], str], bool]
 _UNKNOWN = "Otari MCP execution outcome_unknown. Do not retry automatically."
+
+
+class OtariMCPSignInRequired(ToolException):
+    """The authenticated user needs to connect their stored MCP account."""
+
+    def __init__(self, url: str | None) -> None:
+        super().__init__("Otari MCP sign-in required. Execution not_started.")
+        self.sign_in_url = SecretStr(url) if url else None
+
+
+def _check_sign_in(response: httpx.Response) -> None:
+    if response.status_code != 403:
+        return
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return
+    if (
+        isinstance(body, dict)
+        and body.get("code") == "mcp_sign_in_required"
+        and body.get("execution_state") == "not_started"
+    ):
+        url = body.get("sign_in_url")
+        raise OtariMCPSignInRequired(url if isinstance(url, str) else None)
 
 
 class _Definition(BaseModel):
@@ -43,6 +68,7 @@ def _alias(server_id: UUID, name: str) -> str:
 
 
 def _result(response: httpx.Response) -> dict[str, Any]:
+    _check_sign_in(response)
     try:
         body = response.json()
     except (ValueError, RecursionError):
@@ -54,7 +80,6 @@ def _result(response: httpx.Response) -> dict[str, Any]:
             hint = {
                 "mcp_server_changed": "Rediscover tools and obtain fresh authorization.",
                 "mcp_tool_not_allowed": "Tool access denied.",
-                "mcp_sign_in_required": "Sign in to the MCP server.",
             }.get(str(body.get("code")), "")
             raise ToolException(f"Otari MCP execution not_started (HTTP {response.status_code}). {hint}".rstrip())
         raise ToolException(_UNKNOWN)
@@ -66,7 +91,7 @@ def _result(response: httpx.Response) -> dict[str, Any]:
 
 
 class OtariMCPToolkit(BaseToolkit):
-    """Discover one stored server. authorize(server_id, revision, remote_name, arguments) must return True."""
+    """Require authorize(server_id, revision, remote_name, arguments, execution_id) to return True."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     server_id: UUID
@@ -114,6 +139,7 @@ class OtariMCPToolkit(BaseToolkit):
         return self._tools(await self._asend())
 
     def _tools(self, response: httpx.Response) -> list[BaseTool]:
+        _check_sign_in(response)
         if not response.is_success:
             raise ToolException(f"Otari MCP discovery failed (HTTP {response.status_code}).")
         try:
@@ -130,9 +156,20 @@ class OtariMCPToolkit(BaseToolkit):
             schema = definition.input_schema
             if alias in tools:
                 raise ToolException("Ambiguous MCP tool name.")
-            if schema.setdefault("type", "object") != "object" or not isinstance(schema.get("properties", {}), dict):
-                raise ToolException("Unsupported MCP tool schema.")
-            # BaseTool.args indexes properties even for tools that take no arguments.
+            if "$ref" in schema:
+                try:
+                    schema = dereference_refs(schema)
+                except (KeyError, ValueError, TypeError, IndexError, RecursionError):
+                    warnings.warn(f"Skipping MCP tool {alias} with an invalid schema reference.", stacklevel=3)
+                    continue
+            if (
+                not isinstance(schema, dict)
+                or schema.get("type", "object") != "object"
+                or not isinstance(schema.get("properties", {}), dict)
+            ):
+                warnings.warn(f"Skipping MCP tool {alias} with an unsupported schema.", stacklevel=3)
+                continue
+            schema.setdefault("type", "object")
             schema.setdefault("properties", {})
             tools[alias] = _MCPTool(
                 name=alias,
@@ -173,8 +210,11 @@ class _MCPTool(BaseTool):
         except (ValueError, TypeError, RecursionError):
             raise ToolException("Expected JSON arguments for an MCP tool.") from None
         server_id = str(self.toolkit.server_id)
+        execution_id = str(uuid4())
         try:
-            allowed = self.toolkit.authorize(server_id, self.server_revision, self.remote_name, json.loads(snapshot))
+            allowed = self.toolkit.authorize(
+                server_id, self.server_revision, self.remote_name, json.loads(snapshot), execution_id
+            )
         except Exception:
             raise ToolException("MCP authorization failed.") from None
         if allowed is not True:
@@ -184,7 +224,7 @@ class _MCPTool(BaseTool):
             "server_revision": self.server_revision,
             "tool_name": self.remote_name,
             "arguments": json.loads(snapshot),
-            "client_execution_id": str(uuid4()),
+            "client_execution_id": execution_id,
         }
 
     def _run(self, /, **arguments: Any) -> dict[str, Any]:

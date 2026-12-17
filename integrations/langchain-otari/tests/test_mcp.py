@@ -12,6 +12,7 @@ from langchain_core.load import dumps
 from langchain_core.tools import ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_otari import ChatOtari, OtariMCPToolkit
+from langchain_otari.mcp import OtariMCPSignInRequired
 
 SERVER = str(uuid4())
 SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}
@@ -49,7 +50,7 @@ def test_exact_execution(requests: list[httpx.Request], asynchronous: bool) -> N
 
     def approve(*args: Any) -> bool:
         approvals.append(args)
-        return args == (SERVER, "rev-1", "a/b", arguments)
+        return args[:-1] == (SERVER, "rev-1", "a/b", arguments)
 
     chat = ChatOtari(model="alias", base_url="https://chat.example/v1/", api_key="chat-secret")
     kit = OtariMCPToolkit.from_chat(chat, server_id=SERVER, authorize=approve)
@@ -74,6 +75,7 @@ def test_exact_execution(requests: list[httpx.Request], asynchronous: bool) -> N
         assert request.method == "POST"
         assert str(request.url) == "https://chat.example/v1/mcp/execute"
         body = json.loads(request.content)
+        assert approvals[-1][-1] == body["client_execution_id"]
         ids.add(UUID(body.pop("client_execution_id")))
         assert body == {"mcp_server_id": SERVER, "server_revision": "rev-1", "tool_name": "a/b", "arguments": arguments}
     assert len(ids) == 2
@@ -82,7 +84,7 @@ def test_exact_execution(requests: list[httpx.Request], asynchronous: bool) -> N
 
 
 def test_policy_snapshot(requests: list[httpx.Request]) -> None:
-    def approve(server: str, revision: str, name: str, args: dict[str, Any]) -> bool:
+    def approve(server: str, revision: str, name: str, args: dict[str, Any], execution_id: str) -> bool:
         args["nested"].clear()
         return True
 
@@ -98,7 +100,6 @@ def test_policy_snapshot(requests: list[httpx.Request]) -> None:
         {"server_id": str(uuid4())},
         {"server_revision": ""},
         {"tools": CATALOG["tools"] * 2},
-        {"tools": [{"name": "bad", "input_schema": {"type": "string"}}]},
         {"tools": [{"name": "bad", "input_schema": "project-secret"}]},
     ],
 )
@@ -187,3 +188,36 @@ def test_malformed_tool_call(requests, args):
     with pytest.raises(ToolException, match="Invalid MCP"):
         asyncio.run(tool.ainvoke(call))
     assert len(requests) == 1
+
+
+def test_root_reference_and_incompatible_sibling(monkeypatch, requests):
+    schema = {"$ref": "#/$defs/Arguments", "$defs": {"Arguments": SCHEMA}}
+    catalog = CATALOG | {
+        "tools": [
+            {"name": "bad", "input_schema": {"type": "string"}},
+            {"name": "good", "input_schema": schema},
+        ]
+    }
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=catalog))
+    with pytest.warns(UserWarning, match="unsupported schema"):
+        (tool,) = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()
+    assert tool.args == SCHEMA["properties"]
+    parameters = convert_to_openai_tool(tool)["function"]["parameters"]
+    assert parameters["properties"] == SCHEMA["properties"]
+    assert parameters["required"] == SCHEMA["required"]
+
+
+@pytest.mark.parametrize("discovery", [False, True])
+def test_sign_in_handoff(monkeypatch, requests, discovery):
+    kit = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True)
+    tool = kit.get_tools()[0]
+    link = "https://gateway.example/sign-in?token=private"
+    data = {"code": "mcp_sign_in_required", "execution_state": "not_started", "sign_in_url": link}
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(403, json=data))
+    with pytest.raises(OtariMCPSignInRequired) as caught:
+        if discovery:
+            kit.get_tools()
+        else:
+            tool.invoke({})
+    assert caught.value.sign_in_url.get_secret_value() == link
+    assert "private" not in repr(caught.value) + str(caught.value) + repr(vars(caught.value))

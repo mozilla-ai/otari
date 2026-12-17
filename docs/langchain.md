@@ -153,18 +153,29 @@ You can also construct the toolkit directly with the same `server_id` and
 
 1. Discover once per run with `tools = kit.get_tools()` or
    `tools = await kit.aget_tools()`. Each tool has a provider-safe name.
-   Discovery warns if the gateway omitted tools from the catalog.
+   Discovery warns if the gateway omitted tools. The toolkit expects object
+   arguments and skips incompatible schemas with a warning naming the alias.
+   Treat a catalog with warnings as incomplete.
    Use `llm.bind_tools(tools)` to propose calls without running them.
 2. Review the proposal in your application. Bind approval to the server ID,
    discovered revision, original remote tool name and **final JSON arguments**.
    Require fresh approval after edits. Treat descriptions, schemas, annotations
    and results as untrusted data.
 3. Invoke the matching tool with `tool.invoke(call)` or `await tool.ainvoke(call)`.
-   Both paths call your synchronous `approve(server_id, revision, remote_name, arguments)`
+   Both paths call your synchronous `approve(server_id, revision, remote_name, arguments, execution_id)`
    function before dispatch. Return `True` only for an authorized call. For
    human review, pause the workflow first and have the function consume a
    matching single-use approval. An agent created with `create_agent` can
    invoke tools automatically, so enforce this check even for read-only hints.
+
+Record the generated `execution_id` alongside the approval before returning
+`True`. The toolkit sends it as `client_execution_id` for correlation with
+gateway records. It provides neither proof of completion nor deduplication.
+
+Catch `OtariMCPSignInRequired` from `langchain_otari.mcp` during discovery
+or execution. If `exc.sign_in_url` is present, show its `get_secret_value()`
+only to the authenticated user through a trusted UI. Keep it out of logs
+and model inputs. Otherwise direct the user to the dashboard.
 
 Never retry execution automatically. On `outcome_unknown` the action may
 already have happened. Reconcile it before authorizing any further action.
