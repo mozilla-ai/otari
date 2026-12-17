@@ -189,6 +189,19 @@ def test_the_transport_refuses_a_private_destination_before_connecting() -> None
     asyncio.run(go())
 
 
+def test_the_transport_serves_an_endpoint_written_as_ipv4_shorthand() -> None:
+    async def go() -> None:
+        seen: list[httpx.Request] = []
+        transport = _streaming_transport([b"{}"], seen)
+        async with httpx.AsyncClient(transport=transport) as client:
+            response = await client.post("https://16843009/v1/chat/completions", json={})
+        assert response.status_code == 200
+        assert [request.url.host for request in seen] == ["1.1.1.1"]
+        assert seen[0].headers["Host"] == "16843009"
+
+    asyncio.run(go())
+
+
 def test_the_client_follows_no_redirect_and_is_shared_within_a_loop() -> None:
     async def go() -> None:
         client = owned_endpoint_http_client()

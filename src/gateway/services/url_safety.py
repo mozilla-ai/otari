@@ -24,7 +24,7 @@ def redact_url_secrets(value: str) -> str:
     try:
         parts = urlsplit(value)
     except ValueError:
-        return value
+        return "***"
 
     netloc = parts.netloc
     if parts.username is not None or parts.password is not None:
@@ -45,6 +45,26 @@ def redact_url_secrets(value: str) -> str:
     if netloc == parts.netloc and query == parts.query:
         return value
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def redact_chained_url_secrets(value: str) -> str:
+    """fsspec chains URLs with ``::`` and each link can carry its own credentials. A ``::`` inside a
+    password or a query value splits it across two links, so a chain with a link that does not stand
+    alone, or with a query or fragment before its last link, is masked whole.
+    """
+    links = value.split("::")
+    if not all(_is_whole_link(link) for link in links) or any("?" in link or "#" in link for link in links[:-1]):
+        return "***"
+    return "::".join(redact_url_secrets(link) for link in links)
+
+
+def _is_whole_link(link: str) -> bool:
+    try:
+        parts = urlsplit(link)
+        _ = parts.port
+    except ValueError:
+        return False
+    return bool(parts.netloc) or "@" not in link.partition("/")[0]
 
 
 class UnsafeURLError(ValueError): ...

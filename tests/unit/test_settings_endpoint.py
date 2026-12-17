@@ -293,6 +293,42 @@ def test_config_view_redacts_url_credentials() -> None:
     assert GatewayConfig().database_url.startswith("sqlite:///")
 
 
+@pytest.mark.parametrize(
+    ("files_url", "shown"),
+    [
+        ("sftp://deploy:s3cr3t-pw@files.internal/otari", "sftp://deploy:***@files.internal/otari"),
+        (
+            "simplecache::sftp://deploy:s3cr3t-pw@files.internal/otari",
+            "simplecache::sftp://deploy:***@files.internal/otari",
+        ),
+        ("sftp://deploy:s3cr3t::pw@files.internal/otari", "***"),
+        ("sftp://deploy::s3cr3t-pw@files.internal/otari", "***"),
+        ("sftp://deploy:12::s3cr3t-pw@files.internal/otari", "***"),
+        ("sftp://deploy:s3cr3t::pw@[bad/path", "***"),
+        ("sftp://deploy:s3cr3t-pw::s3://bucket/otari", "***"),
+        ("simplecache::file:///srv/otari@files", "simplecache::file:///srv/otari@files"),
+        ("https://files.internal/otari?token=prefix::suffix", "***"),
+        ("https://files.internal/otari#token=prefix::suffix", "***"),
+    ],
+    ids=[
+        "single",
+        "chained",
+        "colon-split",
+        "empty-password-split",
+        "numeric-split",
+        "unparseable",
+        "no-host",
+        "at-in-path",
+        "query-split",
+        "fragment-split",
+    ],
+)
+def test_files_url_credentials_are_redacted_in_the_settings_view(files_url: str, shown: str) -> None:
+    by_key = {field.key: str(field.value) for field in _config_fields(GatewayConfig(files_url=files_url))}
+
+    assert by_key["files_url"] == shown
+
+
 def test_config_view_redacts_token_in_username_and_query() -> None:
     # A bearer token can live in the username position (no colon) or in a query
     # param, not just the password slot. All must be masked. Query values are
