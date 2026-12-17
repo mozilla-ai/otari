@@ -33,6 +33,7 @@ function gateCheck(gateId: string) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  window.localStorage.clear()
 })
 
 // Answers one route with a 500 and leaves every other read to `mockApi`. The
