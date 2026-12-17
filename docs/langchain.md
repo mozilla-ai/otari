@@ -44,6 +44,19 @@ or your own gateway.
 | otari.ai EU | `https://eu.api.otari.ai/api/v1` |
 | Local example | `http://localhost:8000/api/v1` |
 
+Use HTTPS for all adapters. HTTP works on `localhost` and loopback IPs.
+For an internal HTTP gateway on a trusted network, set
+`OTARI_TRUSTED_HTTP_BASE_URL` to the exact gateway URL, including its path
+and any trailing slash. Separate multiple exact URLs with spaces. This
+opt-in sends credentials and request data in cleartext. Keep it unset on
+untrusted networks. The MCP toolkit uses its own clients, even with `from_chat()`.
+It honors environment proxies for HTTPS and connects directly for HTTP.
+For other adapters, include trusted HTTP hosts in `NO_PROXY`.
+
+Configure the final API URL directly. Chat and embedding clients do not
+follow redirects. Custom HTTP clients must disable automatic redirects.
+A nonempty `base_url` takes precedence over `openai_api_base`.
+
 Explicit `api_key` and `base_url` arguments override the environment.
 `ChatOtari` never reads `OPENAI_API_KEY`.
 
@@ -135,6 +148,61 @@ agent = create_agent(ChatOtari(model="openai:gpt-4o"), tools=[get_weather])
 result = agent.invoke({"messages": [{"role": "user", "content": "What is the weather in Paris?"}]})
 print(result["messages"][-1].content)
 ```
+
+### Stored MCP servers
+
+Choose who runs the tool loop. For **managed MCP**, pass
+`mcp_server_ids=[server_id]` to `ChatOtari` or to a single `invoke` or `ainvoke`
+call. Use the UUID from the stored server's page. A per-call list replaces the
+model default, and an empty list clears the explicit selection. Supplying
+both the named option and `extra_body.mcp_server_ids` raises an error.
+To use the raw list instead of a default, pass `mcp_server_ids=None`. Otari can
+still [attach servers automatically](mcp.md). Managed calls run inside the
+gateway, outside your LangChain approval hooks.
+
+For **application approval**, use [caller-orchestrated MCP](mcp.md#caller-orchestrated-mcp).
+Keep the server out of managed requests and automatic attachments. With a
+`ChatOtari` instance named `llm`, import `OtariMCPToolkit` from `langchain_otari`
+and create `kit = OtariMCPToolkit.from_chat(llm, server_id=server_id, authorize=approve)`.
+You can also construct the toolkit directly with the same `server_id` and
+`authorize` arguments and your Otari environment variables.
+
+1. Discover once per run with `tools = kit.get_tools()` or
+   `tools = await kit.aget_tools()`. Each tool has a provider-safe name.
+   Discovery warns if the gateway omitted tools. The toolkit expects object
+   arguments and skips incompatible schemas with a warning naming the alias.
+   Local JSON pointers to objects are expanded within a depth limit of 32
+   and a per-tool work limit that counts repeated references. Invalid,
+   recursive or oversized schemas are skipped, as are nested `$id` resources
+   and conflicting constraints beside a reference. Treat a catalog with warnings
+   as incomplete.
+   Use `llm.bind_tools(tools)` to propose calls without running them.
+   For other OpenAI-compatible chat adapters, pass
+   `[tool.as_openai_tool() for tool in tools]` when a schema contains literal
+   `$ref` values. Generic LangChain conversion can interpret them as pointers.
+2. Review the proposal in your application. Bind approval to the server ID,
+   discovered revision, original remote tool name and **final JSON arguments**.
+   Require fresh approval after edits. Treat descriptions, schemas, annotations
+   and results as untrusted data.
+3. Invoke the matching tool with `tool.invoke(call)` or `await tool.ainvoke(call)`.
+   Both paths call your synchronous `approve(server_id, revision, remote_name, arguments, execution_id)`
+   function before dispatch. Return `True` only for an authorized call. For
+   human review, pause the workflow first and have the function consume a
+   matching single-use approval. An agent created with `create_agent` can
+   invoke tools automatically, so enforce this check even for read-only hints.
+
+Record the generated `execution_id` alongside the approval before returning
+`True`. The toolkit sends it as `client_execution_id` for correlation with
+gateway records. It provides neither proof of completion nor deduplication.
+
+Catch `OtariMCPSignInRequired` from `langchain_otari.mcp` during discovery
+or execution. If `exc.sign_in_url` is present, show its `get_secret_value()`
+only to the authenticated user through a trusted UI. Keep it out of logs
+and model inputs. Otherwise direct the user to the dashboard.
+
+Never retry execution automatically. On `outcome_unknown` the action may
+already have happened. Reconcile it before authorizing any further action.
+For a changed server, rediscover and review the new proposal.
 
 ### Web search and fetch
 
