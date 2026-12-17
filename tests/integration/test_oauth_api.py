@@ -1168,7 +1168,10 @@ def test_a_linked_sign_in_proves_an_address_an_operator_link_left_unproved(
     assert redeemed.status_code == 204, redeemed.text
     unproved_cookie = _signed_in_cookie(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
     db_session.expire_all()
-    _give_a_passkey_and_a_reset_link(db_session, _identity(db_session, "ada@example.com"))
+    unproved = _identity(db_session, "ada@example.com")
+    # What the link's redeemer agreed to, which the owner never did.
+    unproved.ip_consented_at, unproved.consent_ip, unproved.consent_country = datetime.now(UTC), "203.0.113.9", "DE"
+    _give_a_passkey_and_a_reset_link(db_session, unproved)
 
     signed_in = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
     assert signed_in.status_code == 200, signed_in.text
@@ -1188,6 +1191,7 @@ def test_a_linked_sign_in_proves_an_address_an_operator_link_left_unproved(
     assert after.hashed_password is None
     assert after.password_reset_token_hash is None
     assert _passkeys(db_session, after) == []
+    assert (after.ip_consented_at, after.consent_ip, after.consent_country) == (None, None, None)
 
 
 def test_a_linked_sign_in_keeps_a_proven_password(

@@ -1,13 +1,16 @@
 """An MCP client discovers Otari's sign-in, registers itself, and signs in as its person, read-only."""
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from apron_auth.pkce import generate_code_challenge as pkce_challenge
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.models.identity import BlockedEmail, EmailAssertion, OAuthIdentityLink
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 from .conftest import build_test_client
@@ -189,6 +192,44 @@ def test_a_refresh_token_used_twice_ends_the_sign_in(client: TestClient, world: 
     # The rotation that already happened is ended too, since either side may hold the stolen copy.
     assert _renew(client, client_id, renewed["refresh_token"]).status_code == 400
     assert _get_context(client, renewed["access_token"]).status_code == 401
+
+
+def test_a_refresh_token_replayed_after_later_rotations_ends_the_sign_in(client: TestClient, world: _World) -> None:
+    client_id, token = _sign_in(client, world)
+    first = _renew(client, client_id, token["refresh_token"]).json()
+    second = _renew(client, client_id, first["refresh_token"]).json()
+    third = _renew(client, client_id, second["refresh_token"]).json()
+
+    assert _renew(client, client_id, token["refresh_token"]).status_code == 400
+    assert _get_context(client, third["access_token"]).status_code == 401
+    assert _renew(client, client_id, third["refresh_token"]).status_code == 400
+
+
+@pytest.mark.parametrize("address", ["own", "asserted"])
+def test_an_approval_does_not_sign_in_an_account_blocked_before_it_is_redeemed(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session], address: str
+) -> None:
+    client_id = _register(client).json()["client_id"]
+    code = _code(_approve(client, world, client_id))
+    with db_session_factory() as db:
+        if address == "own":
+            db.add(BlockedEmail(pattern="alpha.test"))
+        else:
+            db.add(
+                OAuthIdentityLink(
+                    provider="google",
+                    subject="member",
+                    user_id=world.users["alpha_member"],
+                    asserted_email="member@blocked.example",
+                    email_assertion=EmailAssertion.VERIFIED,
+                )
+            )
+            db.add(BlockedEmail(pattern="blocked.example"))
+        db.commit()
+
+    refused = _redeem(client, client_id, code)
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_grant"
 
 
 def test_a_refresh_token_renews_only_its_own_client(client: TestClient, world: _World) -> None:

@@ -1,4 +1,4 @@
-"""A workspace admin demoted while a settings write waits on the workspace lock must be refused."""
+"""A workspace admin demoted or suspended while a settings write waits on the workspace lock must be refused."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from sqlmodel import SQLModel, col
 
 import gateway.models  # noqa: F401 - registers every table on the metadata
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError
-from gateway.models.tenancy import User, Workspace, WorkspaceMember
+from gateway.models.tenancy import OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.tools import WorkspaceMcpServer, WorkspaceMcpServerOverride
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
@@ -70,8 +70,9 @@ async def _seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[uuid.UUID, 
         return admin.id, workspace.id, server.id
 
 
+@pytest.mark.parametrize("change", ["demoted", "suspended"])
 async def test_workspace_settings_write_rechecks_management_after_the_workspace_lock(
-    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     admin_id, workspace_id, server_id = await _seed(sessions)
     monkeypatch.setattr(AttachedMcpServerIndex, "refresh_after_write", AsyncMock())
@@ -88,14 +89,21 @@ async def test_workspace_settings_write_rechecks_management_after_the_workspace_
             if not demoted:
                 demoted = True
                 async with sessions() as other:
-                    await other.execute(
-                        update(WorkspaceMember)
-                        .where(
-                            col(WorkspaceMember.workspace_id) == workspace_id,
-                            col(WorkspaceMember.user_id) == admin_id,
+                    if change == "demoted":
+                        await other.execute(
+                            update(WorkspaceMember)
+                            .where(
+                                col(WorkspaceMember.workspace_id) == workspace_id,
+                                col(WorkspaceMember.user_id) == admin_id,
+                            )
+                            .values(role="member")
                         )
-                        .values(role="member")
-                    )
+                    else:
+                        await other.execute(
+                            update(OrganizationMember)
+                            .where(col(OrganizationMember.user_id) == admin_id)
+                            .values(status="suspended")
+                        )
                     await other.commit()
             await original_lock(repository, target_workspace_id)
 
@@ -123,6 +131,6 @@ async def test_workspace_settings_write_rechecks_management_after_the_workspace_
             .scalars()
             .all()
         )
-        assert rows == [], "a demoted admin's settings write must not land"
+        assert rows == [], f"a {change} admin's settings write must not land"
         workspace = await check.get(Workspace, workspace_id)
         assert workspace is not None

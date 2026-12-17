@@ -20,7 +20,11 @@ from gateway.exceptions.identity_exceptions import (
 )
 from gateway.models.identity import MAX_ACCESS_TOKEN_NAME_LENGTH, PersonalAccessToken
 from gateway.models.tenancy import User
-from gateway.repositories.identity import DashboardSessionRepository, PersonalAccessTokenRepository
+from gateway.repositories.identity import (
+    DashboardSessionRepository,
+    OAuthIdentityLinkRepository,
+    PersonalAccessTokenRepository,
+)
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
 from gateway.services.identity._blocklist import EmailBlocklist
 
@@ -48,11 +52,12 @@ class PersonalAccessTokenService:
         sessions: DashboardSessionRepository,
         members: OrganizationMemberRepository,
         blocklist: EmailBlocklist,
+        links: OAuthIdentityLinkRepository,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.uow, self.tokens, self.users = uow, tokens, users
-        self.sessions, self.members, self.blocklist = sessions, members, blocklist
+        self.sessions, self.members, self.blocklist, self.links = sessions, members, blocklist, links
         self.clock = clock
 
     async def create(
@@ -86,6 +91,16 @@ class PersonalAccessTokenService:
             )
         return row, token
 
+    async def owner_blocked(self, user_id: uuid.UUID) -> bool:
+        """Ask before any lock on the account, inside the block that signs it in: a block holds the
+        blocklist lock exclusive while it locks accounts, and commits either before this read or
+        after the sign-in, deleting its token. Every address a block matches is read.
+        """
+        async with self.uow:
+            email = await self.users.email_of(user_id)
+            addresses = {address for address in (email, *await self.links.asserted_addresses_of(user_id)) if address}
+            return bool(await self.blocklist.blocked_among(addresses))
+
     async def sign_in_client(
         self,
         user_id: uuid.UUID,
@@ -98,11 +113,6 @@ class PersonalAccessTokenService:
         access, refresh = MCP_ACCESS_TOKEN_PREFIX + generate_token(), MCP_REFRESH_TOKEN_PREFIX + generate_token()
         now = self.clock()
         async with self.uow:
-            # The blocklist's lock before the account lock, as a block takes it exclusive: a block
-            # commits either before this (and is read here) or after it (and deletes the token).
-            email = await self.users.email_of(user_id)
-            if email and await self.blocklist.blocked_among({email}):
-                return None
             owner = await self.users.get_locked(user_id)
             if owner is None or not owner.is_active:
                 return None
