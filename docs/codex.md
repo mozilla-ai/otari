@@ -177,6 +177,9 @@ still apply.
   If you run multiple gateway instances with shared idempotency records,
   upgrade them all before enabling the header. A retry sent to a different
   version can return HTTP 422 because older versions ignore the header.
+  During a rollback, keep an upgraded gateway available for retries with
+  the original header and key until those records expire. A new key can
+  cause another provider call and charge.
 - Otari translates namespaced functions for Chat Completions providers.
   For custom tools or other unsupported Responses features, choose a provider
   with native support.

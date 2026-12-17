@@ -665,7 +665,6 @@ async def create_response(
         )
         if tools.omitted_search:
             adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
-        apply_reasoning_preference(request_fields, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal
@@ -688,15 +687,20 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
-    prepare_kwargs = None
+    copy_files = None
     if interpreter_inputs:
         assert files is not None and config.provider_account_pepper is not None
-        prepare_kwargs = interpreter_copies_step(
+        copy_files = interpreter_copies_step(
             files=files,
             inputs=interpreter_inputs,
             accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
             render=partial(domain_error, _ADAPTER),
         )
+
+    async def prepare_kwargs(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        apply_reasoning_preference(kwargs, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
+        return await copy_files(instance, kwargs) if copy_files is not None else kwargs
+
     stream = bool(request_body.stream)
 
     if stream:

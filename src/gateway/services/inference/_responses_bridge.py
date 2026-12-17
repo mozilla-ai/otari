@@ -618,12 +618,13 @@ def _chat_tool_choice(raw: Any, provider: str, echo: _ResponseEcho) -> Any:
             if echo.identities.get(qualified) != (namespace, name):
                 raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
             name = qualified
-        elif name not in echo.identities:
+        elif echo.identities.get(name) != (None, name):
             matches = [alias for alias, (_, original) in echo.identities.items() if original == name]
             if len(matches) > 1:
                 raise UnsupportedParameterError("ambiguous namespace tool_choice", provider, _BRIDGE_NOTE)
-            if matches:
-                name = matches[0]
+            if not matches:
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            name = matches[0]
         return {"type": "function", "function": {"name": name}}
     raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
 

@@ -1566,7 +1566,14 @@ def test_codex_search_on_a_streamed_chat_completion(
 
 
 @pytest.mark.parametrize("omit", [False, True])
-def test_codex_plan_effort_on_bridged_stream(client: TestClient, api_key_header: dict[str, str], omit: bool) -> None:
+def test_codex_plan_effort_on_bridged_stream(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    omit: bool,
+) -> None:
+    monkeypatch.setitem(test_config.providers["mistral"], "reasoning", {"effort": "high"})
     captured: dict[str, Any] = {}
 
     async def chunks() -> AsyncIterator[ChatCompletionChunk]:
@@ -1615,3 +1622,27 @@ def test_omit_effort_preserves_other_native_reasoning_options(
         assert kwargs["reasoning"] == {"summary": summary}
     else:
         assert "reasoning" not in kwargs
+
+
+def test_omit_effort_applies_after_provider_defaults_without_changing_them(
+    client: TestClient, api_key_header: dict[str, str], test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defaults = {
+        "reasoning": {"effort": "high", "summary": "auto"},
+        "reasoning_effort": "high",
+        "extra_body": {"reasoning_effort": "medium", "reasoning": {"effort": "low"}, "top_k": 5},
+    }
+    monkeypatch.setitem(test_config.providers, "openai", {**test_config.providers["openai"], **defaults})
+    provider = AsyncMock(return_value=_response())
+    with patch("gateway.api.routes.responses.aresponses", new=provider):
+        for headers in ({**api_key_header, "Otari-Omit-Reasoning-Effort": "true"}, api_key_header):
+            response = client.post(f"{API_ROOT}/responses", json={"model": _MODEL, "input": "Plan"}, headers=headers)
+            assert response.status_code == 200, response.text
+    omitted, normal = [call.kwargs for call in provider.await_args_list]
+    assert "reasoning_effort" not in omitted
+    assert omitted["reasoning"] == {"summary": "auto"}
+    assert omitted["extra_body"] == {"top_k": 5}
+    assert normal["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert normal["reasoning_effort"] == "high"
+    assert normal["extra_body"]["reasoning"] == {"effort": "low"}
+    assert normal["extra_body"]["reasoning_effort"] == "medium"

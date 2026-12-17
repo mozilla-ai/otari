@@ -960,6 +960,19 @@ def test_responses_runs_otaris_search_for_a_fallback_without_one(
     assert len(seen.web_backends) == 1
 
 
+def test_omit_effort_reaches_the_fallback_tool_loop(
+    client: TestClient, api_key_header: dict[str, str], test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for provider in ("openai", "mistral"):
+        monkeypatch.setitem(test_config.providers[provider], "extra_body", {"reasoning_effort": "high", "top_k": 5})
+    headers = {**api_key_header, "originator": "codex_exec", "Otari-Omit-Reasoning-Effort": "true"}
+    response, seen = _post_responses(client, headers, _responses_body(), provider_fails=True)
+    assert response.status_code == 200, response.text
+    [native] = seen.provider_calls
+    [(fallback, _)] = seen.loop_calls
+    assert native["extra_body"] == fallback["extra_body"] == {"top_k": 5}
+
+
 def test_responses_decides_two_models_of_one_provider_apart(client: TestClient, api_key_header: dict[str, str]) -> None:
     body = {**_responses_body(), "model": "deepseek-pro-then-flash"}
     response, seen = _post_responses(client, _auto(api_key_header, "search"), body, provider_fails=True)

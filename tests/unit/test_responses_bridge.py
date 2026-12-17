@@ -1472,6 +1472,31 @@ async def test_namespace_tool_choice_uses_declared_chat_name(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowlist", [False, True])
+@pytest.mark.parametrize("declared", [False, True])
+async def test_chat_alias_cannot_select_a_different_responses_function(allowlist: bool, declared: bool) -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    choice: dict[str, Any] = {"type": "function", "name": "crm__lookup"}
+    tools = [{"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]}]
+    if declared:
+        tools.append({"type": "namespace", "name": "mail", "description": "Inbox", "tools": [choice]})
+    if allowlist:
+        choice = {"type": "allowed_tools", "mode": "auto", "tools": [choice]}
+    captured: dict[str, Any] = {}
+    request = _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools, tool_choice=choice)
+    if not declared:
+        with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+            await request
+        assert not captured
+        return
+    await request
+    sent = captured["tool_choice"]
+    if allowlist:
+        [sent] = sent["allowed_tools"]["tools"]
+    assert sent == {"type": "function", "function": {"name": "mail__crm__lookup"}}
+
+
+@pytest.mark.asyncio
 async def test_allowed_tools_uses_chat_names_without_expanding_the_allowlist() -> None:
     lookup = {"type": "function", "name": "lookup"}
     tools = [
