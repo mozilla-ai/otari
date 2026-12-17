@@ -1,6 +1,8 @@
+from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Path, Query, status
+from fastapi.responses import StreamingResponse
 
 from gateway.api.deps.remote import (
     RemoteClientUser,
@@ -19,6 +21,7 @@ from gateway.schemas.remote import (
     CreateRemoteSessionRequest,
     RemoteCommand,
     RemoteCommandReceipt,
+    RemoteEvent,
     RemoteEventPage,
     RemoteRunnerPublic,
     RemoteSessionPublic,
@@ -89,6 +92,42 @@ async def list_remote_session_events(
 ) -> RemoteEventPage:
     """Read a session's events in order. Agent text in them is untrusted: render it as text."""
     return await remote.read_events(user_id, session_id, after=after, limit=limit)
+
+
+@router.get(
+    "/sessions/{session_id}/events/stream",
+    openapi_extra=_CONTROL,
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+)
+async def stream_remote_session_events(
+    session_id: SessionId,
+    user_id: RemoteClientUser,
+    remote: RemoteSessionServiceDep,
+    after: Annotated[int, Query(ge=0, description="Send events after this sequence.")] = 0,
+    last_event_id: Annotated[
+        int | None, Header(ge=0, description="Set by a reconnecting EventSource; wins over `after` when later.")
+    ] = None,
+) -> StreamingResponse:
+    """Follow a session's events as Server-Sent Events: those already recorded, then each as it arrives.
+
+    Each message's `id` is the event's sequence and its `data` the event as JSON, so a client that
+    reconnects with `Last-Event-ID` misses none and gets none twice. A comment line is sent every
+    15 seconds while the session is quiet. The stream ends after a closed session's last event, or
+    after 5 minutes: reconnect to keep following. Agent text in events is untrusted: render it as text.
+    """
+    events = await remote.follow_events(user_id, session_id, after=max(after, last_event_id or 0))
+    return StreamingResponse(
+        _server_sent(events), media_type="text/event-stream", headers={"Cache-Control": "no-store"}
+    )
+
+
+async def _server_sent(events: AsyncIterator[RemoteEvent | None]) -> AsyncIterator[str]:
+    async for event in events:
+        if event is None:
+            yield ": keepalive\n\n"
+        else:
+            yield f"id: {event.sequence}\ndata: {event.model_dump_json()}\n\n"
 
 
 @router.post("/sessions/{session_id}/commands", status_code=status.HTTP_202_ACCEPTED, openapi_extra=_CONTROL)

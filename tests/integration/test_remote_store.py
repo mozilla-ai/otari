@@ -42,6 +42,7 @@ from gateway.schemas.remote import (
     RunnerRegistration,
 )
 from gateway.services.remote import RemoteSessionService
+from gateway.services.remote._signals import SessionSignals
 from gateway.services.secret_box import generate_secret_key
 
 from .tenancy_helpers import create_member, create_organization, create_workspace
@@ -393,3 +394,91 @@ async def test_a_poll_with_nothing_queued_returns_empty_at_its_deadline(
 
     assert await polling.poll_commands(owner.user_id, runner_id, wait_s=2.5) == []
     assert waited == [1.0, 1.0, 0.5]
+
+
+def _following(
+    db: AsyncSession,
+    keys: ContentKeyPort,
+    *,
+    clock: Any = None,
+    sleep: Any = None,
+    signals: SessionSignals | None = None,
+) -> RemoteSessionService:
+    uow = UnitOfWork(db)
+    options: dict[str, Any] = {"signals": signals or SessionSignals()}
+    if clock is not None:
+        options["clock"] = clock
+    if sleep is not None:
+        options["sleep"] = sleep
+    return RemoteSessionService(uow, RemoteRepositories.on(uow), keys=keys, **options)
+
+
+async def test_a_quiet_stream_sends_keepalives_and_ends_at_its_limit(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    _, session_id = await _started(async_db, keys, owner)
+    now = [datetime.now(UTC)]
+    waited: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        assert not async_db.in_transaction()
+        waited.append(seconds)
+        now[0] += timedelta(seconds=seconds)
+
+    following = _following(async_db, keys, clock=lambda: now[0], sleep=sleep)
+    received = [event async for event in await following.follow_events(owner.user_id, session_id)]
+
+    assert received[0] is not None and received[0].type == RemoteEventType.SESSION_CREATED
+    assert received[1:] == [None] * 19
+    assert sum(waited) == 300
+    assert max(waited) == 2.0
+
+
+async def test_a_stream_is_woken_when_its_runner_reports(async_db: AsyncSession, keys: ContentKeyPort) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    signals = SessionSignals()
+
+    async def never(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    stream = await _following(async_db, keys, sleep=never, signals=signals).follow_events(
+        owner.user_id, session_id, after=1
+    )
+    waiting = asyncio.ensure_future(anext(stream))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    reporting = _following(async_db, keys, signals=signals)
+    await reporting.append_runner_events(
+        owner.user_id, runner_id, session_id, [_event(RemoteEventType.SESSION_READY, {})]
+    )
+
+    ready = await asyncio.wait_for(waiting, 5)
+    assert ready is not None and (ready.sequence, ready.type) == (2, RemoteEventType.SESSION_READY)
+    await stream.aclose()
+
+
+async def test_a_stream_of_someone_elses_session_fails_before_it_starts(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    stranger = await _owner(async_db, slug="globex")
+    _, session_id = await _started(async_db, keys, owner)
+
+    with pytest.raises(RemoteSessionNotFoundError):
+        await _following(async_db, keys).follow_events(stranger.user_id, session_id)
+
+
+async def test_following_a_closed_session_from_its_end_sends_nothing_and_ends(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, session_id = await _started(async_db, keys, owner)
+    closed = await _service(async_db, keys).append_runner_events(
+        owner.user_id, runner_id, session_id, [_event(RemoteEventType.SESSION_CLOSED, {})]
+    )
+
+    stream = await _following(async_db, keys).follow_events(owner.user_id, session_id, after=closed[-1])
+
+    assert [event async for event in stream] == []

@@ -7375,6 +7375,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/remote/sessions/{session_id}/events/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Remote Session Events
+         * @description Follow a session's events as Server-Sent Events: those already recorded, then each as it arrives.
+         *
+         *     Each message's `id` is the event's sequence and its `data` the event as JSON, so a client that
+         *     reconnects with `Last-Event-ID` misses none and gets none twice. A comment line is sent every
+         *     15 seconds while the session is quiet. The stream ends after a closed session's last event, or
+         *     after 5 minutes: reconnect to keep following. Agent text in events is untrusted: render it as text.
+         */
+        get: operations["remote-stream_remote_session_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rerank": {
         parameters: {
             query?: never;
@@ -42038,6 +42063,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoteEventPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-stream_remote_session_events": {
+        parameters: {
+            query?: {
+                /** @description Send events after this sequence. */
+                after?: number;
+            };
+            header?: {
+                /** @description Set by a reconnecting EventSource; wins over `after` when later. */
+                "last-event-id"?: number | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */

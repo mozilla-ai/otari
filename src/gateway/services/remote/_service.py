@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
 from pydantic import TypeAdapter, ValidationError
@@ -60,6 +60,7 @@ from gateway.services.remote._sealing import (
     unseal,
     unseal_text,
 )
+from gateway.services.remote._signals import SESSION_SIGNALS, SessionSignals
 
 _EVENT: TypeAdapter[RemoteEvent] = TypeAdapter(RemoteEvent)
 # Facts only the gateway can know: that a session exists, and that its runner stopped reporting.
@@ -69,6 +70,10 @@ OFFLINE_AFTER = timedelta(minutes=5)
 # A message its runner claimed this long ago and never answered no longer holds the session busy.
 CLAIM_LEASE = timedelta(minutes=2)
 POLL_INTERVAL_S = 1.0
+# A stream not woken by its own process checks this often for events another process recorded.
+STREAM_CHECK_S = 2.0
+STREAM_KEEPALIVE_S = 15.0
+STREAM_MAX_S = 300.0
 MAX_COMMANDS_PER_POLL = 50
 _INTERRUPTIBLE = frozenset(
     {RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL, RemoteSessionState.UNKNOWN}
@@ -117,12 +122,14 @@ class RemoteSessionService:
         keys: ContentKeyPort | None,
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        signals: SessionSignals = SESSION_SIGNALS,
     ) -> None:
         self._uow = uow
         self._repos = repositories
         self._keys = keys
         self._clock = clock
         self._sleep = sleep
+        self._signals = signals
 
     async def register_runner(
         self, user_id: str, workspace_id: uuid.UUID, registration: RunnerRegistration
@@ -284,7 +291,9 @@ class RemoteSessionService:
             runner = await self._owned_runner(runner_id, user_id)
             session = await self._runner_session(runner, session_id)
             await self._repos.runners.update(runner, {"last_seen_at": self._clock()})
-            return await self._append(session_id, user_id, await self._session_key(session), events)
+            sequences = await self._append(session_id, user_id, await self._session_key(session), events)
+        self._signals.notify(session_id)
+        return sequences
 
     async def ack_command(
         self, user_id: str, runner_id: str, session_id: str, command_id: str, ack: RunnerCommandAck
@@ -313,13 +322,71 @@ class RemoteSessionService:
     async def read_events(
         self, user_id: str, session_id: str, *, after: int = 0, limit: int = MAX_EVENTS_PER_READ
     ) -> RemoteEventPage:
+        page, _ = await self._read(user_id, session_id, after=after, limit=limit)
+        return page
+
+    async def follow_events(
+        self, user_id: str, session_id: str, *, after: int = 0
+    ) -> AsyncGenerator[RemoteEvent | None]:
+        """The session's events after ``after``, then each one as it is recorded, and ``None`` when
+        ``STREAM_KEEPALIVE_S`` passes without one. Ends after a closed session's last event, or after
+        ``STREAM_MAX_S``, when a client reconnects from the last sequence it got.
+
+        The session is read before this returns, so one that is not the caller's fails here rather
+        than mid-stream. Each check is its own Unit of Work: no connection is held while waiting.
+        """
+        first = await self._read(user_id, session_id, after=after, limit=MAX_EVENTS_PER_READ)
+        return self._follow(user_id, session_id, after, first)
+
+    async def _follow(
+        self, user_id: str, session_id: str, cursor: int, first: tuple[RemoteEventPage, RemoteSessionState]
+    ) -> AsyncGenerator[RemoteEvent | None]:
+        page, state = first
+        deadline = self._clock() + timedelta(seconds=STREAM_MAX_S)
+        quiet_since = self._clock()
+        with self._signals.watch(session_id) as woken:
+            while True:
+                for event in page.events:
+                    yield event
+                    cursor = event.sequence
+                    if event.type == RemoteEventType.SESSION_CLOSED:
+                        return
+                now = self._clock()
+                if page.events:
+                    quiet_since = now
+                if len(page.events) < MAX_EVENTS_PER_READ:
+                    if state == RemoteSessionState.CLOSED or now >= deadline:
+                        return
+                    if now - quiet_since >= timedelta(seconds=STREAM_KEEPALIVE_S):
+                        yield None
+                        quiet_since = now
+                    until_keepalive = STREAM_KEEPALIVE_S - (now - quiet_since).total_seconds()
+                    await self._wait(woken, min(STREAM_CHECK_S, (deadline - now).total_seconds(), until_keepalive))
+                woken.clear()
+                try:
+                    page, state = await self._read(user_id, session_id, after=cursor, limit=MAX_EVENTS_PER_READ)
+                except RemoteSessionNotFoundError:
+                    return
+
+    async def _wait(self, woken: asyncio.Event, seconds: float) -> None:
+        waits = {asyncio.ensure_future(woken.wait()), asyncio.ensure_future(self._sleep(seconds))}
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+
+    async def _read(
+        self, user_id: str, session_id: str, *, after: int, limit: int
+    ) -> tuple[RemoteEventPage, RemoteSessionState]:
         async with self._uow:
             session = await self._owned_session(session_id, user_id)
             rows = await self._repos.events.list_after(
                 session_id, max(after, 0), limit=min(max(limit, 1), MAX_EVENTS_PER_READ)
             )
+            state = RemoteSessionState(session.state)
             if not rows:
-                return RemoteEventPage(events=[], last_sequence=session.last_sequence)
+                return RemoteEventPage(events=[], last_sequence=session.last_sequence), state
             key = await self._session_key(session)
             events = [
                 _EVENT.validate_python(
@@ -338,7 +405,7 @@ class RemoteSessionService:
                 )
                 for row in rows
             ]
-            return RemoteEventPage(events=events, last_sequence=session.last_sequence)
+            return RemoteEventPage(events=events, last_sequence=session.last_sequence), state
 
     async def purge_idle(self, retention_days: int) -> int:
         async with self._uow:
