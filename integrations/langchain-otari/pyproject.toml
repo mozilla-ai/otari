@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+middleware = ["langchain>=1.3.0"]
 sandbox = ["deepagents>=0.7.48,<0.8"]
 
 [project.urls]

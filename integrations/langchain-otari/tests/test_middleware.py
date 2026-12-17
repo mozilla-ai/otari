@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from langchain_otari import ChatOtari
+from openai import PermissionDeniedError
+
+pytest.importorskip("langchain")
+from langchain.agents import create_agent
+from langchain_otari.middleware import (
+    OtariBudgetExceeded,
+    OtariContext,
+    OtariGuardrailViolation,
+    OtariMiddleware,
+    OtariModerationBlocked,
+    OtariModerationMiddleware,
+)
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+def invoke(request):
+    def run(respond, *, tools=None, moderate=False, context=OtariContext(user="alice"), content="hello", **kwargs):
+        async def exercise():
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as async_client:
+                with httpx.Client(transport=transport) as client:
+                    model = ChatOtari(
+                        model="alias",
+                        base_url="https://gateway.test/api/v1",
+                        api_key="key",
+                        http_client=client,
+                        http_async_client=async_client,
+                        max_retries=0,
+                        **kwargs,
+                    )
+                    middleware = [OtariMiddleware()]
+                    if moderate:
+                        middleware.append(OtariModerationMiddleware(model="openai:omni-moderation-latest"))
+                    agent = create_agent(model, tools=tools, middleware=middleware, context_schema=OtariContext)
+                    state = {"messages": [{"role": "user", "content": "earlier"}, {"role": "user", "content": content}]}
+                    config = {"metadata": {"user": "untrusted", "conversation_id": "private"}, "tags": ["private"]}
+                    if request.param:
+                        return await agent.ainvoke(state, context=context, config=config)
+                    return agent.invoke(state, context=context, config=config)
+
+        return asyncio.run(exercise())
+
+    return run
+
+
+def test_context_and_moderation(invoke):
+    paths = []
+
+    def lookup() -> str:
+        """Look up the answer."""
+        return "answer"
+
+    def respond(request):
+        paths.append(request.url.path)
+        assert request.url.host == "gateway.test"
+        assert request.headers["authorization"] == "Bearer key"
+        body = json.loads(request.content)
+        assert "private" not in str(body) + str(request.headers)
+        if request.url.path.endswith("/moderations"):
+            assert body == {"model": "openai:omni-moderation-latest", "input": ["earlier", "hello"]}
+            return httpx.Response(200, json={"results": [{"flagged": False}, {"flagged": False}]})
+        assert body["user"] == "alice"
+        assert body["model"] == "alias"
+        assert request.headers["Otari-Conversation-Id"] == "run"
+        assert request.headers["Otari-Tags"] == "team=a%2Cb"
+        assert request.headers["Otari-Region"] == "eu"
+        assert request.headers["Otari-Router"] == "off"
+        assert request.headers["Other"] == "kept"
+        if len(paths) == 2:
+            call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+            choice = {
+                "message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                "index": 0,
+                "finish_reason": "tool_calls",
+            }
+            return httpx.Response(200, json={"id": "lookup", "model": "alias", "choices": [choice]})
+        assert body["messages"][-1]["role"] == "tool"
+        choice = {"message": {"role": "assistant", "content": "ok"}, "index": 0, "finish_reason": "stop"}
+        return httpx.Response(200, json={"id": "answer", "model": "alias", "choices": [choice]})
+
+    context = OtariContext(user="alice", conversation_id="run", otari_tags={"team": "a,b"}, region="eu", router="off")
+    result = invoke(
+        respond,
+        tools=[lookup],
+        moderate=True,
+        context=context,
+        model_kwargs={"extra_headers": {"Other": "kept", "otari-region": "us"}},
+    )
+    assert result["messages"][-1].content == "ok"
+    assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"] * 2
+
+
+@pytest.mark.parametrize(
+    ("results", "error"),
+    [
+        ([{"flagged": True}, {"flagged": False}], OtariModerationBlocked),
+        ([{"flagged": False}], ValueError),
+        ([{"flagged": False}, {"flagged": "false"}], ValueError),
+        ([], ValueError),
+        (None, ValueError),
+    ],
+)
+def test_no_chat_without_clear_moderation(invoke, results, error):
+    def respond(request):
+        assert request.url.path.endswith("/moderations")
+        return httpx.Response(200, json={"results": results})
+
+    with pytest.raises(error):
+        invoke(respond, moderate=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        ("budget_exceeded", OtariBudgetExceeded),
+        ("guardrail_violation", OtariGuardrailViolation),
+        ("user_mismatch", PermissionDeniedError),
+    ],
+)
+@pytest.mark.parametrize("moderate", [True, False])
+def test_refusals(invoke, code, error, moderate):
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(
+            403,
+            headers={"Otari-Error-Code": code, "Otari-Budget-Scope": "user", "Retry-After": "60"},
+            json={"error": {"message": "denied"}},
+        )
+
+    with pytest.raises(error) as caught:
+        invoke(respond, moderate=moderate)
+    assert paths == ["/api/v1/moderations" if moderate else "/api/v1/chat/completions"]
+    if code == "budget_exceeded":
+        assert caught.value.scope == "user"
+        assert caught.value.retry_after == "60"
+
+
+def test_invalid_context_or_content_stops_before_network(invoke):
+    def unexpected(request):
+        pytest.fail("unexpected network call")
+
+    with pytest.raises(TypeError, match="OtariContext"):
+        invoke(unexpected, context=None)
+    with pytest.raises(ValueError, match="plain-text"):
+        invoke(unexpected, moderate=True, content=[{"type": "text", "text": "hello"}])
+    with pytest.raises(ValueError, match="conflicts"):
+        invoke(unexpected, extra_body={"user": "other"})
+    with pytest.raises(ValueError, match="conflicts"):
+        invoke(
+            unexpected,
+            context=OtariContext(otari_tags={"team": "one"}),
+            extra_body={"metadata": {"spend_logs_metadata": {"team": "two"}}},
+        )

@@ -203,6 +203,86 @@ them on usage rows and tracers can capture invocation parameters.
 Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
 keep a model's prompt cache warm across turns.
 
+## LangChain agents
+
+For `create_agent`, install `pip install "langchain-otari[middleware]"`.
+The optional middleware runs around each agent model step, including steps
+after tools. It requires `ChatOtari`. It does not intercept arbitrary
+LangGraph nodes, tool execution, or model calls inside tools.
+
+Build an `OtariContext` in your application from authenticated identity and
+server-side routing choices. Never let a prompt or client choose the billed
+user. With a [service key](end-users.md), set `user` to your end-user ID.
+With an ordinary key, omit it or supply the key's own user ID. A mismatch
+can cause a 403.
+
+```python
+from uuid import uuid4
+
+from langchain.agents import create_agent
+from langchain_otari import ChatOtari
+from langchain_otari.middleware import (
+    OtariBudgetExceeded,
+    OtariContext,
+    OtariGuardrailViolation,
+    OtariMiddleware,
+)
+
+agent = create_agent(
+    ChatOtari(model="openai:gpt-4o"),
+    context_schema=OtariContext,
+    middleware=[OtariMiddleware()],
+)
+context = OtariContext(
+    conversation_id=str(uuid4()),
+    otari_tags={"workflow": "support"},
+    region="eu",
+)
+try:
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "How do I reset my password?"}]},
+        context=context,
+    )
+    print(result["messages"][-1].content)
+except OtariBudgetExceeded as exc:
+    print("Budget reached", exc.scope, "Retry-After", exc.retry_after)
+except OtariGuardrailViolation:
+    print("The gateway blocked this step.")
+```
+
+Use the same context with `await agent.ainvoke(..., context=context)`.
+Pass `OtariContext()` even when using only model defaults. Supplied fields
+replace the corresponding settings for this invocation. Tracing metadata,
+tags and thread IDs are never used as identity. Avoid conflicting raw
+headers or body overrides. The middleware rejects `extra_body.user` when
+context sets `user`, and body metadata that shadows context tags.
+`region` is a preference with cross-region fallback. Set `router="off"`
+to disable automatic routing. Select an alias or policy on `ChatOtari`.
+
+Otari alone enforces budgets. The middleware translates only HTTP 403
+responses with `Otari-Error-Code` of `budget_exceeded` or
+`guardrail_violation`. It preserves the SDK exception as the cause.
+Other failures, including errors inside an already-open stream, propagate
+unchanged. No local spend counter, retry or substitute answer is added.
+
+### Check human messages before calling the model
+
+Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
+`langchain_otari.middleware`. Add
+`OtariModerationMiddleware(model="openai:omni-moderation-latest")` after
+`OtariMiddleware()` in the list above. Choose a moderation model available
+on your gateway. This makes a separate, potentially billable
+`POST /moderations` with the chat client's gateway and key before every
+model step. It sends all human messages again, including earlier turns.
+Chat attribution and routing settings apply only to the chat request.
+
+A flagged message raises `OtariModerationBlocked`. Missing human messages,
+blank text, content blocks, incomplete results and non-boolean flags stop
+the call with `ValueError`. Gateway and transport failures also stop the
+call. This check covers plain-text human messages only. Use
+[gateway guardrails](configure-guardrails.md) for output and tool-call
+policies.
+
 ## See also
 
 - [LangChain](langchain.md): agents, structured output and streaming with `ChatOtari`.
