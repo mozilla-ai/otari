@@ -15,8 +15,8 @@ from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import ToolKind
 from gateway.exceptions.tools_exceptions import (
     WebSearchCredentialRefusedError,
-    WebSearchKeyCredentialRequiredError,
     WebSearchKeyIncompleteError,
+    WebSearchKeyOptionsUnreadableError,
     WebSearchKeySettingRefusedError,
     WebSearchKeyUnknownProviderError,
 )
@@ -461,7 +461,7 @@ def _service(row: OrgWebSearchKey) -> _web_search_keys.WebSearchKeyService:
         organizations=_Organizations(),  # type: ignore[arg-type]
         workspaces=SimpleNamespace(),  # type: ignore[arg-type]
         lock_workspace=SimpleNamespace(),  # type: ignore[arg-type]
-        config=GatewayConfig(),  # type: ignore[arg-type]
+        config=GatewayConfig(),
     )
 
 
@@ -471,7 +471,7 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_moving_a_key_whose_options_ciphertext_is_unreadable_still_needs_the_options(
+async def test_a_key_whose_options_ciphertext_is_unreadable_is_not_moved(
     _secret_key: None,
 ) -> None:
     organization_id = uuid.uuid4()
@@ -491,9 +491,10 @@ async def test_moving_a_key_whose_options_ciphertext_is_unreadable_still_needs_t
     )
     user = SimpleNamespace(id=uuid.uuid4(), active_organization_id=organization_id)
 
-    with pytest.raises(WebSearchKeyCredentialRequiredError):
+    with pytest.raises(WebSearchKeyOptionsUnreadableError):
         await _service(row).update_key(
             user=user,  # type: ignore[arg-type]
             key_id=row.id,
             request=OrgWebSearchKeyUpdateRequest(api_base="https://8.8.8.8/v1"),
         )
+    assert row.api_base is None

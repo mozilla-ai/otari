@@ -348,6 +348,8 @@ async def test_provider_api_base_on_keeps_allow_all(monkeypatch: pytest.MonkeyPa
         ("https://svc:token@example.com:bad/mcp", "https://svc:***@example.com:bad/mcp"),
         # Nothing to mask is returned untouched, not rebuilt.
         ("https://example.com/mcp", "https://example.com/mcp"),
+        # A URL that cannot be split cannot be checked, so none of it is shown.
+        ("sftp://deploy:pass@[bad/path", "***"),
     ],
 )
 def test_redact_url_secrets_masks_credentials_without_raising(raw: str, expected: str) -> None:

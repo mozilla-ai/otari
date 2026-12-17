@@ -293,19 +293,16 @@ class WebSearchKeyService:
                 adds_a_key = request.api_key is not None and key.encrypted_api_key is None
                 if sets_api_base and api_base is not None and api_base != key.api_base:
                     # The stored credential would go to the new host on the next call. Ciphertext
-                    # this deployment cannot open may still hold one, so it counts as stored.
-                    readable_options = readable_mapping(key.encrypted_options)
-                    options_unreadable = readable_options is None and key.encrypted_options is not None
+                    # this deployment cannot open may still hold one, and no request can replace it.
+                    stored_options = readable_mapping(key.encrypted_options)
+                    if stored_options is None and key.encrypted_options is not None:
+                        raise WebSearchKeyOptionsUnreadableError
                     stored_options_follow = stored_secrets_survive(
-                        readable_options,
+                        stored_options,
                         request.options,
                         sent="options" in request.model_fields_set,
                     )
-                    if (
-                        (key.encrypted_api_key is not None and request.api_key is None)
-                        or stored_options_follow
-                        or options_unreadable
-                    ):
+                    if (key.encrypted_api_key is not None and request.api_key is None) or stored_options_follow:
                         raise WebSearchKeyCredentialRequiredError
                 if sets_api_base or adds_a_key:
                     _check_endpoint(

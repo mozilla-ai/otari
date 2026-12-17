@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from dataclasses import dataclass
 from typing import TypeAlias
@@ -16,6 +17,8 @@ MAX_WEB_URL_LENGTH = 8192
 # One allow- or block-list, from a workspace's policy or a request; the same bound the hosted
 # WorkspaceWebSearchConfigUpdate uses.
 MAX_WEB_SEARCH_DOMAINS = 100
+# inet_aton stops at the first space and ignores the rest, so only a whole shorthand is handed to it.
+_IPV4_SHORTHAND = re.compile(r"[0-9a-fA-FxX.]+")
 
 
 class WebURLValidationError(ValueError): ...
@@ -86,6 +89,8 @@ def _ip_literal(value: str) -> IPAddress | None:
         return ipaddress.ip_address(value)
     except ValueError:
         pass
+    if not _IPV4_SHORTHAND.fullmatch(value):
+        return None
     try:
         return ipaddress.IPv4Address(socket.inet_aton(value))
     except OSError:

@@ -139,6 +139,8 @@ def test_url_length_limit_is_enforced_before_parsing() -> None:
         ("192.0.2.1.", "192.0.2.1", True),
         ("2001:0db8:0:0::1", "2001:db8::1", True),
         ("[2001:0db8::1]", "2001:db8::1", True),
+        ("134744072", "8.8.8.8", True),
+        ("0x08080808", "8.8.8.8", True),
     ],
 )
 def test_domain_rule_canonicalization(value: str, expected: str, is_ip: bool) -> None:
@@ -162,6 +164,7 @@ def test_domain_rule_canonicalization(value: str, expected: str, is_ip: bool) ->
         "example.com:443",
         "[fe80::1%25eth0]",
         "[2001:db8::1",
+        "8.8.8.8 example.com",
     ],
 )
 def test_invalid_domain_rules_are_rejected(value: str) -> None:

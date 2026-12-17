@@ -168,13 +168,16 @@ def _scalar_type_name(annotation: Any) -> Literal["bool", "int", "float", "str",
 
 # URL fields may embed credentials, so any secret is masked and never echoed to the API response or
 # browser cache, even for the master key.
-_REDACTED_URL_FIELDS = frozenset({"database_url", "sandbox_url", "guardrails_url", "files_url"})
+_REDACTED_URL_FIELDS = frozenset({"database_url", "sandbox_url", "guardrails_url"})
 
 
 def _field_value(config: GatewayConfig, name: str) -> bool | int | float | str | list[str] | None:
     if name == "ui_base_url":
         return config.effective_ui_base_url or None
     value: bool | int | float | str | list[str] | None = getattr(config, name)
+    if name == "files_url" and isinstance(value, str):
+        # fsspec chains URLs with "::", and each link can carry its own credentials.
+        return "::".join(redact_url_secrets(link) for link in value.split("::"))
     if name in _REDACTED_URL_FIELDS and isinstance(value, str):
         return redact_url_secrets(value)
     return value

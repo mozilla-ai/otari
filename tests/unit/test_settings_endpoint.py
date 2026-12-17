@@ -293,12 +293,20 @@ def test_config_view_redacts_url_credentials() -> None:
     assert GatewayConfig().database_url.startswith("sqlite:///")
 
 
-def test_files_url_credentials_are_redacted_in_the_settings_view() -> None:
-    config = GatewayConfig(files_url="sftp://deploy:s3cr3t-pw@files.internal/otari")
-    by_key = {field.key: str(field.value) for field in _config_fields(config)}
+@pytest.mark.parametrize(
+    ("files_url", "shown"),
+    [
+        ("sftp://deploy:s3cr3t-pw@files.internal/otari", "sftp://deploy:***@files.internal/otari"),
+        (
+            "simplecache::sftp://deploy:s3cr3t-pw@files.internal/otari",
+            "simplecache::sftp://deploy:***@files.internal/otari",
+        ),
+    ],
+)
+def test_files_url_credentials_are_redacted_in_the_settings_view(files_url: str, shown: str) -> None:
+    by_key = {field.key: str(field.value) for field in _config_fields(GatewayConfig(files_url=files_url))}
 
-    assert by_key["files_url"] == "sftp://deploy:***@files.internal/otari"
-    assert "s3cr3t-pw" not in by_key["files_url"]
+    assert by_key["files_url"] == shown
 
 
 def test_config_view_redacts_token_in_username_and_query() -> None:

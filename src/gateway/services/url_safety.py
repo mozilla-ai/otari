@@ -24,7 +24,7 @@ def redact_url_secrets(value: str) -> str:
     try:
         parts = urlsplit(value)
     except ValueError:
-        return value
+        return "***"
 
     netloc = parts.netloc
     if parts.username is not None or parts.password is not None:
