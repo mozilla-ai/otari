@@ -351,6 +351,42 @@ def test_one_identity_is_listed_in_every_organization_it_belongs_to(client: Test
     assert consultant in _listed(client, world, "beta_operator")
 
 
+def test_one_identitys_usage_history_holds_only_the_callers_organizations_rows(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    consultant = world.attribution["consultant"]
+    with db_session_factory() as session:
+        session.add_all(
+            [
+                UsageLog(
+                    id=str(uuid.uuid4()),
+                    workspace_id=world.workspaces[workspace],
+                    user_id=consultant,
+                    model=model,
+                    provider="p",
+                    endpoint="/v1/chat/completions",
+                    source="gateway",
+                    status="success",
+                    total_tokens=10,
+                    timestamp=datetime.now(UTC),
+                )
+                for workspace, model in (("alpha_one", "alpha-model"), ("beta_one", "beta-model"))
+            ]
+        )
+        session.commit()
+
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_operator"])
+    try:
+        response = client.get(f"{API_ROOT}/users/{consultant}/usage")
+    finally:
+        client.cookies.clear()
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    models = {row["model"] for row in response.json()}
+    assert "alpha-model" in models
+    assert "beta-model" not in models
+
+
 def test_a_header_master_key_acts_in_the_default_organization(
     client: TestClient, world: _World, master_key_header: dict[str, str]
 ) -> None:

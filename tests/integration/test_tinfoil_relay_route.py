@@ -951,6 +951,7 @@ def test_a_request_abandoned_mid_send_is_charged_only_once_it_was_written(
     relay: FakeRelay,
     api_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    db_session_factory: Callable[[], Session],
     delivered: bool,
 ) -> None:
     settled: list[str] = []
@@ -984,6 +985,12 @@ def test_a_request_abandoned_mid_send_is_charged_only_once_it_was_written(
 
     assert response.status_code == 499
     assert settled == (["charged"] if delivered else ["refunded"])
+    if delivered:
+        [row] = _rows(db_session_factory)
+        assert row.status == "error"
+        assert row.cost is not None
+        assert row.cost > 0
+        assert row.error_message == tinfoil._ABANDONED_DETAIL
 
 
 def test_a_hosted_key_for_another_provider_never_reaches_tinfoil(
