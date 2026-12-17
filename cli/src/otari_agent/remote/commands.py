@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import os
@@ -9,7 +8,6 @@ import shutil
 import signal
 import socket
 import sys
-import urllib.parse
 from collections.abc import Sequence
 from typing import Any
 
@@ -19,6 +17,7 @@ import httpx
 from otari_agent._common import SetupError, state_dir
 from otari_agent.remote import contract
 from otari_agent.remote.adapters import AgentAdapter
+from otari_agent.remote.client import encrypted_or_local
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayError, GatewayLink
 from otari_agent.remote.pi import PiAdapter
@@ -108,7 +107,7 @@ def start_command(url: str, label: str | None, allow_http: bool, agents: tuple[s
     key = os.environ.get(KEY_ENV)
     if not key:
         raise click.ClickException(f"Set {KEY_ENV} to a member's API key with the remote:run scope.")
-    if not allow_http and not _encrypted_or_local(url):
+    if not allow_http and not encrypted_or_local(url):
         raise click.ClickException(f"{url} is plain HTTP on another machine. Use https, or pass --allow-http.")
     projects = _projects_or_exit()
     if not projects:
@@ -125,19 +124,6 @@ def start_command(url: str, label: str | None, allow_http: bool, agents: tuple[s
         raise click.ClickException(str(exc)) from exc
     except (KeyboardInterrupt, asyncio.CancelledError):
         click.echo("Runner stopped.", err=True)
-
-
-def _encrypted_or_local(url: str) -> bool:
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme == "https":
-        return True
-    host = parts.hostname or ""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 async def _serve(url: str, key: str, label: str, projects: dict[str, Any], adapters: Sequence[AgentAdapter]) -> None:

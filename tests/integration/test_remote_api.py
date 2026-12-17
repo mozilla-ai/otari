@@ -25,6 +25,7 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.services.remote import _service as remote_service
 from gateway.services.remote._signals import SESSION_SIGNALS
 from gateway.services.secret_box import generate_secret_key
+from otari_agent.remote.client import RemoteClient, Transcript, attach, pick_agent, pick_runner
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayLink
 from otari_agent.remote.projects import Project
@@ -469,7 +470,8 @@ class _ThroughTestClient(httpx.AsyncBaseTransport):
             await asyncio.sleep(0.05)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        headers = {name: value for name, value in request.headers.items() if name in ("authorization", "content-type")}
+        forwarded = ("authorization", "content-type", "last-event-id")
+        headers = {name: value for name, value in request.headers.items() if name in forwarded}
         content = await request.aread()
 
         token = object()
@@ -579,6 +581,48 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
     assert restarted.runner_id == runner_id
     runners = (await _call(client, "GET", f"{REMOTE}/runners", carol)).json()
     assert [(runner["id"], runner["reachability"]) for runner in runners] == [(runner_id, "online")]
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving
+
+
+@pytest.mark.asyncio
+async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
+    client: TestClient, member: Callable[[str], _Member], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test client hands a streamed body over only once it ends, so streams end every half second
+    and the terminal client reconnects from the last event it showed.
+    """
+    monkeypatch.setattr(remote_service, "STREAM_MAX_S", 0.5)
+    carol = member("carol@example.com")
+    link = _runner_link(client, carol, tmp_path, _ThroughTestClient(client))
+    serving = asyncio.create_task(link.run())
+    async with asyncio.timeout(15):
+        while link.runner_id is None:
+            await asyncio.sleep(0.01)
+    terminal = RemoteClient(
+        httpx.AsyncClient(
+            base_url=str(client.base_url),
+            headers={"Authorization": carol.control[API_KEY_HEADER]},
+            transport=_ThroughTestClient(client),
+        )
+    )
+    shown: list[str] = []
+
+    async def typed() -> Any:
+        for line in ("hello there", "/close"):
+            yield line + "\n"
+
+    runner = pick_runner(await terminal.runners(), "prj_otari", None)
+    session = await terminal.create(runner["id"], "prj_otari", pick_agent(runner, None), None)
+    transcript = Transcript(lambda text="", nl=True: shown.append(text + ("\n" if nl else "")))
+    await asyncio.wait_for(attach(terminal, session["id"], typed(), transcript), 30)
+
+    screen = "".join(shown)
+    assert screen.startswith(f"[session {session['id']}: fake in prj_otari]\n[ready]\n> hello there\n")
+    assert "You said: hello there\n" in screen
+    assert screen.endswith("[closed]\n")
+    assert (await terminal.session(session["id"]))["state"] == "closed"
     serving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await serving
