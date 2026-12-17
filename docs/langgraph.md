@@ -10,7 +10,7 @@ fallback routing and guardrails.
 Install LangGraph and the package:
 
 ```bash
-pip install langgraph langchain-otari
+pip install langgraph "langchain-otari>=0.2.0"
 ```
 
 Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
@@ -21,7 +21,8 @@ export OTARI_API_KEY=<your-otari-key>
 ```
 
 On otari.ai, the key is all you need, as long as your organization has credit or
-its own provider keys (otherwise requests answer `402`). For a gateway you run,
+its own provider keys (otherwise requests answer `402`). For EU accounts, set
+`OTARI_BASE_URL=https://eu.api.otari.ai/api/v1`. For a gateway you run,
 use a key it issued and also export its API root:
 
 ```bash
@@ -103,18 +104,23 @@ or alias name); see [Model format](models.md#model-format) and
 
 ## Attribute spend and see which model answered
 
-Give each graph run a unique `conversation_id` of up to 512 printable ASCII characters
-to group its calls in one
-[session](sessions.md). Tag each node with `otari_tags` to break down spend by
-workflow and node. Set a [budget on the key](api-keys.md#cap-a-keys-spend)
-to cap spend across runs. Tags label usage and do not enforce a limit.
+This graph drafts a support reply and checks it against the original
+question. Both nodes use the same `conversation_id` so you can find the run
+in [Sessions](sessions.md). Each node sets its own `otari_tags` so you can
+compare the cost of drafting and reviewing.
+
+Set a [budget on the key](api-keys.md#cap-a-keys-spend) to cap spend across
+runs. If the budget runs out between steps, the graph reports the budget
+scope instead of returning an unchecked draft. Tags only label usage.
 
 ```python
 from uuid import uuid4
 
+from langchain_core.messages import HumanMessage
 from langchain_otari import ChatOtari
-from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from openai import PermissionDeniedError
+
 
 class RunState(MessagesState):
     conversation_id: str
@@ -123,22 +129,33 @@ class RunState(MessagesState):
 llm = ChatOtari(model="openai:gpt-4o")
 
 
-def answer(state: RunState) -> dict:
+def ask(state: RunState, node: str, instruction: str) -> dict:
     reply = llm.invoke(
-        state["messages"],
+        [*state["messages"], HumanMessage(content=instruction)],
         conversation_id=state["conversation_id"],
-        otari_tags={"workflow": "support", "node": "answer"},
+        otari_tags={"workflow": "support", "node": node},
     )
     route = reply.response_metadata.get("otari", {})
-    print("Request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
+    print(node, "request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
     print("Served by", route.get("provider"), route.get("model"), "after", route.get("attempt_count"), "attempt(s)")
     print("Used fallback", route.get("fallback"))
     return {"messages": [reply]}
 
 
+def draft(state: RunState) -> dict:
+    return ask(state, "draft", "Draft a short support reply to the question.")
+
+
+def review(state: RunState) -> dict:
+    return ask(state, "review", "Remove unsupported product details and return the revised reply.")
+
+
 graph = StateGraph(RunState)
-graph.add_node("answer", answer)
-graph.add_edge(START, "answer")
+graph.add_node("draft", draft)
+graph.add_node("review", review)
+graph.add_edge(START, "draft")
+graph.add_edge("draft", "review")
+graph.add_edge("review", END)
 app = graph.compile()
 try:
     result = app.invoke({
@@ -152,9 +169,13 @@ except PermissionDeniedError as exc:
     print("Budget reached for", exc.response.headers.get("Otari-Budget-Scope", "this key"))
 ```
 
+A successful run prints two request IDs and one final reply. Look up each
+ID in **Requests** to compare the attempts for that step. Use a unique
+`conversation_id` of up to 512 printable ASCII characters for each run.
+
 To see a fallback, replace `openai:gpt-4o` with a [routing policy](routing.md)
 that has a backup. A skipped candidate does not count as an attempt, so check
-`fallback` directly. Look up the request ID in **Requests** to inspect the attempts.
+`fallback` directly.
 For Chat Completions streams, routing arrives on the first chunk and the
 [USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
 chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
