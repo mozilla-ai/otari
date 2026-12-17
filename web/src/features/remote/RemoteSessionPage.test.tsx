@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { RemoteEvent, RemoteSessionState } from "@/client"
+import type { RemoteEvent, RemoteRunner, RemoteSessionState } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
 import {
   answeredTurn,
@@ -46,11 +46,13 @@ function mockGateway({
   state = "ready",
   pageSize = 100,
   refuse,
+  runner = remoteRunner(),
 }: {
   events: RemoteEvent[]
   state?: RemoteSessionState
   pageSize?: number
   refuse?: { status: number; detail: string }
+  runner?: RemoteRunner
 }): Gateway {
   const encoder = new TextEncoder()
   const streams: ReadableStreamDefaultController<Uint8Array>[] = []
@@ -113,7 +115,7 @@ function mockGateway({
       return json(remoteSession({ state }))
     }
     if (url.pathname === `${API_ROOT}/remote/runners`) {
-      return json([remoteRunner()])
+      return json([runner])
     }
     return json({ detail: "Not found" }, 404)
   })
@@ -138,6 +140,31 @@ const READY = remoteEvents([
   { type: "session.created" },
   { type: "session.ready" },
 ])
+
+/** A turn whose bash call waits for a decision, after `READY`. */
+const WAITING = [
+  ...READY,
+  ...remoteEvents(
+    [
+      {
+        type: "turn.started",
+        turn: "turn_1",
+        payload: { command_id: "cmd_turn_1", text: "Clean up" },
+      },
+      {
+        type: "approval.requested",
+        turn: "turn_1",
+        payload: {
+          approval_id: "apr_1",
+          tool: "bash",
+          summary: "rm -rf build",
+          expires_at: "2026-12-17T09:10:00Z",
+        },
+      },
+    ],
+    3,
+  ),
+]
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -313,5 +340,100 @@ describe("RemoteSessionPage", () => {
 
     await screen.findByText("Even more")
     expect(scrolled).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["Approve", "approve", "approved", "Approved"],
+    ["Deny", "deny", "denied", "Denied"],
+  ] as const)(
+    "decides a waiting tool call with %s",
+    async (button, kind, outcome, shown) => {
+      const gateway = mockGateway({
+        events: WAITING,
+        state: "waiting_approval",
+      })
+      await renderPage()
+
+      const card = await screen.findByRole("region", {
+        name: "Approval for bash",
+      })
+      expect(within(card).getByText("bash rm -rf build")).toBeInTheDocument()
+      await userEvent.click(within(card).getByRole("button", { name: button }))
+
+      await waitFor(() =>
+        expect(gateway.commands).toEqual([
+          {
+            kind,
+            command_id: expect.stringMatching(/^cmd_/),
+            approval_id: "apr_1",
+          },
+        ]),
+      )
+      gateway.push(
+        remoteEvents(
+          [
+            {
+              type: "approval.resolved",
+              turn: "turn_1",
+              payload: { approval_id: "apr_1", outcome },
+            },
+          ],
+          5,
+        ),
+      )
+      expect(await within(card).findByText(shown)).toBeInTheDocument()
+      expect(within(card).queryByRole("button")).toBeNull()
+    },
+  )
+
+  it("offers no decision once the session has closed", async () => {
+    mockGateway({
+      events: [...WAITING, ...remoteEvents([{ type: "session.closed" }], 5)],
+      state: "closed",
+    })
+    await renderPage()
+
+    const card = await screen.findByRole("region", {
+      name: "Approval for bash",
+    })
+    expect(
+      within(card).getByText("Not answered in time, so denied"),
+    ).toBeInTheDocument()
+    expect(within(card).queryByRole("button")).toBeNull()
+  })
+
+  it("switches the session's mode", async () => {
+    const gateway = mockGateway({ events: READY })
+    await renderPage()
+
+    await userEvent.click(await screen.findByRole("button", { name: /Mode/ }))
+    await userEvent.click(await screen.findByRole("option", { name: /^Auto/ }))
+
+    await waitFor(() =>
+      expect(gateway.commands).toEqual([
+        {
+          kind: "set_mode",
+          command_id: expect.stringMatching(/^cmd_/),
+          mode: "auto",
+        },
+      ]),
+    )
+  })
+
+  it("offers no mode for an agent that cannot hold a tool call", async () => {
+    const pi = remoteRunner().agents[0]
+    mockGateway({
+      events: READY,
+      runner: remoteRunner({
+        agents: [
+          { ...pi, capabilities: { ...pi.capabilities, approvals: false } },
+        ],
+      }),
+    })
+    await renderPage()
+
+    await screen.findByRole("textbox", { name: "Message" })
+    await screen.findByText("pi on laptop")
+    expect(screen.queryByRole("button", { name: /Mode/ })).toBeNull()
   })
 })

@@ -1,9 +1,10 @@
 import { useState } from "react"
 
-import type { RemoteSessionState } from "@/client"
+import type { RemoteSessionMode, RemoteSessionState } from "@/client"
 import { ConfirmButton } from "@/design-system/actions/ConfirmButton"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
+import { Select } from "@/design-system/forms/Select"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { ApiError } from "@/shared/api/client"
@@ -17,6 +18,8 @@ import {
 import { BackLink } from "@/shared/components/BackLink"
 import { SessionComposer } from "./SessionComposer"
 import {
+  MODE_DESCRIPTIONS,
+  MODE_LABELS,
   runningTurnOf,
   STATE_DOTS,
   STATE_LABELS,
@@ -28,9 +31,10 @@ import { useFollowSession } from "./useFollowSession"
 const IDLE = new Set<RemoteSessionState>(["created", "ready"])
 const ENDED = new Set<RemoteSessionState>(["failed", "closed"])
 const UNAVAILABLE: Partial<Record<RemoteSessionState, string>> = {
-  waiting_approval: "The agent is waiting for an approval",
+  waiting_approval: "Approve or deny the waiting tool call",
   unknown: "The runner stopped reporting",
 }
+const MODES: readonly RemoteSessionMode[] = ["approval", "plan", "auto"]
 
 export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
   const session = useRemoteSession(sessionId)
@@ -38,6 +42,8 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
   const runners = useRemoteRunners()
   const message = useSendRemoteCommand(sessionId)
   const control = useSendRemoteCommand(sessionId)
+  const decision = useSendRemoteCommand(sessionId)
+  const modeSwitch = useSendRemoteCommand(sessionId)
   const [draft, setDraft] = useState("")
   const list = events.data ?? []
   const entries = transcriptOf(list)
@@ -79,6 +85,19 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
     control.mutate({ kind: "interrupt", command_id: newCommandId() })
   const close = () =>
     control.mutate({ kind: "close", command_id: newCommandId() })
+  const decide = (approvalId: string, isApproved: boolean) =>
+    decision.mutate({
+      kind: isApproved ? "approve" : "deny",
+      command_id: newCommandId(),
+      approval_id: approvalId,
+    })
+  const switchMode = (value: string) => {
+    const mode = MODES.find((one) => one === value)
+    if (mode) {
+      modeSwitch.mutate({ kind: "set_mode", command_id: newCommandId(), mode })
+    }
+  }
+  const isOpen = data !== undefined && !ENDED.has(data.state) && !isClosed
   return (
     <div className="flex flex-col gap-6 pb-10">
       {back}
@@ -112,14 +131,39 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
         }
       />
       <ErrorBanner
-        error={session.error ?? events.error ?? message.error ?? control.error}
+        error={
+          session.error ??
+          events.error ??
+          message.error ??
+          control.error ??
+          decision.error ??
+          modeSwitch.error
+        }
       />
+      {isOpen && agent?.capabilities.approvals ? (
+        <Select
+          className="max-w-xs"
+          label="Mode"
+          value={data.mode}
+          onChange={switchMode}
+          isDisabled={modeSwitch.isPending}
+          options={MODES.map((mode) => ({
+            value: mode,
+            label: MODE_LABELS[mode],
+            description: MODE_DESCRIPTIONS[mode],
+          }))}
+        />
+      ) : null}
       {events.isPending ? (
         <PageLoading label="Loading the session…" />
       ) : events.data ? (
-        <Transcript entries={entries} />
+        <Transcript
+          entries={entries}
+          onDecide={isOpen ? decide : undefined}
+          isDeciding={decision.isPending}
+        />
       ) : null}
-      {data && !ENDED.has(data.state) && !isClosed ? (
+      {isOpen ? (
         <SessionComposer
           draft={draft}
           onDraftChange={setDraft}

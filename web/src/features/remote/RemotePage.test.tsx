@@ -155,7 +155,65 @@ describe("RemotePage", () => {
         project_id: "otari",
         agent: "pi",
         model: "qwen2.5:7b",
+        mode: "approval",
       },
+    ])
+  })
+
+  it("asks for a mode only for an agent that can hold a tool call", async () => {
+    const created = mockApi(
+      [],
+      [
+        remoteRunner({
+          agents: [
+            {
+              agent: "fake",
+              label: "Fake agent",
+              capabilities: {
+                interrupt: true,
+                approvals: false,
+                resume: false,
+                steer: false,
+              },
+            },
+          ],
+        }),
+      ],
+    )
+    await renderPage()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start session" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).queryByRole("button", { name: /Mode/ })).toBeNull()
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Start session" }),
+    )
+
+    await screen.findByTestId("location")
+    expect(created).toEqual([
+      expect.objectContaining({ agent: "fake", mode: null }),
+    ])
+  })
+
+  it("starts a session in the mode chosen", async () => {
+    const created = mockApi([], [remoteRunner()])
+    await renderPage()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start session" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.click(within(dialog).getByRole("button", { name: /Mode/ }))
+    await userEvent.click(await screen.findByRole("option", { name: /^Plan/ }))
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Start session" }),
+    )
+
+    await screen.findByTestId("location")
+    expect(created).toEqual([
+      expect.objectContaining({ agent: "pi", mode: "plan" }),
     ])
   })
 

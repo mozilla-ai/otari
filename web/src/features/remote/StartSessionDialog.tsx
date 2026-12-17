@@ -1,10 +1,14 @@
 import { useState } from "react"
 
-import type { RemoteRunner, RemoteSession } from "@/client"
+import type { RemoteRunner, RemoteSession, RemoteSessionMode } from "@/client"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
 import { Select } from "@/design-system/forms/Select"
 import { useCreateRemoteSession } from "@/shared/api/remote"
+
+import { MODE_DESCRIPTIONS, MODE_LABELS } from "./sessionEvents"
+
+const MODES: readonly RemoteSessionMode[] = ["approval", "plan", "auto"]
 
 /** The agent a runner offers that a new session starts with, Pi where it is one. */
 function defaultAgent(runner: RemoteRunner | undefined): string {
@@ -16,7 +20,8 @@ function defaultAgent(runner: RemoteRunner | undefined): string {
 
 /**
  * Starts a session on one of the caller's online runners, in a project and
- * with an agent that runner offers.
+ * with an agent that runner offers. An agent that can hold a tool call for
+ * approval also takes a mode; any other runs every call.
  */
 export function StartSessionDialog({
   isOpen,
@@ -35,7 +40,11 @@ export function StartSessionDialog({
   const [projectId, setProjectId] = useState(runner?.projects[0] ?? "")
   const [agent, setAgent] = useState(defaultAgent(runner))
   const [model, setModel] = useState("")
+  const [mode, setMode] = useState<RemoteSessionMode>("approval")
   const create = useCreateRemoteSession()
+  const holdsCalls =
+    runner?.agents.find((one) => one.agent === agent)?.capabilities
+      .approvals === true
 
   const chooseRunner = (id: string) => {
     const chosen = online.find((one) => one.id === id)
@@ -50,6 +59,7 @@ export function StartSessionDialog({
         project_id: projectId,
         agent,
         model: model.trim() || null,
+        mode: holdsCalls ? mode : null,
       },
       { onSuccess: onStarted },
     )
@@ -93,6 +103,22 @@ export function StartSessionDialog({
         }))}
         isRequired
       />
+      {holdsCalls ? (
+        <Select
+          label="Mode"
+          value={mode}
+          onChange={(value) =>
+            setMode(MODES.find((one) => one === value) ?? "approval")
+          }
+          options={MODES.map((one) => ({
+            value: one,
+            label: MODE_LABELS[one],
+            description: MODE_DESCRIPTIONS[one],
+          }))}
+          description="You can switch it while the session runs."
+          isRequired
+        />
+      ) : null}
       <Field
         label="Model"
         value={model}

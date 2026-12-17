@@ -118,6 +118,72 @@ describe("transcriptOf", () => {
       { kind: "note", text: "Session closed", isFailure: false },
     ])
   })
+  it("shows a waiting tool call until the runner says how it ended", () => {
+    const asked = {
+      type: "approval.requested",
+      turn: "turn_1",
+      payload: {
+        approval_id: "apr_1",
+        tool: "bash",
+        summary: "rm -rf build",
+        expires_at: "2026-12-17T09:10:00Z",
+      },
+    } as const
+    const waiting = transcriptOf(remoteEvents([asked]))
+    const approved = transcriptOf(
+      remoteEvents([
+        asked,
+        {
+          type: "approval.resolved",
+          turn: "turn_1",
+          payload: { approval_id: "apr_1", outcome: "approved" },
+        },
+      ]),
+    )
+
+    expect(waiting).toEqual([
+      {
+        kind: "approval",
+        key: "approval-apr_1",
+        approvalId: "apr_1",
+        tool: "bash",
+        summary: "rm -rf build",
+      },
+    ])
+    expect(approved[0]).toMatchObject({ outcome: "approved" })
+  })
+
+  it("leaves a call expired when its turn ends unanswered", () => {
+    const entries = transcriptOf(
+      remoteEvents([
+        {
+          type: "approval.requested",
+          turn: "turn_1",
+          payload: {
+            approval_id: "apr_1",
+            tool: "write",
+            summary: "notes.md",
+            expires_at: "2026-12-17T09:10:00Z",
+          },
+        },
+        { type: "turn.interrupted", turn: "turn_1" },
+      ]),
+    )
+
+    expect(entries[0]).toMatchObject({ kind: "approval", outcome: "expired" })
+  })
+
+  it("notes each mode switch", () => {
+    const entries = transcriptOf(
+      remoteEvents([
+        { type: "session.mode_changed", payload: { mode: "plan" } },
+      ]),
+    )
+
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: "note", text: "Switched to plan mode" }),
+    ])
+  })
 })
 
 describe("runningTurnOf", () => {
