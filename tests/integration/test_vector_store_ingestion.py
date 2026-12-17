@@ -12,7 +12,6 @@ import asyncio
 import contextvars
 import ctypes
 import dataclasses
-import gc
 import hashlib
 import inspect
 import io
@@ -1716,7 +1715,8 @@ def test_a_files_text_is_let_go_before_its_chunks_are_embedded(
     alive: list[bool] = []
 
     def look() -> None:
-        gc.collect()
+        # Force no collection: the text must be released by refcounting, and a full
+        # collection here can finalize another test's event-loop socket on this thread.
         alive.append(held[0]() is not None)
 
     monkeypatch.setattr(file_extractors, "extract_text_sync", extract)

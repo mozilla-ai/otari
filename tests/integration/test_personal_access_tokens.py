@@ -22,7 +22,7 @@ from gateway.models.tenancy import OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.model_discovery_service import get_model_cache
 
-from .conftest import MODEL_NAME, build_test_client
+from .conftest import MODEL_NAME
 from .test_organization_member_keys import _World
 from .test_organization_member_keys import world as world
 
@@ -31,22 +31,12 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream", "MCP-Protocol-V
 
 
 @pytest.fixture
-def uncached_discovery_client(postgres_url: str) -> Generator[TestClient]:
-    """A client with discovery caching off, so a read that would answer from the cache dials."""
+def uncached_discovery_client(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
+    """The shared client with discovery caching off, so a read that would answer from the cache dials."""
+    config: GatewayConfig = client.app.state.config
+    monkeypatch.setattr(config, "model_cache_ttl_seconds", 0)
     get_model_cache().clear()
-    yield from build_test_client(
-        GatewayConfig(
-            import_configured_providers=False,
-            database_url=postgres_url,
-            master_key="test-master-key",
-            host="127.0.0.1",
-            port=8000,
-            auto_migrate=False,
-            model_discovery=True,
-            model_cache_ttl_seconds=0,
-            providers={"openai": {"api_key": "sk-fake-for-test"}},
-        )
-    )
+    yield client
     get_model_cache().clear()
 
 
