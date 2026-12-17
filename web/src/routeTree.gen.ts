@@ -23,6 +23,7 @@ import { Route as MembersRouteImport } from './routes/members'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as OrganizationRouteImport } from './routes/organization'
 import { Route as PlaygroundRouteImport } from './routes/playground'
+import { Route as RemoteRouteImport } from './routes/remote'
 import { Route as RouterSavingsRouteImport } from './routes/router-savings'
 import { Route as RoutingRouteImport } from './routes/routing'
 import { Route as SessionsRouteImport } from './routes/sessions'
@@ -58,6 +59,8 @@ import { Route as OrganizationUsageRouteImport } from './routes/organization.usa
 import { Route as OrganizationWebSearchKeysRouteImport } from './routes/organization.web-search-keys'
 import { Route as PeopleIndexRouteImport } from './routes/people.index'
 import { Route as PeoplePersonIdRouteImport } from './routes/people.$personId'
+import { Route as RemoteIndexRouteImport } from './routes/remote.index'
+import { Route as RemoteSessionIdRouteImport } from './routes/remote.$sessionId'
 import { Route as RoutingIndexRouteImport } from './routes/routing.index'
 import { Route as RoutingNameRouteImport } from './routes/routing.$name'
 import { Route as RulesIndexRouteImport } from './routes/rules.index'
@@ -142,6 +145,11 @@ const OrganizationRoute = OrganizationRouteImport.update({
 const PlaygroundRoute = PlaygroundRouteImport.update({
   id: '/playground',
   path: '/playground',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RemoteRoute = RemoteRouteImport.update({
+  id: '/remote',
+  path: '/remote',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RouterSavingsRoute = RouterSavingsRouteImport.update({
@@ -321,6 +329,16 @@ const PeoplePersonIdRoute = PeoplePersonIdRouteImport.update({
   path: '/people/$personId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RemoteIndexRoute = RemoteIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => RemoteRoute,
+} as any)
+const RemoteSessionIdRoute = RemoteSessionIdRouteImport.update({
+  id: '/$sessionId',
+  path: '/$sessionId',
+  getParentRoute: () => RemoteRoute,
+} as any)
 const RoutingIndexRoute = RoutingIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -421,6 +439,7 @@ export interface FileRoutesByFullPath {
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/remote': typeof RemoteRouteWithChildren
   '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
   '/sessions': typeof SessionsRoute
@@ -450,6 +469,7 @@ export interface FileRoutesByFullPath {
   '/organization/usage': typeof OrganizationUsageRoute
   '/organization/web-search-keys': typeof OrganizationWebSearchKeysRoute
   '/people/$personId': typeof PeoplePersonIdRoute
+  '/remote/$sessionId': typeof RemoteSessionIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
@@ -461,6 +481,7 @@ export interface FileRoutesByFullPath {
   '/models/': typeof ModelsIndexRoute
   '/organization/': typeof OrganizationIndexRoute
   '/people/': typeof PeopleIndexRoute
+  '/remote/': typeof RemoteIndexRoute
   '/routing/': typeof RoutingIndexRoute
   '/rules/': typeof RulesIndexRoute
   '/tools/': typeof ToolsIndexRoute
@@ -507,6 +528,7 @@ export interface FileRoutesByTo {
   '/organization/usage': typeof OrganizationUsageRoute
   '/organization/web-search-keys': typeof OrganizationWebSearchKeysRoute
   '/people/$personId': typeof PeoplePersonIdRoute
+  '/remote/$sessionId': typeof RemoteSessionIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
@@ -519,6 +541,7 @@ export interface FileRoutesByTo {
   '/models': typeof ModelsIndexRoute
   '/organization': typeof OrganizationIndexRoute
   '/people': typeof PeopleIndexRoute
+  '/remote': typeof RemoteIndexRoute
   '/routing': typeof RoutingIndexRoute
   '/rules': typeof RulesIndexRoute
   '/tools': typeof ToolsIndexRoute
@@ -546,6 +569,7 @@ export interface FileRoutesById {
   '/models': typeof ModelsRouteWithChildren
   '/organization': typeof OrganizationRouteWithChildren
   '/playground': typeof PlaygroundRoute
+  '/remote': typeof RemoteRouteWithChildren
   '/router-savings': typeof RouterSavingsRoute
   '/routing': typeof RoutingRouteWithChildren
   '/sessions': typeof SessionsRoute
@@ -575,6 +599,7 @@ export interface FileRoutesById {
   '/organization/usage': typeof OrganizationUsageRoute
   '/organization/web-search-keys': typeof OrganizationWebSearchKeysRoute
   '/people/$personId': typeof PeoplePersonIdRoute
+  '/remote/$sessionId': typeof RemoteSessionIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
@@ -587,6 +612,7 @@ export interface FileRoutesById {
   '/models/': typeof ModelsIndexRoute
   '/organization/': typeof OrganizationIndexRoute
   '/people/': typeof PeopleIndexRoute
+  '/remote/': typeof RemoteIndexRoute
   '/routing/': typeof RoutingIndexRoute
   '/rules/': typeof RulesIndexRoute
   '/tools/': typeof ToolsIndexRoute
@@ -615,6 +641,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/organization'
     | '/playground'
+    | '/remote'
     | '/router-savings'
     | '/routing'
     | '/sessions'
@@ -644,6 +671,7 @@ export interface FileRouteTypes {
     | '/organization/usage'
     | '/organization/web-search-keys'
     | '/people/$personId'
+    | '/remote/$sessionId'
     | '/routing/$name'
     | '/rules/$ruleId'
     | '/tools/code-execution'
@@ -655,6 +683,7 @@ export interface FileRouteTypes {
     | '/models/'
     | '/organization/'
     | '/people/'
+    | '/remote/'
     | '/routing/'
     | '/rules/'
     | '/tools/'
@@ -701,6 +730,7 @@ export interface FileRouteTypes {
     | '/organization/usage'
     | '/organization/web-search-keys'
     | '/people/$personId'
+    | '/remote/$sessionId'
     | '/routing/$name'
     | '/rules/$ruleId'
     | '/tools/code-execution'
@@ -713,6 +743,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/organization'
     | '/people'
+    | '/remote'
     | '/routing'
     | '/rules'
     | '/tools'
@@ -739,6 +770,7 @@ export interface FileRouteTypes {
     | '/models'
     | '/organization'
     | '/playground'
+    | '/remote'
     | '/router-savings'
     | '/routing'
     | '/sessions'
@@ -768,6 +800,7 @@ export interface FileRouteTypes {
     | '/organization/usage'
     | '/organization/web-search-keys'
     | '/people/$personId'
+    | '/remote/$sessionId'
     | '/routing/$name'
     | '/rules/$ruleId'
     | '/tools/code-execution'
@@ -780,6 +813,7 @@ export interface FileRouteTypes {
     | '/models/'
     | '/organization/'
     | '/people/'
+    | '/remote/'
     | '/routing/'
     | '/rules/'
     | '/tools/'
@@ -807,6 +841,7 @@ export interface RootRouteChildren {
   ModelsRoute: typeof ModelsRouteWithChildren
   OrganizationRoute: typeof OrganizationRouteWithChildren
   PlaygroundRoute: typeof PlaygroundRoute
+  RemoteRoute: typeof RemoteRouteWithChildren
   RouterSavingsRoute: typeof RouterSavingsRoute
   RoutingRoute: typeof RoutingRouteWithChildren
   SessionsRoute: typeof SessionsRoute
@@ -927,6 +962,13 @@ declare module '@tanstack/react-router' {
       path: '/playground'
       fullPath: '/playground'
       preLoaderRoute: typeof PlaygroundRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/remote': {
+      id: '/remote'
+      path: '/remote'
+      fullPath: '/remote'
+      preLoaderRoute: typeof RemoteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/router-savings': {
@@ -1174,6 +1216,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PeoplePersonIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/remote/': {
+      id: '/remote/'
+      path: '/'
+      fullPath: '/remote/'
+      preLoaderRoute: typeof RemoteIndexRouteImport
+      parentRoute: typeof RemoteRoute
+    }
+    '/remote/$sessionId': {
+      id: '/remote/$sessionId'
+      path: '/$sessionId'
+      fullPath: '/remote/$sessionId'
+      preLoaderRoute: typeof RemoteSessionIdRouteImport
+      parentRoute: typeof RemoteRoute
+    }
     '/routing/': {
       id: '/routing/'
       path: '/'
@@ -1378,6 +1434,19 @@ const OrganizationRouteWithChildren = OrganizationRoute._addFileChildren(
   OrganizationRouteChildren,
 )
 
+interface RemoteRouteChildren {
+  RemoteSessionIdRoute: typeof RemoteSessionIdRoute
+  RemoteIndexRoute: typeof RemoteIndexRoute
+}
+
+const RemoteRouteChildren: RemoteRouteChildren = {
+  RemoteSessionIdRoute: RemoteSessionIdRoute,
+  RemoteIndexRoute: RemoteIndexRoute,
+}
+
+const RemoteRouteWithChildren =
+  RemoteRoute._addFileChildren(RemoteRouteChildren)
+
 interface RoutingRouteChildren {
   RoutingNameRoute: typeof RoutingNameRoute
   RoutingIndexRoute: typeof RoutingIndexRoute
@@ -1453,6 +1522,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelsRoute: ModelsRouteWithChildren,
   OrganizationRoute: OrganizationRouteWithChildren,
   PlaygroundRoute: PlaygroundRoute,
+  RemoteRoute: RemoteRouteWithChildren,
   RouterSavingsRoute: RouterSavingsRoute,
   RoutingRoute: RoutingRouteWithChildren,
   SessionsRoute: SessionsRoute,

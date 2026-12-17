@@ -13,6 +13,7 @@ import {
   FiList,
   FiLogIn,
   FiMessageSquare,
+  FiMonitor,
   FiRepeat,
   FiServer,
   FiShield,
@@ -110,6 +111,14 @@ const BASE_NAV_SECTIONS = [
       },
       // Create API key above the rail starts one; this lists and edits them.
       { to: "/keys", label: "API keys", surface: "keys", icon: FiKey },
+      // Only where the gateway runs Otari Remote. Every session is its owner's
+      // alone, so the page asks nothing of the caller's role.
+      {
+        to: "/remote",
+        label: "Remote",
+        surface: "remote",
+        icon: FiMonitor,
+      },
     ],
   },
 ] as const satisfies readonly NavSection[]

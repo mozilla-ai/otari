@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest"
+
+import { answeredTurn, remoteEvents } from "@/tests/remoteFixtures"
+
+import { transcriptOf } from "./sessionEvents"
+
+describe("transcriptOf", () => {
+  it("shows each prompt and the agent's whole reply once", () => {
+    const entries = transcriptOf(
+      remoteEvents([
+        { type: "session.created" },
+        { type: "session.ready" },
+        ...answeredTurn("turn_1", "List the files", "README.md and src/"),
+        ...answeredTurn("turn_2", "Thanks", "You're welcome"),
+      ]),
+    )
+
+    expect(
+      entries.map((entry) => [entry.kind, "text" in entry && entry.text]),
+    ).toEqual([
+      ["prompt", "List the files"],
+      ["reply", "README.md and src/"],
+      ["prompt", "Thanks"],
+      ["reply", "You're welcome"],
+    ])
+    expect(
+      entries.some((entry) => entry.kind === "reply" && entry.isStreaming),
+    ).toBe(false)
+  })
+
+  it("builds a reply from its deltas while the turn runs", () => {
+    const [started, first, second] = answeredTurn("turn_1", "Hi", "Hello there")
+
+    const entries = transcriptOf(remoteEvents([started, first, second]))
+
+    expect(entries[1]).toMatchObject({
+      kind: "reply",
+      text: "Hello there",
+      isStreaming: true,
+    })
+  })
+
+  it("keeps what streamed when a turn is interrupted, and says so", () => {
+    const [started, first] = answeredTurn(
+      "turn_1",
+      "Write an essay",
+      "Once upon a time",
+    )
+
+    const entries = transcriptOf(
+      remoteEvents([
+        started,
+        first,
+        { type: "turn.interrupted", turn: "turn_1" },
+      ]),
+    )
+
+    expect(entries.slice(1)).toMatchObject([
+      { kind: "reply", text: "Once upo", isStreaming: false },
+      { kind: "note", text: "Interrupted", isFailure: false },
+    ])
+  })
+
+  it("marks a tool done or failed when it completes", () => {
+    const entries = transcriptOf(
+      remoteEvents([
+        {
+          type: "tool.started",
+          turn: "turn_1",
+          payload: { call_id: "call_1", tool: "read", summary: "README.md" },
+        },
+        {
+          type: "tool.started",
+          turn: "turn_1",
+          payload: { call_id: "call_2", tool: "bash", summary: "ls missing" },
+        },
+        {
+          type: "tool.completed",
+          turn: "turn_1",
+          payload: { call_id: "call_1", is_error: false },
+        },
+        {
+          type: "tool.completed",
+          turn: "turn_1",
+          payload: { call_id: "call_2", is_error: true },
+        },
+      ]),
+    )
+
+    expect(entries).toMatchObject([
+      { kind: "tool", tool: "read", summary: "README.md", status: "done" },
+      { kind: "tool", tool: "bash", summary: "ls missing", status: "failed" },
+    ])
+  })
+
+  it("notes failures and the end of the session", () => {
+    const entries = transcriptOf(
+      remoteEvents([
+        {
+          type: "turn.failed",
+          turn: "turn_1",
+          payload: { error: "agent_error" },
+        },
+        { type: "session.runner_lost" },
+        { type: "session.failed", payload: { error: "runner_stopped" } },
+        { type: "session.closed" },
+      ]),
+    )
+
+    expect(entries).toMatchObject([
+      { kind: "note", text: "The turn failed: agent_error", isFailure: true },
+      { kind: "note", text: "The runner stopped reporting", isFailure: false },
+      {
+        kind: "note",
+        text: "The session failed: runner_stopped",
+        isFailure: true,
+      },
+      { kind: "note", text: "Session closed", isFailure: false },
+    ])
+  })
+})
