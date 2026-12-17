@@ -704,8 +704,8 @@ class IdentityService:
         """Prove the account's address where this sign-in asserts it, and say whether a password went with it.
 
         A proof means the holder of the address authenticated, so the password chosen through a link
-        its mailbox never saw, the reset and verification links, the sessions, the passkeys and the
-        access tokens set up since all go, as on a first sign-in.
+        its mailbox never saw, the reset and verification links, the sessions, the passkeys, the
+        access tokens and any IP agreement recorded before the proof all go, as on a first sign-in.
 
         What a provider asserts is evidence only about the address it named, and only where no tenant
         can set what it says. An address the account holds for another reason is left alone.
@@ -724,6 +724,7 @@ class IdentityService:
         account.password_reset_token_hash = None
         account.password_reset_token_expires_at = None
         self._users.stage(account)
+        await self._users.write_ip_consent(account.id, at=None, ip=None, country=None)
         await self._sessions.delete_for_user(account.id)
         await self._passkeys.delete_for_user(account.id)
         await self._access_tokens.delete_all_for_users({account.id})
