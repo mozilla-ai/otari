@@ -2039,6 +2039,48 @@ async def test_stream_replays_and_returns_compaction_from_hidden_iteration(
 
 
 @pytest.mark.asyncio
+async def test_stream_replays_the_reasoning_a_function_call_came_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A streamed round keeps the reasoning item the function call was issued from, as a finished response does."""
+    reasoning = ResponseReasoningItem(id="rs_1", type="reasoning", summary=[])
+    function_call = _function_call("call_1", "fetch_url", "{}").model_copy(update={"id": "fc_1"})
+    iter_streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, reasoning),
+                _output_item_done(0, reasoning),
+                _output_item_added(1, function_call),
+                _function_call_args_done(1, "fc_item_1", "{}"),
+                _output_item_done(1, function_call),
+                _response_completed(output=[reasoning, function_call]),
+            ),
+            _async_iter(_text_delta("msg_1", 0, "done"), _response_completed()),
+        ]
+    )
+    captured_inputs: list[list[Any]] = []
+
+    async def fake_aresponses(**kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        captured_inputs.append(list(kwargs["input_data"]))
+        return next(iter_streams)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    events = [
+        event
+        async for event in responses_tool_loop_stream(
+            completion_kwargs={"model": "fake", "input_data": "go"},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert events
+    replay = captured_inputs[1][1:]
+    assert [item.get("type") for item in replay] == ["reasoning", "function_call", "function_call_output"]
+    assert replay[0]["id"] == "rs_1"
+    assert replay[1]["id"] == "fc_1"
+
+
+@pytest.mark.asyncio
 async def test_stream_foreign_function_call_forwards_terminal_and_exits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

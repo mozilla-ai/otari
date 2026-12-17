@@ -107,21 +107,29 @@ export function rendersAheadOfRouter(pathname: string): boolean {
 }
 
 /**
- * Where a sign-in begun on `route` lands once it succeeds: that page when the
- * router serves it, else the home page.
+ * Where a sign-in begun on `route` lands once it succeeds: that page when it is
+ * one to come back to, else the home page.
  *
- * A page rendered ahead of the router is never one to come back to: sign-up
- * and the callbacks have nothing left to do for a session, and the verify,
- * reset and invitation links carry a single-use token. Only a root-relative
- * path is accepted, and the caller hands it to `navigateTo`, which puts it
- * under this build's base, so the result cannot leave this document; `//` and
- * `/\` are refused too, since either reads as another origin to anything that
- * later treats the path as a URL.
+ * Only a root-relative path is accepted, and the caller hands it to
+ * `navigateTo`, which puts it under this build's base, so the result cannot
+ * leave this document; `//` and `/\` are refused too, since either reads as
+ * another origin to anything that later treats the path as a URL.
  */
 export function resolveSignInReturnRoute(route: string): string {
-  return /^\/(?![/\\])/.test(route) && !rendersAheadOfRouter(route)
-    ? route
-    : "/"
+  return /^\/(?![/\\])/.test(route) && isWorthReturningTo(route) ? route : "/"
+}
+
+/**
+ * Whether a sign-in begun on this page should come back to it.
+ *
+ * A page rendered ahead of the router has nothing left to do for a session, so
+ * returning to one would land on a spent token or a finished callback. The
+ * accept-invitation page is the exception, and the only one: its token is spent
+ * by accepting, which needs the session, so signing in leaves the link working
+ * and the visitor still owes it an answer.
+ */
+function isWorthReturningTo(route: string): boolean {
+  return isAcceptInvitationPath(route) || !rendersAheadOfRouter(route)
 }
 
 /**

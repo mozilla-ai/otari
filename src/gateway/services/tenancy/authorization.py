@@ -161,7 +161,8 @@ class WorkspaceAccess:
         self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
     ) -> None:
         """Locks organization, identity, workspace in the order account deletion takes them, so a
-        credential write and a deletion run one after the other.
+        credential write and a deletion run one after the other. An inactive organization
+        membership is refused outright: suspension leaves the workspace row active.
         """
         await self._organizations.organizations.lock(organization_id)
         await self._organizations.users.lock(user_id)
@@ -171,7 +172,10 @@ class WorkspaceAccess:
             raise WorkspaceNotFoundError(workspace_id)
         if user_id not in await self._organizations.users.get_active_ids([user_id]):
             raise NotAuthorizedError
-        if await self._organizations.members.active_role(organization_id, user_id) in MANAGEMENT_ROLES:
+        organization_role = await self._organizations.members.active_role(organization_id, user_id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role in MANAGEMENT_ROLES:
             return
         membership = await WorkspaceMemberRepository(self._db).get_active_by_workspace_and_user(workspace_id, user_id)
         if membership is None or membership.role not in MANAGEMENT_ROLES:

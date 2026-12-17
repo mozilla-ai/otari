@@ -129,6 +129,14 @@ def repo_name(url: str) -> str | None:
     return "/".join(parts[-2:]) if parts else None
 
 
+def has_origin(root: Path) -> bool:
+    try:
+        dirs = _git_dirs(root)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return dirs is not None and _origin_url(dirs[1]) is not None
+
+
 def read_context(root: Path) -> TaskContext | None:
     """Never a full path, which would carry a username."""
     try:

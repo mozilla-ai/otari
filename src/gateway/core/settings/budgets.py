@@ -5,7 +5,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from gateway.core.settings.declarations import declaration_digest
 from gateway.core.settings_view import OMITTED, SettingsGroup, Shown
-from gateway.models.budgets import BUDGET_ID_PATTERN, MAX_COUNT_LIMIT, MAX_MINUTE_LIMIT, ResetAlignment
+from gateway.models.budgets import (
+    BUDGET_ID_PATTERN,
+    MAX_BUDGET_DURATION_SEC,
+    MAX_COUNT_LIMIT,
+    MAX_MINUTE_LIMIT,
+    ResetAlignment,
+)
 from gateway.models.money import MAX_USD_LIMIT
 
 STREAM_MISSING_USAGE_POLICIES = ("estimate", "fail", "allow_free")
@@ -28,7 +34,7 @@ class BudgetConfig(BaseModel):
     request_limit: int | None = Field(default=None, ge=0, le=MAX_COUNT_LIMIT)
     rpm_limit: int | None = Field(default=None, ge=1, le=MAX_MINUTE_LIMIT)
     tpm_limit: int | None = Field(default=None, ge=1, le=MAX_MINUTE_LIMIT)
-    budget_duration_sec: int | None = Field(default=None, gt=0)
+    budget_duration_sec: int | None = Field(default=None, gt=0, le=MAX_BUDGET_DURATION_SEC)
     reset_alignment: ResetAlignment | None = None
 
     @model_validator(mode="after")

@@ -139,7 +139,6 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/members", [o, o, o, o, o, o]],
   ["/playground", [o, o, o, x, o, o]],
   ["/account", [o, o, o, o, o, o]],
-  ["/invitations", [o, o, o, o, o, o]],
   // Organization pages.
   ["/organization", [o, o, x, x, x, x]],
   ["/organization/members", [o, o, x, x, x, x]],

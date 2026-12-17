@@ -10,6 +10,7 @@ from any_llm import LLMProvider
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
+from gateway.services import provider_kwargs
 from gateway.services.provider_kwargs import ResolvedProvider, apply_endpoint_defaults, resolve_provider_selector
 from gateway.services.providers import (
     OwnedEndpoint,
@@ -97,6 +98,15 @@ def test_a_provider_name_keeps_its_meaning_over_an_endpoint_of_that_name(monkeyp
     resolved = _resolve("openai:gpt-4o", user_id=None)
     assert resolved.owned_endpoint is None
     assert resolved.instance == "openai"
+
+
+def test_a_hosted_provider_keeps_its_name_over_an_endpoint_of_that_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_provider_endpoint_cache, "_shared", {WORKSPACE: {"acme": _endpoint()}})
+    monkeypatch.setattr(provider_kwargs, "_hosted_names", lambda name: "openai" if name == "acme" else None)
+    resolved = _resolve("acme:gpt-4o", user_id=None)
+    assert resolved.owned_endpoint is None
+    assert resolved.instance == "acme"
+    assert resolved.dispatch_model == "openai:gpt-4o"
 
 
 def test_a_keyless_endpoint_gets_the_placeholder_even_with_the_operators_env_key(

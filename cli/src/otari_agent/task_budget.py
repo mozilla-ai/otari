@@ -3,9 +3,10 @@
 `otari hook` calls :func:`hook_answer` where it reports the branch, so the two
 share one switch: `otari receipts on`. The budget is read from a file on this
 machine and never from the network, so a tool call pays for a few small reads.
-The file is written by a detached process, the only one that reads the key. A
-hook that finds the file old asks for a new one and shows what it has, so the
-spend an agent sees can be one refresh behind.
+The file is written by a detached process, by `otari task`, and once by the
+launch that starts a session: the hook itself never reads the key. A hook that
+finds the file old asks for a new one and shows what it has, so the spend an
+agent sees can be one refresh behind.
 
 The budget is advice. Otari refuses no request for it: the key's own spending
 limit is the only wall.
@@ -21,6 +22,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -35,8 +37,12 @@ _REFRESH_EVERY_S = 10
 # How long an answer that held no budget stands: an Otari without the route, or a key that may not read it.
 _REFUSED_FOR_S = 600
 _FILE_MAX_AGE_S = 30 * 24 * 3600
+# The longest a launch waits for the budget before it starts the agent without one.
+_LAUNCH_TIMEOUT_S = 2
 # The shares of a budget an agent hears about once each, between prompts.
 _THRESHOLDS = (50, 80, 100)
+# Two reads further apart than this say nothing about what the agent's next step costs.
+_STEP_WITHIN_S = 600
 _SPENT = 100
 _PROMPT = "UserPromptSubmit"
 _BEFORE_TOOL = "PreToolUse"
@@ -64,6 +70,17 @@ def _read(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _read_at(path: Path) -> tuple[dict[str, Any], float]:
+    """What `path` holds and when it was written, both from one open file: a writer can replace the path in between."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            written = os.fstat(handle.fileno()).st_mtime
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return {}, 0.0
+    return (value if isinstance(value, dict) else {}), written
 
 
 def _age(path: Path) -> float:
@@ -138,11 +155,15 @@ def forget_history_budgets(home: Path | None = None) -> None:
                 report._write_entry(path.parent, path.name, shown(kept, auto_off=True))  # noqa: SLF001
 
 
+def _fresh(directory: Path, context: TaskContext, state: Mapping[str, Any]) -> bool:
+    wait = _REFRESH_EVERY_S if "spent_usd" in state else _REFUSED_FOR_S
+    return _age(_state_path(directory, context)) < wait
+
+
 def _ask(directory: Path, context: TaskContext, state: Mapping[str, Any], *, spawn: bool) -> None:
     """Queue a request for a new read when the one kept is old, and start the process that makes it."""
-    wait = _REFRESH_EVERY_S if "spent_usd" in state else _REFUSED_FOR_S
     request = directory / f"{_task_key(context)}.json"
-    if _age(_state_path(directory, context)) < wait or _age(request) < _REFRESH_EVERY_S:
+    if _fresh(directory, context, state) or _age(request) < _REFRESH_EVERY_S:
         return
     report._write_entry(directory, request.name, {"repo": context.repo, "branch": context.branch})  # noqa: SLF001
     if secrets.randbelow(50) == 0:
@@ -178,11 +199,29 @@ def _heard(path: Path, task: str) -> dict[str, Any]:
     return kept if kept.get("task") == task and isinstance(kept.get("level"), int) else {"level": 0}
 
 
+def _step(heard: Mapping[str, Any], spent: float, read_at: float) -> float:
+    """How much the spend last grew between two reads this session saw close together: what its next step may cost."""
+    seen, before = _number(heard.get("seen")), _number(heard.get("read"))
+    apart = max(read_at - before, time.time() - read_at) if before is not None else 0.0
+    if seen is None or before is None or apart > _STEP_WITHIN_S:
+        return 0.0
+    return spent - seen if spent > seen else _number(heard.get("step")) or 0.0
+
+
 def _pause(branch: str, spent: float, limit: float) -> str:
+    if spent < limit:
+        found = (
+            f"about {_usd(spent)} of the {_usd(limit)} budget for {_named(branch)} is spent, and the next step "
+            "will probably pass it"
+        )
+        tell = "how much of the budget is left"
+    else:
+        found = f"the {_usd(limit)} budget for {_named(branch)} is spent (about {_usd(spent)} so far)"
+        tell = "the budget is spent"
     return (
-        f"Otari task budget: the {_usd(limit)} budget for {_named(branch)} is spent (about {_usd(spent)} so far). "
-        "This tool call was held back once so you stop here. Do not retry it yet. Tell the user the budget is "
-        "spent, say what is left to do, and ask whether to continue. The user can raise the budget with "
+        f"Otari task budget: {found}. "
+        f"This tool call was held back once so you stop here. Do not retry it yet. Tell the user {tell}, "
+        "say what is left to do, and ask whether to continue. The user can raise the budget with "
         "`otari task budget <usd>`. If the user says to continue, carry on: the next call is not held back."
     )
 
@@ -226,7 +265,8 @@ def hook_answer(
     Every prompt gets the budget and the spend, and a session whose prompt came
     before the first read gets it at its first tool call. After a tool call, the agent
     hears once each time the spend passes a threshold. Before one, the call is
-    denied once when the budget ran out since the last prompt, so the agent
+    denied once when the budget ran out since the last prompt, or when the spend
+    grew so fast that the next step would pass it, so the agent
     stops in the middle of a long turn and asks. A budget the user raises can
     pause the session again. Never raises: an answer that cannot be made must
     not change what the hook does.
@@ -243,17 +283,6 @@ def hook_answer(
             return None
         directory = budget_dir(server, home)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        state = _read(_state_path(directory, context))
-        # A refresh that cannot be queued must not cost the agent the budget already read.
-        with contextlib.suppress(OSError):
-            _ask(directory, context, state, spawn=spawn)
-        spent = _number(state.get("spent_usd"))
-        if spent is None:
-            return None
-        limit = _number(state.get("limit_usd"))
-        # A budget of zero is spent, as the notice says; none at all is not.
-        is_spent = limit is not None and (limit <= 0 or spent >= limit)
-        level = _SPENT if is_spent else _level(spent / limit * 100) if limit else 0
         task = _task_key(context)
         # One record per task, so a pause on one branch is not forgotten by a notice on another.
         heard_path = directory / f"{hashlib.sha256(session_id.encode()).hexdigest()[:32]}.{task}.heard"
@@ -262,25 +291,45 @@ def hook_answer(
         with _exclusive(directory, heard_path.name, wait=False) as owned:
             if not owned:
                 return None
+            # Read under the lock: a hook that read before it and wrote after another would put an older spend back.
+            state, read_at = _read_at(_state_path(directory, context))
+            # A refresh that cannot be queued must not cost the agent the budget already read.
+            with contextlib.suppress(OSError):
+                _ask(directory, context, state, spawn=spawn)
+            spent = _number(state.get("spent_usd"))
+            if spent is None:
+                return None
+            limit = _number(state.get("limit_usd"))
+            # A budget of zero is spent, as the notice says; none at all is not.
+            is_spent = limit is not None and (limit <= 0 or spent >= limit)
+            level = _SPENT if is_spent else _level(spent / limit * 100) if limit else 0
             heard = _heard(heard_path, task)
             kept = heard.get("paused")
             # Every amount that paused the session, so a budget set back to one of them does not pause it again.
             paused: list[Any] = kept if isinstance(kept, list) else []
+            step = _step(heard, spent, read_at)
+            if (heard.get("seen"), heard.get("read")) != (spent, read_at):
+                heard = {**heard, "task": task, "seen": spent, "read": read_at, "step": step}
+                with contextlib.suppress(OSError):
+                    report._write_entry(directory, heard_path.name, heard)  # noqa: SLF001
 
             def remember(amounts: list[Any]) -> bool:
                 try:
                     report._write_entry(  # noqa: SLF001
                         directory,
                         heard_path.name,
-                        {"task": task, "level": level, "paused": amounts, "told": True},
+                        {**heard, "task": task, "level": level, "paused": amounts, "told": True},
                     )
                 except OSError:
                     return False
                 return True
 
             if event == _BEFORE_TOOL:
-                if limit is None or not is_spent or limit in paused:
+                near = limit is not None and step > 0 and spent + step >= limit
+                if limit is None or not (is_spent or near) or limit in paused:
                     return None
+                # The session was asked about this budget, so it hears nothing more of it between prompts.
+                level = _SPENT
                 # A pause that cannot be recorded would repeat on every call, so then there is none.
                 if not remember([*paused, limit]):
                     return None
@@ -317,6 +366,75 @@ def shown(body: Mapping[str, Any], *, auto_off: bool) -> dict[str, Any]:
     return kept
 
 
+def _fetch(get: Any, server: str, key: str, context: TaskContext, timeout: float) -> dict[str, Any] | None:
+    """The state to keep for `context`, empty when the answer is not a budget; None when Otari may answer later."""
+    try:
+        response = get(
+            f"{server}{BUDGET_PATH}",
+            params={"repo": context.repo, "branch": context.branch},
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - any transport failure is an answer that may come later
+        return None
+    status = response.status_code
+    if status in (408, 429) or status >= 500:  # noqa: PLR2004
+        return None
+    body: Any = {}
+    if status == 200:  # noqa: PLR2004
+        with contextlib.suppress(ValueError):
+            body = response.json()
+    usable = isinstance(body, dict) and "spent_usd" in body and _number(body["spent_usd"]) is not None
+    usable = usable and (body.get("limit_usd") is None or _number(body["limit_usd"]) is not None)
+    return shown(body, auto_off=_auto_off()) if usable else {}
+
+
+def read_before_launch(start: Path, env: Mapping[str, str], *, home: Path | None = None, get: Any = None) -> None:
+    """Read the budget of the branch checked out at `start` once, so a session's first prompt carries it.
+
+    `env` is what the session's hook will see. Returns after `_LAUNCH_TIMEOUT_S`
+    at most, whether or not the read is done. Never raises: a read that cannot
+    be made leaves the budget to the hook's own refresh.
+    """
+
+    def read() -> None:
+        with contextlib.suppress(Exception):
+            _read_for_launch(start, env, home, get)
+
+    # A timeout of the request bounds each chunk of a slow answer and not the whole of it, so the wait is bounded here.
+    worker = threading.Thread(target=read, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        # The system can refuse a new thread.
+        return
+    worker.join(_LAUNCH_TIMEOUT_S)
+
+
+def _read_for_launch(start: Path, env: Mapping[str, str], home: Path | None, get: Any) -> None:
+    if not task_context.enabled(env):
+        return
+    root = next((path for path in (start, *start.parents) if (path / ".git").exists()), None)
+    if root is None or not task_context.has_origin(root):
+        return
+    context = task_context.read_context(root)
+    target = task_context.destination(env) if context is not None else None
+    if context is None or target is None:
+        return
+    server, key = target
+    directory = budget_dir(server, home)
+    if _fresh(directory, context, _read(_state_path(directory, context))):
+        return
+    if get is None:
+        import httpx  # noqa: PLC0415
+
+        get = httpx.get
+    asked_at = time.time()
+    state = _fetch(get, server, key, context, _LAUNCH_TIMEOUT_S)
+    if state is not None:
+        write_state(server, context, state, home=home, read_at=asked_at)
+
+
 def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> bool:
     """Read the budget of every branch a hook asked about; False when Otari could not answer yet.
 
@@ -347,27 +465,10 @@ def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> boo
                 answered = False
             continue
         asked_at = time.time()
-        try:
-            response = get(
-                f"{server}{BUDGET_PATH}",
-                params={"repo": context.repo, "branch": context.branch},
-                headers={"Authorization": f"Bearer {key}"},
-                timeout=report._SEND_TIMEOUT_S,  # noqa: SLF001
-            )
-        except Exception:  # noqa: BLE001 - any transport failure leaves the request queued
+        state = _fetch(get, server, key, context, report._SEND_TIMEOUT_S)  # noqa: SLF001
+        if state is None:
             answered = False
             continue
-        status = response.status_code
-        if status in (408, 429) or status >= 500:  # noqa: PLR2004
-            answered = False
-            continue
-        body: Any = {}
-        if status == 200:  # noqa: PLR2004
-            with contextlib.suppress(ValueError):
-                body = response.json()
-        usable = isinstance(body, dict) and "spent_usd" in body and _number(body["spent_usd"]) is not None
-        usable = usable and (body.get("limit_usd") is None or _number(body["limit_usd"]) is not None)
-        state = shown(body, auto_off=_auto_off()) if usable else {}
         name = _state_path(queue, context).name
         try:
             with _exclusive(queue, name, wait=True):

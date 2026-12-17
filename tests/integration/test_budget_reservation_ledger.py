@@ -34,16 +34,20 @@ from gateway.models.budgets import (
     ScopedBudget,
 )
 from gateway.models.users import User
-from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets import (
+    ReservationHandle,
+    _reservations,
+    hold_tool_call,
     increase_reservation,
     reconcile_reservation,
     refund_reservation,
     reserve_budget,
 )
+from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets._scoped_enforcement import release as scoped_release
 
 from .conftest import _to_async_url
-from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _scoped, move
+from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _request_counters, _scoped, move
 
 
 @pytest_asyncio.fixture
@@ -774,3 +778,256 @@ async def test_a_top_up_that_first_holds_the_user_leg_marks_its_row(async_db: As
     row = await async_db.get_one(BudgetReservation, handle.reservation_id)
     await async_db.refresh(row)
     assert (row.user_reserved, row.estimate, row.token_estimate) == (True, Decimal(2), 100)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_hold_whose_ledger_grow_fails_is_still_given_back_by_the_refund(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    """Both legs commit their growth before the row is grown, so a failed grow leaves them held."""
+    await _with_budget(async_db, tenancy)
+    cap = await _scoped(async_db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id, user_id = cap.id, tenancy.user_id
+    handle = await reserve_budget(async_db, user_id, 1.0, scope=tenancy.scope())
+
+    with (
+        patch.object(ledger, "grow", side_effect=OperationalError("UPDATE", None, Exception("connection lost"))),
+        pytest.raises(OperationalError),
+    ):
+        await hold_tool_call(async_db, handle, Decimal("0.5"), strategy="for_update")
+    await async_db.rollback()
+
+    await refund_reservation(async_db, handle)
+    assert (await _user(async_db, user_id)).reserved == Decimal("0.000000")
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_row_whose_commit_landed_but_failed_is_not_released_twice_by_the_sweep(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    """With no per-user budget the row commits on its own, after the ceiling's hold."""
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id, user_id, scope = cap.id, tenancy.user_id, tenancy.scope()
+    real_commit = async_db.commit
+    commits = 0
+
+    async def commit_landing_then_failing() -> None:
+        nonlocal commits
+        commits += 1
+        await real_commit()
+        # The first commit is the ceiling's hold; the second is the ledger row.
+        if commits == 2:
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    with patch.object(async_db, "commit", side_effect=commit_landing_then_failing):
+        handle = await reserve_budget(async_db, user_id, 2.0, scope=scope)
+    (row,) = await _rows(async_db, user_id)
+    assert row.status == RESERVATION_ACTIVE
+
+    await reconcile_reservation(async_db, handle, 1.0)
+    later = await reserve_budget(async_db, user_id, 4.0, scope=scope)
+    assert later.reservation_id is not None
+    row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await async_db.commit()
+    await ledger.sweep_expired(async_db, batch_size=10)
+
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(4.0)
+    assert await _request_counters(async_db, cap_id) == (1, 1)
+
+
+async def _reserve_with_lost_row_ack(
+    db: AsyncSession, tenancy: Fixture, amount: float, *, lands: bool
+) -> ReservationHandle:
+    """The ledger row's commit reports failure, and so does the fence that would tell whether it landed."""
+    real_commit, real_rollback = db.commit, db.rollback
+    commits = 0
+
+    async def row_commit_fails() -> None:
+        nonlocal commits
+        commits += 1
+        # The first commit is the ceiling's hold; the second is the ledger row.
+        if commits != 2:
+            await real_commit()
+            return
+        await (real_commit() if lands else real_rollback())
+        raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    lost = OperationalError("INSERT", None, Exception("connection lost"))
+    with patch.object(db, "commit", side_effect=row_commit_fails), patch.object(ledger, "recorded", side_effect=lost):
+        return await reserve_budget(db, tenancy.user_id, amount, scope=tenancy.scope())
+
+
+@pytest.mark.asyncio
+async def test_a_refund_of_a_row_that_landed_unconfirmed_does_not_race_the_sweep_to_a_double_release(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_row_ack(async_db, tenancy, 2.0, lands=True)
+    (row,) = await _rows(async_db, tenancy.user_id)
+
+    await refund_reservation(async_db, handle)
+    other = await reserve_budget(async_db, tenancy.user_id, 4.0, scope=tenancy.scope())
+    assert other.reservation_id is not None
+    row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await async_db.commit()
+    await ledger.sweep_expired(async_db, batch_size=10)
+
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(4.0)
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_never_landed_unconfirmed_still_settles_its_hold_and_spend(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_row_ack(async_db, tenancy, 2.0, lands=False)
+
+    await reconcile_reservation(async_db, handle, 1.0)
+
+    spent, reserved = await _counters(async_db, cap_id)
+    assert spent == pytest.approx(1.0)
+    assert reserved == pytest.approx(0.0)
+
+
+async def _reserve_with_lost_fence_ack(
+    db: AsyncSession, tenancy: Fixture, amount: float, provider: str = "openai"
+) -> ReservationHandle:
+    """The ledger row's commit rolls back and reports failure; the fence proving it lands but reports failure too."""
+    real_commit, real_rollback = db.commit, db.rollback
+    commits = 0
+
+    async def row_and_fence_commits_fail() -> None:
+        nonlocal commits
+        commits += 1
+        # The first commit is the ceiling's hold, the second the ledger row, the third the fence.
+        if commits == 2:
+            await real_rollback()
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+        await real_commit()
+        if commits == 3:
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    with patch.object(db, "commit", side_effect=row_and_fence_commits_fail):
+        handle = await reserve_budget(db, tenancy.user_id, amount, scope=tenancy.scope(provider))
+    assert handle.row_unconfirmed
+    return handle
+
+
+@pytest.mark.asyncio
+async def test_a_refund_after_a_fence_that_landed_unconfirmed_gives_the_hold_back(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 2.0)
+
+    await refund_reservation(async_db, handle)
+
+    spent, reserved = await _counters(async_db, cap_id)
+    assert spent == pytest.approx(0.0)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_settlement_after_a_fence_that_landed_unconfirmed_records_its_spend(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 2.0)
+
+    await reconcile_reservation(async_db, handle, 1.0)
+
+    spent, reserved = await _counters(async_db, cap_id)
+    assert spent == pytest.approx(1.0)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_move_after_a_fence_that_landed_unconfirmed_settles_on_its_new_ceiling(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    openai_cap = await _scoped(
+        async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=5.0, provider_key_id="openai"
+    )
+    anthropic = await _scoped(
+        async_db,
+        scope_type="workspace",
+        scope_id=str(tenancy.workspace_id),
+        max_budget=5.0,
+        provider_key_id="anthropic",
+    )
+    async_db.add_all([openai_cap, anthropic])
+    await async_db.commit()
+    openai_id, anthropic_id = openai_cap.id, anthropic.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 3.0, "openai")
+
+    await move(async_db, handle, "anthropic", cost=2.0)
+    await reconcile_reservation(async_db, handle, 1.0)
+
+    openai_spent, openai_reserved = await _counters(async_db, openai_id)
+    assert openai_spent == pytest.approx(0.0)
+    assert openai_reserved == pytest.approx(0.0)
+    anthropic_spent, anthropic_reserved = await _counters(async_db, anthropic_id)
+    assert anthropic_spent == pytest.approx(1.0)
+    assert anthropic_reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_tool_hold_whose_release_commit_lands_but_fails_is_not_released_again(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    """The per-user leg refuses the top-up after the ceiling took it, so the ceiling's growth is released."""
+    await _with_budget(async_db, tenancy, max_budget=5.2)
+    cap = await _scoped(async_db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    other = await reserve_budget(async_db, tenancy.user_id, 4.0, scope=tenancy.scope())
+    handle = await reserve_budget(async_db, tenancy.user_id, 1.0, scope=tenancy.scope())
+    assert other.reservation_id is not None and handle.reservation_id is not None
+
+    real_commit = async_db.commit
+    released = False
+
+    async def mark_release(*args: Any, **kwargs: Any) -> None:
+        nonlocal released
+        await scoped_release(*args, **kwargs)
+        released = True
+
+    async def release_commit_lands_then_fails() -> None:
+        nonlocal released
+        await real_commit()
+        if released:
+            released = False
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    with (
+        patch.object(_reservations, "release_scoped", side_effect=mark_release),
+        patch.object(async_db, "commit", side_effect=release_commit_lands_then_fails),
+        pytest.raises(OperationalError),
+    ):
+        await hold_tool_call(async_db, handle, Decimal("0.5"), strategy="for_update")
+    await async_db.rollback()
+
+    await refund_reservation(async_db, handle)
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(4.0)

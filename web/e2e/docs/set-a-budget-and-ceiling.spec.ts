@@ -1,8 +1,15 @@
-import { expect, type Page, test } from "@playwright/test"
+import { type Browser, expect, type Page, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 
-import { authHeaders, expectOk, nav, openAccountMenu } from "../helpers"
+import {
+  authHeaders,
+  expectOk,
+  invitationTokenFor,
+  joinFromInvitation,
+  nav,
+  openAccountMenu,
+} from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
 
 const ADMIN = "dana@example.com"
@@ -15,27 +22,21 @@ const CEILING = "Whole organization"
  * is written for. The master key signs in as the deployment operator, whose
  * screenshots would show the operator's rail around the same page.
  */
-async function signInAsAdmin(page: Page): Promise<void> {
+async function signInAsAdmin(page: Page, browser: Browser): Promise<void> {
+  // Read before the invite is issued, so a token from an earlier run against the
+  // same mail sink is not mistaken for this one.
+  const since = Date.now()
   const invited = await page.request.post(
     `${API_ROOT}/organizations/me/member-invitations`,
     { headers: authHeaders, data: { email: ADMIN, role: "admin" } },
   )
   await expectOk(invited, "invite the admin")
-  const { accept_link } = (await invited.json()) as { accept_link: string }
-  const token = decodeURIComponent(
-    /[?&#]token=([^&]+)/.exec(accept_link)?.[1] ?? "",
-  )
-  let accepted = await page.request.post(`${API_ROOT}/invitations/accept`, {
-    data: { token, password: ADMIN_PASSWORD, terms_accepted: true },
+  const token = await invitationTokenFor(page.request, ADMIN, since)
+  await joinFromInvitation(browser, {
+    email: ADMIN,
+    password: ADMIN_PASSWORD,
+    token,
   })
-  // On a database an earlier run used, the address already has this password,
-  // and an invitation may not set one again.
-  if (accepted.status() === 400) {
-    accepted = await page.request.post(`${API_ROOT}/invitations/accept`, {
-      data: { token, terms_accepted: true },
-    })
-  }
-  await expectOk(accepted, "accept the invitation")
   await page.goto("/")
   await page.getByLabel("Email").fill(ADMIN)
   await page.getByLabel("Password").fill(ADMIN_PASSWORD)
@@ -80,9 +81,9 @@ async function cleanUp(page: Page): Promise<void> {
   }
 }
 
-test("create a budget and a spend ceiling", async ({ page }) => {
+test("create a budget and a spend ceiling", async ({ browser, page }) => {
   try {
-    await signInAsAdmin(page)
+    await signInAsAdmin(page, browser)
     const menu = await openAccountMenu(page)
     await menu.getByRole("link", { name: "Organization settings" }).click()
     await nav(page).getByRole("link", { name: "Spend & budgets" }).click()

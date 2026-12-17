@@ -249,21 +249,14 @@ function mockApi(opts: {
     if (url.includes(`${API_ROOT}/organizations/me/member-invitations`)) {
       if (method === "POST") {
         return jsonResponse(
-          opts.inviteResult ?? {
-            invitation_id: "invitation-1",
-            organization_member_id: "invited-membership",
-            email: "new@example.com",
-            role: "member",
-            status: "invited",
-            mail_sent: false,
-            accept_link: "/#/accept-invitation?token=abc123",
-            expires_at: "2026-01-08T00:00:00+00:00",
-            created_at: "2026-01-01T00:00:00+00:00",
-          },
+          opts.inviteResult ??
+            issuedInvitation("new@example.com", {
+              acceptLink: "/#/accept-invitation?token=abc123",
+            }),
           201,
         )
       }
-      return jsonResponse({ message: "Invitation revoked" })
+      return new Response(null, { status: 204 })
     }
     if (url.includes(`${API_ROOT}/organizations/me/budgets`)) {
       return jsonResponse({
@@ -329,6 +322,27 @@ function renderPage(
       </QueryClientProvider>
     </DeploymentProvider>,
   )
+}
+
+/** One issued invitation. A link comes back only where no message can be sent. */
+function issuedInvitation(
+  email: string,
+  { acceptLink = null }: { acceptLink?: string | null } = {},
+) {
+  return {
+    email,
+    accept_link: acceptLink,
+    invitation: {
+      id: "invitation-1",
+      email,
+      role: "member",
+      state: "pending",
+      created_at: "2026-01-01T00:00:00+00:00",
+      expires_at: "2026-01-08T00:00:00+00:00",
+      resend: { available_at: null, refusal: null },
+      workspaces: [],
+    },
+  }
 }
 
 const OWNER = organizationMember({
@@ -878,12 +892,10 @@ describe("OrganizationMembersPage", () => {
       role: "member",
     })
 
-    // mail_sent is false in the mocked response, which with a transport
-    // configured means the send itself failed. The dialog says the email did
-    // not go out rather than claiming it did, and the link the server left
-    // relative is made absolute so it can be pasted anywhere.
+    // A link comes back only where no message can reach the invitee. The server
+    // leaves it relative, and the dialog makes it absolute so it can be pasted.
     expect(
-      await screen.findByText(/Otari did not send the email/),
+      await screen.findByText(/cannot send the invitation/),
     ).toBeInTheDocument()
     expect(
       screen.getByText(
@@ -892,23 +904,10 @@ describe("OrganizationMembersPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("confirms the send, and offers no link, when the email went out", async () => {
-    // A delivered link goes to the invitee's mailbox alone, so the server
-    // returns none. The acknowledgement is one way out of two here, since a
-    // delivered invitation leaves nothing behind that only this dialog holds.
+  it("closes without a dialog where the deployment sends the invitation itself", async () => {
     mockApi({
       members: [OWNER],
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "ada@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: true,
-        accept_link: null,
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
+      inviteResult: issuedInvitation("ada@example.com"),
     })
     const user = userEvent.setup()
     renderPage(<OrganizationMembersPage />, { mail: "delivers" })
@@ -923,93 +922,30 @@ describe("OrganizationMembersPage", () => {
       }),
     )
 
-    const sent = await screen.findByText(
-      /An email with an accept link was sent/,
-    )
-    expect(within(sent).getByText("ada@example.com")).toBeInTheDocument()
-    expect(screen.queryByText(/Otari did not send the email/)).toBeNull()
-    expect(screen.queryByText(/#\/accept-invitation/)).toBeNull()
-
-    const dialog = screen.getByRole("dialog")
-    expect(
-      within(dialog).getByRole("heading", { name: "Invitation" }),
-    ).toBeInTheDocument()
-    expect(
-      within(dialog).getByRole("button", { name: "Done" }),
-    ).toBeInTheDocument()
-    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull()
-
-    await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  })
-
-  it("says the invitee finds the invitation by signing in when no link comes back", async () => {
-    // Where anyone can create an organization, the server returns an unsent
-    // link to an operator alone, since opening it accepts for the invitee. A
-    // failed send to a non-operator's invitee therefore leaves nothing to share.
-    mockApi({
-      members: [OWNER],
-      context: organizationContext({ deployment_operator: false }),
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "ada@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: false,
-        accept_link: null,
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
-    })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, {
-      mail: "delivers",
-      open_signup: true,
-    })
-
-    await user.click(
-      await screen.findByRole("button", { name: "Invite member" }),
-    )
-    await user.type(screen.getByLabelText("Email addresses"), "ada@example.com")
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Invite member",
-      }),
-    )
-
-    expect(
-      await screen.findByText(/will find the invitation once they/),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/Share this link/)).toBeNull()
     expect(screen.queryByText(/#\/accept-invitation/)).toBeNull()
-
-    // Nothing is shown only here, so the dialog dismisses like any other.
-    await user.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(await screen.findByText("Invitation sent")).toBeInTheDocument()
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument()
   })
 
   it("invites several addresses in one call and reports each one", async () => {
-    const invitation = (email: string, mailSent: boolean) => ({
-      invitation_id: `invitation-${email}`,
-      organization_member_id: `membership-${email}`,
-      email,
-      role: "member",
-      status: "invited",
-      mail_sent: mailSent,
-      accept_link: mailSent ? null : `/#/accept-invitation?token=${email}`,
-      expires_at: "2026-01-08T00:00:00+00:00",
-      created_at: "2026-01-01T00:00:00+00:00",
-    })
     const requests = mockApi({
       members: [OWNER],
       workspaces: [workspace({ id: "ws-1", name: "Production" })],
       bulkInviteResult: {
-        invited: [
-          invitation("ada@example.com", true),
-          invitation("bob@example.com", false),
+        issued: [
+          issuedInvitation("ada@example.com"),
+          issuedInvitation("bob@example.com", {
+            acceptLink: "/#/accept-invitation?token=bob@example.com",
+          }),
         ],
-        failed: [{ email: "taken@example.com", detail: "Already a member" }],
+        refused: [
+          {
+            code: "already_a_member",
+            email: "taken@example.com",
+            detail: "Already a member",
+          },
+        ],
       },
     })
     const user = userEvent.setup()
@@ -1043,8 +979,7 @@ describe("OrganizationMembersPage", () => {
       workspace_assignments: [{ workspace_id: "ws-1", role: "member" }],
     })
     expect(screen.getByText("Already a member")).toBeInTheDocument()
-    expect(screen.getByText("Email sent.")).toBeInTheDocument()
-    // Only the address whose email did not go out gets a link to share.
+    // Only the address this deployment cannot reach gets a link to hand over.
     expect(
       screen.getByText(
         `${window.location.origin}${window.location.pathname}#/accept-invitation?token=bob@example.com`,
@@ -1062,9 +997,7 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     expect(
-      screen.getByText(
-        /an accept link to share, or accepting once they sign in/,
-      ),
+      screen.getByText(/hands you a link to pass on for each address/),
     ).toBeInTheDocument()
   })
 
@@ -1077,134 +1010,7 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     expect(
-      screen.getByText(/An email with an accept link is sent here/),
-    ).toBeInTheDocument()
-  })
-
-  it("offers Revoke instead of Remove for an invited row, and revokes through the invitation endpoint", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      role: "member",
-      status: "invited",
-      invitation_id: "invitation-1",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(await findRowMenuItem(user, /^Remove/, row)).toBeNull()
-    await pressRowAction(user, /^Revoke invitation…/, row)
-    await user.click(screen.getByRole("button", { name: "Revoke invitation" }))
-
-    const revoke = requests.find((request) => request.method === "DELETE")
-    expect(revoke?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1`,
-    )
-  })
-
-  it("reissues a lost link and shows the new one to share", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2999-01-01T00:00:00+00:00",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(within(row).getByText("INVITED")).toBeInTheDocument()
-    await pressRowAction(user, /^Reissue invitation/, row)
-
-    const reissue = requests.find((request) => request.method === "POST")
-    expect(reissue?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1/reissue`,
-    )
-    expect(
-      await screen.findByRole("dialog", { name: "Invitation reissued" }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        `${window.location.origin}${window.location.pathname}#/accept-invitation?token=abc123`,
-      ),
-    ).toBeInTheDocument()
-  })
-
-  it("shows an invitation that expired, with Reissue and Revoke still on offer", async () => {
-    // Opening an expired link records the expiry, and the row then offered
-    // Edit and Remove with nothing saying the link was dead.
-    const expired = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "late@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2020-01-01T00:00:00+00:00",
-    })
-    mockApi({ members: [OWNER, expired] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("late@example.com")
-    const row = rowFor("late@example.com")
-    expect(within(row).getByText("INVITE EXPIRED")).toBeInTheDocument()
-    expect(
-      await getRowMenuItem(user, /^Revoke invitation…/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(
-      await getRowMenuItem(user, /^Reissue invitation/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(await findRowMenuItem(user, /^Edit/, row)).toBeNull()
-  })
-
-  it("says when the email was held back by the invitation mail limit", async () => {
-    mockApi({
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "new@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: false,
-        mail_limited: true,
-        accept_link: "/#/accept-invitation?token=abc123",
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
-    })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await user.click(
-      await screen.findByRole("button", { name: "Invite member" }),
-    )
-    await user.type(screen.getByLabelText(/Email addresses/), "new@example.com")
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Invite member",
-      }),
-    )
-
-    expect(
-      await screen.findByText(/had its share of invitation emails for today/),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        `${window.location.origin}${window.location.pathname}#/accept-invitation?token=abc123`,
-      ),
+      screen.getByText(/Otari sends each address a link/),
     ).toBeInTheDocument()
   })
 
@@ -2301,6 +2107,25 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
           request.url.includes("ended=removed_by_admin"),
       ),
     ).toBe(true)
+  })
+
+  it("presses only the tab whose list is showing", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    const inTheOrganization = screen.getByRole("button", {
+      name: "In the organization",
+    })
+    const invited = screen.getByRole("button", { name: "Invited" })
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "true")
+    expect(invited).toHaveAttribute("aria-pressed", "false")
+
+    await actor.click(invited)
+
+    expect(invited).toHaveAttribute("aria-pressed", "true")
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "false")
   })
 
   it("offers one tab per way a membership ends", async () => {

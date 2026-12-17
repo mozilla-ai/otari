@@ -128,8 +128,7 @@ def get_invitation_mail_limit(
 ) -> InvitationMailLimit:
     return InvitationMailLimit(
         container.resolve(RateLimitStorePort, None),
-        per_organization=config.invitation_mail_limit_per_organization,
-        per_address=config.invitation_mail_limit_per_address,
+        per_address=config.invitation_per_address_everywhere_per_day,
     )
 
 
@@ -139,6 +138,7 @@ InvitationMailLimitDep = Annotated[InvitationMailLimit, Depends(get_invitation_m
 def invitation_policy_of(config: GatewayConfig) -> InvitationPolicy:
     return InvitationPolicy(
         expires_after=timedelta(hours=config.invitation_expiry_hours),
+        per_address_everywhere_per_day=config.invitation_per_address_everywhere_per_day,
         per_address_per_day=config.invitation_per_address_per_day,
         per_day=config.invitation_per_day,
         resend_limit=config.invitation_resend_limit,

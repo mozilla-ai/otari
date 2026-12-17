@@ -71,6 +71,11 @@ ask you whether to continue. Answer "continue" and it carries on: the next call
 is not held back. Raise the budget with `otari task budget <usd>` and the new
 budget can pause it again.
 
+The same pause comes earlier when the spend grows fast. Otari remembers how much
+the spend last grew between two reads. When that much again would pass the
+budget, it holds back the next tool call before the budget is spent, so one
+costly step does not carry the task far over it.
+
 The spend it reads can be about ten seconds old, so the line says "about".
 
 If you turned receipts on before task budgets existed, run `otari receipts on`

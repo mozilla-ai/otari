@@ -408,6 +408,8 @@ async def _organization_views(
     as_of = normalize_effective_at(None)
     deployment_rates = {row.selector: row.input_rate for row in rows}
     deployment_full = frozenset(deployment_rates)
+    deployment_instance = {row.selector: row.instance for row in rows}
+    by_selector = {seed.selector: seed for seed in seeds}
     views: dict[uuid.UUID, OrganizationSelectors] = {}
     for organization_id, keys in offered.items():
         own_seeds: list[tuple[OfferingSeed, str]] = []
@@ -417,6 +419,12 @@ async def _organization_views(
                 config, catalog, selector, instance, model_id, slug_providers.get(organization_id)
             )
             own_seeds.append((seed, instance))
+        # A key whose selector the deployment already prices is still this organization's offering.
+        shared = [
+            (by_selector[selector], deployment_instance[selector])
+            for selector in sorted(keys & deployment_full)
+            if selector in by_selector
+        ]
         union = group_offerings([*seeds, *(seed for seed, _instance in own_seeds)])
         touched = {identity for identity in union.values() if any(selector in keys for selector in identity.selectors)}
         touched_selectors = {selector for identity in touched for selector in identity.selectors}
@@ -447,7 +455,8 @@ async def _organization_views(
             for row in rows
         ]
         organization_rows = [
-            _row(seed, instance, rate(seed.selector, instance, seed.model_id)) for seed, instance in own_seeds
+            _row(seed, instance, rate(seed.selector, instance, seed.model_id))
+            for seed, instance in (*own_seeds, *shared)
         ]
         views[organization_id] = build_organization_selectors(
             deployment_rows, organization_rows, _identities(union.values()), _names(union.values())

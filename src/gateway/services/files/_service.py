@@ -19,6 +19,7 @@ from gateway.exceptions.files_exceptions import (
     AttachedFileUnavailableError,
     EmptyUploadError,
     FileNotServedError,
+    FileOwnerNotFoundError,
     FileStorageError,
     ProviderUploadDisabledError,
     ReservedPurposeError,
@@ -473,6 +474,8 @@ class FileService:
                 workspace_id = upload.workspace_id
                 if workspace_id is None:
                     workspace_id = await self._default_workspace()
+                if not await self._files.owner_exists(upload.user_id):
+                    raise FileOwnerNotFoundError(upload.user_id)
                 record = FileObject(
                     id=file_id,
                     user_id=upload.user_id,

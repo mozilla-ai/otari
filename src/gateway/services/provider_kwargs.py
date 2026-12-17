@@ -668,7 +668,7 @@ def _resolve_owned_endpoint(
     if split is None or workspace_id is None or not config.provider_endpoints_enabled:
         return None
     name, model = split
-    if name in config.providers or name in _PROVIDER_NAMES:
+    if name in config.providers or name in _PROVIDER_NAMES or _hosted_names(name) is not None:
         return None
     # Imported here because the providers package imports this module through model discovery.
     from gateway.services.providers import cached_owned_endpoint
@@ -837,7 +837,7 @@ def normalize_pricing_key(config: GatewayConfig, raw_key: str) -> str:
     unchanged.
     """
     split = split_selector(raw_key)
-    if split is not None and split[0] in config.providers:
+    if split is not None and (split[0] in config.providers or _hosted_names(split[0]) is not None):
         return f"{split[0]}:{split[1]}"
     try:
         provider, model = AnyLLM.split_model_provider(raw_key)

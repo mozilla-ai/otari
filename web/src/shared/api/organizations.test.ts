@@ -11,6 +11,7 @@ import { ApiError } from "@/shared/api/client"
 import {
   deploymentOperatorAnswer,
   isNoOrganizationError,
+  untilNextResend,
   useDeploymentOperator,
   useOrganizationContext,
   useSwitchOrganization,
@@ -276,5 +277,38 @@ describe("useSwitchOrganization", () => {
 
     await waitFor(() => expect(reads).toBe(2))
     expect(renders).toBe(settledRenders)
+  })
+})
+
+describe("when the invited list is read again", () => {
+  const row = (availableAt: string | null) => ({
+    resend: { refusal: availableAt === null ? null : "too_soon", availableAt },
+  })
+  const page = (rows: ReturnType<typeof row>[]) => ({
+    data: rows.map((one) => ({
+      resend: {
+        refusal: one.resend.refusal,
+        available_at: one.resend.availableAt,
+      },
+    })),
+    count: rows.length,
+  })
+
+  it("does not read again while no resend is waiting on a clock", () => {
+    expect(untilNextResend(undefined)).toBe(false)
+    expect(untilNextResend(page([row(null)]) as never)).toBe(false)
+  })
+
+  it("reads again when the soonest refused resend becomes available", () => {
+    const soon = new Date(Date.now() + 90_000).toISOString()
+    const later = new Date(Date.now() + 300_000).toISOString()
+    const wait = untilNextResend(page([row(later), row(soon)]) as never)
+    expect(wait).toBeGreaterThan(80_000)
+    expect(wait).toBeLessThanOrEqual(90_000)
+  })
+
+  it("reads again once shortly after a deadline already past", () => {
+    const past = new Date(Date.now() - 60_000).toISOString()
+    expect(untilNextResend(page([row(past)]) as never)).toBe(5_000)
   })
 })

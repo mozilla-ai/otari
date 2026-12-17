@@ -1672,6 +1672,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/identity/personal_access_token_repository.py",
         "baseline": (),
     },
+    "gateway.models.identity.RetiredMcpRefreshToken": {
+        "repository": "gateway/repositories/identity/personal_access_token_repository.py",
+        "baseline": (),
+    },
     "gateway.models.identity.OIDCConnection": {
         "repository": "gateway/repositories/identity/oidc_connection_repository.py",
         "baseline": (),

@@ -275,12 +275,13 @@ def _normalized_full_name(full_name: str | None) -> str | None:
 async def unverified_identity_is_claimable(
     organizations: OrganizationService, identity: User, *, open_signup: bool
 ) -> bool:
-    """Where signup is closed, an unverified identity is claimable only with an active membership or
-    acceptable invitation.
+    """Where signup is closed, an unverified identity is claimable only while an organization still
+    wants it, as an active member or as an invitee. Asked at the moment it would let someone in, so
+    a link minted while the identity was wanted stops working once it is not.
     """
     if open_signup or identity.email_verified_at is not None:
         return True
-    return await organizations.has_live_membership(identity.id)
+    return await organizations.is_still_wanted(identity)
 
 
 async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> None:

@@ -339,6 +339,35 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         total = await self.db.execute(select(func.count()).select_from(OrganizationInvitation).where(scope))
         return list(rows.scalars().all()), total.scalar_one()
 
+    async def lock_live_addressed_to(self, email: str, *, now: datetime) -> bool:
+        """Lock one invitation to this address that can still be accepted, in any organization.
+
+        Returns whether there is one. An accepted or canceled invitation has no row and a declined one
+        is stamped, so holding the row until the caller's transaction ends makes either write wait
+        behind what this answer admits.
+
+        A row another writer already holds is passed over rather than waited for, so a caller holding
+        the identity's own lock cannot wait here. An invite reader and an acceptance both take the
+        invitation before the identity, and waiting in the other order deadlocks against them. Passing
+        over the only live invitation answers False, which refuses rather than admits.
+
+        NOTE: The lock applies on PostgreSQL only, because SQLite has no row locks.
+        """
+        address = stored_address(email)
+        if address is None:
+            return False
+        result = await self.db.execute(
+            select(OrganizationInvitation.id)
+            .where(
+                OrganizationInvitation.email == address,
+                OrganizationInvitation.declined_at.is_(None),
+                OrganizationInvitation.expires_at >= now,
+            )
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        return result.first() is not None
+
     async def request_send(
         self,
         invitation_id: uuid.UUID,
@@ -347,7 +376,11 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         *,
         expected_send_count: int,
     ) -> SendResult:
-        """Replaces the token hash, so a send already in flight records nothing."""
+        """Renew the invitation on a fresh token, so it can be accepted again.
+
+        Replaces the token hash, so a send already in flight records nothing. A decline is cleared,
+        because it answered the token this one replaces.
+        """
         result = await self.db.execute(
             update(OrganizationInvitation)
             .where(
@@ -356,6 +389,7 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
                 OrganizationInvitation.send_count == expected_send_count,
             )
             .values(
+                declined_at=None,
                 delivery_attempts=0,
                 expires_at=request.expires_at,
                 invited_by_user_id=request.invited_by_user_id,

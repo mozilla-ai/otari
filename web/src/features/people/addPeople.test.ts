@@ -16,7 +16,7 @@ import {
   workspaceNames,
   workspaceRoleOf,
 } from "@/features/people/addPeople"
-import { organizationMember } from "@/tests/fixtures"
+import { organizationInvitation, organizationMember } from "@/tests/fixtures"
 
 const WS = "ws-prod"
 const NOW = Date.parse("2026-12-15T12:00:00Z")
@@ -329,21 +329,20 @@ describe("additionResults", () => {
       role: "member",
       added: [undefined],
       invited: {
-        invited: [
+        issued: [
           {
-            invitation_id: "inv-1",
-            organization_member_id: "om-new",
-            email: "new@example.com",
-            role: "member",
-            status: "invited",
-            mail_sent: false,
-            mail_limited: false,
             accept_link: "/invite/abc",
-            expires_at: "2026-12-22T00:00:00Z",
-            created_at: "2026-12-15T00:00:00Z",
+            email: "new@example.com",
+            invitation: organizationInvitation({ email: "new@example.com" }),
           },
         ],
-        failed: [{ email: "bad@example.com", detail: "Blocked address" }],
+        refused: [
+          {
+            email: "bad@example.com",
+            detail: "Blocked address",
+            code: "blocked_email",
+          },
+        ],
       },
     })
     expect(results.map((one) => [one.label, one.status])).toEqual([
@@ -379,81 +378,46 @@ describe("additionResults", () => {
     expect(results.map((one) => one.detail)).toEqual(["Forbidden", "Forbidden"])
   })
 
-  it("tells the inviter when nobody was emailed and there is no link", () => {
+  it("says the deployment is sending the invitation when no link comes back", () => {
     const [one] = additionResults({
-      plan: plan(["new@example.com", "lapsedhere@mozilla.ai"]),
+      plan: plan(["new@example.com"]),
       role: "member",
       added: [],
       invited: {
-        invited: ["new@example.com", "lapsedhere@mozilla.ai"].map((email) => ({
-          invitation_id: `inv-${email}`,
-          organization_member_id: `om-${email}`,
-          email,
-          role: "member" as const,
-          status: "invited" as const,
-          mail_sent: false,
-          mail_limited: false,
-          accept_link: null,
-          expires_at: LIVE,
-          created_at: "2026-12-15T00:00:00Z",
-        })),
-        failed: [],
-      },
-    })
-    expect(one.detail).toBe(
-      "Otari did not send the email. They will find the invitation once they sign in with that address.",
-    )
-    const renewal = additionResults({
-      plan: plan(["lapsedhere@mozilla.ai"]),
-      role: "viewer",
-      added: [],
-      invited: {
-        invited: [
+        issued: [
           {
-            invitation_id: "inv-l",
-            organization_member_id: "om-l",
-            email: "lapsedhere@mozilla.ai",
-            role: "viewer",
-            status: "invited",
-            mail_sent: false,
-            mail_limited: true,
             accept_link: null,
-            expires_at: LIVE,
-            created_at: "2026-12-15T00:00:00Z",
+            email: "new@example.com",
+            invitation: organizationInvitation({ email: "new@example.com" }),
           },
         ],
-        failed: [],
+        refused: [],
       },
-    })[0]
-    expect(renewal.detail).toBe(
-      "Their earlier invitation had expired, so this is a new one. Otari held the email back: this organization or this address has had its share of invitation emails for today. They will find the invitation once they sign in with that address.",
-    )
-    expect(renewal.detail).not.toMatch(/was sent/)
+    })
+
+    expect(one.detail).toBe("An invitation email is on its way.")
   })
 
   it("says a fresh invitation replaced an expired one", () => {
     const sent = (email: string) => ({
-      invitation_id: `inv-${email}`,
-      organization_member_id: `om-${email}`,
-      email,
-      role: "viewer" as const,
-      status: "invited" as const,
-      mail_sent: true,
-      mail_limited: false,
       accept_link: null,
-      expires_at: LIVE,
-      created_at: "2026-12-15T00:00:00Z",
+      email,
+      invitation: organizationInvitation({
+        email,
+        role: "viewer" as const,
+        expires_at: LIVE,
+      }),
     })
     const [sameRole, otherRole] = additionResults({
       plan: plan(["lapsedhere@mozilla.ai", "lapsedelsewhere@mozilla.ai"]),
       role: "viewer",
       added: [],
       invited: {
-        invited: [
+        issued: [
           sent("lapsedhere@mozilla.ai"),
           sent("lapsedelsewhere@mozilla.ai"),
         ],
-        failed: [],
+        refused: [],
       },
     })
     expect(sameRole).toEqual({
