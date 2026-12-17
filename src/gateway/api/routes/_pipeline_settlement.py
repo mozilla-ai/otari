@@ -114,6 +114,7 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    folded_code_containers,
     provider_code_executions_of,
     provider_latency_ms_of,
     provider_reported_cost_of,
@@ -160,6 +161,7 @@ from gateway.services.inference import (
 )
 from gateway.services.log_writer import LogWriter
 from gateway.services.mcp_loop import (
+    AnsweredRounds,
     LoopRounds,
     MaxToolIterationsExceeded,
 )
@@ -201,6 +203,10 @@ from gateway.services.tool_usage import (
     MAX_TOOL_NAMES,
     OVERFLOW_TOOL_NAME,
     ToolUsageTally,
+)
+from gateway.services.tools import (
+    provider_code_containers,
+    provider_stream_code_containers,
 )
 from gateway.services.traces import NativeToolCapture
 from gateway.services.upstream_redaction import stored_error_message
@@ -294,6 +300,7 @@ async def record_usage(
     requested_model: str | None = None,
     native_capture: NativeToolCapture | None = None,
     at_least: EstimateInputs | None = None,
+    provider_code_sessions: int = 0,
 ) -> LoggedUsage:
     """Spend is written by the reservation reconcile path, not here; tool cost is a separate charge
     added after cost_override.
@@ -439,7 +446,10 @@ async def record_usage(
             pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
-    provider_code_sessions = provider_code_executions_of(usage_data) if usage_data else 0
+    provider_code_sessions = max(
+        provider_code_executions_of(usage_data) if usage_data else 0,
+        provider_code_sessions,
+    )
     if (provider_searches or provider_code_sessions) and provider:
         # On a copy, so a settlement retried after a failure does not count the provider's work twice.
         tool_tally = tool_tally.copy() if tool_tally is not None else ToolUsageTally()
@@ -1073,6 +1083,7 @@ def build_streaming_response(
     reported_usage: CompletionUsage | None = None
     streamed_tier: str | None = None
     streamed_chars = 0
+    streamed_containers: set[str] = set()
     usage_is_final = False
 
     def _on_first_chunk() -> None:
@@ -1085,11 +1096,25 @@ def build_streaming_response(
         nonlocal reported_usage, streamed_chars, streamed_tier, usage_is_final
         streamed_chars += _streamed_text_chars(chunk)
         streamed_tier = service_tier_on(chunk) or streamed_tier
+        streamed_containers.update(provider_stream_code_containers(chunk))
         chunk_usage = adapter.extract_stream_usage(chunk)
         if chunk_usage:
             reported_usage = chunk_usage if reported_usage is None else merge_stream_usage(reported_usage, chunk_usage)
             usage_is_final = usage_is_final or _is_final_usage(chunk)
         return chunk_usage
+
+    def _round_code_containers(answered_rounds: AnsweredRounds | None, cut_round: Any = None) -> set[str]:
+        containers: set[str] = set()
+        if answered_rounds is not None:
+            if answered_rounds.result is not None:
+                containers.update(provider_code_containers(answered_rounds.result))
+                containers.update(folded_code_containers(getattr(answered_rounds.result, "usage", None)))
+            for event in answered_rounds.events:
+                containers.update(provider_stream_code_containers(event))
+        if cut_round is not None:
+            containers.update(provider_code_containers(cut_round))
+            containers.update(folded_code_containers(getattr(cut_round, "usage", None)))
+        return containers
 
     async def _on_complete(usage_data: CompletionUsage) -> SettledCost | None:
         if automatic_observation is not None:
@@ -1123,6 +1148,7 @@ def build_streaming_response(
             safety_identifier=safety_identifier,
             prices=prices,
             deployment_paid=deployment_paid,
+            provider_code_sessions=len(streamed_containers),
         )
         if reservation is not None:
             await _charge(logged, expects_cost=True)
@@ -1172,6 +1198,7 @@ def build_streaming_response(
                 safety_identifier=safety_identifier,
                 prices=prices,
                 deployment_paid=deployment_paid,
+                provider_code_sessions=len(streamed_containers),
             )
             await _charge(logged, expects_cost=True)
             await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
@@ -1203,6 +1230,7 @@ def build_streaming_response(
                 api_key_id=api_key_id,
                 model=model,
                 provider=provider,
+                provider_type=provider_type,
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
@@ -1219,6 +1247,7 @@ def build_streaming_response(
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
                 native_capture=native_capture,
+                provider_code_sessions=len(streamed_containers),
             )
             # Reconcile the whole row: the tool calls already held themselves, so settling the model
             # alone would leave their cost on the row and out of spend.
@@ -1241,6 +1270,7 @@ def build_streaming_response(
                 api_key_id=api_key_id,
                 model=model,
                 provider=provider,
+                provider_type=provider_type,
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 error=settlement.error,
@@ -1259,6 +1289,7 @@ def build_streaming_response(
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
                 native_capture=native_capture,
+                provider_code_sessions=len(streamed_containers),
             )
         except Exception:
             # The row resolves its rate before it is written, so a failed lookup leaves nothing to
@@ -1333,6 +1364,7 @@ def build_streaming_response(
             billed_usage = exc.usage
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(billed_usage))
+        containers = streamed_containers | _round_code_containers(AnsweredRounds.of(exc), cut_round)
         failure = UpstreamFailure(exc)
         logged = await _facade_attr("record_usage", record_usage, _orig_record_usage)(
             request_facts=price_facts,
@@ -1342,6 +1374,7 @@ def build_streaming_response(
             api_key_id=api_key_id,
             model=model,
             provider=provider,
+            provider_type=provider_type,
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=billed_usage,
@@ -1364,6 +1397,7 @@ def build_streaming_response(
             safety_identifier=safety_identifier,
             prices=prices,
             deployment_paid=deployment_paid,
+            provider_code_sessions=len(containers),
         )
         if reservation is not None:
             # A stream that died after reporting tokens or running searches still owes for them; a
@@ -1387,7 +1421,9 @@ def build_streaming_response(
             automatic_observation.finish()
         # Disconnecting after searches ran would otherwise be an unlimited supply of unbilled
         # searches, so reported usage and tool work are still owed.
-        answered = None if usage_is_final or loop_rounds is None else rounds_usage(adapter, loop_rounds.answered())
+        answered_rounds = None if usage_is_final or loop_rounds is None else loop_rounds.answered()
+        answered = rounds_usage(adapter, answered_rounds)
+        containers = streamed_containers | _round_code_containers(answered_rounds)
         reported = (
             reported_usage
             if answered is None
@@ -1406,7 +1442,7 @@ def build_streaming_response(
             streamed_chars=streamed_chars,
             reported_usage=reported,
             usage_is_final=usage_is_final and answered is None,
-            has_tool_work=tool_tally is not None and not tool_tally.is_empty(),
+            has_tool_work=(tool_tally is not None and not tool_tally.is_empty()) or bool(containers),
             per_request=await _facade_attr("bills_per_request", bills_per_request, _orig_bills_per_request)(
                 db,
                 provider=provider,
@@ -1435,6 +1471,7 @@ def build_streaming_response(
                 api_key_id=api_key_id,
                 model=model,
                 provider=provider,
+                provider_type=provider_type,
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 usage_override=row.usage,
@@ -1457,6 +1494,7 @@ def build_streaming_response(
                 prices=prices,
                 deployment_paid=deployment_paid,
                 at_least=at_least,
+                provider_code_sessions=len(containers),
             )
             await _charge(logged, expects_cost=row.usage is not None or at_least is not None)
             if logged.cost or abandoned_tokens:

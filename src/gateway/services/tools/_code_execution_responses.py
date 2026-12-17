@@ -8,6 +8,7 @@ from openai.types.responses import ResponseCodeInterpreterToolCall
 from openai.types.responses.response_code_interpreter_tool_call import OutputImage, OutputLogs
 
 from gateway.core.media_types import guess_mime_type
+from gateway.core.usage import folded_code_containers
 from gateway.services.sandbox_backend import CodeExecution
 from gateway.services.tools._code_execution_declarations import native_code_execution_dialect
 from gateway.services.tools._native import Dialect, Refusal
@@ -23,23 +24,45 @@ if TYPE_CHECKING:
 CODE_INTERPRETER_CALL_ID_PREFIX = "otari_ci_"
 
 
+def _provider_code_container(item: Any, *, completed_only: bool = False) -> str | None:
+    field = item.get if isinstance(item, dict) else partial(getattr, item)
+    if field("type", None) != "code_interpreter_call":
+        return None
+    if completed_only and field("status", None) != "completed":
+        return None
+    if str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX):
+        return None
+    container_id = field("container_id", None)
+    return container_id if isinstance(container_id, str) and container_id else None
+
+
 def provider_code_containers(response: Any) -> set[str]:
     """The containers OpenAI ran code in, one session each, since its usage counts none.
 
     OpenAI bills a container per session, however many calls ran in it, so its
     own ``code_interpreter_call`` items are counted by container.
     """
-    containers = set()
+    containers: set[str] = set()
     for item in getattr(response, "output", None) or []:
-        field = item.get if isinstance(item, dict) else partial(getattr, item)
-        container_id = field("container_id", None)
-        if (
-            field("type", None) == "code_interpreter_call"
-            and not str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX)
-            and isinstance(container_id, str)
-            and container_id
-        ):
+        container_id = _provider_code_container(item)
+        if container_id is not None:
             containers.add(container_id)
+    return containers
+
+
+def provider_stream_code_containers(chunk: Any) -> set[str]:
+    """Completed provider code-execution containers carried by a Responses stream event."""
+    containers: set[str] = set()
+    if getattr(chunk, "type", None) == "response.output_item.done":
+        item = getattr(chunk, "item", None)
+        if item is not None:
+            container_id = _provider_code_container(item, completed_only=True)
+            if container_id is not None:
+                containers.add(container_id)
+    response_obj = getattr(chunk, "response", None)
+    if response_obj is not None:
+        containers.update(provider_code_containers(response_obj))
+        containers.update(folded_code_containers(getattr(response_obj, "usage", None)))
     return containers
 
 

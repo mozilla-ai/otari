@@ -5348,3 +5348,279 @@ async def test_run_non_stream_records_resolved_serving_provider_type(monkeypatch
     (logged,) = settlement.logged
     assert logged["provider"] == "org-openai-eu"
     assert logged["provider_type"] == "openai"
+
+
+def _responses_code_done_event(
+    *, call_id: str = "ci_1", container_id: str = "cntr_1", status: str = "completed"
+) -> Any:
+    from openai.types.responses import ResponseOutputItemDoneEvent
+
+    return ResponseOutputItemDoneEvent.model_validate(
+        {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "sequence_number": 2,
+            "item": {
+                "id": call_id,
+                "type": "code_interpreter_call",
+                "status": status,
+                "container_id": container_id,
+                "code": "print(1)",
+                "outputs": [],
+            },
+        }
+    )
+
+
+def _responses_text_delta_event(text: str = "abcd" * 5) -> Any:
+    from openai.types.responses import ResponseTextDeltaEvent
+
+    return ResponseTextDeltaEvent.model_validate(
+        {
+            "type": "response.output_text.delta",
+            "item_id": "msg_1",
+            "output_index": 1,
+            "content_index": 0,
+            "delta": text,
+            "logprobs": [],
+            "sequence_number": 3,
+        }
+    )
+
+
+def _responses_completed_event(*, container_id: str = "cntr_1") -> Any:
+    from openai.types.responses import ResponseCompletedEvent
+
+    return ResponseCompletedEvent.model_validate(
+        {
+            "type": "response.completed",
+            "sequence_number": 4,
+            "response": {
+                "id": "resp_1",
+                "object": "response",
+                "created_at": 0,
+                "model": "gpt-4o",
+                "status": "completed",
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+                "output": [
+                    {
+                        "id": "ci_1",
+                        "type": "code_interpreter_call",
+                        "status": "completed",
+                        "container_id": container_id,
+                        "code": "print(1)",
+                        "outputs": [],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 10,
+                    "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                    "output_tokens": 5,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 15,
+                },
+            },
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_cut_responses_stream_keeps_estimate_and_records_provider_code_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from gateway.api.routes import responses as responses_route
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        yield _responses_code_done_event(call_id="ci_2", container_id="cntr_1")
+        yield _responses_text_delta_event("abcd" * 5)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    config = GatewayConfig(stream_missing_usage_policy="estimate")
+    response = build_streaming_response(
+        stream=stream(),
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+    )
+    await _drain(response)
+
+    (logged,) = settlement.logged
+    assert logged["provider_type"] == "openai"
+    assert logged["provider_code_sessions"] == 1
+    assert logged["usage_override"] is not None
+    assert logged["usage_override"].prompt_tokens == 10
+    assert logged["usage_override"].completion_tokens == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["fail", "allow_free"])
+async def test_cut_responses_stream_under_non_estimate_policy_keeps_no_usage_and_records_code_session(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    import httpx
+
+    from gateway.api.routes import responses as responses_route
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    config = GatewayConfig(stream_missing_usage_policy=cast(Any, policy))
+    response = build_streaming_response(
+        stream=stream(),
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+    )
+    await _drain(response)
+
+    (logged,) = settlement.logged
+    assert logged["usage_override"] is None
+    assert logged["provider_code_sessions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_completed_responses_stream_deduplicates_code_session_between_item_done_and_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.api.routes import responses as responses_route
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        yield _responses_completed_event(container_id="cntr_1")
+
+    config = GatewayConfig(stream_missing_usage_policy="estimate")
+    response = build_streaming_response(
+        stream=stream(),
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+    )
+    await _drain(response)
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 1
+    assert logged["usage_override"].provider_code_executions == 1
+
+
+@pytest.mark.asyncio
+async def test_abandoned_responses_stream_keeps_code_session_even_under_allow_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.api.routes import responses as responses_route
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        await asyncio.sleep(10)
+
+    config = GatewayConfig(stream_missing_usage_policy="allow_free", stream_abandoned_usage_wait_seconds=0.0)
+    response = build_streaming_response(
+        stream=stream(),
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+    )
+    iterator = response.body_iterator.__aiter__()
+    await iterator.__anext__()
+    await iterator.aclose()  # type: ignore[attr-defined]
+
+    (logged,) = settlement.logged
+    assert logged["provider_type"] == "openai"
+    assert logged["provider_code_sessions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_multi_round_tool_loop_failure_deduplicates_code_containers_across_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from gateway.api.routes import responses as responses_route
+    from gateway.services.mcp_loop import AnsweredRounds
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_round2", container_id="cntr_shared")
+        yield _responses_code_done_event(call_id="ci_round2_b", container_id="cntr_new")
+        exc = httpx.RemoteProtocolError("peer closed connection")
+        AnsweredRounds(events=(_responses_completed_event(container_id="cntr_shared"),)).attach(exc)
+        raise exc
+
+    config = GatewayConfig(stream_missing_usage_policy="estimate")
+    response = build_streaming_response(
+        stream=stream(),
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+    )
+    await _drain(response)
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 2

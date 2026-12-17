@@ -194,3 +194,82 @@ def test_the_request_marks_its_tally_by_the_web_tools_it_forwards(forwarded: lis
     )
 
     assert tool_ctx.tally.provider_code_execution_free is free
+
+
+def test_provider_stream_code_containers_counts_only_completed_provider_items() -> None:
+    from gateway.services.tools import provider_stream_code_containers
+
+    completed = SimpleNamespace(
+        type="response.output_item.done",
+        item={
+            "type": "code_interpreter_call",
+            "id": "ci_1",
+            "status": "completed",
+            "container_id": "cntr_abc",
+        },
+    )
+    in_progress = SimpleNamespace(
+        type="response.output_item.done",
+        item={
+            "type": "code_interpreter_call",
+            "id": "ci_2",
+            "status": "in_progress",
+            "container_id": "cntr_in_progress",
+        },
+    )
+    failed = SimpleNamespace(
+        type="response.output_item.done",
+        item={
+            "type": "code_interpreter_call",
+            "id": "ci_3",
+            "status": "failed",
+            "container_id": "cntr_failed",
+        },
+    )
+    own_sandbox = SimpleNamespace(
+        type="response.output_item.done",
+        item={
+            "type": "code_interpreter_call",
+            "id": f"{CODE_INTERPRETER_CALL_ID_PREFIX}1",
+            "status": "completed",
+            "container_id": "cntr_own",
+        },
+    )
+    added = SimpleNamespace(
+        type="response.output_item.added",
+        item={
+            "type": "code_interpreter_call",
+            "id": "ci_4",
+            "status": "completed",
+            "container_id": "cntr_added",
+        },
+    )
+
+    assert provider_stream_code_containers(completed) == {"cntr_abc"}
+    assert provider_stream_code_containers(in_progress) == set()
+    assert provider_stream_code_containers(failed) == set()
+    assert provider_stream_code_containers(own_sandbox) == set()
+    assert provider_stream_code_containers(added) == set()
+
+
+def test_folded_code_containers_survives_copy_without_leaking_into_model_dump() -> None:
+    from openai.types.responses import ResponseUsage
+
+    from gateway.core.usage import fold_code_sessions, folded_code_containers
+
+    usage = ResponseUsage.model_validate(
+        {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        }
+    )
+    fold_code_sessions(usage, {"cntr_1", "cntr_2"})
+
+    assert folded_code_containers(usage) == frozenset({"cntr_1", "cntr_2"})
+    copied = usage.model_copy()
+    assert folded_code_containers(copied) == frozenset({"cntr_1", "cntr_2"})
+    assert "_otari_code_containers" not in usage.model_dump()
+    assert "_otari_code_sessions" not in usage.model_dump()
