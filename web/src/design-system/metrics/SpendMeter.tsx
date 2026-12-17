@@ -48,12 +48,15 @@ export function SpendMeter({
   spent,
   allocated,
   ariaLabel,
+  valueText,
   nearLimitAt = 0.8,
   className = "",
 }: {
   spent: number
   allocated: number
   ariaLabel: string
+  /** The reading a screen reader announces, when the share alone says too little. */
+  valueText?: string
   nearLimitAt?: number
   className?: string
 }) {
@@ -75,9 +78,10 @@ export function SpendMeter({
       // field is abused to carry the other's fact.
       aria-valuenow={Math.min(100, Math.round(share * 100))}
       aria-valuetext={
-        state === "over"
+        valueText ??
+        (state === "over"
           ? `${Math.round(share * 100)}% of limit, over budget`
-          : `${Math.round(share * 100)}% of limit`
+          : `${Math.round(share * 100)}% of limit`)
       }
       aria-valuemin={0}
       aria-valuemax={100}

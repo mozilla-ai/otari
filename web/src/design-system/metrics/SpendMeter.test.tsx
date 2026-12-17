@@ -92,4 +92,18 @@ describe("SpendMeter", () => {
       "31% of limit",
     )
   })
+
+  it("announces the caller's reading in place of the share", () => {
+    render(
+      <SpendMeter
+        spent={52}
+        allocated={100}
+        ariaLabel="Monthly allowance used"
+        valueText="52% used, $14.39 left"
+      />,
+    )
+    const bar = screen.getByRole("progressbar")
+    expect(bar).toHaveAttribute("aria-valuetext", "52% used, $14.39 left")
+    expect(bar).toHaveAttribute("aria-valuenow", "52")
+  })
 })

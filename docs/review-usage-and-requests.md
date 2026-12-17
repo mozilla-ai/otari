@@ -17,8 +17,6 @@ picked beside the window when there is more than one:
 
 - What the window cost, against the same span before it (**Today** against
   yesterday up to the same time of day), with spend per hour or per day.
-- How much of the organization's spend limit is used, and what the period is on
-  pace to cost. With no limit set, **Set a team budget** sets one.
 - **Failures**: the share of requests that failed.
 - Billed tokens, and how much of the input was read from cache.
 - **People active**: how many members spent anything in the window, and how
