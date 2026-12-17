@@ -275,8 +275,6 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
-  // The People cut tells people apart, so it waits on the two reads Home
-  // already makes and is offered when either one cannot rule a second person out.
   const isPeopleHeld =
     spend.reads.roster === "loading" ||
     (!isTeam && spend.reads.usage === "loading")
@@ -292,6 +290,7 @@ export function TeamHome({
       (one.value !== "workspaces" || hasWorkspaces) &&
       (one.value !== "tasks" || hasSurface("receipts")),
   )
+  const offered = cuts.filter((one) => one.value !== "people" || hasPeople)
   const shownCut = breakdownCut({
     chosen: cuts.find((one) => one.value === get("by"))?.value,
     roster: spend.reads.roster,
@@ -329,8 +328,6 @@ export function TeamHome({
               : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
-  // A link to People waits with the cut it names, rather than drawing a table
-  // that then gives way to API keys.
   const isCutHeld = isPeopleHeld && cut.value === "people"
   // A workspace's own total is the whole organization's when none is picked.
   const tableTotal =
@@ -831,30 +828,24 @@ export function TeamHome({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <h2 className="text-title">Where it went</h2>
-            {/* `invisible` while held keeps the track's place. */}
-            <div
-              className={isPeopleHeld ? "invisible" : undefined}
-              inert={isPeopleHeld}
-            >
-              {/* A segmented track holds five choices at most, and a phone
+            {/* A segmented track holds five choices at most, and a phone
               fits three at a larger text size. */}
-              {cuts.length > (isMobile ? 3 : 5) ? (
-                <FilterSelect
-                  ariaLabel="Break down by"
-                  value={cut.value}
-                  onChange={pickCut}
-                  options={cuts}
-                />
-              ) : (
-                <Segmented
-                  label="Break down by"
-                  size="md"
-                  options={cuts}
-                  value={shownCut ?? ""}
-                  onChange={pickCut}
-                />
-              )}
-            </div>
+            {offered.length > (isMobile ? 3 : 5) ? (
+              <FilterSelect
+                ariaLabel="Break down by"
+                value={cut.value}
+                onChange={pickCut}
+                options={offered}
+              />
+            ) : (
+              <Segmented
+                label="Break down by"
+                size="md"
+                options={offered}
+                value={shownCut ?? ""}
+                onChange={pickCut}
+              />
+            )}
           </div>
         </div>
         {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}

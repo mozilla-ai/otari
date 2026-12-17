@@ -48,7 +48,7 @@ function mockHome({
   byUser?: ReturnType<typeof spender>[]
   isUsageFailing?: boolean
 }) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input).slice(API_ROOT.length).split("?")[0]
     if (path === "/organizations/me") {
       return Response.json(
@@ -192,5 +192,41 @@ describe("Home, the People cut", () => {
     expect(
       await screen.findByRole("grid", { name: "Spend by api keys" }),
     ).toBeVisible()
+  })
+
+  it("keeps the other cuts usable while the roster is read", async () => {
+    const mock = mockHome({ members: [ADA, WEI] })
+    const answer = mock.getMockImplementation() as typeof fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mock.mockImplementation(async (input, init) => {
+      if (String(input).includes("/organizations/me/members")) await held
+      return answer(input, init)
+    })
+    await renderHome()
+    const group = await screen.findByRole("radiogroup", {
+      name: "Break down by",
+    })
+    expect(group.closest("[inert]")).toBeNull()
+    expect(within(group).getByRole("radio", { name: /API keys/ })).toBeEnabled()
+    expect(within(group).queryByRole("radio", { name: /People/ })).toBeNull()
+    release()
+    expect(
+      await within(group).findByRole("radio", { name: /People/ }),
+    ).toBeInTheDocument()
+  })
+
+  it("lists the departed free user it offers People for", async () => {
+    mockHome({
+      members: [ADA],
+      byUser: [spender("u-ada", 6), spender("u-gone", 0)],
+    })
+    await renderHome("/?by=people")
+    expect(
+      await screen.findByRole("grid", { name: "Spend by people" }),
+    ).toBeVisible()
+    expect(await screen.findByText(/u-gone/)).toBeVisible()
   })
 })

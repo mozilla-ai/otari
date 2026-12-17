@@ -570,7 +570,7 @@ describe("ObserveFilterBar User picker", () => {
   const solo = [organizationMember()]
 
   it("is left out for one member", async () => {
-    mockApi({ members: solo })
+    mockApi({ members: solo, deploymentOperator: false })
     await renderBar("sessions")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(screen.getByRole("combobox", { name: "Model" })).toBeVisible()
@@ -578,6 +578,12 @@ describe("ObserveFilterBar User picker", () => {
 
   it("is offered for two members", async () => {
     mockTeamApi()
+    await renderBar("sessions")
+    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("is offered to a deployment operator alone in their organization", async () => {
+    mockApi({ members: solo, deploymentOperator: true })
     await renderBar("sessions")
     expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
   })
@@ -621,7 +627,7 @@ describe("ObserveFilterBar User picker", () => {
   })
 
   it("reads no window of users to decide", async () => {
-    const { calls } = mockApi({ members: solo })
+    const { calls } = mockApi({ members: solo, deploymentOperator: false })
     await renderBar("sessions")
     expect(summaryReads(calls)).toHaveLength(0)
   })
@@ -633,7 +639,7 @@ describe("ObserveFilterBar User picker", () => {
   })
 
   it("keeps a user filter from the URL as a removable chip for one member", async () => {
-    mockApi({ members: solo })
+    mockApi({ members: solo, deploymentOperator: false })
     await renderBar("sessions", "?user_id=gone-user")
     expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
     expect(

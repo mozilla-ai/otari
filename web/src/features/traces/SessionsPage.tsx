@@ -331,7 +331,13 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     ? rowsOnPageOf(count.data?.count, page, pageSize)
     : undefined
   const withMarks = anyHarnessMark(rows)
-  const showUser = useShowUserColumn(rows.map((one) => one.user_id))
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify([base, range, custom?.start, custom?.end]),
+      isPlaceholder: traces.isPlaceholderData,
+    },
+  )
   const tableColumns = useMemo(
     () => columns(peekId, withMarks, showUser),
     [peekId, withMarks, showUser],

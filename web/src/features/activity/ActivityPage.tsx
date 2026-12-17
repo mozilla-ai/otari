@@ -487,7 +487,13 @@ function ActivityPageContent({
   }))
 
   const rows = usage.data ?? []
-  const showUser = useShowUserColumn(rows.map((one) => one.user_id))
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify(filters),
+      isPlaceholder: usage.isPlaceholderData,
+    },
+  )
 
   // What the live control may report. A failed poll leaves the list unknown, not
   // unchanged: TanStack keeps the last successful payload, so without the

@@ -171,7 +171,11 @@ export function peopleRows(
   // Spend with nobody on the roster behind it: someone who left, a service
   // account, the Playground. Listed so the rows still add up to the total.
   for (const row of usage) {
-    if (row.cost <= 0 || (!row.is_other && claimed.has(row.key))) continue
+    if (
+      (row.cost <= 0 && row.requests <= 0) ||
+      (!row.is_other && claimed.has(row.key))
+    )
+      continue
     const isNobody = row.is_other || row.key === null
     rows.push({
       id: row.is_other ? "user:other" : `user:${row.key ?? "none"}`,
@@ -241,7 +245,11 @@ export function keyRows(
     })
   }
   for (const row of usage) {
-    if (row.cost <= 0 || (!row.is_other && claimed.has(row.key))) continue
+    if (
+      (row.cost <= 0 && row.requests <= 0) ||
+      (!row.is_other && claimed.has(row.key))
+    )
+      continue
     rows.push({
       id: row.is_other ? "key:other" : `key:${row.key ?? "none"}`,
       filterKey: row.is_other ? null : row.key,
@@ -329,16 +337,17 @@ export function filterValues(row: SpendRow): string[] {
   return row.spellings ?? (row.filterKey === null ? [] : [row.filterKey])
 }
 
+/** A listed spender who is a person other than an active member. */
+const isSomeoneElse = (row: SpendRow) =>
+  !row.isMember && (row.filterKey !== null || row.id === "user:other")
+
 export interface Spend {
   totals: UsageTotals | undefined
   /** The window before this one, or null where there is nothing to compare. */
   previousCost: number | undefined
   series: UsageSeriesPoint[]
   people: SpendRow[]
-  /**
-   * Whether the window holds requests from someone who is not an active member,
-   * at no cost too, which `people` leaves out.
-   */
+  /** Whether `people` lists someone who is not an active member. */
   hasOtherSpenders: boolean
   keys: SpendRow[]
   models: SpendRow[]
@@ -426,12 +435,17 @@ export function useSpend(
     }
   }
 
-  const activeIds = new Set(
-    memberList
-      .filter((member) => member.status === "active")
-      .flatMap((member) => [member.user_id, member.attribution_user_id]),
-  )
   const summary = current.data
+  const people = peopleRows(
+    summary?.by_user ?? [],
+    memberList,
+    (member) =>
+      reads.limits === "ready"
+        ? limitsOnPerson(ceilingList, member)
+        : UNKNOWN_LIMITS,
+    canSetLimits,
+    { isUnread, isRosterRead: reads.roster === "ready" },
+  )
   const organizationId = context?.organization?.id
   const organizationLimits = limitsOf("organization", organizationId)
   const priorCost = previous.data?.cost ?? 0
@@ -445,19 +459,8 @@ export function useSpend(
         ? priorCost
         : undefined,
     series: summary?.series ?? [],
-    people: peopleRows(
-      summary?.by_user ?? [],
-      memberList,
-      (member) =>
-        reads.limits === "ready"
-          ? limitsOnPerson(ceilingList, member)
-          : UNKNOWN_LIMITS,
-      canSetLimits,
-      { isUnread, isRosterRead: reads.roster === "ready" },
-    ),
-    hasOtherSpenders: (summary?.by_user ?? []).some(
-      (row) => row.is_other || (row.key !== null && !activeIds.has(row.key)),
-    ),
+    people,
+    hasOtherSpenders: people.some(isSomeoneElse),
     keys: keyRows(
       summary?.by_api_key ?? [],
       keys.data ?? [],

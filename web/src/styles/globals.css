@@ -2746,7 +2746,6 @@ body {
   z-index: 1;
   background-color: var(--color-background);
 }
-/* Without the User lane, Model follows Time directly. */
 .otari-activity-table--no-user .table__column[data-key="model"],
 .otari-activity-table--no-user .table__cell[data-column="model"] {
   left: 5.25rem;

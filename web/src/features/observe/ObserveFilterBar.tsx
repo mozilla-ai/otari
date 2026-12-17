@@ -11,7 +11,7 @@ import { STATUS_OPTIONS } from "@/features/activity/activityModel"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
 import { useTeamUsers } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
-import { useUsageSummary } from "@/shared/api/usage"
+import { useUsageScope, useUsageSummary } from "@/shared/api/usage"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { findPreset, localMidnightIso } from "@/shared/helpers/timeRange"
 import { useUrlState } from "@/shared/helpers/urlState"
@@ -76,6 +76,7 @@ export function ObserveFilterBar({
   const url = useUrlState(URL_DEFAULTS)
   const memberLabels = useMemberAttributionLabels()
   const team = useTeamUsers()
+  const usageScope = useUsageScope()
   const workspaceId = useViewWorkspace() || undefined
 
   const status = url.get("status")
@@ -297,6 +298,9 @@ export function ObserveFilterBar({
       : []),
   ]
 
+  const offersUsers = usageScope.isDeploymentWide || team.isTeam
+  const isUserSlotKnown =
+    usageScope.isReady && (usageScope.isDeploymentWide || team.isResolved)
   return (
     <div className="pb-3">
       <FilterChips
@@ -341,11 +345,10 @@ export function ObserveFilterBar({
           isLoading={entitySummary.isLoading}
           onOpenChange={open("entity")}
         />
-        {isMine || (team.isResolved && !team.isTeam) ? null : (
-          // Held, not hidden, until the roster says whether anyone else is here.
+        {isMine || (isUserSlotKnown && !offersUsers) ? null : (
           <div
-            className={team.isResolved ? undefined : "invisible"}
-            inert={!team.isResolved}
+            className={isUserSlotKnown ? undefined : "invisible"}
+            inert={!isUserSlotKnown}
           >
             <FilterMultiComboBox
               label="User"

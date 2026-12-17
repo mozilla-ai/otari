@@ -113,17 +113,9 @@ test.describe("activity log", () => {
 
     // Filters intersect rather than replace: this user owns those same rows, so
     // adding them must not change the count, while a user who owns none empties it.
-    // The gateway under test has one member, so the bar offers no User picker
-    // and a user filter arrives in the link, as it does from a person's page.
-    const unpriced = `${SCOPED}&model=${PARITY.models.unpriced.model}`
-    await gotoRoute(page, `${unpriced}&user_id=${PARITY.users.light}`)
-    await expect(filterChip(page, "User", PARITY.users.light)).toBeVisible()
+    await addFilterValue(page, "User", PARITY.users.light)
     await expect(rows(page)).toHaveCount(COUNTS.unpriced + COUNTS.errors)
-    await gotoRoute(
-      page,
-      `${unpriced}&user_id=${PARITY.users.light}&user_id=${PARITY.users.heavy}`,
-    )
-    await expect(filterChip(page, "User", PARITY.users.heavy)).toBeVisible()
+    await addFilterValue(page, "User", PARITY.users.heavy)
     await expect(rows(page)).toHaveCount(COUNTS.unpriced + COUNTS.errors)
 
     // Clear all drops the shared filters (model, user, key, status) in one press.

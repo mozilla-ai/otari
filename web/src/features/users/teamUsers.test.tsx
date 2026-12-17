@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { API_ROOT, defaultQueryRetry } from "@/shared/api/client"
 import { jsonResponse, mockApi } from "@/tests/activity"
 import { organizationMember } from "@/tests/fixtures"
-import { teamUsers, useTeamUsers } from "./teamUsers"
+import { teamUsers, useShowUserColumn, useTeamUsers } from "./teamUsers"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -155,5 +155,44 @@ describe("useTeamUsers", () => {
     })
     await waitFor(() => expect(result.current.isTeam).toBe(true))
     expect(attempts).toBe(3)
+  })
+})
+
+describe("useShowUserColumn", () => {
+  const rowsOf = (...ids: string[]) => ids
+  function mount(initial: Parameters<typeof useShowUserColumn>) {
+    mockApi({ members: [alice], callerId: "alice" })
+    return renderHook(
+      (args: Parameters<typeof useShowUserColumn>) =>
+        useShowUserColumn(...args),
+      { wrapper: wrapper(), initialProps: initial },
+    )
+  }
+  const scope = (name: string, isPlaceholder = false) => ({
+    scope: name,
+    isPlaceholder,
+  })
+
+  it("stays on while paging within a scope", async () => {
+    const { result, rerender } = mount([rowsOf("alice", "gone"), scope("a")])
+    await waitFor(() => expect(result.current).toBe(true))
+    rerender([rowsOf("alice"), scope("a")])
+    expect(result.current).toBe(true)
+  })
+
+  it("starts over when the scope changes", async () => {
+    const { result, rerender } = mount([rowsOf("alice", "gone"), scope("a")])
+    await waitFor(() => expect(result.current).toBe(true))
+    rerender([rowsOf("alice"), scope("b")])
+    expect(result.current).toBe(false)
+  })
+
+  it("ignores rows kept from the previous query", async () => {
+    const { result, rerender } = mount([rowsOf("alice"), scope("a")])
+    await waitFor(() => expect(result.current).toBe(false))
+    rerender([rowsOf("alice", "gone"), scope("b", true)])
+    expect(result.current).toBe(false)
+    rerender([rowsOf("alice", "gone"), scope("b")])
+    expect(result.current).toBe(true)
   })
 })
