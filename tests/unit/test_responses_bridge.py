@@ -1286,7 +1286,7 @@ async def test_otari_provider_usage_without_cache_writes_is_typed() -> None:
 @pytest.mark.parametrize("stream", [False, True])
 async def test_namespace_round_trip(stream: bool) -> None:
     captured: dict[str, Any] = {}
-    lookup = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    lookup = {"type": "function", "name": "lookup", "description": "Find by email", "parameters": {"type": "object"}}
     tools = [lookup, {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]}]
     call = {"id": "call_1", "type": "function", "function": {"name": "crm__lookup", "arguments": "{}"}}
     if stream:
@@ -1301,6 +1301,7 @@ async def test_namespace_round_trip(stream: bool) -> None:
             captured, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi", tools=tools
         )
     assert [tool["function"]["name"] for tool in captured["tools"]] == ["lookup", "crm__lookup"]
+    assert captured["tools"][1]["function"]["description"] == "Contacts\n\nFind by email"
     item = response.output[0]
     assert (item.namespace, item.name) == ("crm", "lookup")
     await _call(
@@ -1372,3 +1373,30 @@ async def test_namespaced_call_stays_with_caller_when_gateway_owns_same_name(str
             response = await responses_tool_loop(completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=2)
     assert pool.calls == []
     assert (response.output[0].namespace, response.output[0].name) == ("client", "fetch_url")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespaced_history", [True, False])
+async def test_replayed_call_cannot_alias_a_different_current_tool(namespaced_history: bool) -> None:
+    plain = {"type": "function", "name": "crm__lookup"}
+    namespace = {"type": "namespace", "name": "crm", "tools": [{"type": "function", "name": "lookup"}]}
+    identity = {"namespace": "crm", "name": "lookup"} if namespaced_history else {"name": "crm__lookup"}
+    history = [{"type": "function_call", "call_id": "c1", "arguments": "{}", **identity}]
+    with pytest.raises(UnsupportedParameterError, match="ambiguous namespace"):
+        await _call(
+            {}, _completion({"content": "ok"}), input_data=history, tools=[plain if namespaced_history else namespace]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_completed_call_without_argument_fragments_has_an_empty_object(stream: bool) -> None:
+    call = {**_TOOL_CALL, "function": {"name": "fetch_url", "arguments": ""}}
+    if stream:
+        events = await _stream({}, [_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls")])
+        assert next(e.item.arguments for e in events if e.type == "response.output_item.added") == ""
+        assert next(e.arguments for e in events if e.type == "response.function_call_arguments.done") == "{}"
+        response = events[-1].response
+    else:
+        response = await _call({}, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi")
+    assert response.output[0].arguments == "{}"

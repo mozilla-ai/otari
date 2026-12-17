@@ -167,7 +167,9 @@ still apply.
   the launch profile. Codex can still edit files through shell commands. This
   requires a Codex version with a readable model catalog. Remove any explicit
   `model_reasoning_effort` from your Codex settings or command line, since it
-  overrides the catalog. For search alone, use
+  overrides the catalog. Codex Plan mode can send its own reasoning effort
+  even with no configured override. Use the default mode for providers
+  that reject reasoning effort. For search alone, use
   `otari codex -c 'web_search="disabled"'`.
 - Otari translates namespaced functions for Chat Completions providers.
   For custom tools or other unsupported Responses features, choose a provider

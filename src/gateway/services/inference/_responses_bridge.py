@@ -357,10 +357,9 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str, echo: _ResponseEch
         )
     out["provider"] = kwargs["provider"]
     out["model"] = kwargs["model"]
-    out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider)
-
     if tools := kwargs.get("tools"):
         out["tools"] = _chat_tools(tools, provider, echo)
+    out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider, echo.identities.copy())
     if (tool_choice := kwargs.get("tool_choice")) is not None:
         out["tool_choice"] = _chat_tool_choice(tool_choice, provider)
     if (max_output_tokens := kwargs.get("max_output_tokens")) is not None:
@@ -426,7 +425,11 @@ def _fold_orphan_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, 
     return folded
 
 
-def _messages(input_data: Any, instructions: Any, provider: str) -> list[dict[str, Any]]:
+def _messages(
+    input_data: Any, instructions: Any, provider: str, identities: dict[str, tuple[str | None, str]] | None = None
+) -> list[dict[str, Any]]:
+    if identities is None:
+        identities = {}
     messages: list[dict[str, Any]] = []
     if isinstance(instructions, str) and instructions:
         messages.append({"role": "system", "content": instructions})
@@ -441,7 +444,7 @@ def _messages(input_data: Any, instructions: Any, provider: str) -> list[dict[st
         if item_type == "message":
             messages.append(_chat_message(item, provider))
         elif item_type == "function_call":
-            _append_tool_call(messages, item)
+            _append_tool_call(messages, item, provider, identities)
         elif item_type == "function_call_output":
             messages.append(
                 {
@@ -510,10 +513,16 @@ def _qualified_name(namespace: str, name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", qualified[:47]) + "_" + digest
 
 
-def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> None:
-    name = item.get("name")
-    if item.get("namespace") and isinstance(name, str):
-        name = _qualified_name(item["namespace"], name)
+def _append_tool_call(
+    messages: list[dict[str, Any]], item: dict[str, Any], provider: str, identities: dict[str, tuple[str | None, str]]
+) -> None:
+    name, namespace = item.get("name"), item.get("namespace")
+    if isinstance(name, str):
+        identity = (namespace, name)
+        if namespace:
+            name = _qualified_name(namespace, name)
+        if identities.setdefault(name, identity) != identity:
+            raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
     call = {
         "id": item.get("call_id"),
         "type": "function",
@@ -527,16 +536,15 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
 
 def _chat_tools(tools: list[Any], provider: str, echo: _ResponseEcho) -> list[dict[str, Any]]:
     result = []
-    names: set[str] = set()
     for raw in tools:
         tool = _as_dict(raw)
         if not isinstance(tool, dict) or tool.get("type") != "namespace":
             chat = _chat_tool(tool, provider)
             name = (chat.get("function") or {}).get("name") or chat.get("name")
             if isinstance(name, str):
-                if name in echo.namespaces:
+                if name in echo.identities and echo.identities[name][0] is not None:
                     raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
-                names.add(name)
+                echo.identities[name] = (None, name)
             result.append(chat)
             continue
         namespace, children = tool.get("name"), tool.get("tools")
@@ -553,11 +561,13 @@ def _chat_tools(tools: list[Any], provider: str, echo: _ResponseEcho) -> list[di
             ):
                 raise UnsupportedParameterError("namespace member", provider, _BRIDGE_NOTE)
             qualified = _qualified_name(namespace, child["name"])
-            if qualified in names:
+            if qualified in echo.identities:
                 raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
-            names.add(qualified)
-            echo.namespaces[qualified] = (namespace, child["name"])
-            result.append(_chat_tool({**child, "name": qualified}, provider))
+            echo.identities[qualified] = (namespace, child["name"])
+            member = {**child, "name": qualified}
+            if isinstance(description := tool.get("description"), str) and description:
+                member["description"] = f"{description}\n\n{child.get('description') or ''}".rstrip()
+            result.append(_chat_tool(member, provider))
     return result
 
 
@@ -606,12 +616,13 @@ def _chat_response_format(raw: Any) -> dict[str, Any] | None:
 class _ResponseEcho:
     def __init__(self, fields: dict[str, Any]) -> None:
         self.fields = fields
-        self.namespaces: dict[str, tuple[str, str]] = {}
+        self.identities: dict[str, tuple[str | None, str]] = {}
 
     def function_call(self, item_id: str, call_id: str, name: str, arguments: str, status: str) -> dict[str, Any]:
         item = _function_call_item(item_id, call_id, name, arguments, status)
-        if name in self.namespaces:
-            item["namespace"], item["name"] = self.namespaces[name]
+        namespace, original = self.identities.get(name, (None, name))
+        if namespace is not None:
+            item["namespace"], item["name"] = namespace, original
         return item
 
     @classmethod
@@ -739,7 +750,7 @@ def _completion_to_response(completion: ChatCompletion, echo: _ResponseEcho) -> 
             if function is None:
                 continue
             output.append(
-                echo.function_call(_new_id("fc"), call.id, function.name, function.arguments or "", "completed")
+                echo.function_call(_new_id("fc"), call.id, function.name, function.arguments or "{}", "completed")
             )
     return echo.response(
         response_id=_new_id("resp"),
@@ -838,7 +849,9 @@ class _StreamTranslator:
         for state in self.tool_calls.values():
             if state.output_index is None:
                 events.extend(self._open_tool_call(state))
-            item = self.echo.function_call(state.item_id, state.call_id, state.name, state.arguments, "completed")
+            item = self.echo.function_call(
+                state.item_id, state.call_id, state.name, state.arguments or "{}", "completed"
+            )
             self.output[state.output_index] = item  # type: ignore[index]
             events.append(
                 self._event(
@@ -846,7 +859,7 @@ class _StreamTranslator:
                     item_id=state.item_id,
                     output_index=state.output_index,
                     name=item["name"],
-                    arguments=state.arguments,
+                    arguments=item["arguments"],
                 )
             )
             events.append(self._event("response.output_item.done", output_index=state.output_index, item=item))
