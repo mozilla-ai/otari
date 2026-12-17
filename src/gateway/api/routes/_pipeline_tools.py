@@ -718,10 +718,10 @@ async def _release_unused_claims(claims: Iterable[_DeclaredClaims | _ToolRefusal
         else:
             held.setdefault(container_id, admitted)
     for container_id, admitted in held.items():
-        if container_id in in_use or admitted.containers is None:
+        if container_id in in_use or admitted.containers is None or admitted.container_lease is None:
             continue
         try:
-            await admitted.containers.release(container_id)
+            await admitted.containers.release(admitted.container_lease)
         except DATABASE_ERRORS as exc:
             logger.warning("could not release container claim %s: %s", container_id, describe_database_error(exc))
 

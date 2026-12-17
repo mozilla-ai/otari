@@ -1820,8 +1820,8 @@ class _FakeContainers:
     async def record(self, lease: ContainerLease) -> None:
         self.recorded.append(lease)
 
-    async def release(self, container_id: str) -> None:
-        self.released.append(container_id)
+    async def release(self, lease: ContainerLease) -> None:
+        self.released.append(lease.container_id)
 
 
 class _HoldingPort(_RecordingPort):

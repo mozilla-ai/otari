@@ -68,7 +68,7 @@ async def test_a_claim_only_refused_candidates_took_is_given_back_once() -> None
 
     await _release_unused_claims([_refused(admitted), _refused(admitted)])
 
-    release.assert_awaited_once_with("cntr_held")
+    release.assert_awaited_once_with(admitted.container_lease)
 
 
 @pytest.mark.asyncio
@@ -162,4 +162,4 @@ async def test_web_refusal_after_code_admission_releases_the_container_claim() -
     refusal = answers[claimed]
     assert isinstance(refusal, _ToolRefusal)
     assert refusal.error.status_code == 403
-    release.assert_awaited_once_with("otari_cntr_abc")
+    release.assert_awaited_once_with(lease)

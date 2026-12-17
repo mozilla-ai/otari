@@ -115,7 +115,8 @@ async def test_an_unfunded_candidate_gives_back_its_container_claim(gate: Any) -
     )
 
     assert set(unfunded) == {FALLBACK}
-    release.assert_awaited_once_with("cntr_held")
+    release.assert_awaited_once()
+    assert release.await_args_list[0].args[0].container_id == "cntr_held"
 
 
 @pytest.mark.asyncio
@@ -129,4 +130,5 @@ async def test_a_request_refused_for_funds_gives_back_its_container_claim(gate: 
             adapter, ctx, cast(BillingPort, billing), {HEAD: _answer("web_search", release=release)}
         )
 
-    release.assert_awaited_once_with("cntr_held")
+    release.assert_awaited_once()
+    assert release.await_args_list[0].args[0].container_id == "cntr_held"

@@ -404,7 +404,7 @@ class SandboxBackend:
             # Resumed and not held: nothing records a lease, so the admission claim is handed back
             # here rather than waiting out its TTL.
             try:
-                await self._containers.release(self._resume.container_id)
+                await self._containers.release(self._resume)
             except Exception:  # noqa: BLE001 - the claim expires on its own either way
                 logger.warning("could not release container claim %s", self._resume.container_id, exc_info=True)
 
