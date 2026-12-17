@@ -21,7 +21,7 @@ Requires Python 3.10+ and an [Otari API key](https://github.com/mozilla-ai/otari
 with access to the model you choose. Install the package and set the key in your shell.
 
 ```bash
-pip install langchain-otari
+pip install "langchain-otari>=0.3.0"
 export OTARI_API_KEY="your-otari-key"
 ```
 
@@ -62,8 +62,8 @@ one, or an alias or routing policy configured on your gateway.
 `ChatOtari` extends `ChatOpenAI` and supports `stream`, `ainvoke`, `bind_tools`
 and `with_structured_output` when the selected model does.
 
-**Version note.** The quickstart works with 0.1.0. The examples below use
-0.2.0 or later. To use the version in this repository, run
+**Upgrading to 0.3.0.** Non-loopback HTTP gateways now require an explicit
+opt-in via `OTARI_TRUSTED_HTTP_BASE_URL`. To use the version in this repository, run
 `pip install ./integrations/langchain-otari` from the repository root.
 
 ## Track spend and fallbacks
