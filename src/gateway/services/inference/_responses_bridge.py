@@ -597,7 +597,8 @@ def _chat_tool_choice(raw: Any, provider: str, echo: _ResponseEcho) -> Any:
     if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
         mode, tools = choice.get("mode"), choice.get("tools")
         if (
-            mode not in ("auto", "required")
+            provider == "anthropic"
+            or mode not in ("auto", "required")
             or not isinstance(tools, list)
             or not tools
             or not all(isinstance(tool, dict) and tool.get("type") == "function" for tool in tools)

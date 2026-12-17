@@ -1097,6 +1097,25 @@ _CUSTOM = {"type": "custom", "name": "apply_patch"}
 _SEARCH_CHOICE = {"type": "web_search"}
 
 
+@pytest.mark.parametrize("choice", ["none", _LOOKUP, {"type": "allowed_tools", "mode": "auto", "tools": [_LOOKUP]}])
+def test_codex_excluded_live_search_never_enters_the_tool_pool(
+    client: TestClient, api_key_header: dict[str, str], choice: Any
+) -> None:
+    body = {
+        **_responses_body(),
+        "model": "deepseek-pro-then-flash",
+        "tools": [{"type": "web_search", "external_web_access": True}, _LOOKUP],
+        "tool_choice": choice,
+    }
+    response, seen = _post_responses(client, {**api_key_header, "originator": "codex_exec"}, body, provider_fails=True)
+    assert response.status_code == 200, response.text
+    assert seen.loop_calls == [] and seen.web_backends == []
+    native, fallback = seen.provider_calls
+    assert native["tools"] == body["tools"]
+    assert fallback["tools"] == [_LOOKUP]
+    assert native["tool_choice"] == fallback["tool_choice"] == choice
+
+
 @pytest.mark.parametrize(
     ("alternative", "choice", "expected"),
     [

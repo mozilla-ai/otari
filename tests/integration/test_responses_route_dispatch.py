@@ -1345,6 +1345,26 @@ def test_provider_without_responses_api_refuses_server_state(
     acompletion.assert_not_called()
 
 
+def test_anthropic_bridge_rejects_allowed_tools_before_dispatch(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    with patch(_ACOMPLETION, new_callable=AsyncMock) as completion:
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={
+                "model": "anthropic:claude-3-5-sonnet-20241022",
+                "input": "hello",
+                "tools": [lookup],
+                "tool_choice": {"type": "allowed_tools", "mode": "auto", "tools": [lookup]},
+            },
+            headers=api_key_header,
+        )
+    completion.assert_not_called()
+    assert resp.status_code == 400, resp.text
+    assert "tool_choice" in resp.json()["detail"]
+
+
 # ---------- a native Responses API that refuses the model ----------
 
 _NATIVE_MODEL = "openai:gpt-4o-mini"

@@ -512,7 +512,7 @@ async def prepare_gateway_tools(
             code,
             candidates,
             web_policy=web_policy,
-            omit_cached_search=declared.search_defaults.omit_cached,
+            omit_claimed_search=declared.search_defaults.omit_if_claimed,
         )
         if not any(isinstance(answer, _AdmittedTools) for answer in answers.values()):
             refusal = answers[candidates[0].claimed]
@@ -660,7 +660,7 @@ async def _admit_candidates(
     candidates: Sequence[CandidateTools],
     *,
     web_policy: _RequestWebPolicy,
-    omit_cached_search: bool = False,
+    omit_claimed_search: bool = False,
 ) -> dict[frozenset[str], _AdmittedTools | _ToolRefusal]:
     beside_sandbox = any(CODE_EXECUTION_TOOL_NAME in candidate.claimed for candidate in candidates)
     claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
@@ -672,7 +672,7 @@ async def _admit_candidates(
                 code,
                 candidate.claimed,
                 beside_sandbox=beside_sandbox,
-                omit_cached_search=omit_cached_search,
+                omit_claimed_search=omit_claimed_search,
             )
     await _release_unused_claims(claims.values())
     requested = [
@@ -697,7 +697,7 @@ async def _declare_claims(
     claimed: frozenset[str],
     *,
     beside_sandbox: bool,
-    omit_cached_search: bool,
+    omit_claimed_search: bool,
 ) -> _DeclaredClaims | _ToolRefusal:
     try:
         admitted = await code.admit(claimed=CODE_EXECUTION_TOOL_NAME in claimed, beside_sandbox=beside_sandbox)
@@ -706,7 +706,7 @@ async def _declare_claims(
     web_claims = WebClaims(search=WEB_SEARCH_TOOL_NAME in claimed, fetch=WEB_FETCH_TOOL_NAME in claimed)
     try:
         web = extract_web_tools(
-            admitted.tools_after_sandbox, config=ctx.config, claims=web_claims, omit_cached_search=omit_cached_search
+            admitted.tools_after_sandbox, config=ctx.config, claims=web_claims, omit_claimed_search=omit_claimed_search
         )
     except WebToolDeclarationError as exc:
         return _refuse_after_admission(adapter, admitted, exc)

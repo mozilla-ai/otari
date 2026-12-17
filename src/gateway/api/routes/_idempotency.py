@@ -68,9 +68,6 @@ _REQUEST_SHAPING_HEADERS = (
     CONVERSATION_HEADER,
     END_USER_BUDGET_HEADER,
 )
-# Each counts only when sent, so a retry without it still matches a claim fingerprinted before it
-# existed.
-_LATER_SHAPING_HEADERS = (TAGS_HEADER, OMIT_REASONING_EFFORT_HEADER)
 
 INVALID_IDEMPOTENCY_KEY_DETAIL = (
     f"{IDEMPOTENCY_KEY_HEADER} must be 1 to {IdempotentRequest.MAX_KEY_LENGTH} printable ASCII characters."
@@ -108,8 +105,11 @@ def _header_values(raw_request: Request, name: str) -> str | None:
 
 def _shaping_options(raw_request: Request) -> list[str | None]:
     options = [_header_values(raw_request, name) for name in _REQUEST_SHAPING_HEADERS]
-    for name in _LATER_SHAPING_HEADERS:
-        value = _header_values(raw_request, name)
+    # Omitted headers must still match claims fingerprinted before these options existed.
+    for name, value in (
+        (TAGS_HEADER, _header_values(raw_request, TAGS_HEADER)),
+        (OMIT_REASONING_EFFORT_HEADER, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER)),
+    ):
         if value is not None:
             options.append(f"{name}: {value}")
     return options

@@ -129,8 +129,9 @@ with `otari codex`.
   optional tool because its backends run live searches. A required cached
   search fails on that attempt.
 - With `web_search = "live"`, each attempt uses native search where supported
-  and Otari search otherwise. Otari search follows the workspace's access
-  policy and pricing.
+  and Otari search otherwise. If `tool_choice` excludes search, Otari skips
+  its search backend. If the workspace blocks Otari search, attempts that
+  need it are refused even when the prompt could be answered without search.
 - With no search backend, Otari forwards the declaration unchanged. If the
   provider rejects it, set `web_search = "disabled"`.
 
@@ -173,6 +174,9 @@ still apply.
   calling the provider, including any effort set explicitly in Codex. For a
   manual profile, add `http_headers = { "Otari-Omit-Reasoning-Effort" = "true" }`
   under `[model_providers.otari]` or add that key to the existing headers.
+  If you run multiple gateway instances with shared idempotency records,
+  upgrade them all before enabling the header. A retry sent to a different
+  version can return HTTP 422 because older versions ignore the header.
 - Otari translates namespaced functions for Chat Completions providers.
   For custom tools or other unsupported Responses features, choose a provider
   with native support.

@@ -25,7 +25,7 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
-from gateway.services.tools import provider_web_searches
+from gateway.services.tools import ToolUseBudget, provider_web_searches
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -718,6 +718,38 @@ async def test_tool_loop_replays_its_own_turn_through_the_bridge() -> None:
         {"role": "tool", "tool_call_id": "call_1", "content": "page text"},
     ]
     assert result.output_text == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "required"])
+@pytest.mark.parametrize("max_iterations", [2, 3])
+async def test_gateway_call_preserves_namespaced_allowlist(mode: str, max_iterations: int) -> None:
+    fetch = {"type": "function", "name": "fetch_url"}
+    tools = [
+        {"type": "namespace", "name": "client", "description": "Local", "tools": [fetch]},
+        {"type": "function", "name": "delete"},
+    ]
+    choice = {"type": "allowed_tools", "mode": mode, "tools": [fetch, {**fetch, "namespace": "client"}]}
+    pool = _Pool()
+    replies = [_completion({"tool_calls": [_TOOL_CALL]}, "tool_calls"), _completion({"content": "done"})]
+    with patch(_ACOMPLETION, side_effect=replies) as completion:
+        await responses_tool_loop(
+            completion_kwargs={
+                "provider": LLMProvider.MISTRAL,
+                "model": "mistral-small-latest",
+                "input_data": "fetch x",
+                "tools": tools,
+                "tool_choice": choice,
+            },
+            pool=cast(Any, pool),
+            max_iterations=max_iterations,
+            use_budget=ToolUseBudget({"fetch_url": 1}),
+        )
+    assert pool.calls == [("fetch_url", {"u": "x"})]
+    assert completion.call_args_list[1].kwargs["tool_choice"] == {
+        "type": "allowed_tools",
+        "allowed_tools": {"mode": mode, "tools": [{"type": "function", "function": {"name": "client__fetch_url"}}]},
+    }
 
 
 @pytest.mark.asyncio

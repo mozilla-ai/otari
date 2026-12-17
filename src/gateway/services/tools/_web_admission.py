@@ -167,27 +167,31 @@ def validate_web_declarations(tools: list[dict[str, Any]] | None, *, claims: Web
 @dataclass(frozen=True)
 class WebSearchDefaults:
     auto: bool = False
-    omit_cached: bool = False
+    omit_if_claimed: bool = False
 
 
 def responses_search_defaults(
     headers: Mapping[str, str], tools: list[dict[str, Any]] | None, tool_choice: str | dict[str, Any] | None
 ) -> WebSearchDefaults:
-    if first_provider_web_search_tool(tools) is None or RequestClient.of(headers).harness != "codex":
+    search = first_provider_web_search_tool(tools)
+    if search is None or RequestClient.of(headers).harness != "codex":
         return WebSearchDefaults()
+    cached = search.get("external_web_access") is False
     if isinstance(tool_choice, dict) and tool_choice.get("type") == "allowed_tools":
         allowed = tool_choice.get("tools")
         mode = tool_choice.get("mode")
-        optional = isinstance(allowed, list) and (
-            mode == "auto" or (mode == "required" and any(_non_search_tool(tool) for tool in allowed))
-        )
+        if not isinstance(allowed, list) or not allowed or mode not in ("auto", "required"):
+            return WebSearchDefaults(auto=True)
+        excluded = all(_non_search_tool(tool) for tool in allowed)
+        optional = mode == "auto" or any(_non_search_tool(tool) for tool in allowed)
+        omit = excluded or (cached and optional)
     elif isinstance(tool_choice, dict):
-        optional = _non_search_tool(tool_choice)
+        omit = _non_search_tool(tool_choice)
     elif tool_choice == "required":
-        optional = any(_non_search_tool(tool) for tool in tools or ())
+        omit = cached and any(_non_search_tool(tool) for tool in tools or ())
     else:
-        optional = tool_choice in (None, "auto", "none")
-    return WebSearchDefaults(auto=True, omit_cached=optional)
+        omit = tool_choice == "none" or (cached and tool_choice in (None, "auto"))
+    return WebSearchDefaults(auto=True, omit_if_claimed=omit)
 
 
 def _non_search_tool(tool: Any) -> bool:
@@ -296,7 +300,7 @@ def extract_web_tools(
     *,
     config: GatewayConfig,
     claims: WebClaims,
-    omit_cached_search: bool = False,
+    omit_claimed_search: bool = False,
 ) -> DeclaredWebTools:
     """Each keyword taken is a copy, since another candidate of the same request may forward the
     caller's own entry.
@@ -310,11 +314,11 @@ def extract_web_tools(
         external = search_tool_entry.get("external_web_access", True)
         if not isinstance(external, bool):
             raise WebToolDeclarationError(WEB_SEARCH_EXTERNAL_INVALID_DETAIL)
-        if not external:
-            if not omit_cached_search:
-                raise WebToolDeclarationError(WEB_SEARCH_CACHED_ONLY_DETAIL)
+        if claims.search and omit_claimed_search:
             omitted_search = True
             search_tool_entry = None
+        elif not external:
+            raise WebToolDeclarationError(WEB_SEARCH_CACHED_ONLY_DETAIL)
     try:
         read_web_search_max_uses(search_tool_entry)
     except ValueError as exc:
