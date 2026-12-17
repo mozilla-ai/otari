@@ -1,14 +1,21 @@
 """The model list and GET /models/{selector} show the rate in force, not one scheduled for later."""
 
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.main import create_app
+from gateway.models.pricing import ModelPricing
 
 AUTH = {API_KEY_HEADER: "Bearer test-master-key"}
 
 
-def test_model_detail_uses_the_rate_in_force_not_a_future_rate(tmp_path) -> None:
+def test_model_detail_uses_the_rate_in_force_not_a_future_rate(tmp_path: Path) -> None:
     config = GatewayConfig(
         database_url=f"sqlite:///{tmp_path / 'models-future.db'}",
         master_key="test-master-key",
@@ -59,3 +66,39 @@ def test_model_detail_uses_the_rate_in_force_not_a_future_rate(tmp_path) -> None
         queued = client.get(f"{API_ROOT}/models/openai:gpt-4o-mini", headers=AUTH)
         assert queued.status_code == 200, queued.text
         assert queued.json()["pricing"]["input_price_per_million"] == 3.0
+
+
+def test_model_detail_shows_the_legacy_rate_settlement_bills(tmp_path: Path) -> None:
+    """A rate in force under the legacy spelling wins over a canonical one scheduled for later."""
+    database = tmp_path / "models-legacy.db"
+    config = GatewayConfig(
+        database_url=f"sqlite:///{database}",
+        master_key="test-master-key",
+        providers={"openai": {"api_key": "sk-test"}},
+        model_discovery=False,
+        require_pricing=False,
+        bootstrap_api_key=False,
+    )
+    with TestClient(create_app(config)) as client:
+        engine = create_engine(f"sqlite:///{database}")
+        with Session(engine) as session:
+            for model_key, effective_at, price in (
+                ("openai/gpt-4o", datetime(2020, 1, 1, tzinfo=UTC), "1"),
+                ("openai:gpt-4o", datetime(2099, 1, 1, tzinfo=UTC), "99"),
+            ):
+                session.add(
+                    ModelPricing(
+                        model_key=model_key,
+                        effective_at=effective_at,
+                        input_price_per_million=Decimal(price),
+                        output_price_per_million=Decimal(price),
+                    )
+                )
+            session.commit()
+        engine.dispose()
+
+        detail = client.get(f"{API_ROOT}/models/openai:gpt-4o", headers=AUTH)
+
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["id"] == "openai:gpt-4o"
+        assert detail.json()["pricing"]["input_price_per_million"] == 1.0

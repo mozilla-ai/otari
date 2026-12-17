@@ -58,6 +58,7 @@ from gateway.services.model_discovery_service import (
     discovery_would_dial,
     get_model_cache,
 )
+from gateway.services.pricing_service import normalize_effective_at, price_in_effect, pricing_key_forms
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
@@ -436,7 +437,12 @@ async def _find_model(
             organization_id=scope.organization_id,
         )
 
-    pricing = (await get_pricing_map(db, model_keys=[model_id])).get(model_id)
+    # The key forms settlement tries, in its order, so the rate shown is the one billed.
+    forms = pricing_key_forms(model_id)
+    pricing = await price_in_effect(db, forms, normalize_effective_at(None))
+    if pricing is None:
+        scheduled = await get_pricing_map(db, model_keys=forms)
+        pricing = next((scheduled[form] for form in forms if form in scheduled), None)
 
     # Read stale-tolerantly like the listing: the refresher sleeps after each round, so a TTL-bound
     # peek would 404 models the listing shows.
@@ -489,6 +495,6 @@ async def _find_model(
         return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
 
     assert pricing is not None
-    obj = model_from_pricing(pricing)
+    obj = model_from_pricing(pricing).model_copy(update={"id": model_id, "owned_by": owner_from_key(model_id)})
     apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
     return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
