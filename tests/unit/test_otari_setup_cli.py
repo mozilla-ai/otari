@@ -28,7 +28,7 @@ from click.testing import CliRunner
 
 from otari_agent import _approval as otari_approval
 from otari_agent import _coding_models as picker_models
-from otari_agent import _common, _hermes, _opencode
+from otari_agent import _common, _hermes, _opencode, task_budget
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
@@ -195,6 +195,40 @@ def test_otari_claude_starts_claude_code_with_its_otari_settings(
     assert binary == "claude"
     assert argv == ["claude", "--settings", str(home / ".claude" / "otari.json"), "-p", "hello", "--help"]
     assert "OTARI_API_KEY" not in env
+
+
+@pytest.mark.parametrize("receipts", [True, False])
+def test_otari_claude_reads_the_task_budget_before_it_starts_claude_code(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+    receipts: bool,
+) -> None:
+    _common.update_manifest(receipts=receipts)
+    monkeypatch.chdir(home)
+    reads: list[tuple[Path, str | None, int]] = []
+    monkeypatch.setattr(
+        task_budget,
+        "read_before_launch",
+        lambda start, env: reads.append((start, env.get("OTARI_HOOK_REPORT_TASK"), len(launched))),
+    )
+
+    assert CliRunner().invoke(cli, ["claude"]).exit_code == 0
+
+    assert reads == [(home.resolve(), "setup" if receipts else None, 0)]
+    assert len(launched) == 1
+
+
+def test_otari_codex_reads_no_task_budget(
+    launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _common.update_manifest(receipts=True)
+    reads: list[Path] = []
+    monkeypatch.setattr(task_budget, "read_before_launch", lambda start, env: reads.append(start))
+
+    assert CliRunner().invoke(cli, ["codex"]).exit_code == 0
+
+    assert reads == []
 
 
 def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str, list[str], dict[str, str]]]) -> None:

@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 import click
 import httpx
 
-from otari_agent import _codex_catalog, _hermes, _opencode, _opencode_migration, ui
+from otari_agent import _codex_catalog, _hermes, _opencode, _opencode_migration, task_budget, ui
 from otari_agent import _coding_models as picker
 from otari_agent._approval import (
     Approval as Approval,
@@ -2020,6 +2020,10 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                     )
                 if tool.id == "codex":
                     arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
+    if tool.id == "claude-code":
+        # The settings file sets this for the session's hook only when receipts are on.
+        hook_env = {**env, RECEIPTS_ENV: RECEIPTS_MANAGED} if receipts_on() else env
+        task_budget.read_before_launch(Path.cwd().resolve(), hook_env)
     _exec(tool.binary, [tool.binary, *arguments], env)
 
 
