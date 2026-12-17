@@ -8,7 +8,7 @@ closed, and fills older ones a chunk at a time, recording in
 never waits on a pass over the whole usage log.
 
 Revision ID: d3a7c9e1f5b2
-Revises: b5d7f9a1c3e4
+Revises: d7c4e9a2b613
 Create Date: 2026-12-15
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d3a7c9e1f5b2"
-down_revision: str | Sequence[str] | None = "b5d7f9a1c3e4"
+down_revision: str | Sequence[str] | None = "d7c4e9a2b613"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
