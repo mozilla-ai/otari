@@ -138,10 +138,11 @@ from otari_agent._common import (
     with_receipts as with_receipts,
 )
 from otari_agent._pi_tools import (
-    PI_OTARI_MIN_VERSION,
+    PI_OTARI_MIN_PICKER_VERSION,
     PI_OTARI_SOURCE,
     pi_otari_version,
     pi_package_listed,
+    pi_package_source,
     run_tool,
     tool_error,
 )
@@ -591,13 +592,16 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
             raise tool_error("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
-    # An older pi-otari still serves `otari pi`; only routing's catalog-id candidates need the newer one.
-    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
-        say(ui.dim("  Updating pi-otari for otari routing..."))
-        done = run_tool(["pi", "update", PI_OTARI])
-        if done.returncode != 0 or (pi_otari_version() or found) < PI_OTARI_MIN_VERSION:
-            minimum = ".".join(map(str, PI_OTARI_MIN_VERSION))
-            say(ui.warn(f"  pi-otari is older than {minimum}, which otari routing needs. Run: pi update {PI_OTARI}"))
+    if (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
+        minimum = ".".join(map(str, PI_OTARI_MIN_PICKER_VERSION))
+        message = f"  Pi may show extra models. Picker filtering needs pi-otari {minimum} or later."
+        if pi_package_source() == PI_OTARI:
+            say(ui.dim("  Updating pi-otari for model picker filtering..."))
+            done = run_tool(["pi", "update", PI_OTARI])
+            if done.returncode != 0 or (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
+                say(ui.warn(f"{message} Run pi update {PI_OTARI} and check the installed version."))
+        else:
+            say(ui.warn(f"{message} Update your manually managed copy or version pin in Pi."))
     return Configured("pi", "Pi", "pi", []), {"installed": installed}
 
 
@@ -2082,6 +2086,8 @@ def pi(arguments: tuple[str, ...]) -> None:
             named += [name for name in candidates if name not in named]
             env["OTARI_MODELS"] = ",".join(named)
             env["OTARI_MODELS_ONLY"] = "1"
+            if (pi_otari_version() or ()) < PI_OTARI_MIN_PICKER_VERSION:
+                click.echo("Pi may show extra models. Run otari setup --tool pi to check pi-otari.", err=True)
         _exec("pi", ["pi", *arguments], env)
 
 
