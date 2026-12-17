@@ -29,6 +29,7 @@ interface Request {
 }
 
 const SEARCH_TOOLS: SearchToolsResponse = {
+  stored_total: 1,
   has_more: false,
   stored: [
     {
@@ -77,6 +78,7 @@ const withExaPrice = (
 })
 
 const FETCH_TOOLS: SearchToolsResponse = {
+  stored_total: 1,
   has_more: false,
   stored: [
     {
@@ -102,6 +104,19 @@ const FETCH_TOOLS: SearchToolsResponse = {
       price_source: "none",
     },
   ],
+}
+
+function withFullFirstPage(tools: SearchToolsResponse): SearchToolsResponse {
+  const [last] = tools.stored
+  const stored = Array.from({ length: 25 }, (_, index) => ({
+    ...last,
+    name: `alpha-${last.kind}-${String(index + 1).padStart(2, "0")}`,
+  }))
+  return {
+    ...tools,
+    stored: [...stored, last],
+    stored_total: stored.length + 1,
+  }
 }
 
 const SEARCH_CATALOG: SearchProviderInfo[] = [
@@ -192,6 +207,7 @@ function mockApi(
     requirePricing?: boolean
     /** The search tools as the listing gives them, prices included. */
     searchTools?: SearchToolsResponse
+    fetchTools?: SearchToolsResponse
     toolPages?: Partial<
       Record<"search" | "fetch", Record<number, SearchToolsResponse>>
     >
@@ -260,16 +276,28 @@ function mockApi(
       }
       const kind =
         path.searchParams.get("kind") === "fetch" ? "fetch" : "search"
+      const skip = Number(path.searchParams.get("skip") ?? 0)
+      const limit = path.searchParams.get("limit")
+      const tools =
+        kind === "fetch"
+          ? (opts.fetchTools ?? FETCH_TOOLS)
+          : (opts.searchTools ?? SEARCH_TOOLS)
+      if (limit !== null) {
+        const stored = tools.stored.slice(skip, skip + Number(limit))
+        return jsonResponse({
+          ...tools,
+          stored,
+          has_more: skip + stored.length < tools.stored_total,
+        })
+      }
       const pages = opts.toolPages?.[kind]
       if (pages) {
-        const page = pages[Number(path.searchParams.get("skip") ?? 0)]
+        const page = pages[skip]
         return page
           ? jsonResponse(page)
           : jsonResponse({ detail: "Could not load the next tool page." }, 500)
       }
-      return jsonResponse(
-        kind === "fetch" ? FETCH_TOOLS : (opts.searchTools ?? SEARCH_TOOLS),
-      )
+      return jsonResponse(tools)
     }
     if (path.pathname.startsWith(`${API_ROOT}/search-tools/`)) {
       return method === "DELETE"
@@ -371,41 +399,96 @@ afterEach(() => {
 })
 
 describe("WebSearchPage", () => {
-  it("uses later pages for tool rows, taken names, and the default fetch warning", async () => {
+  it("pages stored search and fetch rows independently and resets when the row count changes", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage(FETCH_TOOLS),
+    })
+    await renderPage()
+
+    expect(await findRow("Search tools", "alpha-search-01")).toBeInTheDocument()
+    const searchNext = screen.getByRole("button", {
+      name: "Next page, stored search tools",
+    })
+    const fetchNext = screen.getByRole("button", {
+      name: "Next page, stored fetch tools",
+    })
+    expect(
+      listingReads(requests)
+        .map(({ url }) => url)
+        .sort(),
+    ).toEqual([
+      `${API_ROOT}/search-tools?kind=fetch&limit=25`,
+      `${API_ROOT}/search-tools?limit=25`,
+    ])
+    await user.click(searchNext)
+
+    expect(await findRow("Search tools", "exa")).toBeInTheDocument()
+    expect(await findRow("Search tools", "local")).toBeInTheDocument()
+    expect(
+      screen.getByRole("textbox", { name: "Page number, stored search tools" }),
+    ).toHaveValue("2")
+    expect(searchNext).toBeDisabled()
+    expect(fetchNext).toBeEnabled()
+    expect(listingReads(requests).at(-1)?.url).toBe(
+      `${API_ROOT}/search-tools?skip=25&limit=25`,
+    )
+
+    await pickOption(user, "Rows per page, stored search tools", "50")
+    expect(await findRow("Search tools", "alpha-search-01")).toBeInTheDocument()
+    expect(
+      screen.getByRole("textbox", { name: "Page number, stored search tools" }),
+    ).toHaveValue("1")
+    expect(listingReads(requests).at(-1)?.url).toBe(
+      `${API_ROOT}/search-tools?limit=50`,
+    )
+  })
+
+  it("loads the full inventory when the dialog opens for taken names and fetch warnings", async () => {
     const user = userEvent.setup()
     const searchConfig = [
       ...SEARCH_TOOLS.config,
       { ...SEARCH_TOOLS.config[0], name: "exa", shadowed: true },
     ]
-    mockApi({
+    const searchTools = withFullFirstPage({
+      ...SEARCH_TOOLS,
+      config: searchConfig,
+    })
+    const fetchTools = withFullFirstPage(FETCH_TOOLS)
+    const requests = mockApi({
       settings: { web_fetch_default_tool: "tabstack" },
+      searchTools,
+      fetchTools,
       toolPages: {
         search: {
           0: {
-            stored: [{ ...SEARCH_TOOLS.stored[0], name: "alpha" }],
-            config: searchConfig,
+            ...searchTools,
+            stored: searchTools.stored.slice(0, 25),
             has_more: true,
           },
-          1: { ...SEARCH_TOOLS, config: searchConfig },
+          25: { ...searchTools, stored: searchTools.stored.slice(25) },
         },
         fetch: {
           0: {
-            ...FETCH_TOOLS,
-            stored: [{ ...FETCH_TOOLS.stored[0], name: "alpha-fetch" }],
+            ...fetchTools,
+            stored: fetchTools.stored.slice(0, 25),
             has_more: true,
           },
-          1: FETCH_TOOLS,
+          25: { ...fetchTools, stored: fetchTools.stored.slice(25) },
         },
       },
     })
     await renderPage()
 
-    expect(await findRow("Search tools", "exa")).toBeInTheDocument()
     const local = await findRow("Search tools", "local")
     expect(within(local).getByText("config.yml")).toBeInTheDocument()
-    expect(await findRow("Fetch tools", "tabstack")).toBeInTheDocument()
+    expect(listingReads(requests)).toHaveLength(2)
     await user.click(screen.getByRole("button", { name: "Add search tool" }))
-    const dialog = await screen.findByRole("dialog")
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    expect(listingReads(requests)).toHaveLength(6)
     await pickOption(user, "Provider", "exa", dialog)
     expect(
       within(dialog).getByText(/leave blank to name it exa-2/),
@@ -418,17 +501,22 @@ describe("WebSearchPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("reports a later page error before making tool management available", async () => {
+  it("keeps the tool form closed until the dialog inventory can be loaded", async () => {
+    const user = userEvent.setup()
     mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
       toolPages: { search: { 0: { ...SEARCH_TOOLS, has_more: true } } },
     })
     await renderPage()
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not load the next tool page.",
     )
     expect(
-      screen.queryByRole("button", { name: "Add search tool" }),
+      screen.queryByRole("dialog", { name: "Add search tool" }),
     ).not.toBeInTheDocument()
   })
 

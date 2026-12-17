@@ -121,7 +121,7 @@ async def list_all_search_tools(
 
     ``stored`` contains editable rows for the requested kind in ascending name order.
     When ``has_more`` is true, add the number of returned stored rows to ``skip`` to
-    request the next page.
+    request the next page. ``stored_total`` counts stored rows across all pages.
     ``config`` contains all config-file entries for the requested kind, with
     ``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored
     tool of the same kind and name takes precedence, even if it is on another page.

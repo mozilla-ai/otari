@@ -920,15 +920,12 @@ An API key whose workspace has web access off gets an empty list;
 Search-tool management lives under `/api/v1/search-tools`. The generated OpenAPI
 document describes the supported providers, filters, and management schemas.
 
-A few details about this endpoint:
-
-* The list defaults to search tools. Use `?kind=fetch` for fetch tools.
-* The `stored` rows are sorted by name and take three query parameters, `skip`,
-    `limit`, `has_more`. if `has_more` is true, the caller is meant to add the
-    number of stored rows to `skip` to fetch the next page.
-* Each returned page from this endpoint includes all entries in `config` for the
-  requested kind, including entries shadowed by a stored tool (regardless of
-  page this is found).
+The list defaults to search tools. Use `?kind=fetch` for fetch tools.
+The `skip` and `limit` query parameters page the `stored` rows in name order.
+The response includes `stored_total` for the requested kind. If the response's
+`has_more` field is true, add the number of returned stored rows to `skip` to
+fetch the next page. Each page includes all entries in `config`, including
+entries shadowed by a stored tool on another page.
 
 ## Fetch
 
