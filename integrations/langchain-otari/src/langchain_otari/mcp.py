@@ -8,6 +8,7 @@ import re
 import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 import httpx
@@ -60,6 +61,49 @@ class _Catalog(BaseModel):
     warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
+_SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas", "dependencies"}
+_SCHEMA_KEYS = {
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "contains",
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "unevaluatedItems",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+}
+
+
+def _pointer(root: dict[str, Any], ref: str) -> dict[str, Any]:
+    if not ref.startswith("#") or re.search(r"%(?![0-9a-fA-F]{2})", ref):
+        raise ValueError
+    path = unquote(ref[1:], errors="strict")
+    if not path.startswith("/"):
+        raise ValueError
+    target: Any = root
+    for part in path[1:].split("/"):
+        if re.search(r"~(?![01])", part):
+            raise ValueError
+        key = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict):
+            target = target.get(key)
+        elif isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]*", key) and int(key) < len(target):
+            target = target[int(key)]
+        else:
+            raise ValueError
+    if not isinstance(target, dict):
+        raise ValueError
+    return target
+
+
 def _expand_schema(root: dict[str, Any]) -> dict[str, Any]:
     """Inline local object references before LangChain converts the tool schema."""
     # A small catalog can reference the same subtree many times. Charge each
@@ -72,32 +116,33 @@ def _expand_schema(root: dict[str, Any]) -> dict[str, Any]:
         if remaining < 0:
             raise ValueError
 
-    def expand(node: Any, depth: int) -> Any:
+    def expand(node: Any, depth: int, *, schema_map: bool = False, literal: bool = False) -> Any:
         if depth > 32:
             raise ValueError
         charge(1)
         if isinstance(node, list):
-            return [expand(item, depth + 1) for item in node]
+            return [expand(item, depth + 1, literal=literal) for item in node]
         if not isinstance(node, dict):
             charge(len(json.dumps(node)))
             return node
         result = {}
-        if "$ref" in node:
+        if not literal and not schema_map and "$ref" in node:
             ref = node["$ref"]
-            if not isinstance(ref, str) or not ref.startswith("#/"):
+            if not isinstance(ref, str):
                 raise ValueError
             charge(len(ref))
-            target = root
-            for part in ref[2:].split("/"):
-                target = target.get(part.replace("~1", "/").replace("~0", "~"))
-                if not isinstance(target, dict):
-                    raise ValueError
-            result = expand(target, depth + 1)
+            result = expand(_pointer(root, ref), depth + 1)
         for key, value in node.items():
-            if key == "$ref" or (depth == 0 and key in ("$defs", "definitions")):
+            if not literal and not schema_map and key in ("$ref", "$defs", "definitions"):
                 continue
             charge(len(json.dumps(key)) + 1)
-            result[key] = expand(value, depth + 1)
+            if not literal and (schema_map or key in _SCHEMA_KEYS):
+                result[key] = expand(value, depth + 1)
+            elif not literal and key in _SCHEMA_MAPS:
+                result[key] = expand(value, depth + 1, schema_map=True)
+            else:
+                # Defaults, examples and extension data are literal JSON, even when they contain "$ref".
+                result[key] = expand(value, depth + 1, literal=True)
         return result
 
     return expand(root, 0)
@@ -227,6 +272,13 @@ class _MCPTool(BaseTool):
     toolkit: OtariMCPToolkit = Field(exclude=True, repr=False, frozen=True)
     server_revision: str = Field(frozen=True)
     remote_name: str = Field(frozen=True)
+
+    def as_openai_tool(self) -> dict[str, Any]:
+        """Pass the expanded schema to a chat model without another reference resolution pass."""
+        return {
+            "type": "function",
+            "function": {"name": self.name, "description": self.description, "parameters": self.args_schema},
+        }
 
     def _check_call(self, value: Any) -> None:
         # BaseTool unwraps a ToolCall without checking which tool it names.

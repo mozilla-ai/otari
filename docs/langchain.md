@@ -160,6 +160,9 @@ You can also construct the toolkit directly with the same `server_id` and
    recursive or oversized schemas are skipped. Treat a catalog with warnings
    as incomplete.
    Use `llm.bind_tools(tools)` to propose calls without running them.
+   For other OpenAI-compatible chat adapters, pass
+   `[tool.as_openai_tool() for tool in tools]` when a schema contains literal
+   `$ref` values. Generic LangChain conversion can interpret them as pointers.
 2. Review the proposal in your application. Bind approval to the server ID,
    discovered revision, original remote tool name and **final JSON arguments**.
    Require fresh approval after edits. Treat descriptions, schemas, annotations

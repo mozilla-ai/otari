@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Annotated, Any
 from uuid import UUID
 
 from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
+from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from pydantic import AfterValidator, Field, TypeAdapter, model_validator
 
@@ -16,7 +18,7 @@ from ._config import DEFAULT_BASE_URL, gateway_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
 from .callbacks import OtariUsageCallbackHandler
 from .embeddings import OtariEmbeddings
-from .mcp import OtariMCPToolkit
+from .mcp import OtariMCPToolkit, _MCPTool
 from .profiles import OtariCatalog, OtariModel
 from .rerank import OtariRerank
 from .retrieval import OtariSearchRetriever, OtariWebLoader
@@ -60,6 +62,12 @@ class ChatOtari(ChatOpenAI):
     mcp_server_ids: _ServerIds | None = None
     conversation_id: ConversationId | None = None
     otari_tags: Tags | None = None
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Runnable[LanguageModelInput, AIMessage]:
+        # LangChain's generic converter also dereferences literal JSON in MCP defaults and property maps.
+        return super().bind_tools(
+            [tool.as_openai_tool() if isinstance(tool, _MCPTool) else tool for tool in tools], **kwargs
+        )
 
     def _get_request_payload(
         self, input_: LanguageModelInput, *, stop: list[str] | None = None, **kwargs: Any

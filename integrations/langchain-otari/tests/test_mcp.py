@@ -236,6 +236,10 @@ def test_bad_references_do_not_hide_other_tools(monkeypatch, requests, asynchron
         {"$ref": None},
         {"$ref": 5},
         {"$ref": "#/missing"},
+        {"$ref": "#/allOf/01", "allOf": [SCHEMA, SCHEMA]},
+        {"$ref": "#/allOf/1", "allOf": [SCHEMA]},
+        {"$ref": "#/allOf/-1", "allOf": [SCHEMA]},
+        {"$ref": "#/$defs/%FF"},
         {"$defs": {"loop": {"$ref": "#/$defs/loop"}}, "$ref": "#/$defs/loop"},
         shared,
         {"$defs": definitions, "properties": {"nested": {"$ref": shared["$ref"]}}},
@@ -254,3 +258,26 @@ def test_bad_references_do_not_hide_other_tools(monkeypatch, requests, asynchron
         (tool,) = asyncio.run(kit.aget_tools()) if asynchronous else kit.get_tools()
     assert len(caught) == len(invalid)
     assert convert_to_openai_tool(tool)["function"]["parameters"] == SCHEMA
+
+
+@pytest.mark.parametrize("ref", ["#/$defs/Arg%20Type", "#%2F$defs%2FArg%20Type", "#/allOf/0", "#/$defs/a~1b~0c"])
+def test_schema_pointer_preserves_literals_and_argument_names(monkeypatch, requests, ref):
+    literal = {"$ref": "#/components/schemas/Widget"}
+    properties = {
+        "$ref": {"type": "string"},
+        "payload": {"type": "object", "default": literal, "examples": [literal], "const": literal, "enum": [literal]},
+        "nested": {"$ref": "#/$defs/Number"},
+    }
+    target = {"type": "object", "properties": properties}
+    schema = {
+        "$ref": ref,
+        "$defs": {"Arg Type": target, "a/b~c": target, "Number": {"type": "integer"}},
+        "allOf": [target],
+    }
+    catalog = CATALOG | {"tools": [{"name": "good", "input_schema": schema}]}
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=catalog))
+    (tool,) = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()
+    expected = properties | {"nested": {"type": "integer"}}
+    assert tool.args == expected
+    bound = ChatOtari(model="alias").bind_tools([tool])
+    assert bound.kwargs["tools"][0]["function"]["parameters"]["properties"] == expected
