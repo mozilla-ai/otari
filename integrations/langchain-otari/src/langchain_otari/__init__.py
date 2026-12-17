@@ -13,9 +13,11 @@ from pydantic import model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
+from .callbacks import OtariUsageCallbackHandler
 from .embeddings import OtariEmbeddings
 from .profiles import OtariCatalog, OtariModel
 from .rerank import OtariRerank
+from .retrieval import OtariSearchRetriever, OtariWebLoader
 from .routing import routing_headers
 from .tools import OtariWebFetch, OtariWebSearch
 
@@ -26,7 +28,10 @@ __all__ = [
     "OtariEmbeddings",
     "OtariModel",
     "OtariRerank",
+    "OtariSearchRetriever",
+    "OtariUsageCallbackHandler",
     "OtariWebFetch",
+    "OtariWebLoader",
     "OtariWebSearch",
     "routing_headers",
 ]
