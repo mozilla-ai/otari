@@ -243,6 +243,24 @@ def test_pi_gets_its_extensions_and_candidates_merged_into_its_own_settings(
     assert _manifest(home)["routing"]["pi"]["installed"] == ["npm:@mozilla-ai/pi-otari"]
 
 
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_pi_routing_rejects_malformed_package_metadata(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], extra: list[str]
+) -> None:
+    package = home / "pi" / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text("{invalid")
+    original = {"packages": list(otari_routing.PI_EXTENSIONS)}
+    (home / "pi" / "settings.json").write_text(json.dumps(original))
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi", *extra])
+
+    assert result.exit_code != 0 and "is not valid JSON" in result.output
+    assert _pi_settings(home) == original
+    assert ["pi", "update", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
+
+
 def test_an_old_pi_otari_is_updated_to_one_that_takes_catalog_ids(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:

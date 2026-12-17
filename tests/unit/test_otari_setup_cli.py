@@ -32,6 +32,7 @@ from otari_agent import _common, _hermes, _opencode
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
+from otari_agent._pi_tools import pi_otari_version
 from otari_agent.cli import cli
 from otari_agent.setup import KeyStore
 
@@ -970,6 +971,7 @@ class _Pi:
         self.argvs: list[list[str]] = []
         self.inputs: list[object] = []
         self.failing: set[str] = set()
+        self.latest = "0.11.0"
 
     def have(self, source: str, version: str) -> None:
         self._settings_add(source)
@@ -998,9 +1000,9 @@ class _Pi:
         if argv[1] in self.failing:
             return subprocess.CompletedProcess(argv, 1, "", "npm error network unreachable")
         if argv[:2] == ["pi", "install"]:
-            self.have(argv[2], "0.9.1")
+            self.have(argv[2], self.latest)
         elif argv[:2] == ["pi", "update"]:
-            self._package("0.9.1")
+            self._package(self.latest)
         elif argv[:2] == ["pi", "remove"]:
             path = self.pi_dir / "settings.json"
             settings = json.loads(path.read_text())
@@ -1068,14 +1070,92 @@ def test_setup_and_logout_leave_a_pi_otari_the_user_already_had(home: Path, pi: 
     assert otari_setup._pi_otari_present()  # noqa: SLF001
 
 
-def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path, pi: _Pi) -> None:
-    pi.have(otari_setup.PI_OTARI, "0.8.0")
+@pytest.mark.parametrize("version", ["0.8.0", "0.10.1"])
+def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path, pi: _Pi, version: str) -> None:
+    pi.have(otari_setup.PI_OTARI, version)
 
     assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
     assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
     assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
 
     assert ["pi", "remove", otari_setup.PI_OTARI] not in pi.argvs
+
+
+@pytest.mark.parametrize("manifest", [None, "{}", "{invalid"])
+def test_pi_does_not_update_or_warn_about_an_unknown_version(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], manifest: str | None
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.11.0")
+    path = pi.pi_dir / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    if manifest is None:
+        path.unlink()
+    else:
+        path.write_text(manifest)
+    runner = CliRunner()
+    for args in (_setup("pi"), _setup("pi"), ["pi"]):
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert "extra models" not in result.output
+    assert pi_launched and not pi.argvs
+
+
+def test_rejected_setup_leaves_the_existing_pi_extension_alone(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def reject(*args: Any, **kwargs: Any) -> None:
+        raise otari_setup.SetupError("Could not save settings")
+
+    monkeypatch.setattr(otari_setup, "_write_manifest", reject)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code != 0 and "Could not save settings" in result.output
+    assert not pi.argvs
+    assert pi_otari_version() == (0, 10, 1)
+
+
+def test_pi_update_cannot_undo_a_successful_setup(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def unavailable(argv: list[str]) -> None:
+        assert argv == ["pi", "update", otari_setup.PI_OTARI]
+        assert "pi" in read_manifest()
+        raise FileNotFoundError
+
+    monkeypatch.setattr(otari_setup, "run_tool", unavailable)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "pi update" in result.output and "pi" in read_manifest()
+
+
+def test_setup_warns_when_pi_update_leaves_an_old_version(pi: _Pi) -> None:
+    pi.latest = "0.10.1"
+    pi.have(otari_setup.PI_OTARI, pi.latest)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "0.11.0" in result.output and "pi update" in result.output
+    assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
+
+
+def test_setup_does_not_update_pi_when_it_cannot_check_the_pin(pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+    path = pi.pi_dir / "settings.json"
+    path.write_text("{invalid")
+
+    result = CliRunner().invoke(cli, _setup("pi"))
+
+    assert result.exit_code == 0, result.output
+    assert "0.11.0" in result.output
+    assert path.read_text() == "{invalid" and not pi.argvs
+
+
+def test_setup_preserves_a_pi_package_pin_with_extension_settings(pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+    path = pi.pi_dir / "settings.json"
+    original = json.dumps({"packages": [{"source": f"{otari_setup.PI_OTARI}@0.10.1", "extensions": ["*"]}]})
+    path.write_text(original)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "version pin" in result.output and "0.11.0" in result.output
+    assert path.read_text() == original and not pi.argvs
 
 
 def test_a_failed_update_still_leaves_pi_ready_and_logout_still_removes_what_setup_installed(
@@ -1140,6 +1220,8 @@ def test_otari_pi_names_only_coding_models_by_default(
     result = CliRunner().invoke(cli, ["pi", "-p", "hi"])
 
     assert result.exit_code == 0, result.output
+    assert "otari setup --tool pi" in result.stderr
+    assert not pi.argvs
     binary, argv, env = pi_launched[0]
     assert (binary, argv) == ("pi", ["pi", "-p", "hi"])
     assert env["OTARI_MODELS"] == "alibaba/qwen3-coder"
