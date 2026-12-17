@@ -71,7 +71,7 @@ class _ReservationMoves:
         """A move reads a missing row as one the sweep reclaimed and takes no holds, while the handle
         then names them; so a row whose commit outcome is unknown is fenced first.
         """
-        if handle.reservation_id is not None and await self._reservations.add_released_unless_exists(
+        if handle.reservation_id is not None and not await self._reservations.fence_unless_landed(
             handle.reservation_id, user_id=handle.user_id
         ):
             handle.reservation_id = None

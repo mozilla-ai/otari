@@ -903,6 +903,94 @@ async def test_a_row_that_never_landed_unconfirmed_still_settles_its_hold_and_sp
     assert reserved == pytest.approx(0.0)
 
 
+async def _reserve_with_lost_fence_ack(
+    db: AsyncSession, tenancy: Fixture, amount: float, provider: str = "openai"
+) -> ReservationHandle:
+    """The ledger row's commit rolls back and reports failure; the fence proving it lands but reports failure too."""
+    real_commit, real_rollback = db.commit, db.rollback
+    commits = 0
+
+    async def row_and_fence_commits_fail() -> None:
+        nonlocal commits
+        commits += 1
+        # The first commit is the ceiling's hold, the second the ledger row, the third the fence.
+        if commits == 2:
+            await real_rollback()
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+        await real_commit()
+        if commits == 3:
+            raise OperationalError("COMMIT", None, Exception("connection lost"))
+
+    with patch.object(db, "commit", side_effect=row_and_fence_commits_fail):
+        handle = await reserve_budget(db, tenancy.user_id, amount, scope=tenancy.scope(provider))
+    assert handle.row_unconfirmed
+    return handle
+
+
+@pytest.mark.asyncio
+async def test_a_refund_after_a_fence_that_landed_unconfirmed_gives_the_hold_back(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 2.0)
+
+    await refund_reservation(async_db, handle)
+
+    spent, reserved = await _counters(async_db, cap_id)
+    assert spent == pytest.approx(0.0)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_settlement_after_a_fence_that_landed_unconfirmed_records_its_spend(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    cap = await _scoped(async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id = cap.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 2.0)
+
+    await reconcile_reservation(async_db, handle, 1.0)
+
+    spent, reserved = await _counters(async_db, cap_id)
+    assert spent == pytest.approx(1.0)
+    assert reserved == pytest.approx(0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_move_after_a_fence_that_landed_unconfirmed_settles_on_its_new_ceiling(
+    async_db: AsyncSession, tenancy: Fixture
+) -> None:
+    openai_cap = await _scoped(
+        async_db, scope_type="workspace", scope_id=str(tenancy.workspace_id), max_budget=5.0, provider_key_id="openai"
+    )
+    anthropic = await _scoped(
+        async_db,
+        scope_type="workspace",
+        scope_id=str(tenancy.workspace_id),
+        max_budget=5.0,
+        provider_key_id="anthropic",
+    )
+    async_db.add_all([openai_cap, anthropic])
+    await async_db.commit()
+    openai_id, anthropic_id = openai_cap.id, anthropic.id
+    handle = await _reserve_with_lost_fence_ack(async_db, tenancy, 3.0, "openai")
+
+    await move(async_db, handle, "anthropic", cost=2.0)
+    await reconcile_reservation(async_db, handle, 1.0)
+
+    openai_spent, openai_reserved = await _counters(async_db, openai_id)
+    assert openai_spent == pytest.approx(0.0)
+    assert openai_reserved == pytest.approx(0.0)
+    anthropic_spent, anthropic_reserved = await _counters(async_db, anthropic_id)
+    assert anthropic_spent == pytest.approx(1.0)
+    assert anthropic_reserved == pytest.approx(0.0)
+
+
 @pytest.mark.asyncio
 async def test_a_refused_tool_hold_whose_release_commit_lands_but_fails_is_not_released_again(
     async_db: AsyncSession, tenancy: Fixture
