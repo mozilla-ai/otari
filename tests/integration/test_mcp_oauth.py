@@ -1,6 +1,9 @@
 """An MCP client discovers Otari's sign-in, registers itself, and signs in as its person, read-only."""
 
+import asyncio
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,6 +14,8 @@ from sqlmodel import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import BlockedEmail, EmailAssertion, OAuthIdentityLink
+from gateway.models.tenancy import User
+from gateway.repositories.identity import BlockedEmailRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 from .conftest import build_test_client
@@ -228,6 +233,39 @@ def test_an_approval_does_not_sign_in_an_account_blocked_before_it_is_redeemed(
         db.commit()
 
     refused = _redeem(client, client_id, code)
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_grant"
+
+
+def test_an_address_changed_and_blocked_while_a_redemption_waits_for_the_blocklist_is_refused(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_id = _register(client).json()["client_id"]
+    code = _code(_approve(client, world, client_id))
+    waiting, resume = threading.Event(), threading.Event()
+    original_lock_shared = BlockedEmailRepository.lock_shared
+
+    async def lock_shared_once_resumed(repository: BlockedEmailRepository) -> None:
+        if not waiting.is_set():
+            waiting.set()
+            await asyncio.to_thread(resume.wait, 30)
+        await original_lock_shared(repository)
+
+    monkeypatch.setattr(BlockedEmailRepository, "lock_shared", lock_shared_once_resumed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(_redeem, client, client_id, code)
+        try:
+            assert waiting.wait(30)
+            with db_session_factory() as db:
+                member = db.get(User, world.users["alpha_member"])
+                assert member is not None
+                member.email = "member@blocked.example"
+                db.add(BlockedEmail(pattern="blocked.example"))
+                db.commit()
+        finally:
+            resume.set()
+        refused = pending.result(timeout=30)
+
     assert refused.status_code == 400
     assert refused.json()["error"] == "invalid_grant"
 

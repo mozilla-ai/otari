@@ -93,10 +93,11 @@ class PersonalAccessTokenService:
 
     async def owner_blocked(self, user_id: uuid.UUID) -> bool:
         """Ask before any lock on the account, inside the block that signs it in: a block holds the
-        blocklist lock exclusive while it locks accounts, and commits either before this read or
-        after the sign-in, deleting its token. Every address a block matches is read.
+        blocklist lock exclusive while it locks accounts, and commits either before the addresses
+        are read or after the sign-in, deleting its token. Every address a block matches is read.
         """
         async with self.uow:
+            await self.blocklist.hold()
             email = await self.users.email_of(user_id)
             addresses = {address for address in (email, *await self.links.asserted_addresses_of(user_id)) if address}
             return bool(await self.blocklist.blocked_among(addresses))
