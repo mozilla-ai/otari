@@ -10,7 +10,7 @@ fallback routing and guardrails.
 Install LangGraph and the package:
 
 ```bash
-pip install langgraph "langchain-otari>=0.2.0"
+pip install langgraph "langchain-otari>=0.3.0"
 ```
 
 Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
