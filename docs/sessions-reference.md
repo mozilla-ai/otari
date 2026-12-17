@@ -45,8 +45,10 @@ Otari never guesses from content.
   `hermes-agent`, `kimi-code`, `qwen-code`, `github-copilot`, `zed` and `curl`.
 - An SDK is shown by its own name, whichever of its clients sent the request:
   `AsyncOpenAI/Python` and `AzureOpenAI/Python` show as `openai`, and
-  `AnthropicBedrock/Python` as `anthropic`. Clients named `otari-<language>`,
-  such as `otari-rust`, show the Otari logo beside their name in Traces.
+  `AnthropicBedrock/Python` as `anthropic`. Otari's own clients (`otari-python`,
+  `otari-ts`, `otari-go`, `otari-rust`, `otari-vscode`, `otari-cli` and the
+  Playground) show the Otari logo beside their name in Traces. Any other client
+  named `otari-…` does not.
 - A session also records the client's language and version, from the request
   that opened it. The language comes from the SDK's own header
   (`x-stainless-lang`, `x-fern-language`), else from the `User-Agent`: a
