@@ -7,6 +7,7 @@ from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import httpx
+from langchain_openai.chat_models import base as chat_base
 from openai import DEFAULT_CONNECTION_LIMITS
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -57,6 +58,21 @@ def gateway_settings(values: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+def _chat_socket_options(settings: dict[str, Any]) -> Any:
+    # Older LangChain versions have no socket profile. Use the installed version's platform and proxy rules.
+    options = settings.get("http_socket_options")
+    resolve = getattr(chat_base, "_resolve_socket_options", None)
+    bypass = getattr(chat_base, "_should_bypass_socket_options_for_proxy_env", None)
+    if bypass and bypass(
+        http_socket_options=options,
+        http_client=settings.get("http_client"),
+        http_async_client=settings.get("http_async_client"),
+        openai_proxy=settings.get("openai_proxy"),
+    ):
+        return ()
+    return resolve(options) if resolve else options
+
+
 def model_settings(values: dict[str, Any], *, chat: bool = False) -> dict[str, Any]:
     """The OpenAI SDK follows redirects by default, including POSTs across origins."""
     if not chat and values.get("client") and values.get("async_client"):
@@ -78,7 +94,7 @@ def model_settings(values: dict[str, Any], *, chat: bool = False) -> dict[str, A
             keepalive_expiry=DEFAULT_CONNECTION_LIMITS.keepalive_expiry,
         )
         # An explicit transport bypasses HTTPX environment proxy discovery.
-        sockets = settings.get("http_socket_options") if chat else None
+        sockets = _chat_socket_options(settings) if chat else None
         if settings.get("http_client") is None and not settings.get("client"):
             transport = httpx.HTTPTransport(socket_options=sockets, limits=limits) if sockets else None
             settings["http_client"] = httpx.Client(

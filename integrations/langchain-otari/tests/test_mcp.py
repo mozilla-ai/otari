@@ -338,11 +338,15 @@ def test_multiple_trusted_http_gateways(requests, monkeypatch):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
-def test_loopback_mcp_ignores_environment_proxy(monkeypatch, asynchronous, host):
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]", "internal.example"])
+def test_http_mcp_ignores_environment_proxy(monkeypatch, asynchronous, host):
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
     monkeypatch.setenv("NO_PROXY", "")
-    kit = OtariMCPToolkit(api_key="key", base_url=f"http://{host}:8000/v1", server_id=SERVER, authorize=lambda *_: True)
+    url = f"http://{host}:8000/v1"
+    if host == "internal.example":
+        monkeypatch.setenv("OTARI_TRUSTED_HTTP_BASE_URL", url)
+    chat = ChatOtari(model="alias", api_key="key", base_url=url)
+    kit = OtariMCPToolkit.from_chat(chat, server_id=SERVER, authorize=lambda *_: True)
 
     def send(client, request):
         assert not client.trust_env

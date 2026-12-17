@@ -266,3 +266,24 @@ def test_socket_options_keep_direct_transport(monkeypatch):
         assert client._transport_for_url(httpx.URL(model.openai_api_base)) is client._transport
         assert list(client._transport._pool._socket_options) == options
         assert not client.follow_redirects
+
+
+@pytest.mark.skipif("http_socket_options" not in ChatOtari.model_fields, reason="Requires LangChain socket options")
+@pytest.mark.parametrize("proxy,enabled", [(False, True), (False, False), (True, True)])
+def test_environment_socket_profile(monkeypatch, proxy, enabled):
+    from langchain_openai.chat_models import _client_utils
+
+    monkeypatch.delenv("OPENAI_PROXY", raising=False)
+    monkeypatch.setenv("LANGCHAIN_OPENAI_TCP_KEEPALIVE", "1" if enabled else "0")
+    monkeypatch.setenv("LANGCHAIN_OPENAI_TCP_KEEPIDLE", "42")
+    monkeypatch.setattr(_client_utils, "_proxy_env_detected", lambda: proxy)
+    if proxy:
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+        monkeypatch.setenv("NO_PROXY", "")
+    model = ChatOtari(model="alias", api_key="test", base_url="https://gateway.example/v1")
+    expected = () if proxy else _client_utils._resolve_socket_options(None)
+    for client in (model.http_client, model.http_async_client):
+        assert tuple(client._transport._pool._socket_options or ()) == expected
+        assert not client.follow_redirects
+        if proxy:
+            assert client._transport_for_url(httpx.URL(model.openai_api_base)) is not client._transport
