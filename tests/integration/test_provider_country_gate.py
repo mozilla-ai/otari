@@ -250,12 +250,20 @@ def test_a_stored_subagent_router_is_refused_for_another_country(decisions_clien
     mock.assert_not_awaited()
 
 
-def test_a_custom_named_decision_provider_is_gated_as_its_provider_type(postgres_url: str) -> None:
+@pytest.mark.parametrize(
+    "providers",
+    [{}, {"router": {"provider_type": "ollama", "api_base": "http://localhost:11434"}}],
+    ids=["own-name", "name-shared-with-a-providers-instance"],
+)
+def test_a_custom_named_decision_provider_is_gated_as_its_provider_type(
+    postgres_url: str, providers: dict[str, Any]
+) -> None:
     config = GatewayConfig(
         database_url=postgres_url,
         master_key="test-master-key",
         auto_migrate=False,
         require_pricing=False,
+        providers=providers,
         decision_providers={"router": {"provider": "openrouter", "api_key": "or-secret"}},
         provider_supported_countries={"openrouter": ["US"]},
         client_country_header=_COUNTRY_HEADER,
