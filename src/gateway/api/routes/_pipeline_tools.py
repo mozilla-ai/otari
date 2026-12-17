@@ -672,6 +672,7 @@ async def _admit_candidates(
             answers[key] = claim
         else:
             answers[key] = await _admit_claims(adapter, ctx, claim, web_policy=web_policy, requested=requested)
+    await _release_refusals_after_admission(claims, answers)
     return answers
 
 
@@ -717,12 +718,52 @@ async def _release_unused_claims(claims: Iterable[_DeclaredClaims | _ToolRefusal
         else:
             held.setdefault(container_id, admitted)
     for container_id, admitted in held.items():
-        if container_id in in_use or admitted.containers is None:
+        if container_id in in_use or admitted.containers is None or admitted.container_lease is None:
             continue
         try:
-            await admitted.containers.release(container_id)
+            await admitted.containers.release(admitted.container_lease)
         except DATABASE_ERRORS as exc:
             logger.warning("could not release container claim %s: %s", container_id, describe_database_error(exc))
+
+
+async def _release_refusals_after_admission(
+    claims: Mapping[frozenset[str], _DeclaredClaims | _ToolRefusal],
+    answers: Mapping[frozenset[str], _AdmittedTools | _ToolRefusal],
+) -> None:
+    """A refusal after the container was claimed still has to give that claim back."""
+    settled: list[_DeclaredClaims | _ToolRefusal] = []
+    for key, claim in claims.items():
+        if not isinstance(claim, _DeclaredClaims):
+            continue
+        answer = answers[key]
+        if isinstance(answer, _AdmittedTools):
+            settled.append(claim)
+        else:
+            settled.append(_ToolRefusal(answer.error, unpriced_tool=answer.unpriced_tool, admitted=claim.code))
+    await _release_unused_claims(settled)
+
+
+async def _release_dropped_admissions(
+    admitted: Mapping[frozenset[str], _AdmittedTools], dropped: Mapping[frozenset[str], _ToolRefusal]
+) -> None:
+    running = [
+        _DeclaredClaims(code=answer.code, web=answer.web) for key, answer in admitted.items() if key not in dropped
+    ]
+    refused = [
+        _ToolRefusal(refusal.error, unpriced_tool=refusal.unpriced_tool, admitted=admitted[key].code)
+        for key, refusal in dropped.items()
+    ]
+    await _release_unused_claims([*running, *refused])
+
+
+async def _release_every_admission(admitted: Mapping[frozenset[str], _AdmittedTools]) -> None:
+    await _release_dropped_admissions(
+        admitted,
+        {
+            key: _ToolRefusal(HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE), admitted=answer.code)
+            for key, answer in admitted.items()
+        },
+    )
 
 
 async def _admit_tool_funding(
@@ -779,6 +820,7 @@ async def _admit_tool_funding(
                     describe_port_error(exc),
                 )
                 await _discard_failed_funding_check(ctx.db)
+                await _release_every_admission(admitted)
                 await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
                     ctx,
                     adapter,
@@ -802,6 +844,7 @@ async def _admit_tool_funding(
             ctx.organization_id,
             ctx.request_id,
         )
+        await _release_dropped_admissions(admitted, unfunded)
         await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
             ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED, error_code=INSUFFICIENT_FUNDS
         )
@@ -821,6 +864,7 @@ async def _admit_tool_funding(
             ctx.organization_id,
             ctx.request_id,
         )
+        await _release_every_admission(admitted)
         await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
             ctx,
             adapter,
@@ -829,6 +873,8 @@ async def _admit_tool_funding(
             status.HTTP_503_SERVICE_UNAVAILABLE,
         )
         raise adapter.error(503, FUNDS_CHECK_UNAVAILABLE_DETAIL, ErrorKind.API)
+    if unfunded:
+        await _release_dropped_admissions(admitted, unfunded)
     ctx.tool_funding = funding
     return unfunded
 
