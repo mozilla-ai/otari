@@ -433,6 +433,10 @@ class _MessagesStreamState:
         self.round_contribution: tuple[dict[str, int], int] = ({}, 0)
 
 
+# A client tool and a provider server tool both stream their input as ``input_json_delta``.
+_STREAMED_INPUT_BLOCKS = frozenset({"tool_use", "server_tool_use", "mcp_tool_use"})
+
+
 def _parsed_stream_input(state: _MessagesStreamState, spec: dict[str, Any]) -> dict[str, Any]:
     try:
         value = json.loads(state.tool_use_json_bufs.get(spec["index"], "") or "{}")
@@ -757,11 +761,11 @@ class _MessagesToolLoopStrategy:
             else:
                 state.blocks_by_index[idx] = dict(block) if isinstance(block, dict) else {}
             recorded = state.blocks_by_index[idx]
-            if recorded.get("type") == "tool_use":
+            if recorded.get("type") in _STREAMED_INPUT_BLOCKS:
                 state.tool_use_json_bufs[idx] = ""
-                if pool.owns_tool(recorded.get("name", "")):
-                    state.hidden_indices.add(idx)
-                    return StreamAction.DEFER, event
+            if recorded.get("type") == "tool_use" and pool.owns_tool(recorded.get("name", "")):
+                state.hidden_indices.add(idx)
+                return StreamAction.DEFER, event
             return StreamAction.FORWARD, _reindexed(event, self._visible_for(state, acc, idx))
 
         elif event_type == "content_block_delta":
@@ -900,9 +904,10 @@ class _MessagesToolLoopStrategy:
         assistant_content: list[dict[str, Any]] = []
         for idx in sorted(state.blocks_by_index):
             block_dict = state.blocks_by_index[idx]
-            if block_dict.get("type") == "tool_use":
-                spec = {"index": idx}
-                block_dict = {**block_dict, "input": _parsed_stream_input(state, spec)}
+            # An empty buffer is a client tool with no arguments. A server tool with no deltas
+            # already carries its input on the start block, so that object is left in place.
+            if block_dict.get("type") == "tool_use" or state.tool_use_json_bufs.get(idx):
+                block_dict = {**block_dict, "input": _parsed_stream_input(state, {"index": idx})}
             assistant_content.append(block_dict)
 
         transcript.append({"role": "assistant", "content": assistant_content})

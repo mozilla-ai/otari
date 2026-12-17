@@ -156,6 +156,11 @@ async def guarded_stream(
             if (complete := _complete_call(dialect, event)) is not None:
                 key, name, arguments = complete
                 names[key], texts[key] = name, arguments
+        # No argument deltas is an empty object, the same text a finished answer is checked as.
+        if dialect == "messages":
+            for key in names:
+                if key not in provider_calls and not texts.get(key):
+                    texts[key] = "{}"
         parts = [
             AnswerPart("tool_call" if key[0] == "call" else "text", text, tool=names.get(key))
             for key, text in texts.items()

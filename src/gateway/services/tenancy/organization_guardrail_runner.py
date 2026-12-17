@@ -100,13 +100,16 @@ class OrganizationGuardrailHandle:
             return None
         return f"definition:{self._definition_id}:{self._fingerprint.isoformat()}"
 
-    async def check(self, prompt: str, **validate_kwargs: Any) -> GuardrailCheck:
+    async def check(self, prompt: str, /, **validate_kwargs: Any) -> GuardrailCheck:
         """Every failure becomes `GuardrailsNotReachableError` so fail-open and fail-closed handling
         matches the remote path.
         """
+        # The text is positional. ``evaluate`` already receives it as ``prompt``, so that name in
+        # the arguments is not forwarded again.
+        arguments = {key: value for key, value in validate_kwargs.items() if key != "prompt"}
         try:
             output = await _in_a_thread(
-                lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **validate_kwargs),
+                lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **arguments),
                 seconds=_CHECK_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 - see the module docstring: the message is never logged

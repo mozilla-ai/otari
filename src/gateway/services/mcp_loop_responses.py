@@ -358,6 +358,7 @@ class _ResponsesStreamState:
     def __init__(self) -> None:
         self.function_calls: dict[int, dict[str, Any]] = {}
         self.compaction_items: dict[int, Any] = {}
+        self.reasoning_items: dict[int, Any] = {}
         self.deferred_terminal: ResponseStreamEvent | None = None
         self.owned_specs: list[dict[str, Any]] = []
         self.native_items: list[Any] = []
@@ -545,6 +546,8 @@ class _ResponsesToolLoopStrategy:
                 # The done event replaces the added snapshot, so the replay uses the complete
                 # encrypted payload.
                 state.compaction_items[output_index] = item
+            if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
+                state.reasoning_items[output_index] = item
             if (
                 etype == "response.output_item.added"
                 and item is not None
@@ -706,9 +709,12 @@ class _ResponsesToolLoopStrategy:
     ) -> AsyncIterator[ResponseStreamEvent]:
         del acc
         replay_items: list[Any] = []
-        for output_index in sorted(set(state.compaction_items) | set(state.function_calls)):
+        kept = set(state.compaction_items) | set(state.reasoning_items) | set(state.function_calls)
+        for output_index in sorted(kept):
             if output_index in state.compaction_items:
                 replay_items.append(state.compaction_items[output_index])
+            if output_index in state.reasoning_items:
+                replay_items.append(state.reasoning_items[output_index])
             if output_index in state.function_calls:
                 spec = state.function_calls[output_index]
                 replay_items.append(
