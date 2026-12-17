@@ -163,6 +163,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     WebFetchBackend,
     WebSearchBackend,
+    WebSearchDefaults,
     WebToolCallCap,
     anthropic_code_execution_is_free,
     build_web_search_backends,
@@ -998,8 +999,7 @@ class DeclaredTools:
     tools_header: str | None
     web_fetch_header: str | None = None
     web_search_header: str | None = None
-    default_search_auto: bool = False
-    omit_cached_search: bool = False
+    search_defaults: WebSearchDefaults = WebSearchDefaults()
 
     def declares_any(self) -> bool:
         """A function the caller runs itself is not one: the model only names it and the caller's

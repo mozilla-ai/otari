@@ -507,7 +507,12 @@ async def prepare_gateway_tools(
         code = await _declare_code_execution(adapter, ctx, declared, backends)
         candidates = _combined(web_candidates, _decide_for_candidates(adapter, ctx, [code.provider_declaration()]))
         answers = await _admit_candidates(
-            adapter, ctx, code, candidates, web_policy=web_policy, omit_cached_search=declared.omit_cached_search
+            adapter,
+            ctx,
+            code,
+            candidates,
+            web_policy=web_policy,
+            omit_cached_search=declared.search_defaults.omit_cached,
         )
         if not any(isinstance(answer, _AdmittedTools) for answer in answers.values()):
             refusal = answers[candidates[0].claimed]
@@ -1048,7 +1053,7 @@ async def _web_declarations(
     return await read_web_declarations(
         declared.tools,
         web_search_header=declared.web_search_header,
-        default_search_auto=declared.default_search_auto,
+        default_search_auto=declared.search_defaults.auto,
         web_fetch_header=declared.web_fetch_header,
         config=ctx.config,
         uniform=False,

@@ -103,8 +103,9 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_code_containers,
     provider_web_searches,
+    responses_search_defaults,
 )
-from gateway.services.traces import NativeToolCapture, RequestClient, read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -529,10 +530,6 @@ async def create_response(
         sandbox_inputs.extend(stats.sandbox_inputs)
         return _prompt_chars(), stats.vision_usage()
 
-    codex_search = (
-        any(entry.get("type") == "web_search" for entry in request_body.tools or ())
-        and RequestClient.of(raw_request.headers).harness == "codex"
-    )
     declared = DeclaredTools(
         guardrails=request_body.guardrails,
         guardrail_targets=lambda: responses_targets(request_body),
@@ -544,8 +541,7 @@ async def create_response(
         code_execution_header=raw_request.headers.get(CODE_EXECUTION_HEADER),
         web_fetch_header=raw_request.headers.get(WEB_FETCH_HEADER),
         web_search_header=raw_request.headers.get(WEB_SEARCH_HEADER),
-        default_search_auto=codex_search,
-        omit_cached_search=codex_search and request_body.tool_choice in (None, "auto", "none"),
+        search_defaults=responses_search_defaults(raw_request.headers, request_body.tools, request_body.tool_choice),
     )
 
     try:

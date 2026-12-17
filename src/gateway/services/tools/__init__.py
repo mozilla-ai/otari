@@ -144,6 +144,7 @@ from gateway.services.tools._web_admission import (
     AdmittedWebTools,
     DeclaredWebTools,
     WebClaims,
+    WebSearchDefaults,
     WorkspaceWebExecutors,
     admit_web_access,
     enrichment_for,
@@ -151,6 +152,7 @@ from gateway.services.tools._web_admission import (
     read_web_declarations,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
+    responses_search_defaults,
     validate_web_declarations,
 )
 from gateway.services.tools._web_build import build_web_fetch_backend, build_web_search_backends
@@ -282,6 +284,7 @@ __all__ = [
     "WebAccessGrant",
     "WorkspaceWebExecutors",
     "WebClaims",
+    "WebSearchDefaults",
     "WebSearchKeyService",
     "WorkspaceSearchKeys",
     "McpGrantMembershipListener",
@@ -352,6 +355,7 @@ __all__ = [
     "with_native_code_execution_tool",
     "with_provider_web_searches",
     "with_typed_code_execution_tool",
+    "responses_search_defaults",
     "validate_web_declarations",
     "web_search_declaration_forms",
     "web_search_intercept_enabled",

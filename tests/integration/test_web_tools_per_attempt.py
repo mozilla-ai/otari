@@ -1072,3 +1072,39 @@ def test_codex_cached_search_never_runs_live_on_otari(
         assert response.status_code == 400, response.text
         assert "cached-only" in response.text
         assert seen.provider_calls == []
+
+
+def test_codex_live_search_respects_disabled_workspace_web_access(
+    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str]
+) -> None:
+    workspace_id = _default_workspace_id(client, master_key_header)
+    stored = client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/web-search", json={"enabled": False}, headers=master_key_header
+    )
+    assert stored.status_code == 200, stored.text
+    body = {
+        **_responses_body(),
+        "model": "deepseek:deepseek-flash",
+        "tools": [{"type": "web_search", "external_web_access": True}],
+    }
+    response, seen = _post_responses(client, {**api_key_header, "originator": "codex_exec"}, body)
+    assert response.status_code == 403, response.text
+    assert seen.loop_calls == [] and seen.web_backends == [] and seen.provider_calls == []
+
+
+@pytest.mark.parametrize("choice", ["required", {"type": "function", "name": "lookup"}])
+def test_codex_can_still_call_a_required_function_when_cached_search_is_unavailable(
+    client: TestClient, api_key_header: dict[str, str], choice: str | dict[str, str]
+) -> None:
+    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    body = {
+        **_responses_body(),
+        "model": "deepseek:deepseek-flash",
+        "tools": [{"type": "web_search_preview", "external_web_access": False}, function],
+        "tool_choice": choice,
+    }
+    response, seen = _post_responses(client, {**api_key_header, "originator": "codex_exec"}, body)
+    assert response.status_code == 200, response.text
+    assert seen.provider_calls[0]["tools"] == [function]
+    assert seen.provider_calls[0]["tool_choice"] == choice
+    assert seen.loop_calls == [] and seen.web_backends == []

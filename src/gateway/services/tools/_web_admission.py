@@ -29,10 +29,11 @@ from gateway.services.tools._web_declarations import (
 )
 from gateway.services.tools._web_names import WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from gateway.services.tools._web_search import in_loop_search_for, resolve_fetch, resolve_search, search_resolves
+from gateway.services.traces import RequestClient
 from gateway.services.web_retrieval_policy import MAX_WEB_SEARCH_DOMAINS, DomainPolicy, read_domain_list
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from gateway.core.config import GatewayConfig
     from gateway.models.tools import ResolvedWebSearchConfig, WebSearchCredential
@@ -59,6 +60,10 @@ WEB_SEARCH_NOT_CONFIGURED_DETAIL = (
     "and the workspace has no usable organization search key. "
     "Remove otari_web_search from `tools`, or ask an administrator to add one."
 )
+WEB_SEARCH_CACHED_ONLY_DETAIL = "Otari cannot run a cached-only web search"
+WEB_SEARCH_EXTERNAL_INVALID_DETAIL = "web_search external_web_access must be a boolean"
+WEB_SEARCH_FILTERS_INVALID_DETAIL = "Unsupported web_search filters"
+WEB_SEARCH_DOMAINS_DUPLICATE_DETAIL = "Specify web_search allowed_domains only once"
 WEB_SEARCH_MAX_USES_INVALID_DETAIL = "web_search max_uses must be a non-negative integer"
 WEB_FETCH_MAX_USES_INVALID_DETAIL = "web_fetch max_uses must be a non-negative integer"
 WEB_FETCH_NOT_ENABLED_DETAIL = (
@@ -157,6 +162,26 @@ def validate_web_declarations(tools: list[dict[str, Any]] | None, *, claims: Web
     }
     if any(_function_tool_name(entry) in managed_names for entry in entries):
         raise WebToolDeclarationError(WEB_TOOL_RESERVED_NAME_DETAIL)
+
+
+@dataclass(frozen=True)
+class WebSearchDefaults:
+    auto: bool = False
+    omit_cached: bool = False
+
+
+def responses_search_defaults(
+    headers: Mapping[str, str], tools: list[dict[str, Any]] | None, tool_choice: str | dict[str, Any] | None
+) -> WebSearchDefaults:
+    if first_provider_web_search_tool(tools) is None or RequestClient.of(headers).harness != "codex":
+        return WebSearchDefaults()
+    if isinstance(tool_choice, dict):
+        optional = tool_choice.get("type") == "function"
+    elif tool_choice == "required":
+        optional = any(tool.get("type") in ("function", "namespace") for tool in tools or ())
+    else:
+        optional = tool_choice in (None, "auto", "none")
+    return WebSearchDefaults(auto=True, omit_cached=optional)
 
 
 async def read_web_declarations(
@@ -261,10 +286,10 @@ def extract_web_tools(
         search_tool_entry = dict(search_tool_entry)
         external = search_tool_entry.get("external_web_access", True)
         if not isinstance(external, bool):
-            raise WebToolDeclarationError("web_search external_web_access must be a boolean")
+            raise WebToolDeclarationError(WEB_SEARCH_EXTERNAL_INVALID_DETAIL)
         if not external:
             if not omit_cached_search:
-                raise WebToolDeclarationError("Otari cannot run a cached-only web search")
+                raise WebToolDeclarationError(WEB_SEARCH_CACHED_ONLY_DETAIL)
             omitted_search = True
             search_tool_entry = None
     try:
@@ -287,12 +312,12 @@ def extract_web_tools(
             raise WebToolDeclarationError(WEB_FETCH_REQUEST_DOMAIN_INVALID_DETAIL) from exc
     if search_tool_entry is not None:
         filters = search_tool_entry.get("filters")
-        if search_tool_entry.get("type") == "web_search" and filters is not None:
+        if is_provider_web_search_tool_type(search_tool_entry.get("type")) and filters is not None:
             if not isinstance(filters, dict) or set(filters) - {"allowed_domains"}:
-                raise WebToolDeclarationError("Unsupported web_search filters")
+                raise WebToolDeclarationError(WEB_SEARCH_FILTERS_INVALID_DETAIL)
             if filters.get("allowed_domains") is not None:
                 if search_tool_entry.get("allowed_domains") is not None:
-                    raise WebToolDeclarationError("Specify web_search allowed_domains only once")
+                    raise WebToolDeclarationError(WEB_SEARCH_DOMAINS_DUPLICATE_DETAIL)
                 search_tool_entry["allowed_domains"] = filters["allowed_domains"]
         try:
             _canonicalize_request_domains(search_tool_entry)
