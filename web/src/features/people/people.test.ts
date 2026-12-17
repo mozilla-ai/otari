@@ -46,6 +46,7 @@ function spendRow(id: string, cost: number, tokens = 0): SpendRow {
     name: id,
     cost,
     requests: 1,
+    hasUsageGroup: true,
     tokens,
     limits: NO_LIMITS,
     target: null,
@@ -208,7 +209,28 @@ describe("personRows", () => {
     expect(names()).toEqual(["Hana", "Liam", "Wei", "Zoe"])
   })
 
-  it("reports nothing for someone outside the caller's workspaces", () => {
+  it.each(["owner", "admin"])(
+    "shows a workspace manager the usage of an organization %s in that workspace",
+    (role) => {
+      const ada = member("ada", { role, workspaces: [] })
+      const rows = personRows([ada], {
+        ...EMPTY,
+        workspaceId: MOBILE,
+        managedWorkspaceIds: new Set([MOBILE]),
+      })
+      expect(
+        rows.map((row) => [row.name, row.workspaceRole, row.isOutsideView]),
+      ).toEqual([["Ada", undefined, false]])
+      expect(
+        personRows([{ ...ada, status: "invited" }], {
+          ...EMPTY,
+          workspaceId: MOBILE,
+        }),
+      ).toEqual([])
+    },
+  )
+
+  it("keeps a teammate private when the roster has a zero row but no managed activity", () => {
     const hana = member("hana", {
       workspaces: [
         {
@@ -221,9 +243,12 @@ describe("personRows", () => {
     })
     const rows = personRows([hana, member("wei")], {
       ...EMPTY,
-      spendRows: [spendRow("hana", 27.65, 9), spendRow("wei", 1)],
-      sessionCounts: new Map([["user-hana", 1]]),
-      visibleWorkspaceIds: new Set([PLATFORM]),
+      spendRows: [
+        { ...spendRow("hana", 0), requests: 0, hasUsageGroup: false },
+        spendRow("wei", 1),
+      ],
+      sessionCounts: new Map([["user-hana", 0]]),
+      managedWorkspaceIds: new Set([PLATFORM]),
     })
     expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
       ["Wei", false],
@@ -237,6 +262,46 @@ describe("personRows", () => {
     })
   })
 
+  it.each([
+    { spendRows: [spendRow("hana", 0, 9)] },
+    { spendRows: [{ ...spendRow("hana", 0), requests: 0 }] },
+    { sessionCounts: new Map([["user-hana", 1]]) },
+    { refusalsByUser: [usage("user-hana", 2)] },
+  ])(
+    "keeps activity from a managed workspace after a person leaves it (%#)",
+    (history) => {
+      const [row] = personRows([member("hana")], {
+        ...EMPTY,
+        ...history,
+        managedWorkspaceIds: new Set([MOBILE]),
+      })
+      expect(row?.isOutsideView).toBe(false)
+    },
+  )
+
+  it("shows a member only their own usage in a shared workspace", () => {
+    const rows = personRows([member("hana"), member("wei")], {
+      ...EMPTY,
+      ownMembershipId: "om-wei",
+      managedWorkspaceIds: new Set(),
+      spendRows: [spendRow("hana", 20), spendRow("wei", 1)],
+      sessionCounts: new Map([["user-hana", 3]]),
+      refusalsByUser: [usage("user-hana", 4)],
+    })
+    expect(rows[0]).toMatchObject({
+      name: "Wei",
+      isOutsideView: false,
+      spend: 1,
+    })
+    expect(rows[1]).toMatchObject({
+      name: "Hana",
+      isOutsideView: true,
+      spendRow: undefined,
+      sessions: 0,
+      refusals: 0,
+    })
+  })
+
   it("counts an invitation to one of the caller's workspaces as inside their view", () => {
     const invited = (name: string, workspaceId: string) =>
       member(name, {
@@ -246,7 +311,7 @@ describe("personRows", () => {
       })
     const rows = personRows([invited("li", PLATFORM), invited("mo", MOBILE)], {
       ...EMPTY,
-      visibleWorkspaceIds: new Set([PLATFORM]),
+      managedWorkspaceIds: new Set([PLATFORM]),
     })
     expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
       ["Li", false],

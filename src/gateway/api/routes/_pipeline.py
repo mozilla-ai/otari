@@ -104,7 +104,7 @@ from gateway.api.routes._pipeline_admission import (
     _provider_not_configured as _provider_not_configured,
 )
 from gateway.api.routes._pipeline_admission import (
-    _record_funding_refusal as _record_funding_refusal,
+    _record_refusal as _record_refusal,
 )
 from gateway.api.routes._pipeline_admission import (
     _refuse_if_hosted_model_switched_off as _refuse_if_hosted_model_switched_off,
@@ -141,6 +141,9 @@ from gateway.api.routes._pipeline_admission import (
 )
 from gateway.api.routes._pipeline_admission import (
     _unfunded_candidate as _unfunded_candidate,
+)
+from gateway.api.routes._pipeline_admission import (
+    _unoffered_model_detail as _unoffered_model_detail,
 )
 from gateway.api.routes._pipeline_admission import (
     _walks_candidates as _walks_candidates,

@@ -1,18 +1,5 @@
-"""Per-provider reachability health for the dashboard's provider health monitor.
-
-This is a thin read-only view over the existing model-discovery test path: it
-reuses ``discover_provider_models`` (the same call that backs the per-provider
-"test connection" button) rather than introducing a second probe mechanism. A
-provider is "healthy" when its credentials can list models, which is exactly what
-that path already answers, cached and single-flighted.
-
-The ``checked_at`` on each result is the wall-clock time the provider's
-reachability was last evaluated (read from the discovery cache): a live dial for
-most providers, or the moment a config-declared ``models:`` fallback was cached
-for a backend that cannot list models. Either way it reflects when the gateway
-last produced this verdict, not when the dashboard asked. The overview page
-(issue #302) consumes this as a summary tile, so the counts (``healthy`` /
-``total``) are computed here and kept reusable.
+"""checked_at is when the gateway last produced the verdict (from the discovery cache), not when the
+dashboard asked.
 """
 
 import asyncio
@@ -29,13 +16,8 @@ from gateway.services.model_discovery_service import (
     get_model_cache,
 )
 
-# A forced refresh only clears the cached listing when the provider's last dial is
-# older than this. clear(instance) also detaches the in-flight discovery, so
-# without this a burst of concurrent "Re-check all" refreshes would each start an
-# independent dial per provider and defeat the discovery subsystem's single-flight
-# coalescing. The window is short so a deliberate re-check after a fix still forces
-# a fresh dial; a credential write already clears the cache for its instance
-# (`_apply_write`), so fixing a key through the dashboard is unaffected either way.
+# clear() detaches in-flight discovery, so a burst of forced refreshes within this window would
+# defeat single-flight coalescing.
 _REFRESH_DEBOUNCE_SECONDS = 5.0
 
 
@@ -47,22 +29,13 @@ class ProviderHealth:
     ok: bool
     model_count: int
     error: str | None = None
-    # Wall-clock time reachability was last evaluated (None if never checked yet).
     checked_at: datetime | None = None
-    # True when the check failed only because the backend has no model-listing
-    # endpoint: discovery is unavailable, but the provider may still serve
-    # requests, so this is a warning rather than "unreachable" (issue #447).
+    # True when the backend has no model-listing endpoint: a warning, not unreachable, since it may
+    # still serve requests.
     discovery_unsupported: bool = False
 
 
 def _refresh_should_redial(instance: str) -> bool:
-    """Whether a forced refresh should clear the cache and re-dial ``instance``.
-
-    True when the instance has never been checked or its last dial is older than
-    the debounce window; False when a recent dial should be reused so rapid
-    re-checks coalesce onto one in-flight discovery instead of each starting their
-    own.
-    """
     checked_at = get_model_cache().checked_at(instance)
     if checked_at is None:
         return True
@@ -77,21 +50,8 @@ async def check_provider_health(
     serve_stale: bool = False,
     dial: DiscoveryDial | None = None,
 ) -> ProviderHealth:
-    """Report one instance's reachability via the shared model-discovery path.
-
-    ``refresh`` forces a live re-dial by clearing the cached listing first (the
-    same cache clear the stored-provider test uses), so an operator's explicit
-    "re-check now" is a fresh probe rather than a cached verdict. A refresh that
-    lands within ``_REFRESH_DEBOUNCE_SECONDS`` of the last dial is coalesced onto
-    that recent result instead, so a burst of re-checks keeps the discovery
-    subsystem's single-flight coalescing rather than detaching the in-flight task.
-
-    ``serve_stale`` answers from the cache at any age, for the polled monitor
-    view: the background refresher owns the dialing, so an hourly poll must not
-    be the thing that pays a 10s timeout for an unreachable provider. It is
-    ignored under ``refresh``, which exists precisely to bypass the cache.
-
-    ``dial`` checks a hosted provider rather than a configured instance.
+    """serve_stale is ignored under refresh; the polled monitor must not pay the timeout for an
+    unreachable provider since the refresher owns dialing.
     """
     if refresh and _refresh_should_redial(instance):
         get_model_cache().clear(instance)
@@ -113,17 +73,8 @@ async def check_all_provider_health(
     refresh: bool = False,
     serve_stale: bool = False,
 ) -> list[ProviderHealth]:
-    """Check every configured instance and hosted provider concurrently, keeping per-provider errors.
-
-    A hosted provider is reported under its provider name, unless a configured
-    instance of that name shadows it, as it does at dispatch. Every hosted
-    provider switched on is checked, whatever organization it is restricted
-    to: this is the deployment's view.
-
-    One provider that somehow escapes ``discover_provider_models`` (which reports
-    failure rather than raising) must not sink the whole health view, so a stray
-    exception is surfaced as that instance's error, mirroring
-    ``discover_models_with_status``.
+    """A hosted provider is reported under its own name unless a configured instance shadows it, as
+    at dispatch.
     """
     dials = await discovery_sources(config, hosted)
     instances = list(dials)

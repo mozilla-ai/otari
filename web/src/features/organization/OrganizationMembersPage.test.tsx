@@ -399,7 +399,7 @@ describe("OrganizationMembersPage", () => {
 
     const confirm = await screen.findByRole("alertdialog")
     expect(confirm).toHaveTextContent("Make Analyst an organization admin?")
-    expect(confirm).toHaveTextContent(/manage every workspace/)
+    expect(confirm).toHaveTextContent(/members of every workspace/)
     expect(requests.some((request) => request.method === "PATCH")).toBe(false)
 
     await user.click(
@@ -541,6 +541,29 @@ describe("OrganizationMembersPage", () => {
       role: "admin",
       workspace_assignments: [{ workspace_id: "ws-1", role: "member" }],
     })
+  })
+
+  it("tells who invites an admin to no workspace that they will be in every one", async () => {
+    mockApi({
+      members: [OWNER],
+      workspaces: [workspace({ id: "ws-1", name: "Production" })],
+    })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Invite member" }),
+    )
+    await user.click(await screen.findByLabelText("Production"))
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(/no workspace, and will see nothing/)
+
+    await pickOption(user, "Organization role", "Admin")
+    expect(dialog).toHaveTextContent(/will be a member of every workspace/)
+    expect(dialog).not.toHaveTextContent(/will see nothing/)
+
+    await user.click(screen.getByLabelText("Production"))
+    expect(dialog).toHaveTextContent(/will be a member of every workspace/)
   })
 
   it("never offers an admin Owner, which only an owner may grant", async () => {
@@ -1480,7 +1503,7 @@ describe("OrganizationMembersPage", () => {
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
   })
 
-  it("says an organization admin manages every workspace, whatever is ticked", async () => {
+  it("says an organization admin is a member of every workspace, whatever is ticked", async () => {
     mockApi({
       members: [OWNER, { ...ANALYST, role: "admin" }],
       workspaces: [workspace()],
@@ -1492,8 +1515,45 @@ describe("OrganizationMembersPage", () => {
     await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).toHaveTextContent(
-      /As an organization admin, they can manage every workspace/,
+      /An organization admin is a member of every workspace and manages it, ticked or not/,
     )
+  })
+
+  it("names every workspace as an organization admin's, with the limits they have", async () => {
+    mockApi({
+      members: [OWNER, { ...ANALYST, role: "admin" }],
+      workspaces: [
+        workspace({ id: "ws-1", name: "Production" }),
+        workspace({ id: "ws-2", name: "Research" }),
+        workspace({ id: "ws-3", name: "Staging" }),
+      ],
+      workspaceMembers: Object.fromEntries(
+        ["ws-1", "ws-2", "ws-3"].map((id) => [
+          id,
+          [workspaceMember({ id: `in-${id}`, user_id: ANALYST.user_id ?? "" })],
+        ]),
+      ),
+      scopedBudgets: [
+        scopedBudget({
+          scope_type: "workspace_member",
+          scope_id: "in-ws-1",
+          max_budget: 40,
+        }),
+        // A limit on tokens alone has no dollar amount.
+        scopedBudget({
+          scope_type: "workspace_member",
+          scope_id: "in-ws-3",
+          max_budget: null,
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(rowFor("Analyst")).toHaveTextContent(
+      /Every workspace·Production\$40\.00·Staging/,
+    )
+    expect(rowFor("Analyst")).not.toHaveTextContent(/Research/)
   })
 
   it("leaves the organization-admin line out for a member", async () => {
@@ -1504,7 +1564,7 @@ describe("OrganizationMembersPage", () => {
     await screen.findByText("Analyst")
     await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
-    expect(dialog).not.toHaveTextContent(/manage every workspace/)
+    expect(dialog).not.toHaveTextContent(/is a member of every workspace/)
   })
 
   it("warns that making someone a workspace viewer stops their keys there", async () => {

@@ -32,12 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import Subquery
 
 from gateway.core.metered_pricing import ChargeLine
+from gateway.core.sql import UsageScope as UsageScope
 from gateway.core.sql import (
-    WorkspaceIds,
     bucket_expr,
     canonical_bucket,
     dialect_name,
-    in_workspaces,
     match_any,
     utc_bound,
 )
@@ -185,16 +184,6 @@ class SpeedSample:
 
 
 @dataclass(frozen=True)
-class UsageScope:
-    """None covers every workspace and has to be passed, so no read reaches every tenant's rows by
-    leaving the scope out.
-    """
-
-    workspaces: WorkspaceIds | None
-    api_key_id: str | None = None
-
-
-@dataclass(frozen=True)
 class UsageFilters:
     start_date: datetime | None = None
     end_date: datetime | None = None
@@ -248,21 +237,11 @@ _GROUP_COLUMNS: dict[str, Any] = {
 }
 
 
-def _scope_conditions(scope: UsageScope) -> list[ColumnElement[bool]]:
-    conditions: list[ColumnElement[bool]] = []
-    if scope.workspaces is not None:
-        # An empty set is a caller in no workspace yet: nothing was refused, there is simply nothing here.
-        conditions.append(in_workspaces(UsageLog.workspace_id, scope.workspaces))
-    if scope.api_key_id is not None:
-        conditions.append(UsageLog.api_key_id == scope.api_key_id)
-    return conditions
-
-
 def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> list[ColumnElement[bool]]:
     """Bounds are pinned to UTC: an offset-less bound would resolve against the process's local
     timezone and size a different set per deployment.
     """
-    conditions = _scope_conditions(scope)
+    conditions = scope.conditions(UsageLog.workspace_id, UsageLog.user_id, UsageLog.api_key_id)
     if filters.workspace_id is not None:
         conditions.append(UsageLog.workspace_id == filters.workspace_id)
     if filters.start_date is not None:
@@ -634,10 +613,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         self.db.add_all(rows)
         await self.db.flush()
 
-    async def served_traffic(self, *, workspace_ids: Collection[uuid.UUID], since: datetime) -> list[ServedTraffic]:
+    async def served_traffic(self, *, scope: UsageScope, since: datetime) -> list[ServedTraffic]:
         """Imported usage is left out, because it was never served here."""
-        if not workspace_ids:
-            return []
         fell_back = func.sum(case((and_(UsageLog.status == "success", UsageLog.attempt_position > 1), 1), else_=0))
         stmt = (
             select(
@@ -649,7 +626,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 func.coalesce(fell_back, 0).label("fell_back"),
             )
             .where(
-                UsageLog.workspace_id.in_(sorted(workspace_ids)),
+                *scope.conditions(UsageLog.workspace_id, UsageLog.user_id, UsageLog.api_key_id),
                 UsageLog.source == SERVED_HERE_SLUG,
                 UsageLog.status.in_(_REQUEST_STATUSES),
                 UsageLog.timestamp >= since,

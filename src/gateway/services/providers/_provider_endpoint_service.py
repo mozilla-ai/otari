@@ -1,21 +1,5 @@
-"""The provider endpoints a workspace or one of its users owns.
-
-An endpoint is somebody else's model server: the owner supplies the base URL
-and the key, and pays the upstream, so three rules follow.
-
-**Only a public address.** The URL comes from a tenant rather than the
-operator, so it must resolve to public addresses only, whatever
-``provider_allow_private_hosts`` says. It is checked here, and every dispatch
-re-checks and pins it (``_owned_endpoint_network``).
-
-**No shadowing.** A caller reaches an endpoint as ``<name>:<model>``, so a
-name that is a provider's or a configured instance's would take over a
-selector that already means something. Such names are refused.
-
-**Defaults are request fields, nothing more.** ``default_params`` go into the
-request body beneath the caller's own fields, so the credential and transport
-fields otari never takes from a caller are refused, as are the fields that
-shape the request itself.
+"""``default_params`` go into the request body beneath the caller's fields, so credential, transport
+and request-shaping fields are refused.
 """
 
 import re
@@ -58,18 +42,14 @@ from gateway.services.secret_box import (
     readable_mapping,
 )
 
-# Implementations that take nothing but a base URL and a key. A provider that
-# can authenticate from the deployment's own environment (Bedrock's instance
-# profile, Vertex AI's application default credentials) would hand those to a
-# tenant's server, so it is not on this list.
+# A provider that can authenticate from the deployment's own environment (Bedrock profile, Vertex
+# ADC) would hand those to a tenant's server.
 OWNED_ENDPOINT_PROVIDERS: frozenset[str] = frozenset({LLMProvider.OPENAI.value, LLMProvider.ANTHROPIC.value})
 
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class ProviderEndpointService:
-    """Create, change and remove owned provider endpoints."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -80,14 +60,6 @@ class ProviderEndpointService:
         user_is_active: Callable[[str], Awaitable[bool]],
         refresh_cache: Callable[[], Awaitable[None]],
     ) -> None:
-        """Bind the unit of work and the lookups this service needs from other domains.
-
-        ``resolve_workspace`` answers the deployment's default workspace for
-        ``None`` and ``None`` for a workspace that does not exist.
-        ``refresh_cache`` reloads the dispatch-path copy after a write has
-        committed. All three are callables because they take the session, which
-        a service may not name.
-        """
         self.uow = uow
         self.config = config
         self.endpoints = endpoints
@@ -98,13 +70,11 @@ class ProviderEndpointService:
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
-        """Stage clearing the endpoint keys these workspaces hold, for the caller's transaction."""
         await self.endpoints.forget_secrets(organization_ids, workspace_ids)
 
     async def list_endpoints(
         self, *, workspace_id: uuid.UUID | None, user_id: str | None, skip: int, limit: int
     ) -> ProviderEndpointsPublic:
-        """One page of endpoints, narrowed by owner when given."""
         self._require_enabled()
         async with self.uow:
             rows, count = await self.endpoints.list_page(
@@ -127,7 +97,6 @@ class ProviderEndpointService:
         return ProviderEndpointPublic.from_row(row, default_params=readable_mapping(row.encrypted_default_params))
 
     async def create_endpoint(self, request: ProviderEndpointCreateRequest) -> ProviderEndpointPublic:
-        """Create an endpoint for a workspace, or for one user in it."""
         self._require_enabled()
         workspace_id = await self.resolve_workspace(request.workspace_id)
         if workspace_id is None:
@@ -160,7 +129,6 @@ class ProviderEndpointService:
     async def update_endpoint(
         self, endpoint_id: uuid.UUID, request: ProviderEndpointUpdateRequest
     ) -> ProviderEndpointPublic:
-        """Apply the fields the request sets. The owner cannot change."""
         self._require_enabled()
         fields = request.model_dump(exclude_unset=True)
         async with self.uow:
@@ -231,8 +199,8 @@ class ProviderEndpointService:
             or trimmed in {provider.value for provider in LLMProvider}
         ):
             raise ProviderEndpointInvalidError(f"'{trimmed}' names a provider, so it cannot name an endpoint")
-        # The baseline keeps a config.yml entry even when it was dropped for having
-        # no credential, and its name stays reserved either way.
+        # The baseline keeps a config.yml entry dropped for having no credential, so its name stays
+        # reserved either way.
         if trimmed in self.config.providers or trimmed in (self.config._provider_baseline or {}):
             raise ProviderEndpointInvalidError(
                 f"'{trimmed}' is a configured provider instance, so it cannot name an endpoint"
@@ -249,7 +217,6 @@ class ProviderEndpointService:
 
 
 def _require_https_for_a_key(api_base: str, *, has_key: bool) -> None:
-    """A key travels in every request header, so it goes only over TLS. A keyless endpoint may use HTTP."""
     if has_key and urlsplit(api_base).scheme.lower() != "https":
         raise ProviderEndpointInvalidError("An endpoint with an API key must use an https api_base")
 
@@ -280,7 +247,6 @@ def _validated_default_params(default_params: dict[str, Any] | None) -> dict[str
 
 
 def _encrypt_default_params(default_params: dict[str, Any] | None) -> str | None:
-    """Encrypt an endpoint's default request fields for storage. Nothing to store stays None."""
     try:
         return encrypt_mapping(default_params or None)
     except SecretBoxUnavailableError:
@@ -288,7 +254,6 @@ def _encrypt_default_params(default_params: dict[str, Any] | None) -> str | None
 
 
 def _encrypt_api_key(api_key: str | None) -> tuple[str | None, str | None]:
-    """Encrypt a plaintext key for storage, or clear it. Never logs the plaintext."""
     if not api_key:
         return None, None
     try:

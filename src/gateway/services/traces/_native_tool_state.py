@@ -1,5 +1,3 @@
-"""Bounded normalized state and shared projection for native extractors."""
-
 import json
 from dataclasses import replace
 from typing import Any, Literal
@@ -13,11 +11,8 @@ def field(value: object, key: str, default: Any = None) -> Any:
 
 
 def _shorter(text: str, excess: int) -> str:
-    """``text`` cut by ``excess`` characters, or by half where that would leave nothing.
-
-    The excess is measured in encoded characters, and an escaped character
-    encodes to more than one, so cutting it from the raw value can overshoot.
-    Halving instead keeps a prefix, and the caller measures again.
+    """Excess is measured in encoded characters and an escaped character encodes to more than one,
+    so cutting the raw value can overshoot.
     """
     return text[:-excess] if len(text) > excess else text[: len(text) // 2]
 
@@ -47,10 +42,8 @@ def _project(value: object, fields: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _encode_within_limit(projected: dict[str, Any]) -> str | None:
-    """Encode arguments as JSON that fits the content limit, trimming trailing values rather than the encoding.
-
-    Clipping the encoded string would cut its closing quotes and brackets, so
-    the last value is shortened and the arguments encoded again until they fit.
+    """Clipping the encoded string would cut its closing quotes and brackets, so the last value is
+    shortened and re-encoded.
     """
     while projected.keys() - {"type"}:
         encoded = json.dumps(projected, ensure_ascii=False)
@@ -78,8 +71,6 @@ def _encode_within_limit(projected: dict[str, Any]) -> str | None:
 
 
 class NativeToolState:
-    """Keep projected invocation state, never provider payloads."""
-
     def __init__(self, provider: str, limits: NativeToolLimits) -> None:
         self.provider = provider
         self.limits = limits

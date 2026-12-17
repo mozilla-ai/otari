@@ -1,5 +1,3 @@
-"""What a pass-through endpoint's provider result reports as billable: its tokens, its counts and what it measured."""
-
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -22,13 +20,6 @@ _IMAGE_SIZE = re.compile(r"^\s*(\d{1,5})\s*[xX×]\s*(\d{1,5})\s*$")
 
 @dataclass(frozen=True)
 class ReportedUsage:
-    """The tokens, the counts and the quantities one provider result reports, which is all a rate can price it on.
-
-    ``units`` holds the counts by meter (``images``, ``requests``,
-    ``search_units``), and ``quantities`` what the endpoint measured, in each
-    unit it can measure, which the slot the endpoint bills under is priced on.
-    """
-
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
@@ -38,7 +29,6 @@ class ReportedUsage:
 
 
 def embedding_usage(result: CreateEmbeddingResponse) -> ReportedUsage:
-    """Input tokens only: an embedding generates no output."""
     usage = result.usage
     if usage is None:
         return ReportedUsage()
@@ -46,14 +36,12 @@ def embedding_usage(result: CreateEmbeddingResponse) -> ReportedUsage:
 
 
 def rerank_usage(result: RerankResponse) -> ReportedUsage:
-    """The search units the provider billed, at least one, and its tokens where it reports them."""
     total = result.usage.total_tokens if result.usage else None
     search_units = billed_search_units(result.meta.billed_units if result.meta else None)
     return ReportedUsage(input_tokens=total, output_tokens=0, total_tokens=total, units={"search_units": search_units})
 
 
 def image_megapixels(size: str | None) -> Decimal | None:
-    """The megapixels of one image of ``size`` (``1024x1024``), or ``None`` for a size that names no dimensions."""
     found = _IMAGE_SIZE.match(size or "")
     if found is None:
         return None
@@ -62,7 +50,6 @@ def image_megapixels(size: str | None) -> Decimal | None:
 
 
 def image_quantities(size: str | None, count: int) -> Quantities:
-    """What ``count`` images of ``size`` measure: the count, and their megapixels where the size names them."""
     quantities: dict[PriceUnit, int | Decimal] = {"image": count}
     megapixels = image_megapixels(size)
     if megapixels is not None:
@@ -71,11 +58,6 @@ def image_quantities(size: str | None, count: int) -> Quantities:
 
 
 def image_usage(result: ImagesResponse, *, size: str | None = None) -> ReportedUsage:
-    """The images returned, their megapixels where a size is known, and the tokens a token-billed model reports.
-
-    The size is the response's where it says one, else the ``size`` the request
-    asked for.
-    """
     count = len(result.data or [])
     quantities = image_quantities(result.size or size, count)
     units = {"images": count}
@@ -97,12 +79,7 @@ def _audio_quantities(seconds: Decimal) -> Quantities:
 
 
 def transcription_usage(result: Transcription, *, measured_seconds: Decimal | None = None) -> ReportedUsage:
-    """One request, the audio's length, and the tokens a token-billed model reports.
-
-    The length is the provider's where it reports one, else ``measured_seconds``,
-    what the upload measured, so a rate per minute or per second prices a model
-    that reports only tokens.
-    """
+    """measured_seconds prices a model that reports only tokens at a per-minute or per-second rate."""
     units = {"requests": 1}
     usage = result.usage
     if usage is not None and usage.type == "duration":
@@ -121,7 +98,6 @@ def transcription_usage(result: Transcription, *, measured_seconds: Decimal | No
 
 
 def speech_usage(characters: int) -> Callable[[Any], ReportedUsage]:
-    """One request and the ``characters`` of the text spoken: a speech result is bytes and reports nothing."""
 
     def report(_result: object) -> ReportedUsage:
         return ReportedUsage(
@@ -132,7 +108,6 @@ def speech_usage(characters: int) -> Callable[[Any], ReportedUsage]:
 
 
 def moderation_usage(_result: object) -> ReportedUsage:
-    """One request, and no input token count: a moderation reports nothing it was billed on."""
     return ReportedUsage(output_tokens=0, units={"requests": 1})
 
 
@@ -143,16 +118,8 @@ def video_usage(_job: VideoJob) -> ReportedUsage:
 
 @dataclass(frozen=True)
 class PassthroughBilling:
-    """How a pass-through endpoint is billed: what its result reports, and under which slot of a rate.
-
-    ``meter`` and ``reports_tokens`` say what the endpoint can report before it
-    is called, and ``slot`` and ``measures`` under which slot of the rate's
-    block it bills and which units it measures a quantity in, which is what the
-    ``require_pricing`` gate checks a rate against. ``bills_on_completion``
-    says the result is a job priced when it completes, so a start that prices
-    nothing is not a request served free. ``bills`` says in words what the
-    endpoint bills, for the refusal of a rate in a unit it cannot bill on;
-    ``None`` keeps the generic refusal.
+    """bills_on_completion says the result is a job priced when it completes, so a start that prices
+    nothing is not served free.
     """
 
     report: Callable[[Any], ReportedUsage]
@@ -165,7 +132,6 @@ class PassthroughBilling:
 
 
 def image_billing(size: str | None) -> PassthroughBilling:
-    """How an image request is billed: per image made, or per megapixel where ``size`` names the dimensions."""
     measures: set[PriceUnit] = {"image"}
     if image_megapixels(size) is not None:
         measures.add("megapixel")
@@ -179,7 +145,6 @@ def image_billing(size: str | None) -> PassthroughBilling:
 
 
 def speech_billing(characters: int) -> PassthroughBilling:
-    """How a speech request is billed: per character of the text spoken, or per request."""
     return PassthroughBilling(
         report=speech_usage(characters),
         meter="requests",
@@ -191,12 +156,6 @@ def speech_billing(characters: int) -> PassthroughBilling:
 
 
 def transcription_billing(measured_seconds: Callable[[], Decimal | None]) -> PassthroughBilling:
-    """How a transcription is billed: per request, per token, or per minute or second of the audio.
-
-    ``measured_seconds`` gives the upload's own length once the call has
-    returned, which prices a model that reports tokens and no duration at a
-    rate per minute or per second.
-    """
     return PassthroughBilling(
         report=lambda result: transcription_usage(result, measured_seconds=measured_seconds()),
         meter="requests",

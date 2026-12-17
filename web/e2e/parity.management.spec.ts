@@ -509,13 +509,13 @@ test.describe("fallback routing", () => {
 })
 
 // Two URL contracts the route table owes anyone holding an old link. Neither is
-// reachable from the UI, so nothing else in the suite would notice them
-// breaking, and both are one line in a route file: easy to drop in a refactor.
+// reachable from the UI, so nothing else in the suite would notice them breaking.
 test.describe("legacy routes", () => {
-  test("keeps the retired aliases path and unknown paths pointing somewhere real", async ({
+  test("redirects the retired aliases path and keeps a missing address visible", async ({
     page,
   }) => {
     await login(page)
+    await expect(pageHeading(page, "Activity")).toBeVisible()
 
     // Aliases were folded into Routing, which lists them as the one-target
     // policies they are; the old path is a bookmark that still has to land.
@@ -523,9 +523,11 @@ test.describe("legacy routes", () => {
     await expect(page).toHaveURL(/\/routing$/)
     await expect(pageHeading(page, "Routing")).toBeVisible()
 
-    // An unrecognised path is a stale link from a route that has since moved,
-    // so it lands on the overview rather than a dead end.
     await gotoRoute(page, "/no-such-page")
+    await expect(pageHeading(page, "Page not found")).toBeVisible()
+    await expect(page).toHaveURL(/\/no-such-page$/)
+    await expect(page.getByText("/no-such-page", { exact: true })).toBeVisible()
+    await page.getByRole("link", { name: "Back to dashboard" }).click()
     await expect(page).toHaveURL(/:\d+\/$/)
   })
 })

@@ -1,4 +1,5 @@
 import type { OrganizationMember } from "@/client"
+import { isManagementRole } from "@/features/organization/roles"
 
 interface PersonActions {
   /** Change the role they hold in the workspace. */
@@ -17,11 +18,9 @@ interface PersonActions {
  * someone an owner only an owner. Their organization role and membership are
  * Members & roles' to change.
  *
- * An organization owner or admin manages every workspace whatever role they
- * hold in one, so their workspace role is not changed here (Edit member on
- * Members & roles does it), and only someone who outranks them in the
- * organization removes them: an owner for an owner, an owner or admin for an
- * admin, as the server requires.
+ * An organization owner or admin is a member of every workspace by that role,
+ * so neither is offered for them: removing one would leave them in it. A limit
+ * or a role of their own in a workspace is Edit member's, on Members & roles.
  *
  * Nothing on the caller's own row: the server lets a workspace manager lower
  * their own role or remove themselves, and for someone who manages only this
@@ -64,16 +63,7 @@ export function personActions({
     member.status === "active" &&
     Boolean(member.user_id) &&
     (member.workspaces ?? []).some((one) => one.workspace_id === workspaceId)
-  const isOrganizationManager =
-    member.role === "owner" || member.role === "admin"
-  const outranks =
-    member.role === "owner"
-      ? callerOrgRole === "owner"
-      : callerOrgRole === "owner" || callerOrgRole === "admin"
-  return {
-    changeRole: canManageWorkspace && isHere && !isOrganizationManager,
-    remove:
-      canManageWorkspace && isHere && (!isOrganizationManager || outranks),
-    revoke: false,
-  }
+  const mayChange =
+    canManageWorkspace && isHere && !isManagementRole(member.role)
+  return { changeRole: mayChange, remove: mayChange, revoke: false }
 }

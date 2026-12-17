@@ -1,25 +1,5 @@
-"""Report each gate `otari hook` checked to an Otari server, as OTLP spans on the agent's session.
-
-Reports go to the Otari server ``OTARI_URL`` names, with ``OTARI_API_KEY``, the
-variables the rest of the ``otari`` command reads. They land on the agent's
-session by ``session.id``. Without them, a harness's own OpenTelemetry trace
-export (``OTEL_TRACES_EXPORTER=otlp``) is followed, endpoint and headers both;
-Claude Code passes no ``OTEL_*`` variable to its hooks, so it needs the first.
-Nothing configured reports nothing, and ``OTARI_HOOK_REPORT=off`` turns it off.
-
-A hook runs on every tool call, so a report never waits on the network. Spans
-are written to an outbox under ``~/.otari/`` and a detached process sends them.
-The outbox holds span bodies and the endpoint only: the headers, which carry the
-credential, are read from the environment at send time and never written down.
-
-A span carries ids and outcomes. The evidence a check read (the command, or the
-paths) and each gate's own detail go only with ``OTARI_HOOK_REPORT_CONTENT=1``,
-for a server whose operator keeps content. A span covers the time its gate took,
-and a judge gate's span carries the tokens its model calls used, so the server
-can price them.
-What each gate is and says goes once per version of the guardrail, as its
-definition, to the server ``OTARI_URL`` names; a check names that version by
-its fingerprint.
+"""A report never waits on the network: spans go to an outbox under ~/.otari/ and a detached process
+sends them; credential headers are never stored.
 """
 
 from __future__ import annotations
@@ -41,9 +21,9 @@ from otari_agent import __version__
 from otari_agent.domain.definitions import GateDefinition, definition_body
 
 SCOPE = "otari.hook"
-# A judge's calls on a model other than its gate span's: priced, never read as a gate.
+# A judge's calls on a model other than its gate span's are priced, never read as a gate.
 USAGE_SPAN = "otari.gate.usage"
-# Past these an outbox stops growing: a server that never answers must not fill the disk.
+# Past this an outbox stops growing: a server that never answers must not fill the disk.
 _MAX_PENDING = 1_000
 _MAX_AGE_S = 24 * 3600
 _SEND_TIMEOUT_S = 5.0
@@ -56,8 +36,6 @@ _MAX_CONTENT = 4_000
 
 @dataclass(frozen=True)
 class ModelUsage:
-    """The tokens a judge gate's model calls used, on the model that answered."""
-
     provider: str
     model: str
     input_tokens: int
@@ -74,18 +52,14 @@ class GateReport:
     enforcement: str
     outcome: str
     blocked: bool
-    # When the gate ran; without them it is reported as taking the whole check.
     started_ns: int | None = None
     ended_ns: int | None = None
-    # One per model a judge's calls ran on, the most used first: its gate span carries that one.
     usage: tuple[ModelUsage, ...] = ()
     detail: str | None = None
 
 
 @dataclass(frozen=True)
 class CheckReport:
-    """One `otari hook` invocation: the session and tool call it checked, and each gate that applied."""
-
     harness: str
     session_id: str
     moment: str
@@ -102,7 +76,6 @@ def reports_content(env: Mapping[str, str]) -> bool:
 
 
 def endpoint(env: Mapping[str, str]) -> str | None:
-    """The OTLP/HTTP traces URL to report to, or None when nothing names one."""
     if env.get("OTARI_HOOK_REPORT", "").strip().lower() in ("off", "0", "false"):
         return None
     server = env.get("OTARI_URL", "").strip()
@@ -119,9 +92,8 @@ def endpoint(env: Mapping[str, str]) -> str | None:
 
 
 def headers(env: Mapping[str, str]) -> dict[str, str]:
-    """The headers for the endpoint :func:`endpoint` chose.
-
-    OTel's are in its environment format: comma-separated, percent-encoded ``key=value`` pairs.
+    """OTel's headers are in its environment format: comma-separated, percent-encoded `key=value`
+    pairs.
     """
     if env.get("OTARI_URL", "").strip():
         key = env.get("OTARI_API_KEY", "").strip()
@@ -136,7 +108,6 @@ def headers(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def definitions_url(env: Mapping[str, str]) -> str | None:
-    """Where a guardrail's definition goes: only an Otari server named by ``OTARI_URL`` takes one."""
     if endpoint(env) is None:
         return None
     server = env.get("OTARI_URL", "").strip()
@@ -152,7 +123,6 @@ def _attribute(key: str, value: str | bool | int) -> dict[str, Any]:
 
 
 def _usage_attributes(usage: ModelUsage | None) -> list[dict[str, Any]]:
-    """A judge's model calls, in the GenAI names a server prices imported usage by."""
     if usage is None:
         return []
     return [
@@ -166,10 +136,8 @@ def _usage_attributes(usage: ModelUsage | None) -> list[dict[str, Any]]:
 
 
 def otlp_body(report: CheckReport, *, ended_ns: int) -> dict[str, Any]:
-    """The OTLP/JSON export of one check: a span per gate, all on the agent's session.
-
-    A judge whose calls ran on more than one model reports each further model on
-    a child span of its gate, so each model's tokens are priced at its own rate.
+    """Each further model of a judge reports on a child span so its tokens are priced at its own
+    rate.
     """
     trace_id = secrets.token_hex(16)
     shared = [
@@ -240,11 +208,8 @@ def default_outbox() -> Path:
 
 
 def _identity(env: Mapping[str, str]) -> str | None:
-    """Which server and credential a report goes out under, as a name to queue it by.
-
-    A hash, so the queue's path never holds the credential. Every session on the
-    machine shares one outbox, and each queues under its own identity, so a sender
-    only ever sends what was queued with the headers it was started with.
+    """A hash, so the queue's path never holds the credential; each session queues under its own
+    identity.
     """
     url = endpoint(env)
     if url is None:
@@ -254,13 +219,11 @@ def _identity(env: Mapping[str, str]) -> str | None:
 
 
 def queue_for(env: Mapping[str, str], outbox: Path | None = None) -> Path | None:
-    """The directory this environment's reports queue in, or None when it reports nothing."""
     identity = _identity(env)
     return None if identity is None else (outbox or default_outbox()) / identity
 
 
 def _settled_marker(queue: Path, digest: str) -> Path:
-    """The file that says this server took this version of the guardrail under this credential."""
     return queue.parent.parent / "reported" / queue.name / digest
 
 
@@ -279,12 +242,8 @@ def enqueue(
     outbox: Path | None = None,
     spawn: bool = True,
 ) -> bool:
-    """Queue one check for sending and start a sender; never raises, never waits on the network.
-
-    The guardrail's definition is queued with it until this server has taken that
-    version; it goes ahead of the check, so a check never names a version its
-    server cannot explain. False when the check was not queued: reporting is off,
-    the check had no gate to report, or the outbox could not be written.
+    """The definition is queued ahead of the check until the server has taken that version, so a
+    check never names a version its server cannot explain.
     """
     queue = queue_for(env, outbox)
     url = endpoint(env)
@@ -326,7 +285,6 @@ def _pending(queue: Path) -> list[Path]:
 
 
 def _trim(queue: Path) -> None:
-    """Drop what is too old to matter, including partial files a killed hook left, then the oldest past the cap."""
     cutoff = time.time() - _MAX_AGE_S
     for path in queue.iterdir():
         try:
@@ -340,10 +298,8 @@ def _trim(queue: Path) -> None:
 
 
 def _spawn_sender(queue: Path, *, module: str = "otari_agent.report") -> None:
-    """Start a sender that outlives the hook: `module`, run as a script on `queue`.
-
-    Isolated (``-I``) and run from the queue, so nothing in the agent's working
-    directory can stand in for a module the sender imports while it holds the credential.
+    """Isolated (`-I`) and run from the queue, so nothing in the agent's working directory can stand
+    in for a module the sender imports.
     """
     detach: dict[str, Any] = (
         {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
@@ -365,15 +321,8 @@ def _spawn_sender(queue: Path, *, module: str = "otari_agent.report") -> None:
 
 
 def send_pending(queue: Path, env: Mapping[str, str], post: Any = None) -> bool:
-    """Send every queued export, oldest first; False when the server could not take one yet.
-
-    Delivered exports are removed. One the server could not take yet stays, and
-    sending stops there for the next sender: a network failure, 408, 429, a 5xx,
-    or a 401/403, which a corrected key fixes. Any other refusal drops that one
-    export and goes on, and so does a 403 on a guardrail version: a key the server
-    takes spans from may still not be allowed to declare guardrails, and holding
-    the queue there would hold every check behind it. A guardrail version counts
-    as taken only when the server answers 2xx. An entry that is not an export is dropped.
+    """A network failure, 408, 429, 5xx or 401/403 leaves the export queued and stops; other
+    refusals drop that export, as does a 403 on a guardrail version.
     """
     if post is None:
         import httpx
@@ -407,7 +356,6 @@ def send_pending(queue: Path, env: Mapping[str, str], post: Any = None) -> bool:
 
 
 def _lock(queue: Path) -> Any:
-    """Take the queue's sender lock without waiting, or return None when another sender holds it."""
     try:
         import fcntl
     except ImportError:
@@ -440,10 +388,8 @@ def _unlock(held: Any) -> None:
 
 
 def _send_locked(queue: Path, send: Callable[[Path], bool] | None = None) -> None:
-    """Send under an exclusive lock, so concurrent hooks start one sender, not one each.
-
-    A hook that queued while the lock was held started a sender that gave up, so
-    once the lock is released the queue is looked at again.
+    """A hook that queued while the lock was held started a sender that gave up, so the queue is
+    looked at again after release.
     """
     for _ in range(_SENDER_ROUNDS):
         held = _lock(queue)

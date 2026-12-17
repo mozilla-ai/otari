@@ -1,8 +1,9 @@
 name: "Automation Review"
 
 # The job behind the scheduled review-*.yml workflows: each one names a task
-# and a prompt file, and this runs Claude Code on main with them. Kept in one
-# place so a hardening change cannot reach four of the five.
+# and a prompt file, and this runs pi on main with them, with otari.ai as the
+# model provider. Kept in one place so a hardening change cannot reach four of
+# the five.
 on:
   workflow_call:
     inputs:
@@ -15,28 +16,36 @@ on:
         required: true
         type: string
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN:
+      OTARI_API_KEY:
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
         required: true
 
 jobs:
   review:
-    # Restricted to main. CLAUDE_CODE_OAUTH_TOKEN, shared with review-pr.yml, lives
-    # only in this environment. Callers still pass it by name: a reusable
-    # workflow resolves an environment secret the caller does not pass to "".
+    # Restricted to main. OTARI_API_KEY and otari-bot's private key live only
+    # in this environment. Callers still pass them by name: a reusable workflow
+    # resolves an environment secret the caller does not pass to "".
     environment: pr-review
     runs-on: ubuntu-latest
     timeout-minutes: 40
     concurrency:
       group: automation-${{ inputs.task }}
       cancel-in-progress: false
-    # The job token only checks out the repository, finds the last run, and
-    # mints the OIDC token the action exchanges for a Claude App installation
-    # token. Pushes and PRs go through that App token, so the PR's checks run,
-    # which they would not for a PR opened with this job's token.
+    # The job token is read-only: the agent's `gh` reads PRs and runs with it.
+    # The agent never holds a token that can push. The publish job below mints
+    # one and opens the PR, so the PR's checks run, which they would not for a
+    # PR opened with this job's token.
     permissions:
       contents: read
       actions: read
-      id-token: write
+      pull-requests: read
+    outputs:
+      proposed: ${{ steps.collect.outputs.proposed }}
+      branch: ${{ steps.collect.outputs.branch }}
+      head: ${{ steps.collect.outputs.head }}
+      base: ${{ steps.collect.outputs.base }}
+      model: ${{ steps.collect.outputs.model }}
     steps:
       # No persisted job token: the agent's shell would otherwise find it in
       # .git/config.
@@ -47,16 +56,13 @@ jobs:
 
       - uses: ./.github/actions/agent-setup
 
-      # Without a PID namespace, a scrubbed variable is still readable from
-      # the parent process through /proc, so the scrub below needs bubblewrap
-      # to mean anything; see review-pr.yml.
-      - name: Install subprocess isolation
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bubblewrap socat
-          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
+      # The agent's shell can read OTARI_API_KEY: the tests it runs need
+      # Docker, which gives root, so a loopback proxy could not keep the key
+      # from it. Its inputs are main and the automation PRs, not outside
+      # contributions, and the key's budget bounds what a leak costs.
+      - uses: ./.github/actions/pi-setup
+        with:
+          tags: "task=${{ inputs.task }},run=${{ github.run_id }}"
 
       # The window starts where the last successful run of the calling
       # workflow did, so no run reviews changes an earlier one already saw and
@@ -78,51 +84,30 @@ jobs:
           echo "Reviewing changes since $since"
           echo "since=$since" >> "$GITHUB_OUTPUT"
 
+      # No web tools: no prompt needs the web. stdin is closed so pi does not
+      # wait on it.
       - name: Run agent
-        id: claude
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe # v1.0.269
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # A `prompt` input puts the action in automation mode, so the run
-          # needs no `@claude` mention. A `with:` input is not shell-expanded,
-          # so the prompt points at the checked-out file rather than inlining it.
-          prompt: "Read ${{ inputs.prompt }} and follow every instruction in it. The task name is `${{ inputs.task }}`. Use `${{ steps.window.outputs.since }}` wherever the prompt says `<window start>`. Complete every step in this one run: there is no later turn, so never delegate to a background agent or subagent and never wait for a notification."
-          # Bash is for tests, git and `gh`. No WebFetch or WebSearch: no
-          # prompt needs the web, and they would be a way out for the App
-          # token, which can write contents and workflows.
-          #
-          # Delegation is denied: a subagent launched here runs in the
-          # background and the parent ends its turn waiting for a notification
-          # a one-shot run never delivers, so the job exits green with the work
-          # unfinished. ScheduleWakeup is a `/loop` tool, equally meaningless.
-          #
-          # The Read denials cover what the env scrub cannot: Claude's own Read
-          # (and Grep and Glob) could otherwise open /proc/self/environ and
-          # find the OAuth token there.
-          #
-          # The run link goes in --append-system-prompt because the URL needs
-          # `github.run_id`, which the static prompt file cannot interpolate.
-          claude_args: |
-            --model opus
-            --allowed-tools "Bash,Edit,Write,Read,Glob,Grep,TodoWrite"
-            --disallowed-tools "Agent,Task,ScheduleWakeup,Read(//proc/**),Read(//home/runner/.claude/**),Read(//home/runner/work/_temp/**)"
-            --append-system-prompt "The pull request you open must end its body with this line, on its own, verbatim: [View job run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
         env:
-          # Keeps subagents in the foreground, alongside the delegation denial.
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          # Strips Anthropic and cloud credentials, the OAuth token among them,
-          # from every command the agent runs. GH_TOKEN stays, so `gh` works.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+          OTARI_API_KEY: ${{ secrets.OTARI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GIT_AUTHOR_NAME: "otari-bot[bot]"
+          GIT_AUTHOR_EMAIL: "330356932+otari-bot[bot]@users.noreply.github.com"
+          GIT_COMMITTER_NAME: "otari-bot[bot]"
+          GIT_COMMITTER_EMAIL: "330356932+otari-bot[bot]@users.noreply.github.com"
+          PROMPT: "Read ${{ inputs.prompt }} and follow every instruction in it. The task name is `${{ inputs.task }}`. Use `${{ steps.window.outputs.since }}` wherever the prompt says `<window start>`. Complete every step in this one run: there is no later turn."
+        run: |
+          pi -p --model "otari/$OTARI_MODEL" --session-dir "$RUNNER_TEMP/pi-sessions" \
+            --tools read,bash,edit,write,grep,find,ls "$PROMPT" < /dev/null
 
-      # The execution file is the full transcript, tool output included, and
+      # The session file is the full transcript, tool output included, and
       # artifacts on a public repo are downloadable by anyone signed in. So
       # upload it only on a re-run with "Enable debug logging" ticked.
       - name: Upload logs
-        if: always() && runner.debug == '1' && steps.claude.outputs.execution_file != ''
+        if: always() && runner.debug == '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: claude-logs
-          path: ${{ steps.claude.outputs.execution_file }}
+          name: pi-sessions
+          path: ${{ runner.temp }}/pi-sessions
           retention-days: 1
 
       # The security prompt stops on a finding that must not become a public
@@ -137,3 +122,148 @@ jobs:
             echo "::error::A finding was withheld for private handling; run $PROMPT locally and follow SECURITY.md"
             exit 1
           fi
+
+      # The checkout is the agent's from here on: its hooks and config could
+      # run anything git is asked to do there. So this step, which holds no
+      # secret, reads only the branch, its head and the PR files, and checks
+      # them, and the bundle below never runs git in the checkout.
+      - name: Collect the pull request
+        id: collect
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          head=$(git rev-parse HEAD)
+          if [ ! -s .automation/pr/title ]; then
+            if [ "$head" != "$(git rev-parse origin/main)" ]; then
+              echo "::error::The agent committed but wrote no .automation/pr/title, so its work would be lost"
+              exit 1
+            fi
+            echo "The agent proposed no pull request."
+            exit 0
+          fi
+          branch=$(git symbolic-ref --short HEAD)
+          if [[ ! "$branch" =~ ^automation/${TASK}-[a-z0-9-]+$ ]]; then
+            echo "::error::The agent left the branch '$branch', not automation/$TASK-<slug>"
+            exit 1
+          fi
+          if [ "$(git rev-list --count origin/main..HEAD)" -eq 0 ]; then
+            echo "::error::The agent wrote a pull request but committed nothing"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/pr"
+          head -n 1 .automation/pr/title | cut -c 1-200 > "$RUNNER_TEMP/pr/title"
+          head -c 60000 .automation/pr/body.md > "$RUNNER_TEMP/pr/body.md"
+          {
+            echo "branch=$branch"
+            echo "head=$head"
+            echo "base=$(git rev-parse origin/main)"
+            echo "model=${OTARI_MODEL:-unknown}"
+            echo "proposed=true"
+          } >> "$GITHUB_OUTPUT"
+
+      # Everything the agent produced leaves its runner as an artifact. The
+      # publish job below reads it on a runner the agent never ran on, so
+      # nothing it could have left behind (a git hook, git config, a PATH
+      # entry, a running process) is there to meet the write token.
+      - name: Bundle the proposal
+        if: steps.collect.outputs.proposed == 'true'
+        env:
+          BRANCH: ${{ steps.collect.outputs.branch }}
+          BASE_SHA: ${{ steps.collect.outputs.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/proposal"
+          git bundle create -q "$RUNNER_TEMP/proposal/branch.bundle" \
+            "refs/heads/$BRANCH" "^$BASE_SHA"
+          cp "$RUNNER_TEMP/pr/title" "$RUNNER_TEMP/pr/body.md" "$RUNNER_TEMP/proposal/"
+
+      - name: Upload the proposal
+        if: steps.collect.outputs.proposed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proposal
+          path: ${{ runner.temp }}/proposal
+          retention-days: 1
+
+  # Publication runs on its own runner. What it reads came off the agent's
+  # runner, so it is data: the branch name and the commit ids are checked again
+  # here, where nothing the agent wrote can change the check.
+  publish:
+    needs: review
+    if: needs.review.outputs.proposed == 'true'
+    # Holds otari-bot's private key; restrict its deployment branches to main.
+    environment: pr-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proposal
+          path: proposal
+
+      # The token is narrowed to this repository, to contents and pull
+      # requests, and expires within the hour. otari-bot has no workflows
+      # permission, so a commit touching .github/workflows fails to push.
+      - name: Generate the otari-bot token
+        id: bot
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.review.outputs.branch }}
+          HEAD_SHA: ${{ needs.review.outputs.head }}
+          BASE_SHA: ${{ needs.review.outputs.base }}
+          TASK: ${{ inputs.task }}
+          MODEL: ${{ needs.review.outputs.model }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ ! "$BRANCH" =~ ^automation/${TASK}-[a-z0-9-]+$ ]]; then
+            echo "::error::The proposal names the branch '$BRANCH'"
+            exit 1
+          fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The proposal names no commit"
+            exit 1
+          fi
+          publish="$RUNNER_TEMP/publish"
+          git init -q "$publish"
+          cd "$publish"
+          git remote add origin "https://github.com/$REPO.git"
+          # The bundle carries only what the branch adds, so the commit it
+          # hangs off has to be here first.
+          git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
+          git fetch -q "$GITHUB_WORKSPACE/proposal/branch.bundle" \
+            "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if [ "$(git rev-parse "refs/heads/$BRANCH")" != "$HEAD_SHA" ]; then
+            echo "::error::The bundle does not end at the commit the review collected"
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push -q origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if [ "$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" != "$HEAD_SHA" ]; then
+            echo "::error::The branch moved on before the pull request opened"
+            exit 1
+          fi
+
+          body="$RUNNER_TEMP/body-final.md"
+          {
+            cat "$GITHUB_WORKSPACE/proposal/body.md"
+            echo
+            echo "Fully AI-generated by pi on \`$MODEL\` through otari.ai, run by the \`$TASK\` automation workflow."
+            echo
+            echo "[View job run]($RUN_URL)"
+          } > "$body"
+          gh label create automation -R "$REPO" --force --color ededed \
+            --description "Opened by a scheduled automation workflow" > /dev/null
+          gh pr create -R "$REPO" --base main --head "$BRANCH" \
+            --title "$(cat "$GITHUB_WORKSPACE/proposal/title")" --body-file "$body" --label automation

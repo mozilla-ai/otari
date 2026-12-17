@@ -22,6 +22,10 @@ export interface GatewayOptions {
   /** "member" for someone an admin added: no management of the workspace. */
   role?: "owner" | "member" | "viewer"
   operator?: boolean
+  /** The caller opens the workspace by organization role, not as a member. */
+  isInherited?: boolean
+  /** The server predates `workspaces` and sends only the memberships. */
+  sendsOnlyMemberships?: boolean
   canStoreKey?: boolean
   workspaceName?: string
   activation?: WorkspaceActivation
@@ -131,7 +135,20 @@ export function mockGateway(options: GatewayOptions = {}) {
                   name: workspace.name,
                   role,
                 }))
-              : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
+              : options.isInherited
+                ? []
+                : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
+            ...(options.sendsOnlyMemberships && { workspaces: undefined }),
+            ...(options.isInherited && {
+              workspaces: [
+                {
+                  workspace_id: WORKSPACE,
+                  name: workspaceName,
+                  role: "admin",
+                  inherited: true,
+                },
+              ],
+            }),
           }) satisfies OrganizationContext,
         )
       }

@@ -279,6 +279,23 @@ async def throttle_early_rejection(*args: Any, **kwargs: Any) -> bool:
     return await fn(*args, **kwargs)
 
 
+async def refuse_stored_state_on_hosted_credential(
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
+) -> None:
+    refusal = ctx.stored_state_refusal
+    if refusal is None or not served.deployment_paid or _walks_candidates(ctx):
+        return
+    await _record_refusal(
+        ctx,
+        served,
+        adapter=adapter,
+        detail=str(refusal.detail),
+        status_code=refusal.status_code,
+        error_code=error_code_of(refusal.headers),
+    )
+    raise refusal
+
+
 async def _hold_at_deployment_paid_rate(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
 ) -> None:
@@ -425,7 +442,7 @@ async def _admit_or_refuse(
         )
         exc = await _explained_refusal(ctx, refusal, billing=billing)
         detail = exc.public_message
-        await _record_funding_refusal(
+        await _record_refusal(
             ctx,
             resolved,
             adapter=adapter,
@@ -461,7 +478,7 @@ async def _admit_or_refuse(
         )
     except HTTPException as exc:
         detail = str(exc.detail)
-        await _record_funding_refusal(ctx, resolved, adapter=adapter, detail=detail, status_code=exc.status_code)
+        await _record_refusal(ctx, resolved, adapter=adapter, detail=detail, status_code=exc.status_code)
         raise adapter.error(exc.status_code, detail, ErrorKind.RATE_LIMIT, headers=dict(exc.headers or {})) from exc
     except asyncio.CancelledError:
         await release_reservation(ctx)
@@ -564,7 +581,7 @@ async def _take_sponsorship_claim(
             ctx.request_id,
         )
         detail = exc.public_message
-        await _record_funding_refusal(
+        await _record_refusal(
             ctx,
             served,
             adapter=adapter,
@@ -644,7 +661,7 @@ async def _funding_unavailable(
     *,
     adapter: FormatAdapter[Any, Any],
 ) -> HTTPException:
-    await _record_funding_refusal(
+    await _record_refusal(
         ctx,
         resolved,
         adapter=adapter,
@@ -654,7 +671,7 @@ async def _funding_unavailable(
     return adapter.error(503, FUNDS_CHECK_UNAVAILABLE_DETAIL, ErrorKind.API)
 
 
-async def _record_funding_refusal(
+async def _record_refusal(
     ctx: RequestContext,
     resolved: ResolvedProvider,
     *,
@@ -807,6 +824,10 @@ def _hosted_candidate(
             raise CandidateCannotServe(
                 HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
             ) from exc
+        if served is not None and ctx.stored_state_refusal is not None:
+            if ctx.plan is not None and ctx.plan.automatic is not None:
+                ctx.plan.automatic.forget(attempt)
+            raise CandidateCannotServe(ctx.stored_state_refusal)
         if served is None:
             if _terms_of(ctx) is not None and ctx.organization_id is not None:
                 # Terms are served only on a credential the deployment pays for; a candidate on any other
@@ -2599,20 +2620,26 @@ async def resolve_request_context(
     )
 
 
+async def _unoffered_model_detail(
+    port: ModelProviderPort, resolved: ResolvedProvider, *, organization_id: uuid.UUID | None
+) -> str | None:
+    """After a credential miss, only name a hosted provider visible to this organization."""
+    try:
+        served = await hosted_models_for(port, organization_id=organization_id)
+    except Exception:
+        logger.warning("Could not list hosted models for %s:%s", resolved.instance, resolved.model)
+        return None
+    if resolved.instance not in served:
+        return None
+    return hosted_model_not_offered_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
+
+
 async def _refuse_if_hosted_model_switched_off(
     ctx: RequestContext, resolved: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], port: ModelProviderPort
 ) -> None:
-    """A provider the port does not serve keeps the missing-credential answer, so nothing here says
-    whether such a provider exists.
-    """
-    try:
-        served = await hosted_models_for(port, organization_id=ctx.organization_id)
-    except Exception:
-        logger.warning("Could not list hosted models for %s:%s", resolved.instance, resolved.model)
+    detail = await _unoffered_model_detail(port, resolved, organization_id=ctx.organization_id)
+    if detail is None:
         return
-    if resolved.instance not in served:
-        return
-    detail = hosted_model_not_offered_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
     await release_reservation(ctx)
     await log_gateway_rejection(
         db=ctx.db,

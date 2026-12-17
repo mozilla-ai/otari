@@ -338,6 +338,7 @@ def test_a_key_without_router_access_is_replaced_after_approval(
     assert result.exit_code == 0, result.output
     assert approved[0]["open_browser"] is False
     assert KeyStore(URL).load() == NEW_KEY
+    assert "while online to save its model list for the new key" in result.output
     assert gateway.revoked == [KEY]
     configure = [stdin for argv, stdin in tools.calls if "configure" in argv]
     assert json.loads(configure[-1] or "")["otari_api_key"] == NEW_KEY

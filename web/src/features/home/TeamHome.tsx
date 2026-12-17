@@ -163,12 +163,34 @@ function paceLine(limit: AppliedLimit, now: number): string {
     : line
 }
 
-function LimitCell({ row }: { row: SpendRow }) {
+function LimitCell({
+  row,
+  workspaceId,
+}: {
+  row: SpendRow
+  /** The workspace the page is filtered to, or "" for all of them. */
+  workspaceId: string
+}) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
   }
   const limit = row.limits.binding
-  if (!limit) return <span className="text-muted">No limit</span>
+  if (!limit) {
+    const { manager } = row
+    const isInherited =
+      manager &&
+      !row.limits.hasOtherLimit &&
+      (workspaceId
+        ? !manager.addedTo.includes(workspaceId)
+        : manager.addedTo.length === 0)
+    return (
+      <span className="text-muted">
+        {isInherited
+          ? `No personal limit: organization ${manager.role}`
+          : "No limit"}
+      </span>
+    )
+  }
   const more = row.limits.count - 1
   // Whose limit it is when a person has one of their own or shares one, then
   // how many others reach the row: the one shown is the closest to its cap.
@@ -343,26 +365,43 @@ export function TeamHome({
   const workspaceFor = async (row: SpendRow): Promise<string | undefined> => {
     if (workspaceId) return workspaceId
     // A model's or a provider's spend is in any workspace, so every one is a
-    // candidate; a person's or a key's are the ones they are in.
-    const candidates =
-      row.workspaceIds ?? (workspaces.data ?? []).map((one) => one.id)
+    // candidate, as for an organization owner or admin, the ones they were
+    // added to first; anyone else's or a key's are the ones they are in.
+    const candidates = row.workspaceIds ?? [
+      ...new Set([
+        ...(row.manager?.addedTo ?? []),
+        ...(workspaces.data ?? []).map((one) => one.id),
+      ]),
+    ]
     const { filter } = cut
     if (candidates.length <= 1 || !filter) return candidates[0]
-    const costs = await Promise.all(
+    const uses = await Promise.all(
       candidates.map((candidate) => {
         const params = new URLSearchParams({
           workspace_id: candidate,
           ...usageRange(window),
           bucket: "day",
           dimensions: "none",
+          include_series: "false",
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)
-          .then((summary) => summary.totals.cost)
+          .then(({ totals }) => ({
+            cost: totals.cost,
+            requests: totals.request_count,
+          }))
           .catch(() => undefined)
       }),
     )
-    return busiestWorkspace(candidates, costs)
+    // Nothing anywhere points to no workspace, so stay unless they were added
+    // to one. With a read failed, what they used may be there, so stay.
+    if (
+      row.manager &&
+      uses.every((use) => !use || (use.cost === 0 && use.requests === 0))
+    ) {
+      return uses.includes(undefined) ? undefined : row.manager.addedTo[0]
+    }
+    return busiestWorkspace(candidates, uses)
   }
 
   const open = async (row: SpendRow) => {
@@ -540,7 +579,7 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} />,
+            cell: (row) => <LimitCell row={row} workspaceId={workspaceId} />,
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),
@@ -562,7 +601,7 @@ export function TeamHome({
   // The people of the scope the figures cover: a picked workspace's members,
   // or the whole organization's.
   const inScope = workspaceId
-    ? members.filter((row) => row.workspaceIds?.includes(workspaceId))
+    ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
   const scopeName = workspaceId

@@ -41,6 +41,7 @@ from gateway.api.routes._pipeline_admission import (
     _hosted_candidate,
     _serve_from_hosted_credential,
     _walks_candidates,
+    refuse_stored_state_on_hosted_credential,
 )
 from gateway.api.routes._pipeline_types import (
     ORGANIZATION_GUARDRAIL_CREDENTIAL_UNREADABLE_DETAIL,
@@ -78,6 +79,7 @@ from gateway.core.error_codes import (
 )
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions import TenancyError
+from gateway.exceptions.inference_exceptions import StoredStateOnManagedCredentialError
 from gateway.exceptions.tools_exceptions import (
     CodeExecutionContainerBusyError,
     CodeExecutionDeclarationError,
@@ -243,10 +245,14 @@ async def resolve_dispatch_provider(
     model_provider: ModelProviderPort,
     billing: BillingPort,
     defer_sponsorship_claim: bool = False,
+    stored_state: str | None = None,
 ) -> ResolvedProvider:
     """A route that refuses more after this passes ``defer_sponsorship_claim`` and takes the claim
-    itself with ``claim_deferred_sponsorship``.
+    itself with ``claim_deferred_sponsorship``. ``stored_state`` names the provider-side state the
+    request refers to, which no managed credential can serve.
     """
+    if stored_state is not None:
+        ctx.stored_state_refusal = domain_error(adapter, StoredStateOnManagedCredentialError(stored_state))
     if ctx.resolved_provider is not None:
         return await _prepare_for_dispatch(
             ctx,
@@ -312,6 +318,7 @@ async def _prepare_for_dispatch(
     served = await _serve_from_hosted_credential(ctx, resolved, model_selector, adapter=adapter, port=port)
     ctx.served_provider_type = served.provider.value
     ctx.deployment_paid = served.deployment_paid
+    await refuse_stored_state_on_hosted_credential(ctx, served, adapter=adapter)
     if served.deployment_paid:
         await _hold_at_deployment_paid_rate(ctx, served, adapter=adapter)
     await _admit_or_refuse(

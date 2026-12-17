@@ -3945,9 +3945,8 @@ export interface paths {
          *     such a request tries them before automatic selection reorders it, each with
          *     its input price for this organization and who runs the built-in tools on it,
          *     beside its traffic: how many requests a backup served, and how many named one
-         *     offering or a policy instead, by API key and provider. The traffic is the
-         *     workspaces the caller may see in their active organization, by the rule the
-         *     organization's usage reads use.
+         *     offering or a policy instead, by API key and provider. The counts and keys
+         *     cover the caller's own requests and all requests in workspaces they manage.
          */
         get: operations["routing-list_automatic_fallbacks"];
         put?: never;
@@ -6152,6 +6151,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/usage/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Usage Cost
+         * @description Total cost over the same bounded window and visible requests as the organization summary.
+         */
+        get: operations["organization-usage-organization_usage_cost"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/usage/count": {
         parameters: {
             query?: never;
@@ -6215,11 +6234,11 @@ export interface paths {
          * Organization Usage Summary
          * @description Aggregate spend, tokens and request volume for the caller's organization.
          *
-         *     The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-         *     aggregation over a narrower row set: the same bounded window, the same
-         *     breakdowns, the same ``dimensions`` selector for paying only for the passes a
-         *     caller reads. The breakdown by user names the people inside the caller's own
-         *     scope, which is the roster they can already read.
+         *     Organization owners and admins see all usage in the organization. Everyone
+         *     else sees their own usage across their workspaces plus all other usage in
+         *     workspaces where they are an owner or admin. Members and viewers see only
+         *     their own usage in each workspace they do not manage. The same scope applies
+         *     to the log, count, series and user and API key breakdowns.
          */
         get: operations["organization-usage-organization_usage_summary"];
         put?: never;
@@ -12526,19 +12545,41 @@ export interface components {
         };
         /**
          * CallerWorkspaceMembershipPublic
-         * @description One workspace the caller belongs to, and their role in it.
+         * @description One workspace the caller was added to, and the role they were given in it.
          *
-         *     Carried on the membership context so the shell can populate its workspace
-         *     switcher and choose a default from the first authenticated call, rather than
-         *     listing workspaces and then asking for the caller's role in each. Only the
-         *     caller's own memberships appear, so this is not a directory of the
-         *     organization's workspaces: an admin sees the ones they joined, and the
-         *     workspace list endpoint remains the way to see the rest.
+         *     An organization owner or admin is a member of every workspace, added to it or
+         *     not: ``CallerWorkspacePublic`` lists those.
          */
         CallerWorkspaceMembershipPublic: {
             /** Name */
             name: string;
             /** Role */
+            role: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * CallerWorkspacePublic
+         * @description One workspace the caller is a member of, with the role they act with there.
+         *
+         *     Carried on the membership context so the shell can populate its workspace
+         *     switcher and choose a default from the first authenticated call.
+         */
+        CallerWorkspacePublic: {
+            /**
+             * Inherited
+             * @description True when the caller was not added to this workspace and is a member of it as an owner or admin of the organization. The workspace's default limit for each person does not apply to them there.
+             */
+            inherited: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Role
+             * @description The caller's role in this workspace. An owner or admin of the organization is at least an admin in every workspace, whatever role they were added with.
+             */
             role: string;
             /**
              * Workspace Id
@@ -20829,8 +20870,16 @@ export interface components {
             role: string;
             /** Status */
             status: string;
-            /** Workspace Memberships */
+            /**
+             * Workspace Memberships
+             * @description The workspaces the caller was added to, with the role they were given. `workspaces` also has the ones an organization owner or admin is a member of by that role.
+             */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
+            /**
+             * Workspaces
+             * @description The workspaces the caller is a member of: every workspace of the organization for its owners and admins, otherwise the ones they were added to. Those they were added to come first, oldest first, then the rest by name. At most 1000.
+             */
+            workspaces?: components["schemas"]["CallerWorkspacePublic"][];
         };
         /**
          * OrganizationModelPricingCreate
@@ -23666,7 +23715,7 @@ export interface components {
         };
         /**
          * SearchChargeLinePublic
-         * @description One web search charge line settled on a model request's usage row.
+         * @description One web search or provider code execution charge line settled on a model request's usage row.
          */
         SearchChargeLinePublic: {
             /**
@@ -23674,16 +23723,26 @@ export interface components {
              * @description USD the line charged.
              */
             cost: number;
+            /**
+             * Estimate
+             * @description True when the provider reports nothing the line could price exactly, as for a container session priced at its minimum charge.
+             */
+            estimate: boolean;
             /** Label */
             label: string;
             /**
              * Per
-             * @description Whether the provider bills each search or once per request. Null on a row settled before lines said.
+             * @description Whether the provider bills each search, once per request, or, for code it ran, each container session. Null on a row settled before lines said.
              */
-            per: ("search" | "request") | null;
+            per: ("search" | "request" | "session") | null;
+            /**
+             * Rate Priced
+             * @description True when one rate priced every unit, including an explicit zero rate.
+             */
+            rate_priced: boolean;
             /**
              * Units
-             * @description Searches the line bills, which may differ from the search nodes observed.
+             * @description Searches, or container sessions, the line bills, which may differ from the nodes observed.
              */
             units: number;
         };
@@ -24459,7 +24518,7 @@ export interface components {
             search_charge: components["schemas"]["SearchChargePublic"] | null;
             /**
              * Search Charge Lines
-             * @description On a model request, the web search lines settlement charged on its usage row. Empty otherwise.
+             * @description On a model request, the web search and provider code execution lines settlement charged on its usage row. Empty otherwise.
              */
             search_charge_lines: components["schemas"]["SearchChargeLinePublic"][];
             /** Span Id */
@@ -26036,6 +26095,11 @@ export interface components {
             metadata?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** UsageCost */
+        UsageCost: {
+            /** Cost */
+            cost: number;
         };
         /**
          * UsageCount
@@ -32835,6 +32899,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };
@@ -38698,6 +38764,44 @@ export interface operations {
             };
         };
     };
+    "organization-usage-organization_usage_cost": {
+        parameters: {
+            query?: {
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageCost"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-usage-count_organization_usage": {
         parameters: {
             query?: {
@@ -38873,6 +38977,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };
@@ -42807,6 +42913,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };

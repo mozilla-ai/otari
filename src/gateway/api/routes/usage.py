@@ -483,6 +483,9 @@ async def usage_summary(
     workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Aggregate spend, tokens, and request volume for the dashboard Usage page.
@@ -523,7 +526,14 @@ async def usage_summary(
         deployment_paid=deployment_paid,
         workspace_id=workspace_id,
     )
-    return await usage.summary(filters, usage_scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag)
+    return await usage.summary(
+        filters,
+        usage_scope,
+        bucket=bucket,
+        dimensions=dimensions,
+        group_by_tag=group_by_tag,
+        include_series=include_series,
+    )
 
 
 @operator_router.get("/series")

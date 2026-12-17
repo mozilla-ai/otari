@@ -67,8 +67,18 @@ Requests share one time range and the model, user, API key and status filters,
 which stay in place when you switch between them and are kept in the URL.
 **Status** narrows Requests, and Sessions for errors and successes. **Provider** narrows Requests
 only, so it stays behind when you switch to Sessions. On Requests, dragging
-across the chart narrows the range. Both views show everyone's requests in the workspace; pick
-yourself under **User** to see only yours.
+across the chart narrows the range.
+
+Both views and their filters follow your role in each workspace. As a member or
+viewer, you see only your own requests and sessions. As a workspace owner or
+admin, you see everyone's in that workspace. Organization owners and admins see
+them across the organization. For example, if you manage Engineering and belong
+to Design as a member, **All workspaces** shows everyone's requests in
+Engineering and only yours in Design.
+
+**People** lists the workspace roster. The same rules apply to spend, tokens,
+models, sessions and refusals. **Private** means you cannot see that person's
+usage in the selected workspace.
 
 The views follow the workspace selected in the dashboard. A link from Activity opens
 them on the workspace Activity showed instead, or on all workspaces, and a

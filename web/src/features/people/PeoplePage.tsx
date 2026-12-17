@@ -89,7 +89,7 @@ function WorkspaceRoleCell({
 
 /** A figure whose read failed: unknown, not zero. */
 const UNREAD = <span className="text-subtle">—</span>
-const HIDDEN = <span className="text-subtle">Not in your workspaces</span>
+const HIDDEN = <span className="text-subtle">Private</span>
 
 /**
  * The people of the selected workspace, one list: its members and the people
@@ -327,7 +327,7 @@ export function PeoplePage() {
   ]
 
   // A context that could not be read says nothing about which workspaces the
-  // caller is in, so it is an error, not the empty state below.
+  // caller can open, so it is an error, not the empty state below.
   if (isUnknown && !selected) {
     return (
       <>
@@ -345,7 +345,7 @@ export function PeoplePage() {
           title="No workspace selected"
           description={
             canManageOrganization
-              ? "You are not in a workspace yet. Everyone in the organization is on Members & roles."
+              ? "There is no workspace to open here. Everyone in the organization is on Members & roles."
               : "You do not belong to a workspace in this organization yet. An owner or admin can add you to one."
           }
         />
@@ -383,9 +383,7 @@ export function PeoplePage() {
         title={selected?.name ?? "Workspace"}
         count={people.isLoading ? undefined : people.rows.length}
         description={`This month is ${window.label}. Refusals are requests the gateway refused: over a spend limit, blocked, or for a model the key may not use.${
-          canManageOrganization
-            ? ""
-            : ` You see spend${hasSessions ? " and sessions" : ""} in your own workspaces only.`
+          canManage ? "" : " You see only your own usage in this workspace."
         }${
           people.rows.some((person) => person.apiKeys === undefined)
             ? " Each person sees only their own API keys."

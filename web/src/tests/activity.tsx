@@ -280,14 +280,13 @@ export function mockApi(
           },
           deployment_operator: opts.deploymentOperator ?? true,
           provider_key_encryption_available: true,
-          workspace_memberships: opts.workspace
+          workspaces: opts.workspace
             ? [
                 {
                   workspace_id: opts.workspace,
                   name: "Production",
-                  workspace_name: "Production",
                   role: "owner",
-                  status: "active",
+                  inherited: false,
                 },
               ]
             : [],

@@ -1,17 +1,5 @@
-"""Record on the request's span what a commit changed in an audited model.
-
-A model opts in by naming the columns to record in ``__audited__``. A column it
-does not name is never recorded, so a credential column added later stays out
-until someone lists it. Changes are collected at flush and added to the current
-span as one ``setting.changed`` event per row once the outermost transaction
-commits. A released savepoint hands its changes to its parent; a savepoint or
-transaction that rolls back, or a session closed without committing, drops only
-its own. Who made the change is the span's ``enduser.id``, set where the
-request's identity is resolved.
-
-Only writes through the ORM unit of work are seen: a bulk ``update()`` or
-``delete()`` statement never loads the row it changes, and nothing outside the
-application (a migration, a manual query) passes through here.
+"""Only ORM unit-of-work writes are seen; bulk update()/delete() statements and writes outside the
+application never pass through here.
 """
 
 from opentelemetry import trace
@@ -96,7 +84,7 @@ def _settle(session: Session, transaction: SessionTransaction) -> None:
 
 
 def install_change_audit() -> None:
-    """Listen on every ORM session. Idempotent."""
+    """Idempotent."""
     if not event.contains(Session, "after_flush", _collect):
         event.listen(Session, "after_flush", _collect)
         event.listen(Session, "after_commit", _mark_committed)

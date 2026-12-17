@@ -1,10 +1,5 @@
-"""API key settings: the keys a deployment declares in config.yml, and the issuers a key may federate with.
-
-A declared key carries a secret the operator chose, so the service that
-presents it and this gateway share one value that survives restarts and
-replicas. The secret is held as ``SecretStr`` and never appears in a log line,
-an error message or an API response: validation errors here name the key,
-never the value.
+"""The secret is held as SecretStr and never appears in a log line, error message or API response;
+validation errors name the key only.
 """
 
 import hashlib
@@ -21,16 +16,12 @@ from gateway.models.api_keys import MAX_END_USER_BUDGETS
 from gateway.models.budgets import BUDGET_ID_PATTERN
 from gateway.types.key_scope import KeyScope, KeyScopeSet
 
-# A declared key's name follows the budget id rule, so it reads the same in a
-# config file, a log line and the dashboard.
 _CONFIG_NAME = re.compile(BUDGET_ID_PATTERN)
 
-# How to make a secret that passes, quoted in every refusal.
 SECRET_RECIPE = "python -c \"import secrets; print('tk-' + secrets.token_urlsafe(48))\""
 
 
 def _mask(value: Any) -> Any:
-    """Hide a value that may be a secret from the errors pydantic builds, which quote their input."""
     return SecretStr(value) if isinstance(value, str) else value
 
 
@@ -98,11 +89,8 @@ class ApiKeyConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _mask_secret_inputs(cls, data: Any) -> Any:
-        """Wrap every input that could be the secret before anything is validated.
-
-        A validation error quotes its input, so a value written in place of the
-        mapping, or under a misspelled field name, would otherwise reach the log
-        of a gateway that refused to start.
+        """A validation error quotes its input, so a misplaced or misspelled secret would otherwise
+        reach the log.
         """
         if not isinstance(data, dict):
             return _mask(data)
@@ -126,27 +114,22 @@ class ApiKeyConfig(BaseModel):
         return self
 
     def held_scopes(self) -> KeyScopeSet:
-        """The scopes the declared key holds: its own, or else what a key that names none holds."""
         if self.scopes is None:
             return KeyScopeSet.unscoped(is_service_key=self.is_service_key)
         return KeyScopeSet.checked(self.scopes, is_service_key=self.is_service_key)
 
     def declaration_digest(self) -> str:
-        """A digest of this entry, which changes when any field config.yml sets for it, or its secret, does.
-
-        The secret enters as its own SHA-256, so the digest stored beside the key
-        says no more about it than the key's hash already does.
+        """The secret enters as its own SHA-256, so the stored digest says no more than the key's
+        hash already does.
         """
-        # An entry naming no scopes digests as it did before ``scopes`` existed, so
-        # upgrading does not rewrite the key, and with it switch back on one an
-        # operator switched off. The migration gave such a key what ``held_scopes`` would.
+        # An entry naming no scopes digests as before ``scopes`` existed, so upgrading does not
+        # rewrite the key and switch back on one an operator disabled.
         entry = self.model_dump(mode="json", exclude={"secret"} | ({"scopes"} if self.scopes is None else set()))
         entry["secret_sha256"] = hashlib.sha256(self.secret.get_secret_value().encode()).hexdigest()
         return declaration_digest(entry)
 
 
 def https_url_problem(value: str) -> str | None:
-    """Why ``value`` is not an absolute https URL without credentials, a query or a fragment, or None."""
     try:
         parts = urlsplit(value)
     except ValueError:
@@ -201,8 +184,8 @@ class FederationIssuer(BaseModel):
 class ApiKeySettings(BaseModel):
     """API keys a deployment declares rather than mints."""
 
-    # The bound keeps ``created_at + timedelta(days=...)`` in ``ApiKeyService.lifetime_limit``
-    # inside ``datetime.max``, so no key write overflows.
+    # The bound keeps ``created_at + timedelta(days=...)`` inside ``datetime.max``, so no key write
+    # overflows.
     max_api_key_lifetime_days: Annotated[int | None, Shown(SettingsGroup.GENERAL)] = Field(
         default=None,
         ge=1,
@@ -293,7 +276,6 @@ class ApiKeySettings(BaseModel):
     @field_validator("federation_issuers", mode="before")
     @classmethod
     def _issuer_shorthand(cls, value: Any) -> Any:
-        """Accept a bare issuer URL for an entry with no explicit ``jwks_uri``."""
         if isinstance(value, list):
             return [{"issuer": entry} if isinstance(entry, str) else entry for entry in value]
         return value
@@ -312,7 +294,6 @@ class ApiKeySettings(BaseModel):
     @field_validator("api_keys", mode="before")
     @classmethod
     def _mask_non_mapping(cls, value: Any) -> Any:
-        """Keep a list or a scalar written in place of the mapping out of the error that refuses it."""
         if isinstance(value, dict):
             return value
         return SecretStr(repr(value))

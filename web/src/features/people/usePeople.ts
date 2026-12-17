@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import { attributionId } from "@/features/organization/attribution"
-import { memberRowKey } from "@/features/organization/roles"
+import { isManagementRole, memberRowKey } from "@/features/organization/roles"
 import { type PersonRow, personRows } from "@/features/people/people"
 import { type SpendWindow, windowOf } from "@/features/spend/period"
 import { readState, type Spend, useSpend } from "@/features/spend/useSpend"
@@ -93,6 +93,7 @@ export function usePeople(
     isEnabled: canReadUsage,
     resetEndedAt: now,
     withPrevious: false,
+    includeSeries: false,
   })
   const keysScope = useKeysScope()
   // `useSpend` reads the key list too; this is the same query, asked once.
@@ -137,13 +138,18 @@ export function usePeople(
       keyReaderMemberIds: keysScope.isDeploymentWide
         ? undefined
         : new Set(ownMembership ? [ownMembership] : []),
-      workspaceId: inSelectedWorkspace ? selected?.workspace_id : undefined,
-      visibleWorkspaceIds: isManager
+      workspaceId,
+      ownMembershipId: ownMembership,
+      managedWorkspaceIds: isManager
         ? undefined
         : new Set(
-            (context?.workspace_memberships ?? []).map(
-              (one) => one.workspace_id,
-            ),
+            (context?.workspace_memberships ?? [])
+              .filter(
+                (one) =>
+                  isManagementRole(one.role) &&
+                  (!workspaceId || one.workspace_id === workspaceId),
+              )
+              .map((one) => one.workspace_id),
           ),
     }),
     ceilings: isManager ? spend.ceilings : undefined,

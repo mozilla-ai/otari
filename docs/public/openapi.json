@@ -3992,7 +3992,7 @@
         "type": "object"
       },
       "CallerWorkspaceMembershipPublic": {
-        "description": "One workspace the caller belongs to, and their role in it.\n\nCarried on the membership context so the shell can populate its workspace\nswitcher and choose a default from the first authenticated call, rather than\nlisting workspaces and then asking for the caller's role in each. Only the\ncaller's own memberships appear, so this is not a directory of the\norganization's workspaces: an admin sees the ones they joined, and the\nworkspace list endpoint remains the way to see the rest.",
+        "description": "One workspace the caller was added to, and the role they were given in it.\n\nAn organization owner or admin is a member of every workspace, added to it or\nnot: ``CallerWorkspacePublic`` lists those.",
         "properties": {
           "name": {
             "title": "Name",
@@ -4014,6 +4014,38 @@
           "role"
         ],
         "title": "CallerWorkspaceMembershipPublic",
+        "type": "object"
+      },
+      "CallerWorkspacePublic": {
+        "description": "One workspace the caller is a member of, with the role they act with there.\n\nCarried on the membership context so the shell can populate its workspace\nswitcher and choose a default from the first authenticated call.",
+        "properties": {
+          "inherited": {
+            "description": "True when the caller was not added to this workspace and is a member of it as an owner or admin of the organization. The workspace's default limit for each person does not apply to them there.",
+            "title": "Inherited",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "description": "The caller's role in this workspace. An owner or admin of the organization is at least an admin in every workspace, whatever role they were added with.",
+            "title": "Role",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "name",
+          "role",
+          "inherited"
+        ],
+        "title": "CallerWorkspacePublic",
         "type": "object"
       },
       "CandidateResponse": {
@@ -21508,10 +21540,19 @@
             "type": "string"
           },
           "workspace_memberships": {
+            "description": "The workspaces the caller was added to, with the role they were given. `workspaces` also has the ones an organization owner or admin is a member of by that role.",
             "items": {
               "$ref": "#/components/schemas/CallerWorkspaceMembershipPublic"
             },
             "title": "Workspace Memberships",
+            "type": "array"
+          },
+          "workspaces": {
+            "description": "The workspaces the caller is a member of: every workspace of the organization for its owners and admins, otherwise the ones they were added to. Those they were added to come first, oldest first, then the rest by name. At most 1000.",
+            "items": {
+              "$ref": "#/components/schemas/CallerWorkspacePublic"
+            },
+            "title": "Workspaces",
             "type": "array"
           }
         },
@@ -27398,12 +27439,17 @@
         "type": "object"
       },
       "SearchChargeLinePublic": {
-        "description": "One web search charge line settled on a model request's usage row.",
+        "description": "One web search or provider code execution charge line settled on a model request's usage row.",
         "properties": {
           "cost": {
             "description": "USD the line charged.",
             "title": "Cost",
             "type": "number"
+          },
+          "estimate": {
+            "description": "True when the provider reports nothing the line could price exactly, as for a container session priced at its minimum charge.",
+            "title": "Estimate",
+            "type": "boolean"
           },
           "label": {
             "title": "Label",
@@ -27414,7 +27460,8 @@
               {
                 "enum": [
                   "search",
-                  "request"
+                  "request",
+                  "session"
                 ],
                 "type": "string"
               },
@@ -27422,11 +27469,16 @@
                 "type": "null"
               }
             ],
-            "description": "Whether the provider bills each search or once per request. Null on a row settled before lines said.",
+            "description": "Whether the provider bills each search, once per request, or, for code it ran, each container session. Null on a row settled before lines said.",
             "title": "Per"
           },
+          "rate_priced": {
+            "description": "True when one rate priced every unit, including an explicit zero rate.",
+            "title": "Rate Priced",
+            "type": "boolean"
+          },
           "units": {
-            "description": "Searches the line bills, which may differ from the search nodes observed.",
+            "description": "Searches, or container sessions, the line bills, which may differ from the nodes observed.",
             "title": "Units",
             "type": "integer"
           }
@@ -27435,7 +27487,9 @@
           "label",
           "units",
           "cost",
-          "per"
+          "per",
+          "rate_priced",
+          "estimate"
         ],
         "title": "SearchChargeLinePublic",
         "type": "object"
@@ -28921,7 +28975,7 @@
             "description": "On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart."
           },
           "search_charge_lines": {
-            "description": "On a model request, the web search lines settlement charged on its usage row. Empty otherwise.",
+            "description": "On a model request, the web search and provider code execution lines settlement charged on its usage row. Empty otherwise.",
             "items": {
               "$ref": "#/components/schemas/SearchChargeLinePublic"
             },
@@ -32497,6 +32551,19 @@
           }
         },
         "title": "UpdateUserRequest",
+        "type": "object"
+      },
+      "UsageCost": {
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cost"
+        ],
+        "title": "UsageCost",
         "type": "object"
       },
       "UsageCount": {
@@ -47487,6 +47554,18 @@
             }
           },
           {
+            "description": "Set false to skip the time series and return an empty series",
+            "in": "query",
+            "name": "include_series",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Set false to skip the time series and return an empty series",
+              "title": "Include Series",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key.",
             "in": "query",
             "name": "group_by_tag",
@@ -50910,7 +50989,7 @@
     },
     "/api/v1/organizations/me/automatic-fallbacks": {
       "get": {
-        "description": "The models the caller's organization sent requests to in the last 30 days, and the fallback each gets.\n\nA request that sends a model's catalog ID moves to the model's next offering\nwhen one fails, with no policy. Each model lists its offerings in the order\nsuch a request tries them before automatic selection reorders it, each with\nits input price for this organization and who runs the built-in tools on it,\nbeside its traffic: how many requests a backup served, and how many named one\noffering or a policy instead, by API key and provider. The traffic is the\nworkspaces the caller may see in their active organization, by the rule the\norganization's usage reads use.",
+        "description": "The models the caller's organization sent requests to in the last 30 days, and the fallback each gets.\n\nA request that sends a model's catalog ID moves to the model's next offering\nwhen one fails, with no policy. Each model lists its offerings in the order\nsuch a request tries them before automatic selection reorders it, each with\nits input price for this organization and who runs the built-in tools on it,\nbeside its traffic: how many requests a backup served, and how many named one\noffering or a policy instead, by API key and provider. The counts and keys\ncover the caller's own requests and all requests in workspaces they manage.",
         "operationId": "routing-list_automatic_fallbacks",
         "parameters": [
           {
@@ -59050,6 +59129,127 @@
         ]
       }
     },
+    "/api/v1/organizations/me/usage/cost": {
+      "get": {
+        "description": "Total cost over the same bounded window and visible requests as the organization summary.",
+        "operationId": "organization-usage-organization_usage_cost",
+        "parameters": [
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageCost"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Organization Usage Cost",
+        "tags": [
+          "organization-usage"
+        ]
+      }
+    },
     "/api/v1/organizations/me/usage/count": {
       "get": {
         "description": "Total rows matching these filters, within the caller's scope.\n\nServes the paginator's \"N of M\" beside the list above, and is scoped the\nsame way, so the total can never describe more rows than the list will show.\n\nUnlike the operator's ``GET /api/v1/usage/count``, ``counts_toward_budget=false``\nis not narrowed to imported rows here: that narrowing sizes the bulk mutations, and\nthis surface has none. So this total keeps matching the list beside it.",
@@ -59853,7 +60053,7 @@
     },
     "/api/v1/organizations/me/usage/summary": {
       "get": {
-        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nThe tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same\naggregation over a narrower row set: the same bounded window, the same\nbreakdowns, the same ``dimensions`` selector for paying only for the passes a\ncaller reads. The breakdown by user names the people inside the caller's own\nscope, which is the roster they can already read.",
+        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nOrganization owners and admins see all usage in the organization. Everyone\nelse sees their own usage across their workspaces plus all other usage in\nworkspaces where they are an owner or admin. Members and viewers see only\ntheir own usage in each workspace they do not manage. The same scope applies\nto the log, count, series and user and API key breakdowns.",
         "operationId": "organization-usage-organization_usage_summary",
         "parameters": [
           {
@@ -60234,6 +60434,18 @@
               ],
               "description": "Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty.",
               "title": "Dimensions"
+            }
+          },
+          {
+            "description": "Set false to skip the time series and return an empty series",
+            "in": "query",
+            "name": "include_series",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Set false to skip the time series and return an empty series",
+              "title": "Include Series",
+              "type": "boolean"
             }
           },
           {
@@ -68905,6 +69117,18 @@
               ],
               "description": "Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty.",
               "title": "Dimensions"
+            }
+          },
+          {
+            "description": "Set false to skip the time series and return an empty series",
+            "in": "query",
+            "name": "include_series",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Set false to skip the time series and return an empty series",
+              "title": "Include Series",
+              "type": "boolean"
             }
           },
           {

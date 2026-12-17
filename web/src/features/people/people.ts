@@ -8,8 +8,16 @@
 import type { ApiKey, OrganizationMember, UsageGroupRow } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { attributionId } from "@/features/organization/attribution"
-import { memberLabel, memberRowKey } from "@/features/organization/roles"
-import { invitationExpired, workspaceRoleOf } from "@/features/people/addPeople"
+import {
+  isManagementRole,
+  memberLabel,
+  memberRowKey,
+} from "@/features/organization/roles"
+import {
+  invitationExpired,
+  isInWorkspace,
+  workspaceRoleOf,
+} from "@/features/people/addPeople"
 import type { SpendRow } from "@/features/spend/useSpend"
 
 export interface PersonRow {
@@ -20,13 +28,14 @@ export interface PersonRow {
   userId: string | null
   name: string
   email: string
-  /** The workspaces they are placed in. */
+  /** The workspaces they were added to. */
   teams: string[]
   /** Their organization role. */
   role: string
   /**
    * Their role in the list's workspace, or the one their invitation grants
-   * there; undefined where the list is not one workspace's.
+   * there; undefined where the list is not one workspace's, and for an
+   * organization owner or admin who was not added to it.
    */
   workspaceRole: string | undefined
   isInvited: boolean
@@ -42,11 +51,7 @@ export interface PersonRow {
   refusals: number
   /** Their active API keys, or undefined where the caller cannot read them. */
   apiKeys: number | undefined
-  /**
-   * In no workspace the caller can read. Usage and sessions reach a member or
-   * viewer only for their own workspaces, so this person's zeros would be the
-   * caller's blind spot rather than the person's month.
-   */
+  /** Hidden usage must stay distinct from a month with no spend. */
   isOutsideView: boolean
   /**
    * The reads whose figures on this row are unknown rather than zero, because
@@ -96,13 +101,14 @@ export interface MonthRecord {
    * own, so another person's count would read as zero when it is unknown.
    */
   keyReaderMemberIds?: ReadonlySet<string>
-  /** The workspaces the caller's reads cover; undefined for all of them. */
-  visibleWorkspaceIds?: ReadonlySet<string>
+  /** Omitted for organization managers. Other readers always see their own usage. */
+  managedWorkspaceIds?: ReadonlySet<string>
+  ownMembershipId?: string | null
   /**
-   * List only the people placed in this workspace, or invited to it; everyone
-   * when absent. Their
-   * spend, sessions and refusals are read for the same workspace (`usePeople`);
-   * their key count is every active key they own.
+   * List only the people in this workspace, or invited to it; everyone when
+   * absent. An organization owner or admin is in every one. Spend, sessions and
+   * refusals are read for the same workspace (`usePeople`); the key count is
+   * every active key the person owns.
    */
   workspaceId?: string
 }
@@ -166,25 +172,38 @@ export function personRows(
     .filter(
       (member) =>
         record.workspaceId === undefined ||
-        workspaceRoleOf(member, record.workspaceId) !== undefined,
+        isInWorkspace(member, record.workspaceId),
     )
     .map((member) => {
       const userId = attributionId(member)
-      const visible = record.visibleWorkspaceIds
+      const managed = record.managedWorkspaceIds
       // Someone invited has no placement until they accept, only the offer.
       const places =
         member.status === "invited"
           ? (member.pending_workspaces ?? [])
           : (member.workspaces ?? [])
-      const isOutsideView =
-        visible !== undefined &&
-        !places.some((place) => visible.has(place.workspace_id))
-      const has = userId !== null && !isOutsideView
-      // `useSpend` keys a member's row by their membership.
-      const spendRow =
-        has && member.organization_member_id
+      const isEverywhere =
+        member.status === "active" && isManagementRole(member.role)
+      const usage =
+        userId !== null && member.organization_member_id
           ? spendRows.get(`person:${member.organization_member_id}`)
           : undefined
+      const sessions =
+        userId === null ? 0 : (record.sessionCounts?.get(userId) ?? 0)
+      const refusals = userId === null ? 0 : (refused.get(userId) ?? 0)
+      // A person can leave a managed workspace while their activity there remains readable.
+      const hasHistory = usage?.hasUsageGroup || sessions > 0 || refusals > 0
+      const isOutsideView =
+        managed !== undefined &&
+        !(
+          record.ownMembershipId &&
+          member.organization_member_id === record.ownMembershipId
+        ) &&
+        (managed.size === 0 ||
+          (!isEverywhere &&
+            !hasHistory &&
+            !places.some((place) => managed.has(place.workspace_id))))
+      const spendRow = isOutsideView ? undefined : usage
       const readers = record.keyReaderMemberIds
       const canReadKeys =
         readers === undefined ||
@@ -209,8 +228,8 @@ export function personRows(
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,
-        sessions: has ? (record.sessionCounts?.get(userId) ?? 0) : 0,
-        refusals: has ? (refused.get(userId) ?? 0) : 0,
+        sessions: isOutsideView ? 0 : sessions,
+        refusals: isOutsideView ? 0 : refusals,
         apiKeys: canReadKeys
           ? activeKeysOf(record.keys, member, record.now).length
           : undefined,

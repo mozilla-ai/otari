@@ -539,8 +539,6 @@ class DirectToolService:
                 deployment_paid=deployment_paid,
             )
 
-        # Refused when require_pricing is on and no row prices the call, even if the provider
-        # reports its own cost; a zero rate is a price.
         if rate is None and self._config.require_pricing and not budget_exempt and call.rate_keys:
             raise await refused_after_hold(
                 call.unpriced_detail, HTTPStatus.PAYMENT_REQUIRED, error_headers(PRICING_REQUIRED)

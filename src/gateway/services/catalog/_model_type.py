@@ -1,13 +1,5 @@
-"""What kind of model a ``provider:model`` is: a chat model, an embedding model, and so on.
-
-The provider's own model listing is read first, because it describes the model
-as that provider serves it, then models.dev's v2 ``type``. Each provider says it
-in its own field:
-Together a ``type``, DeepInfra ``metadata.tags``, DeepSeek ``output_modalities``.
-OVHcloud says less: a ``max_completion_tokens`` of 0 on every model that writes
-no text, which makes it ``other``, a model that is not a chat model and nothing
-more is known of. A listing that says nothing leaves the kind unknown rather
-than guessed.
+"""OVHcloud reports ``max_completion_tokens`` 0 for every model that writes no text; a listing that
+says nothing leaves the kind unknown.
 """
 
 from collections import Counter
@@ -20,21 +12,17 @@ from gateway.services.model_identity import own_providers_for_vendor_slug, vendo
 from gateway.types.model_type import ModelType
 from gateway.types.models_dev import ModelsDevCatalog
 
-# The kinds a chat completion, a message or a response can never be served by.
-# Image, audio and video models are left out: an aggregator such as OpenRouter
-# serves some of them through chat completions. So are moderation models, which
-# Llama Guard and Qwen3Guard are, and which are called through chat completions,
-# and decision and realtime models, which some hosts may serve through them.
+# Image, audio, video, moderation, decision and realtime models are left out: hosts such as
+# OpenRouter serve some through chat completions.
 NOT_CHAT: frozenset[ModelType] = frozenset({"embedding", "rerank", "transcription", "other"})
 
-# Where a model of a kind no chat endpoint serves is sent instead.
 _ENDPOINT_FOR: dict[ModelType, str] = {
     "embedding": "embeddings",
     "rerank": "rerank",
     "transcription": "audio/transcriptions",
 }
 
-# Together's ``type``. ``language`` is a base model and ``code`` a code model, both completed as chat.
+# Together's ``language`` is a base model and ``code`` a code model, both completed as chat.
 _TOGETHER_TYPES: dict[str, ModelType] = {
     "chat": "chat",
     "language": "chat",
@@ -48,7 +36,7 @@ _TOGETHER_TYPES: dict[str, ModelType] = {
     "video": "video",
 }
 
-# DeepInfra's ``metadata.tags``, checked in this order after ``chat``, which a vision model carries beside ``vlm``.
+# Checked after ``chat``, which a vision model carries beside ``vlm``.
 _DEEPINFRA_TAGS: tuple[tuple[str, ModelType], ...] = (
     ("embed", "embedding"),
     ("tts", "speech"),
@@ -69,7 +57,6 @@ def _from_output_modalities(modalities: object) -> ModelType | None:
 
 
 def type_from_listing(fields: dict[str, Any]) -> ModelType | None:
-    """The kind a provider's listing entry gives a model, or ``None`` when it gives none."""
     kind = fields.get("type")
     if isinstance(kind, str) and kind in _TOGETHER_TYPES:
         return _TOGETHER_TYPES[kind]
@@ -97,10 +84,8 @@ def type_from_listing(fields: dict[str, Any]) -> ModelType | None:
 
 
 def listed_model_type(instance: str, model_id: str) -> ModelType | None:
-    """The kind ``instance``'s last model listing gives ``model_id``, or ``None``.
-
-    Read from the discovery cache, so it never dials and knows nothing of a
-    provider not listed since this worker started.
+    """Read from the discovery cache, so it never dials and knows nothing of a provider not listed
+    since this worker started.
     """
     # Imported here: discovery imports provider_kwargs, which imports this package.
     from gateway.services.model_discovery_service import get_model_cache  # noqa: PLC0415
@@ -114,7 +99,6 @@ def listed_model_type(instance: str, model_id: str) -> ModelType | None:
 def offering_model_type(
     models_dev: ModelsDevCatalog | None, instance: str, provider_type: str, model_id: str
 ) -> ModelType | None:
-    """The kind of ``model_id`` on ``instance``: its listing's word for it, then models.dev's for ``provider_type``."""
     listed = listed_model_type(instance, model_id)
     if listed is not None:
         return listed
@@ -125,7 +109,6 @@ def offering_model_type(
 def offered_model_types(
     models_dev: ModelsDevCatalog | None, provider_type: str, models: Iterable[str]
 ) -> dict[str, ModelType | None]:
-    """The kind of each model one provider offers, by name, as models.dev gives it, ``None`` where it gives none."""
     kinds: dict[str, ModelType | None] = {}
     for model in models:
         entry = metadata_entry(models_dev, provider_type, model)
@@ -136,11 +119,6 @@ def offered_model_types(
 def model_type(
     config: GatewayConfig, models_dev: ModelsDevCatalog | None, selector: str, *, provider_type: str | None = None
 ) -> ModelType | None:
-    """The kind of the ``provider:model`` ``selector``: its listing's word for it, then models.dev's.
-
-    ``provider_type`` names the provider behind an instance the config does not
-    declare, which is what an organization's key slug is.
-    """
     instance, separator, model_id = selector.partition(":")
     if not separator:
         return None
@@ -148,12 +126,8 @@ def model_type(
 
 
 def catalog_model_type(offerings: Sequence[tuple[str, ModelType | None]], vendor: str | None) -> ModelType | None:
-    """The kind of a catalog model: the kind most of its offerings give, ``None`` when none gives one.
-
-    ``offerings`` are each offering's provider type and kind, in the catalog's
-    order. Offerings can disagree, because one provider's listing may say
-    ``embedding`` where another's models.dev entry says ``chat``. A tie goes to
-    the vendor's own provider, then to the first offering.
+    """Offerings can disagree, as one provider's listing says embedding where another's models.dev
+    says chat; a tie goes to the vendor's own provider.
     """
     known = [(provider_type, kind) for provider_type, kind in offerings if kind is not None]
     if not known:
@@ -172,13 +146,7 @@ def _a(kind: ModelType) -> str:
 def not_chat_detail(
     config: GatewayConfig, models_dev: ModelsDevCatalog | None, candidates: Iterable[str], selector: str
 ) -> str | None:
-    """Why a chat request for ``selector`` is refused, or ``None`` when one of its candidates may serve it.
-
-    ``candidates`` are the ``provider:model`` selectors the request would try.
-    Refused only when every one is a kind no chat endpoint serves, so a
-    candidate of unknown kind, or one plan entry of the right kind, lets the
-    request through.
-    """
+    """Refused only when every candidate is a kind no chat endpoint serves."""
     kinds = [model_type(config, models_dev, candidate) for candidate in candidates]
     refused = [kind for kind in kinds if kind is not None and kind in NOT_CHAT]
     if not refused or len(refused) < len(kinds):
@@ -193,10 +161,8 @@ def not_chat_detail(
 
 
 def not_embedding_detail(instance: str, model_id: str, selector: str) -> str | None:
-    """Why an embeddings request for ``selector`` is refused, or ``None`` unless its provider lists another kind.
-
-    Only the provider's listing is trusted here: models.dev gives an embedding
-    model text output, as it does a chat model, so its word would refuse one.
+    """Only the provider's listing is trusted: models.dev gives an embedding model text output, as
+    it does a chat model.
     """
     kind = listed_model_type(instance, model_id)
     # ``other`` may well be an embedding model: OVHcloud says no more of one.

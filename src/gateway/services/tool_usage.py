@@ -1,26 +1,5 @@
-"""Per-request accounting for tools the gateway runs itself.
-
-A gateway-run tool call (``otari_web_search`` → the tools domain's ``WebSearchBackend``,
-``otari_code_execution`` → :class:`~gateway.services.sandbox_backend.SandboxBackend`,
-or any MCP tool) costs the operator real money at a search provider, a sandbox,
-or an MCP server, and until now none of it was recorded: the request's usage row
-carried tokens only. :class:`ToolUsageTally` is the one place those calls are
-counted, so settlement can price them onto the row that caused them.
-
-One tally belongs to one request, never to a backend::
-
-      route ──▶ ToolUsageTally() ──▶ backend(tally=…) ──▶ call_tool() ──▶ record
-                      │
-                      └──▶ settlement reads meters() ──▶ billing_meters["tools"]
-
-Ownership matters because the streaming path tears the backend down while the
-response is still being settled: ``_eager_backend_stream``'s ``finally`` runs as
-the stream is exhausted, and ``streaming_generator`` only awaits ``on_complete``
-afterwards. A tally stashed on the backend would be read after teardown.
-
-Billable vs failed is decided on the ``[tool error]`` sentinel rather than on an
-exception: ``MCPClientPool``, ``SandboxBackend`` and the web search and fetch backends
-return the sentinel as a normal value. A failed call is counted and never billed.
+"""The tally belongs to the request, not a backend, since streaming tears the backend down before
+settlement reads it.
 """
 
 from __future__ import annotations
@@ -32,50 +11,42 @@ from typing import Protocol
 from gateway.core.metered_pricing import to_decimal
 from gateway.models.money import MAX_USD_COST
 from gateway.types.tool_charges import (
+    PROVIDER_CODE_EXECUTION_TOOL,
     PROVIDER_WEB_SEARCH_TOOL,
     LabelCalls,
     RateKey,
     gateway_tool_pricing_key,
+    provider_code_execution_label,
     provider_web_search_label,
 )
 
-# Every tool backend marks a recoverable failure by prefixing the string it hands
-# back to the model. The tool loop's own error path uses the same prefix, so this
-# is the single vocabulary for "the call ran but did not work".
+# The tool loop's own error path uses the same prefix, so this is the single vocabulary for the call
+# ran but did not work.
 TOOL_ERROR_SENTINEL = "[tool error]"
 
-# What the model sees for a call :meth:`ToolUsageTally.admit` refused. It carries the
-# sentinel, so the refused call is counted and never billed.
+# It carries the sentinel, so the refused call is counted and never billed.
 TOOL_BUDGET_EXCEEDED_TEXT = (
     f"{TOOL_ERROR_SENTINEL} budget_exceeded: this call would take the request past a spend limit, so it was not run"
 )
 
-# Bounds on what a caller-influenced name can write into the row. An MCP server
-# can advertise any number of tools with any names; the row is JSON, not a
-# schema, so the caps are enforced here.
+# An MCP server can advertise any number of tools with any names and the row is JSON, so the caps
+# are enforced here.
 MAX_TOOL_NAMES = 32
 MAX_TOOL_NAME_CHARS = 64
-# Reserved rather than a plausible tool name: MCP tool names come from a
-# caller-supplied server, and a server with a tool literally named "other" would
-# otherwise have its counts merged into the overflow bucket.
+# Reserved rather than plausible: a server tool literally named other would have its counts merged
+# into the overflow bucket.
 OVERFLOW_TOOL_NAME = "_other"
 
 
 class ToolSpendGate(Protocol):
-    """Holds one gateway-run call's price on the request's budgets before the call runs."""
-
-    async def admit(self, call: LabelCalls) -> bool:
-        """Whether ``call``, its calls with no reported cost, fits; calls that do not must not run."""
-        ...
+    async def admit(self, call: LabelCalls) -> bool: ...
 
 
 def _rate_keys_for(
     tool: str, rate_keys: tuple[RateKey, ...] | None, *, folded_in: bool = False
 ) -> tuple[RateKey, ...] | None:
-    """The rate keys a call prices under, keeping its full ``otari:<tool>`` row when its name is not its meter.
-
-    The meter name is capped and the excess folds into ``_other``, but an
-    operator prices the tool under its whole name, so neither would match a row.
+    """The meter name is capped and the excess folds into _other, but operators price the tool under
+    its whole name.
     """
     if rate_keys is None and (folded_in or len(tool) > MAX_TOOL_NAME_CHARS):
         return (gateway_tool_pricing_key(tool),)
@@ -83,7 +54,6 @@ def _rate_keys_for(
 
 
 def is_tool_error(result: str) -> bool:
-    """True when a tool's return value is the recoverable-failure sentinel."""
     return result.startswith(TOOL_ERROR_SENTINEL)
 
 
@@ -101,21 +71,19 @@ class _LabelTotals:
 
 
 class ToolUsageTally:
-    """Counts one request's gateway-run tool calls, split billable vs failed.
-
-    Accumulates across every attempt of a request. A streaming request that
-    falls back to a second provider re-runs its tool calls, and both runs cost
-    money, so both are counted: the bill follows the work, not the winner.
+    """Accumulates across every attempt: a fallback re-runs tool calls and both cost money, so the
+    bill follows the work, not the winner.
     """
 
-    __slots__ = ("_counts", "_labels", "_overflowed", "spend_gate")
+    __slots__ = ("_counts", "_labels", "_overflowed", "provider_code_execution_free", "spend_gate")
 
     def __init__(self) -> None:
         self._counts: dict[str, dict[str, int]] = {}
         self._labels: dict[tuple[str, str | None, tuple[RateKey, ...] | None, bool | None], _LabelTotals] = {}
         self._overflowed = False
-        # Set by the request that owns the tally, where a budget or ceiling applies to it.
         self.spend_gate: ToolSpendGate | None = None
+        # Set by the request that owns the tally where Anthropic charges nothing for the code it runs.
+        self.provider_code_execution_free = False
 
     async def admit(
         self,
@@ -126,12 +94,8 @@ class ToolUsageTally:
         deployment_paid: bool | None = None,
         calls: int = 1,
     ) -> bool:
-        """Whether ``calls`` more calls of ``tool`` may run, each priced as :meth:`record_success` would record it.
-
-        A backend asks before a billed call and answers a refusal with
-        :data:`TOOL_BUDGET_EXCEEDED_TEXT`: settlement prices the call only after it
-        ran, so without the hold one request could spend past its cap. The pages a
-        search reads together are one hold, so ``calls`` is their number.
+        """Settlement prices a call only after it ran, so without this hold one request could spend
+        past its cap; pages a search reads together are one hold.
         """
         if self.spend_gate is None:
             return True
@@ -156,7 +120,7 @@ class ToolUsageTally:
         cost: Decimal | None = None,
         deployment_paid: bool | None = None,
     ) -> None:
-        """Record a call that returned. A failed call is never billed, so the cost it reported is dropped."""
+        """A failed call is never billed, so the cost it reported is dropped."""
         if is_tool_error(text):
             self._record(tool, failed=True)
             return
@@ -171,15 +135,8 @@ class ToolUsageTally:
         cost: Decimal | None = None,
         deployment_paid: bool | None = None,
     ) -> None:
-        """Record a call that succeeded, such as a page read to enrich a search's hit.
-
-        The call is kept under its label with its rate keys (see
-        :class:`~gateway.types.tool_charges.LabelCalls`), and with the cost its
-        provider reported, where ``None`` means it reported none and a rate
-        prices the call. A cost that is negative, not finite, or more than a cost
-        column holds is unusable: the call reads as unreported. ``deployment_paid``
-        says whose account ran the call, which decides whose prices count and
-        whether the organization's funds pay for it; ``None`` reads it off the label.
+        """A cost that is negative, not finite, or beyond the cost column is unusable and reads as
+        unreported.
         """
         key = self._record(tool, failed=False)
         rate_keys = _rate_keys_for(tool, rate_keys, folded_in=self._folded_in(tool))
@@ -194,15 +151,8 @@ class ToolUsageTally:
     def record_provider_searches(
         self, provider: str, searches: int, *, deployment_paid: bool, per_request: bool = False
     ) -> None:
-        """Record searches a model's provider ran itself and bills per search, as Anthropic's search does.
-
-        They are counted under ``web_search`` beside the gateway's own searches and
-        priced under the ``<provider>:web_search`` label, at an operator's rate or,
-        with default pricing, the provider's list price. ``deployment_paid`` is the
-        model call's own, so whose overrides price them follows the credential that
-        ran the call, as it does for the call's tokens. ``per_request`` marks a provider
-        that bills the request once however many searches it ran, so ``searches`` is
-        already that one.
+        """per_request marks a provider that bills the request once however many searches it ran;
+        deployment_paid follows the credential that ran the call.
         """
         if searches <= 0:
             return
@@ -214,17 +164,32 @@ class ToolUsageTally:
         totals.unreported_calls += searches
         totals.per_request = totals.per_request or per_request
 
+    def record_provider_code_executions(self, provider: str, sessions: int, *, deployment_paid: bool) -> None:
+        """Record container sessions a model's provider ran code in, which it bills by container time.
+
+        No provider reports that time, so each session is counted once and priced
+        under the ``<provider>:code_execution`` label, at an operator's rate or, with
+        default pricing, the provider's minimum charge for one session.
+        """
+        if sessions <= 0:
+            return
+        key = self._key(PROVIDER_CODE_EXECUTION_TOOL)
+        self._counts.setdefault(key, {"billed": 0, "errors": 0})["billed"] += sessions
+        label = provider_code_execution_label(provider)
+        totals = self._labels.setdefault((key, label, (label,), deployment_paid), _LabelTotals())
+        totals.calls += sessions
+        totals.unreported_calls += sessions
+
     def copy(self) -> ToolUsageTally:
-        """An independent tally holding the same calls, under the same spend gate."""
         clone = ToolUsageTally()
         clone._counts = {tool: dict(entry) for tool, entry in self._counts.items()}
         clone._labels = {key: replace(totals) for key, totals in self._labels.items()}
         clone._overflowed = self._overflowed
         clone.spend_gate = self.spend_gate
+        clone.provider_code_execution_free = self.provider_code_execution_free
         return clone
 
     def record_failure(self, tool: str) -> None:
-        """Record a call that raised. Counted, never billed."""
         self._record(tool, failed=True)
 
     def _record(self, tool: str, *, failed: bool) -> str:
@@ -243,20 +208,17 @@ class ToolUsageTally:
         return name
 
     def _folded_in(self, tool: str) -> bool:
-        """True when ``tool`` has no meter of its own, and so counts under ``_other``."""
         name = (tool or OVERFLOW_TOOL_NAME)[:MAX_TOOL_NAME_CHARS]
         return name != OVERFLOW_TOOL_NAME and name not in self._counts
 
     @property
     def overflowed(self) -> bool:
-        """True when distinct tool names hit the cap and folded into ``other``."""
         return self._overflowed
 
     def is_empty(self) -> bool:
         return not self._counts
 
     def label_calls(self) -> list[LabelCalls]:
-        """Successful calls per tool and label, the units settlement prices."""
         return [
             LabelCalls(
                 tool=tool,
@@ -272,9 +234,5 @@ class ToolUsageTally:
         ]
 
     def meters(self) -> dict[str, dict[str, float]]:
-        """The nested meter payload, sorted so a row's JSON is stable.
-
-        Settlement adds a ``unit_rate`` per tool after pricing, which is why the
-        value type is not int-only.
-        """
+        """Settlement adds a unit_rate per tool after pricing, so the value type is not int-only."""
         return {tool: dict(self._counts[tool]) for tool in sorted(self._counts)}

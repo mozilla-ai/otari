@@ -18,6 +18,7 @@ from gateway.core.usage import (
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
     image_output_tokens_of,
+    provider_code_executions_of,
     provider_web_searches_of,
     reasoning_tokens_of,
     service_tier_of,
@@ -171,6 +172,7 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         reasoning_tokens=reasoning_tokens_of(update) or reasoning_tokens_of(current),
         image_output_tokens=image_output_tokens_of(update) or image_output_tokens_of(current),
         provider_web_searches=provider_web_searches_of(update) or provider_web_searches_of(current),
+        provider_code_executions=provider_code_executions_of(update) or provider_code_executions_of(current),
         service_tier=service_tier_of(update) or service_tier_of(current),
         # Anthropic reports the region on the stream's first usage, and not on its last.
         inference_geo=update.inference_geo or current.inference_geo,
@@ -191,6 +193,7 @@ def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> Comp
         reasoning_tokens=reasoning_tokens_of(first) + reasoning_tokens_of(second),
         image_output_tokens=image_output_tokens_of(first) + image_output_tokens_of(second),
         provider_web_searches=provider_web_searches_of(first) + provider_web_searches_of(second),
+        provider_code_executions=provider_code_executions_of(first) + provider_code_executions_of(second),
         service_tier=service_tier_of(second) or service_tier_of(first),
         inference_geo=second.inference_geo or first.inference_geo,
     )

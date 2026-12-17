@@ -268,11 +268,21 @@ export function organizationContext(
     role: "owner",
     status: "active",
     organization: organization(),
-    // Empty by default: a context is about the organization, and a test that is
-    // about the workspace switcher names the memberships it needs. The server
-    // omits the field entirely for a caller in no workspace, which is why the
-    // shell treats absent and empty the same way.
+    // Empty by default: a test that needs the caller added to a workspace names
+    // it.
     workspace_memberships: [],
+    // What the server answers for anyone added to every workspace there is, at
+    // least an admin in each if they manage the organization. A test about an
+    // owner or admin who was not added names `workspaces`.
+    workspaces: (overrides.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      role:
+        ["owner", "admin"].includes(overrides.role ?? "owner") &&
+        one.role !== "owner"
+          ? "admin"
+          : one.role,
+      inherited: false,
+    })),
     // True by default because the fixture models a fresh deployment whose
     // one identity is both its operator and its organization's owner, which is
     // what most tests here are about. A test about a tenant who is *not* an

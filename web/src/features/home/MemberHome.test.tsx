@@ -180,6 +180,14 @@ async function renderMemberHome({
                 workspace_memberships: [
                   { workspace_id: PLATFORM, name: "Platform", role: "member" },
                 ],
+                workspaces: [
+                  {
+                    workspace_id: PLATFORM,
+                    name: "Platform",
+                    role: "member",
+                    inherited: false,
+                  },
+                ],
               }
             : AS_WEI,
         )
@@ -213,6 +221,8 @@ async function renderMemberHome({
         return Response.json(firstRun ? [] : [LAPTOP])
       case "/organizations/me/traces/count":
         return Response.json({ count: firstRun ? 0 : 3 })
+      case "/organizations/me/usage/cost":
+        return Response.json({ cost: 0 })
       case "/organizations/me/usage/summary": {
         const start = query.get("start_date") ?? ""
         const isWindow =
@@ -471,7 +481,7 @@ describe("MemberHome, the limit on the member", () => {
     })
     expect(await screen.findByText("Used up this week")).toBeVisible()
     expect(
-      screen.getByText("Everyone in Platform has this limit."),
+      screen.getByText("The limit for each person in Platform."),
     ).toBeVisible()
   })
 

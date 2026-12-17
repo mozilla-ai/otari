@@ -71,3 +71,6 @@ plugins/*/.claude-plugin/types/
 
 # The local files backend's default root, written by any run that stores a file.
 /otari-files/
+
+# What an automation run proposes; .github/prompts/automation-pr.prompt.md.
+.automation/

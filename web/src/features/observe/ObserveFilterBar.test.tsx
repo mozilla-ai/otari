@@ -12,6 +12,7 @@ import {
   operatorContext,
   renderPage,
 } from "@/tests/activity"
+import { organizationMember } from "@/tests/fixtures"
 import { pickOption, selectTrigger } from "@/tests/select"
 import { ObserveFilterBar } from "./ObserveFilterBar"
 import type { ObserveView } from "./observeSearch"
@@ -144,6 +145,31 @@ describe("ObserveFilterBar options", () => {
     )
   })
 
+  it("offers only users in the member’s usage summary, even with a full roster", async () => {
+    const user = userEvent.setup()
+    mockApi({
+      deploymentOperator: false,
+      role: "member",
+      users: ["alice"],
+      members: [
+        organizationMember({
+          attribution_user_id: "alice",
+          full_name: "Alice Smith",
+        }),
+        organizationMember({
+          attribution_user_id: "bob",
+          full_name: "Bob Green",
+        }),
+      ],
+    })
+    await renderBar("sessions")
+    await user.click(screen.getByRole("combobox", { name: "User" }))
+    expect(
+      await screen.findByRole("option", { name: /Alice Smith/ }),
+    ).toBeVisible()
+    expect(screen.queryByRole("option", { name: /Bob Green|bob/ })).toBeNull()
+  })
+
   it("scopes the reads to the selected workspace", async () => {
     const { calls, mock } = mockApi({ rows: [entry()] })
     const answer = mock.getMockImplementation() as typeof fetch
@@ -151,8 +177,13 @@ describe("ObserveFilterBar options", () => {
       String(input).endsWith(`${API_ROOT}/organizations/me`)
         ? jsonResponse({
             ...(await operatorContext().json()),
-            workspace_memberships: [
-              { workspace_id: "ws-1", name: "Platform team", role: "owner" },
+            workspaces: [
+              {
+                workspace_id: "ws-1",
+                name: "Platform team",
+                role: "owner",
+                inherited: false,
+              },
             ],
           })
         : answer(input, init),

@@ -79,6 +79,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipPublic,
     CallerOrganizationMembershipsPublic,
     CallerWorkspaceMembershipPublic,
+    CallerWorkspacePublic,
     Invitation,
     InvitationNextStep,
     InvitationPreviewPublic,
@@ -433,6 +434,19 @@ class OrganizationService:
             user_id=user.id,
         )
 
+    async def sso_refuses_membership(self, *, membership: OrganizationMember, is_linked: bool, user: User) -> bool:
+        """Settings are read here because a caller deciding under a lock resolved the organization
+        before taking it, so the instance holds stale state.
+        """
+        settings = await self.organizations.sso_settings(membership.organization_id)
+        if settings is None or not settings.required:
+            return False
+        return _sso_would_block(
+            is_deployment_operator=await self.is_deployment_operator(user),
+            is_linked=is_linked,
+            break_glass=_break_glass_holds(break_glass_user_id=settings.break_glass_user_id, membership=membership),
+        )
+
     async def is_deployment_operator(self, user: User) -> bool:
         """Delegated so this and the gate on the deployment-wide routers cannot disagree about who
         holds that authority.
@@ -684,48 +698,41 @@ class OrganizationService:
         user: User,
         membership: OrganizationMember,
         organization: Organization,
-        workspace_memberships: list[CallerWorkspaceMembershipPublic],
     ) -> OrganizationMembershipContextPublic:
+        """``membership`` decides which workspaces are listed, so it must be the caller's own active
+        membership of ``organization``."""
+        manages_organization = membership.role in MANAGEMENT_ROLES
+        workspaces = await self.workspace_rows.page_openable(
+            organization.id,
+            user_id=user.id,
+            every_workspace=manages_organization,
+            limit=CALLER_WORKSPACE_LIMIT,
+        )
         return OrganizationMembershipContextPublic(
             organization_member_id=membership.id,
             role=membership.role,
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
-            workspace_memberships=workspace_memberships,
+            workspace_memberships=[
+                CallerWorkspaceMembershipPublic(workspace_id=workspace_id, name=name, role=role)
+                for workspace_id, name, role in workspaces
+                if role is not None
+            ],
+            workspaces=[
+                CallerWorkspacePublic(
+                    workspace_id=workspace_id,
+                    name=name,
+                    # No role at all only happens to someone who manages the organization.
+                    role="admin" if role is None or (manages_organization and role not in MANAGEMENT_ROLES) else role,
+                    inherited=role is None,
+                )
+                for workspace_id, name, role in workspaces
+            ],
             caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
             max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
-
-    async def _caller_workspace_memberships(
-        self,
-        *,
-        user: User,
-        organization: Organization,
-    ) -> list[CallerWorkspaceMembershipPublic]:
-        # Explicit limit because the repository default is 100, and silently dropping the 101st
-        # workspace would hide it from every context the shell can select.
-        memberships, _ = await self.workspaces.get_workspaces_for_user(
-            user_id=user.id,
-            organization_id=organization.id,
-            limit=CALLER_WORKSPACE_LIMIT,
-        )
-        if not memberships:
-            return []
-        names = {
-            workspace.id: workspace.name
-            for workspace in await self.workspace_rows.get_by_ids([m.workspace_id for m in memberships])
-        }
-        return [
-            CallerWorkspaceMembershipPublic(
-                workspace_id=membership.workspace_id,
-                name=names[membership.workspace_id],
-                role=membership.role,
-            )
-            for membership in memberships
-            if membership.workspace_id in names
-        ]
 
     async def _resolve_active_organization(self, user: User, *, sso_enforcement: SsoEnforcement) -> Organization:
         """A pointer at a deleted organization is checked for imported databases; unlike the
@@ -753,7 +760,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def create_organization_for_user(
@@ -1002,7 +1008,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def update_active_organization_for_user(
@@ -1024,7 +1029,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def set_private_inference_for_user(
@@ -1046,7 +1050,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
@@ -1132,7 +1135,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=destination,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=destination),
         )
 
     async def list_active_organization_members_for_user(
@@ -1661,20 +1663,16 @@ class OrganizationService:
         pending, _, organization, _ = await self._resolve_pending_invitation(token)
         if await blocked_addresses.blocked_among([pending.email]):
             raise BlockedEmailError(pending.email)
+        hashed_password = None if password is None else await hash_password_async(password)
         # Locked then re-resolved, or two concurrent accepts of one token would hit
         # ``uq_workspace_member_workspace_user`` as an uncaught ``IntegrityError``.
         await self.organizations.lock(organization.id)
         invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
         claimed_identity: User | None = None
-        if password is not None:
+        if hashed_password is not None:
             if not await self._invitee_is_claimable(invitee, organization.id):
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
-            if sso_blocks_membership(
-                organization=organization,
-                membership=membership,
-                is_linked=False,
-                is_deployment_operator=await self.is_deployment_operator(invitee),
-            ):
+            if await self.sso_refuses_membership(membership=membership, is_linked=False, user=invitee):
                 raise InvitationPasswordNotAcceptedError("sign in through this organization's own connection")
             now = datetime.now(UTC)
             values: dict[str, str | datetime | None] = {
@@ -1689,7 +1687,7 @@ class OrganizationService:
             # commit as the membership.
             claimed = await self.users.claim_first_password(
                 invitee.id,
-                hashed_password=await hash_password_async(password),
+                hashed_password=hashed_password,
                 require_unverified=True,
                 values=values,
             )
@@ -2443,11 +2441,15 @@ def sso_would_block_membership(
     return _sso_would_block(
         is_deployment_operator=is_deployment_operator,
         is_linked=is_linked,
-        break_glass=(
-            organization.sso_break_glass_user_id == membership.user_id
-            and membership.role == OWNER_ROLE
-            and membership.status == ACTIVE_MEMBERSHIP_STATUS
-        ),
+        break_glass=_break_glass_holds(break_glass_user_id=organization.sso_break_glass_user_id, membership=membership),
+    )
+
+
+def _break_glass_holds(*, break_glass_user_id: uuid.UUID | None, membership: OrganizationMember) -> bool:
+    return (
+        break_glass_user_id == membership.user_id
+        and membership.role == OWNER_ROLE
+        and membership.status == ACTIVE_MEMBERSHIP_STATUS
     )
 
 

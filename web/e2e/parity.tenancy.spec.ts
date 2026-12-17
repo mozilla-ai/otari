@@ -346,6 +346,130 @@ test.describe("tenancy", () => {
     }
   })
 
+  test("an organization owner is a member of a workspace they were never added to", async ({
+    browser,
+    page,
+  }) => {
+    const stamp = Date.now()
+    const workspace = `parity-unplaced-${stamp}`
+    const ownerEmail = `parity-owner-${stamp}@example.com`
+    const memberEmail = `parity-joiner-${stamp}@example.com`
+    const created = await page.request.post(`${API_ROOT}/workspaces`, {
+      headers: authHeaders,
+      data: { name: workspace },
+    })
+    expect(created.status()).toBe(201)
+    const { id: workspaceId } = await created.json()
+    const memberIds: string[] = []
+    try {
+      for (const [email, role] of [
+        [ownerEmail, "owner"],
+        [memberEmail, "member"],
+      ]) {
+        const invited = await page.request.post(
+          `${API_ROOT}/organizations/me/member-invitations/bulk`,
+          {
+            headers: authHeaders,
+            data: { emails: [email], role, workspace_assignments: [] },
+          },
+        )
+        expect(invited.status()).toBe(200)
+        const [{ accept_link: link, organization_member_id: memberId }] = (
+          await invited.json()
+        ).invited
+        memberIds.push(memberId)
+        const accepted = await page.request.post(
+          `${API_ROOT}/invitations/accept`,
+          {
+            data: {
+              token: link.split("#token=")[1],
+              password: "parity-password",
+            },
+          },
+        )
+        expect(accepted.ok()).toBe(true)
+      }
+
+      const context = await browser.newContext()
+      const ownerPage = await context.newPage()
+      await ownerPage.addInitScript(() =>
+        localStorage.setItem("otari.welcome.answered", "e2e"),
+      )
+      await ownerPage.goto("/")
+      await ownerPage.getByLabel("Email").fill(ownerEmail)
+      await ownerPage.locator('input[type="password"]').fill("parity-password")
+      await ownerPage
+        .getByRole("button", { name: "Sign in", exact: true })
+        .click()
+
+      await ownerPage.getByRole("button", { name: /^Switch workspace/ }).click()
+      const menu = ownerPage.getByRole("dialog", {
+        name: "Switch workspace or organization",
+      })
+      await expect(menu.getByText(/^Workspaces \(\d+\)$/)).toBeVisible()
+      await menu.getByRole("button", { name: workspace, exact: true }).click()
+      await expect(
+        ownerPage.getByRole("button", {
+          name: new RegExp(`^Switch workspace, currently ${workspace} `),
+        }),
+      ).toBeVisible()
+
+      const told = await ownerPage.request.get(`${API_ROOT}/organizations/me`)
+      expect(
+        (await told.json()).workspaces.find(
+          (one: { workspace_id: string }) => one.workspace_id === workspaceId,
+        ),
+      ).toMatchObject({ role: "admin", inherited: true })
+
+      await openPage(ownerPage, "People", "People")
+      await ownerPage.getByRole("button", { name: "Add people" }).click()
+      const dialog = ownerPage.getByRole("dialog", {
+        name: `Add people to ${workspace}`,
+      })
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(memberEmail)
+      await field.press("Enter")
+      await dialog.getByRole("button", { name: "Add", exact: true }).click()
+      const result = ownerPage.getByRole("dialog", { name: /^Added to / })
+      await expect(result.getByText("Added", { exact: true })).toBeVisible()
+      await result.getByRole("button", { name: "Done" }).click()
+      await expect(
+        tableRows(ownerPage, "People").filter({ hasText: memberEmail }),
+      ).toHaveCount(1)
+      await expect(
+        tableRows(ownerPage, "People").filter({ hasText: ownerEmail }),
+      ).toContainText("Organization owner")
+
+      // The guide needs a model to call and an organization that has sent
+      // nothing; this deployment has no provider and seeded requests.
+      await ownerPage.route(/\/usage\/count(\?|$)/, (route) =>
+        route.fulfill({ json: { total: 0 } }),
+      )
+      await ownerPage.route(/\/v1\/models\?/, (route) =>
+        route.fulfill({
+          json: { data: [{ id: "openai:gpt-4o-mini", object: "model" }] },
+        }),
+      )
+      await ownerPage.goto("/")
+      await expect(
+        ownerPage.getByRole("heading", {
+          name: "What will you use Otari for?",
+        }),
+      ).toBeVisible()
+      await context.close()
+    } finally {
+      for (const memberId of memberIds) {
+        await page.request.delete(
+          `${API_ROOT}/organizations/me/members/${memberId}`,
+          { headers: authHeaders },
+        )
+      }
+      await page.request.delete(`${API_ROOT}/workspaces/${workspaceId}`, {
+        headers: authHeaders,
+      })
+    }
+  })
+
   test("defines a guardrail, mandates it, edits the mandate, and removes both", async ({
     page,
   }) => {

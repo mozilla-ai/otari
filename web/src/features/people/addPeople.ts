@@ -10,7 +10,11 @@ import type {
   OrganizationMember,
   WorkspaceMemberRole,
 } from "@/client"
-import { memberLabel, membershipLabel } from "@/features/organization/roles"
+import {
+  isManagementRole,
+  memberLabel,
+  membershipLabel,
+} from "@/features/organization/roles"
 import { looksLikeAddress, splitRecipients } from "@/shared/helpers/addresses"
 
 const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
@@ -24,10 +28,9 @@ const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
 const WORKSPACE_ROLE_DESCRIPTIONS: Readonly<
   Record<WorkspaceMemberRole, string>
 > = {
-  member:
-    "Creates their own API keys here. Sees this workspace’s sessions and spend.",
+  member: "Creates their own API keys here. Sees their own sessions and spend.",
   viewer:
-    "Sees this workspace’s sessions and spend. Cannot create API keys here, unless they are an owner or admin of the organization.",
+    "Sees their own sessions and spend. Cannot create API keys here, unless they are an owner or admin of the organization.",
   admin:
     "Adds and removes people here, changes their roles, and sets this workspace’s limits and providers.",
   owner: "The same as an admin, in this workspace.",
@@ -80,6 +83,33 @@ export function workspaceRoleOf(
 }
 
 /**
+ * Whether someone is a member of a workspace as an owner or admin of the
+ * organization alone, without having been added to it. The workspace's limit for
+ * each person reaches only people who were added.
+ */
+export function isInheritedMember(
+  member: Pick<OrganizationMember, "status" | "role" | "workspaces">,
+  workspaceId: string,
+): boolean {
+  return (
+    member.status === "active" &&
+    isManagementRole(member.role) &&
+    !(member.workspaces ?? []).some((one) => one.workspace_id === workspaceId)
+  )
+}
+
+/** Whether someone is in a workspace: added, invited, or by inheritance. */
+export function isInWorkspace(
+  member: OrganizationMember,
+  workspaceId: string,
+): boolean {
+  return (
+    workspaceRoleOf(member, workspaceId) !== undefined ||
+    isInheritedMember(member, workspaceId)
+  )
+}
+
+/**
  * Where someone's organization role changes what their workspace role gives
  * them. Writes (API keys, the Playground) let an organization owner or admin
  * through before the workspace role is read, so a workspace Viewer who manages
@@ -111,14 +141,12 @@ export function orgRoleNote(
 
 /**
  * What People shows in place of the workspace role for an organization owner
- * or admin, who manages every workspace whatever role they hold in one, or
- * undefined for anyone else. Their stored workspace role still exists; Edit
- * member on Members & roles is where it changes.
+ * or admin, who is a member of every workspace and manages it whatever role
+ * they were added with, or undefined for anyone else. A role they were added
+ * with still exists; Edit member on Members & roles is where it changes.
  */
 export function organizationManagerLabel(orgRole: string): string | undefined {
-  return orgRole === "owner" || orgRole === "admin"
-    ? `Organization ${orgRole}`
-    : undefined
+  return isManagementRole(orgRole) ? `Organization ${orgRole}` : undefined
 }
 
 /**
@@ -138,7 +166,7 @@ export function invitationExpired(
 
 /**
  * Every workspace name the roster mentions, by id: where each member is
- * placed, plus any the caller passes in (their own workspaces).
+ * placed, plus any the caller passes in (the ones they can open).
  */
 export function workspaceNames(
   members: readonly OrganizationMember[],
@@ -163,7 +191,7 @@ export function addableMembers(
     (member) =>
       member.status === "active" &&
       member.user_id &&
-      workspaceRoleOf(member, workspaceId) === undefined,
+      !isInWorkspace(member, workspaceId),
   )
 }
 
@@ -242,9 +270,7 @@ export function entryStatus(
   switch (step?.kind) {
     case "add":
       return {
-        word: organizationManagerLabel(step.orgRole)
-          ? `${organizationManagerLabel(step.orgRole)}, manages every workspace`
-          : "In the organization",
+        word: "In the organization",
         tone: "muted",
       }
     case "invite":
@@ -326,6 +352,9 @@ function pendingElsewhere(
   member: OrganizationMember,
   names: ReadonlyMap<string, string>,
 ): string {
+  if (isManagementRole(member.role)) {
+    return `Has a pending invitation as organization ${member.role}. They are in every workspace once they accept it.`
+  }
   const ids = (member.pending_workspaces ?? []).map((one) => one.workspace_id)
   const named = ids.flatMap((id) => {
     const name = names.get(id)
@@ -387,6 +416,12 @@ export function planAdditions({
     )
     if (member.status === "active" && holds) {
       plan.push({ kind: "skip", label, detail: "Already in this workspace." })
+    } else if (isInheritedMember(member, workspaceId)) {
+      plan.push({
+        kind: "skip",
+        label,
+        detail: `Already in this workspace: an organization ${member.role} is a member of every one.`,
+      })
     } else if (member.status === "active" && member.user_id) {
       plan.push({
         kind: "add",
@@ -498,9 +533,7 @@ export function additionResults({
           ? {
               label: step.label,
               status: "added",
-              detail: organizationManagerLabel(step.orgRole)
-                ? `${organizationManagerLabel(step.orgRole)}, manages every workspace.`
-                : orgRoleNote(step.orgRole, role)?.sentence,
+              detail: orgRoleNote(step.orgRole, role)?.sentence,
             }
           : { label: step.label, status: "failed", detail: error }
       }

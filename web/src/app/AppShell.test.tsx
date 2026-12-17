@@ -225,6 +225,7 @@ function renderShell(
     routes: [
       { path: "/", element: <div>HOME PAGE</div> },
       { path: "/organization", element: <div>ORG SETTINGS PAGE</div> },
+      { path: "/organization/members", element: <div>MEMBERS PAGE</div> },
       { path: "/invitations", element: <div>INVITATIONS PAGE</div> },
       {
         path: "/organization/provider-keys",
@@ -1037,8 +1038,7 @@ describe("AppShell entitlement gating", () => {
     mockMatchMedia(false)
     // A page someone may not use is not a refusal panel for them, and not the
     // deployment's "not available here" panel either, which would be false:
-    // the deployment serves it, to someone else. Their address goes Home, as
-    // an unknown one does.
+    // the deployment serves it, to someone else.
     await renderShell(bootstrap(), {
       url: "/admin/accounts",
       operator: false,

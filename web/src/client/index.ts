@@ -123,6 +123,7 @@ export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
 export type TraceSearchCharge = Schemas["SearchChargePublic"]
 export type TraceSearchChargeLine = Schemas["SearchChargeLinePublic"]
+export type UsageCost = Schemas["UsageCost"]
 export type UsageCount = Schemas["UsageCount"]
 export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
@@ -600,11 +601,11 @@ export type SwitchOrganizationRequest =
 export type OrganizationContext = Schemas["OrganizationMembershipContextPublic"]
 /** Who is signed in, as against what they may do: the person the chrome draws. */
 export type CallerIdentity = Schemas["CallerIdentityPublic"]
-// The caller's own workspace memberships, carried on the context so the shell
-// can seed its switcher from the call it already makes. Not a directory of the
-// organization's workspaces: listing those is a separate authorized read.
+/** A workspace the caller was added to, and the role they were given in it. */
 export type CallerWorkspaceMembership =
   Schemas["CallerWorkspaceMembershipPublic"]
+/** A workspace the caller is a member of, with the role they act with there. */
+export type CallerWorkspace = Schemas["CallerWorkspacePublic"]
 export type UpdateOrganizationRequest =
   Schemas["ActiveOrganizationUpdateRequest"]
 export type OrganizationMember = Schemas["ActiveOrganizationMemberPublic"]

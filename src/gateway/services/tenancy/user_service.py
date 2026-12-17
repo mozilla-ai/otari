@@ -62,6 +62,16 @@ _EMAIL_UNIQUE_INDEX = "ix_user_email"
 _TIMING_EQUALIZER = "otari:no-op-verification"  # pragma: allowlist secret
 
 
+async def _equalize_timing(db: AsyncSession) -> None:
+    """Pay the derivation cost of the path not taken, with no transaction of this call still open.
+
+    NOTE: deciding eligibility takes row locks, and a derivation under one holds them for its own
+    duration. The caller must have written nothing it still needs.
+    """
+    await db.rollback()
+    await verify_absent_password_async(_TIMING_EQUALIZER)
+
+
 async def authenticate(db: AsyncSession, *, email: str, password: str) -> User:
     """Every failure up to a wrong password raises the same ``InvalidCredentialsError`` and pays for
     a verification, hiding which accounts exist.
@@ -532,7 +542,7 @@ async def resend_verification_email(
         or not identity.is_active
         or not await unverified_identity_is_claimable(organizations, identity, open_signup=config.open_signup)
     ):
-        await verify_absent_password_async(_TIMING_EQUALIZER)
+        await _equalize_timing(db)
         return
 
     token = generate_token()
@@ -584,7 +594,7 @@ async def request_password_reset(
         or not await unverified_identity_is_claimable(organizations, identity, open_signup=config.open_signup)
         or await sso_enforcement.refuses_every_membership(user=identity)
     ):
-        await verify_absent_password_async(_TIMING_EQUALIZER)
+        await _equalize_timing(db)
         return
 
     token = generate_token()

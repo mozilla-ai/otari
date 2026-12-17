@@ -1,10 +1,11 @@
-"""Shared constants, state paths, KeyStore, manifest helpers, and error types for `otari_agent`."""
-
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import shlex
 import shutil
 import stat
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -80,11 +82,6 @@ _RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
 
 
 class SetupError(click.ClickException):
-    """A failure the person can act on, shown without a traceback.
-
-    `reason` is the machine-readable class of failure a background run records for `otari status`.
-    """
-
     def __init__(self, message: str, reason: str = "failed", next: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
@@ -99,13 +96,11 @@ def exit_code(reason: str) -> int:
 
 
 def failure_payload(reason: str, lead: str, next_command: str) -> dict[str, Any]:
-    """The one object a failure prints; its message ends with the command that resolves it."""
     message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
     return {"ok": False, "reason": reason, "message": message, "next": next_command}
 
 
 def fail_with_error(as_json: bool, error: SetupError) -> NoReturn:
-    """Report a setup failure the way the shared table says, and exit with its code."""
     next_command = error.next or REASON_NEXT.get(error.reason, NEXT_SETUP)
     failure = failure_payload(error.reason, error.format_message(), next_command)
     if as_json:
@@ -116,7 +111,6 @@ def fail_with_error(as_json: bool, error: SetupError) -> NoReturn:
 
 
 def flock_nb(descriptor: int) -> None:
-    """Take an exclusive lock without waiting; BlockingIOError when another process holds it."""
     if sys.platform == "win32":
         import msvcrt  # noqa: PLC0415
 
@@ -164,12 +158,10 @@ def manifest_path() -> Path:
 
 
 def pending_path() -> Path:
-    """The approval a background setup is waiting on, written before it waits so the caller can print the link."""
     return state_dir() / "pending-approval.json"
 
 
 def result_path() -> Path:
-    """How the last background setup ended, so `otari status` can report it after the process is gone."""
     return state_dir() / "last-setup.json"
 
 
@@ -194,7 +186,6 @@ def opencode_config_path() -> Path:
 
 
 def create_private(path: Path, text: str) -> bool:
-    """Write a file owner-only and whole, only when none is there yet; False when one already was."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -213,14 +204,13 @@ def create_private(path: Path, text: str) -> bool:
 
 
 def write_private(path: Path, text: str) -> None:
-    """Write a file owner-only and whole: a reader never sees a half-written manifest or key."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IRUSR | stat.S_IWUSR
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(descriptor, mode)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -247,15 +237,8 @@ def tilde(path: Path) -> str:
 
 
 def otari_binary_path() -> str:
-    """Absolute path to the otari binary this process was started through.
-
-    A hook subprocess (Claude Code's, Codex's) does not inherit an activated
-    shell's PATH, so the generated entry names the binary absolutely. argv[0]
-    is preferred and left unresolved: under Homebrew it is the stable
-    /opt/homebrew/bin/otari link, and resolving it would pin the entry to a
-    versioned Cellar path the next upgrade breaks. When argv[0] is not a file
-    named otari (python -m, a test runner), fall back to the console script
-    beside the running interpreter, which is where a venv install puts it.
+    """A hook subprocess lacks the shell's PATH, so argv[0] is kept unresolved: resolving it would
+    pin a Cellar path the next upgrade breaks.
     """
     if sys.argv and sys.argv[0]:
         invoked = Path(os.path.abspath(sys.argv[0]))
@@ -266,9 +249,12 @@ def otari_binary_path() -> str:
 
 @dataclass(frozen=True)
 class KeyStore:
-    """Where the key lives, and the shell command that prints it for a tool that asks."""
-
     url: str
+    recovery: bool = False
+
+    @property
+    def _service(self) -> str:
+        return f"{KEYCHAIN_SERVICE} recovery" if self.recovery else KEYCHAIN_SERVICE
 
     @property
     def uses_keychain(self) -> bool:
@@ -281,16 +267,15 @@ class KeyStore:
     @property
     def _file(self) -> Path:
         host = urllib.parse.urlparse(self.url).netloc.replace(":", "_") or "otari"
-        return state_dir() / "keys" / f"{host}.key"
+        return state_dir() / "keys" / (f"{host}.previous" if self.recovery else f"{host}.key")
 
     @property
     def where(self) -> str:
         return f"your macOS Keychain ({KEYCHAIN_SERVICE})" if self.uses_keychain else tilde(self._file)
 
     def helper_argv(self) -> list[str]:
-        """The command a tool runs to read the key; it prints the key and nothing else."""
         if self.uses_keychain:
-            return ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-w"]
+            return ["security", "find-generic-password", "-s", self._service, "-a", self.url, "-w"]
         if sys.platform == "win32":
             return [sys.executable, "-I", "-c", READ_KEY_SCRIPT, str(self._file)]
         return ["cat", str(self._file)]
@@ -302,7 +287,7 @@ class KeyStore:
         if self.uses_keychain:
             # Through stdin, not argv, so the key never shows in the process list.
             command = shlex.join(
-                ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-l", "Otari API key", "-w", key]
+                ["add-generic-password", "-U", "-s", self._service, "-a", self.url, "-l", "Otari API key", "-w", key]
             )
             done = subprocess.run(  # noqa: S603
                 ["security", "-i"], input=command + "\n", text=True, capture_output=True, check=False
@@ -315,19 +300,50 @@ class KeyStore:
     def load(self) -> str | None:
         if self.uses_keychain:
             done = subprocess.run(self.helper_argv(), text=True, capture_output=True, check=False)  # noqa: S603
-            return done.stdout.strip() or None if done.returncode == 0 else None
+            if done.returncode == 44:  # errSecItemNotFound (-25300) as a process exit status
+                return None
+            if done.returncode or not done.stdout.strip():
+                raise SetupError("Could not read the Otari key. Check access to your macOS Keychain and retry.")
+            return done.stdout.strip()
         try:
             return self._file.read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
 
+    def replace(self, previous: str | None, key: str, rollback: contextlib.ExitStack) -> None:
+        """Switch keys under the state lock, with the manifest as the commit point."""
+        if self.load() != previous:
+            raise SetupError("The Otari key changed. Run the command again.")
+        if previous == key:
+            return
+
+        def restore() -> None:
+            if self.load() == key:
+                if previous is None:
+                    self.forget()
+                else:
+                    self.save(previous)
+
+        manifest = read_manifest()
+        if previous and manifest.get("url") == self.url:
+            record = read_state(_recovery_path()) or {}
+            record["switch"] = _switch_proof(self.url, previous, key, manifest)
+            write_private(_recovery_path(), json.dumps(record))
+            KeyStore(self.url, recovery=True).save(previous)
+        rollback.callback(restore)
+        self.save(key)
+
     def forget(self) -> None:
         if self.uses_keychain:
-            subprocess.run(  # noqa: S603
-                ["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url],
+            done = subprocess.run(  # noqa: S603
+                ["security", "delete-generic-password", "-s", self._service, "-a", self.url],
                 capture_output=True,
                 check=False,
             )
+            if self.recovery and done.returncode not in (0, 44):
+                raise SetupError(
+                    "Could not clear the Otari recovery key. Check access to your macOS Keychain and retry."
+                )
         with contextlib.suppress(FileNotFoundError):
             self._file.unlink()
 
@@ -340,8 +356,164 @@ def read_manifest() -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def snapshot_id(url: str, key: str, text: str) -> str:
+    """Only reuse a complete snapshot written for this gateway and credential."""
+    return hmac.digest(key.encode(), f"{url}\0{text}".encode(), "sha256").hex()
+
+
+def _recovery_path() -> Path:
+    return state_dir() / "profile-recovery.json"
+
+
+def _switch_proof(url: str, previous: str, key: str, manifest: dict[str, Any]) -> str:
+    # Bind both credentials to this exact pre-commit manifest without putting either key in the journal.
+    prior = snapshot_id(url, previous, json.dumps(manifest, sort_keys=True))
+    return snapshot_id(url, key, "switch\0" + prior)
+
+
+def _clear_recovery() -> None:
+    journal = _recovery_path()
+    if journal.is_symlink() or not journal.is_file():
+        return
+    if (read_state(journal) or {}).get("switch") and (url := read_manifest().get("url")):
+        KeyStore(url, recovery=True).forget()
+    journal.unlink(missing_ok=True)
+
+
+def _save_recovery(originals: dict[Path, str | None], changes: dict[Path, str]) -> None:
+    """Retain only previously verified settings until the new manifest is committed."""
+    manifest = read_manifest()
+    url = manifest.get("url")
+    if not url or not (key := KeyStore(url).load()):
+        return
+    snapshots = manifest.get("picker_snapshots", {})
+    catalog = state_dir() / "codex-models.json"
+    backup = {}
+    for path, signature in (
+        (claude_settings_path(), snapshots.get("claude-code")),
+        (codex_profile_path(), snapshots.get("codex")),
+        (opencode_config_path(), manifest.get("opencode_snapshot")),
+    ):
+        text = originals.get(path)
+        if not signature or not text:
+            continue
+        files = {path: text}
+        if path == codex_profile_path() and "model_catalog_json =" in text:
+            models = originals.get(catalog)
+            if catalog not in changes and not catalog.is_symlink() and catalog.is_file():
+                models = catalog.read_text(encoding="utf-8", errors="replace")
+            if not models:
+                continue
+            files[catalog] = models
+        if signature != snapshot_id(url, key, "\0".join(files.values())):
+            continue
+        for file, old in files.items():
+            if file in changes and old != changes[file]:
+                backup[str(file)] = [old, hashlib.sha256(changes[file].encode()).hexdigest()]
+    if backup:
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        proof = snapshot_id(url, key, "recovery\0" + payload)
+        write_private(_recovery_path(), json.dumps({"files": backup, "proof": proof}))
+
+
+def recover_profiles() -> None:
+    """Recover a killed writer under the state lock, leaving later commits and manual edits alone."""
+    journal = _recovery_path()
+    if journal.is_symlink() or not journal.is_file():
+        return
+    record = read_state(journal) or {}
+    manifest = read_manifest()
+    url = manifest.get("url")
+    backup = record.get("files")
+    key = KeyStore(url).load() if url else None
+    if url and key and record.get("switch"):
+        previous = KeyStore(url, recovery=True).load()
+        if previous and record["switch"] == _switch_proof(url, previous, key, manifest):
+            KeyStore(url).save(previous)
+            key = previous
+    if url and key and isinstance(backup, dict):
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        if record.get("proof") == snapshot_id(url, key, "recovery\0" + payload):
+            paths = (
+                claude_settings_path(),
+                codex_profile_path(),
+                opencode_config_path(),
+                state_dir() / "codex-models.json",
+            )
+            for path in paths:
+                if str(path) not in backup or path.is_symlink() or not path.is_file():
+                    continue
+                old, digest = backup[str(path)]
+                current = path.read_text(encoding="utf-8", errors="replace")
+                if hashlib.sha256(current.encode()).hexdigest() == digest:
+                    write_private(path, old)
+    _clear_recovery()
+
+
+def _restore_profile(path: Path, text: str, original: str | None) -> None:
+    if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
+        return
+    if original is None:
+        path.unlink()
+    else:
+        write_private(path, original)
+
+
+@contextlib.contextmanager
+def publish_profiles(changes: dict[Path, str]) -> Iterator[contextlib.ExitStack]:
+    """Under the state lock, roll back changed files until the manifest rename commits them."""
+    manifest = manifest_path()
+    before = manifest.stat() if manifest.exists() else None
+    for path in changes:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise SetupError(f"Expected a regular file at {tilde(path)}. Move it aside and retry.")
+    originals = {
+        path: path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None for path in changes
+    }
+    if any(originals[path] != text for path, text in changes.items()):
+        _save_recovery(originals, changes)
+    rollback = contextlib.ExitStack()
+    finished = False
+    try:
+        for path, text in changes.items():
+            original = originals[path]
+            if original == text:
+                continue
+            rollback.callback(_restore_profile, path, text, original)
+            write_private(path, text)
+        yield rollback
+        finished = True
+    except BaseException:
+        after = manifest.stat() if manifest.exists() else None
+        if after is None or (before is not None and os.path.samestat(before, after)):
+            rollback.close()
+        finished = True
+        raise
+    finally:
+        if finished:
+            _clear_recovery()
+
+
+KEY_REFRESH_NOTICE = "Launch each coding tool through Otari while online to save its model list for the new key."
+
+
+def rotate_key(store: KeyStore, previous: str, key: str, *, expires_at: str | None, manage_url: str) -> None:
+    """A new credential must discover its own models before offline use."""
+    with publish_profiles({}) as rollback:
+        store.replace(previous, key, rollback)
+        if read_manifest().get("url") not in (None, store.url):
+            return
+        update_manifest(
+            expires_at=expires_at,
+            picker_generation=secrets.token_hex(16),
+            opencode_snapshot=None,
+            picker_snapshots=None,
+            environment_picker=None,
+            **({"manage_url": manage_url} if manage_url else {}),
+        )
+
+
 def update_manifest(**fields: Any) -> None:
-    """Change some fields of the setup file and keep the rest; a field set to None is removed."""
     document = read_manifest()
     for name, value in fields.items():
         if value is None:
@@ -352,7 +524,6 @@ def update_manifest(**fields: Any) -> None:
 
 
 def claude_router_key(key: str) -> None:
-    """Hand a new key to the otari-router plugin, which keeps its own copy, when routing is on in Claude Code."""
     if "claude-code" not in (read_manifest().get("routing") or {}) or shutil.which("claude") is None:
         return
     subprocess.run(  # noqa: S603
@@ -365,7 +536,6 @@ def claude_router_key(key: str) -> None:
 
 
 def receipts_on() -> bool:
-    """Whether `otari receipts on` was run on this machine."""
     return bool(read_manifest().get("receipts"))
 
 
@@ -380,7 +550,6 @@ def _is_receipts_hook(item: Any) -> bool:
 
 
 def _without_receipts_hook(entry: Any) -> Any:
-    """A matcher group without the receipts handler, or None when that was all it held."""
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return entry
     kept = [item for item in entry["hooks"] if not _is_receipts_hook(item)]
@@ -390,11 +559,7 @@ def _without_receipts_hook(entry: Any) -> Any:
 
 
 def with_receipts(document: dict[str, Any], *, on: bool) -> dict[str, Any]:
-    """Claude Code's Otari settings with the branch report turned on or off, everything else as it was.
-
-    The hook entry carries `--task-only`, so it reports and reads no guardrail: a repository's guardrail
-    is still enforced only where `otari hook setup` registered it.
-    """
+    """The receipts hook entry carries `--task-only`, so it reports and enforces no guardrail."""
     document = json.loads(json.dumps(document))
     env = document.setdefault("env", {})
     hooks = document.setdefault("hooks", {})
@@ -427,7 +592,6 @@ def auth_headers(key: str) -> dict[str, str]:
 
 
 def expiry_for(expiration: str, issued: dict[str, Any]) -> str | None:
-    """When the key is expected to stop working: the gateway's word, else the lifetime asked for."""
     if issued.get("expires_in"):
         lifetime: timedelta | None = timedelta(seconds=int(issued["expires_in"]))
     else:
@@ -457,8 +621,8 @@ def is_expired(expires_at: str | None) -> bool:
 
 
 def format_usd(amount: float) -> str:
-    # Whole cents read as money. Anything finer keeps six places, so one small
-    # request visibly moves the amount left.
+    # Whole cents read as money; finer amounts keep six places so one small request visibly moves
+    # the amount left.
     if round(amount, 2) == round(amount, 6):
         return f"${amount:.2f}"
     return f"${amount:.6f}"

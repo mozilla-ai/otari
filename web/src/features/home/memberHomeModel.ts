@@ -183,7 +183,7 @@ export function memberLimitNote(
   if (limit.kind === "none") return undefined
   if (limit.count > 1) return `The tightest of ${limit.count} limits on you.`
   return limit.isEveryone
-    ? `Everyone in ${workspace} has this limit.`
+    ? `The limit for each person in ${workspace}.`
     : "Set on you by an owner or admin."
 }
 

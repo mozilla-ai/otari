@@ -1,5 +1,3 @@
-"""Shared `pi` CLI discovery, semver parsing, and `pi-otari` package inspection."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +67,6 @@ def pi_otari_version() -> tuple[int, ...] | None:
 
 
 def pi_package_listed(extension: str = PI_OTARI_SOURCE) -> bool:
-    """Whether pi's settings list this package, as a string or a `{"source": ...}` entry, pinned or not."""
     try:
         packages = read_json_dict(pi_settings_path()).get("packages", [])
     except SetupError:
@@ -82,7 +79,6 @@ def pi_package_listed(extension: str = PI_OTARI_SOURCE) -> bool:
 
 
 def pi_user_extension(listing: str) -> PiExtensionInstall | None:
-    """The pi-otari entry under `pi list`'s "User packages:" heading, with the version its install directory holds."""
     in_user_section = False
     ours = False
     source: str | None = None

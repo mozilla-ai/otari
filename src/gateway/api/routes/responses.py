@@ -27,6 +27,7 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
@@ -51,6 +52,7 @@ from gateway.api.routes._pipeline import (
     ToolContext,
     claim_deferred_sponsorship,
     domain_error,
+    names_stored_provider_state,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -66,7 +68,7 @@ from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage
+from gateway.core.usage import GatewayUsage, folded_code_sessions
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
@@ -99,6 +101,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    provider_code_containers,
     provider_web_searches,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
@@ -202,7 +205,11 @@ def _with_codex_extra_body(fields: dict[str, Any], provider: LLMProvider) -> dic
 
 
 def _usage_to_completion_usage(
-    usage: ResponseUsage | OpenResponsesUsage | None, *, service_tier: str | None = None, provider_searches: int = 0
+    usage: ResponseUsage | OpenResponsesUsage | None,
+    *,
+    service_tier: str | None = None,
+    provider_searches: int = 0,
+    provider_code: int = 0,
 ) -> CompletionUsage | None:
     if usage is None:
         return None
@@ -219,15 +226,18 @@ def _usage_to_completion_usage(
         reasoning_tokens=getattr(output_details, "reasoning_tokens", 0) or 0,
         image_output_tokens=getattr(output_details, "image_tokens", None) or 0,
         provider_web_searches=provider_searches,
+        provider_code_executions=provider_code,
         service_tier=service_tier,
     )
 
 
 def _response_usage(response: Any) -> CompletionUsage | None:
+    usage = getattr(response, "usage", None)
     return _usage_to_completion_usage(
-        getattr(response, "usage", None),
+        usage,
         service_tier=_served_tier(response),
         provider_searches=provider_web_searches(response),
+        provider_code=folded_code_sessions(usage) or len(provider_code_containers(response)),
     )
 
 
@@ -448,6 +458,7 @@ BACKGROUND_REFUSED_DETAIL = (
 
 
 @router.post("/responses", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_response(
     raw_request: Request,
     response: FastAPIResponse,
@@ -592,6 +603,13 @@ async def create_response(
         model_provider=model_provider,
         billing=billing,
         defer_sponsorship_claim=True,
+        stored_state=names_stored_provider_state(
+            {
+                "previous_response_id": request_body.previous_response_id,
+                "conversation": request_body.conversation,
+                "input_data": strip_gateway_minted_items(request_body.input),
+            }
+        ),
     )
     provider, model = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs
