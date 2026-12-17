@@ -17,9 +17,9 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import USER_MISMATCH_END_USER_DETAIL, bounded_body
 from gateway.api.routes._request_body import MULTIPART_OVERHEAD_BYTES, form_field
-from gateway.core.config import GatewayConfig
+from gateway.core.config import END_USER_BUDGET_HEADER, GatewayConfig
 from gateway.core.error_codes import USER_MISMATCH, error_headers
-from gateway.exceptions.budget_exceptions import EndUserNotFoundError
+from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserError, EndUserNotFoundError
 from gateway.exceptions.files_exceptions import FilesDisabledError
 from gateway.models.api_keys import APIKey
 from gateway.schemas.files import (
@@ -153,6 +153,7 @@ async def _owner(
     budgets: BudgetServiceDep,
     *,
     create: bool = False,
+    requested_budget_id: str | None = None,
 ) -> str:
     """Only an upload creates the end user; any other verb naming an end user the key never used is
     a 404.
@@ -160,8 +161,13 @@ async def _owner(
     api_key, _is_master_key = auth_result
     if api_key is not None and user is not None and names_end_user(api_key, user):
         if create:
-            return (await budgets.resolve_end_user(api_key=api_key, external_id=user)).user_id
+            end_user = await budgets.resolve_end_user(
+                api_key=api_key, external_id=user, requested_budget_id=requested_budget_id
+            )
+            return end_user.user_id
         return (await budgets.get_end_user(api_key=api_key, external_id=user)).user_id
+    if requested_budget_id:
+        raise EndUserBudgetWithoutEndUserError()
     return _resolve_user(auth_result, user, config)
 
 
@@ -231,7 +237,14 @@ async def create_file(
         user = form_field(form, "user", _OPTIONAL_STRING_ADAPTER)
         record = await files.store(
             NewFile(
-                user_id=await _owner(auth_result, user, config, budgets, create=True),
+                user_id=await _owner(
+                    auth_result,
+                    user,
+                    config,
+                    budgets,
+                    create=True,
+                    requested_budget_id=raw_request.headers.get(END_USER_BUDGET_HEADER) or None,
+                ),
                 workspace_id=_request_workspace_id(auth_result),
                 filename=file.filename,
                 content_type=file.content_type,
