@@ -245,6 +245,12 @@ def migrate(
         click.echo(f"Invalid revision format: {revision}", err=True)
         sys.exit(1)
 
+    if not check:
+        ctx = click.get_current_context()
+        for name in ("timeout", "interval"):
+            if ctx.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE:
+                raise click.UsageError(f"--{name} only applies with --check")
+
     if check:
         if timeout < 0:
             raise click.BadParameter("must be >= 0", param_hint="'--timeout'")
@@ -253,7 +259,7 @@ def migrate(
 
         from alembic.util import CommandError
 
-        from gateway.core.migration_check import wait_for_migrations
+        from gateway.core.migration_check import MigrationState, wait_for_migrations
 
         click.echo(f"Checking migrations on: {redact_url_secrets(gateway_config.database_url)}")
         try:
@@ -262,6 +268,7 @@ def migrate(
                 revision=revision,
                 timeout_s=timeout,
                 interval_s=interval,
+                connect_timeout_s=gateway_config.db_connect_timeout,
                 on_wait=lambda pending: click.echo(f"{pending.message}; waiting..."),
             )
         except CommandError as exc:
@@ -272,7 +279,8 @@ def migrate(
             click.echo(f"Migration check passed: {outcome.message}")
             return
 
-        suffix = f" after {timeout:g}s" if timeout > 0 else ""
+        waited = timeout > 0 and outcome.state is not MigrationState.FOREIGN
+        suffix = f" after {timeout:g}s" if waited else ""
         click.echo(f"Migration check failed{suffix}: {outcome.message}", err=True)
         sys.exit(1)
 

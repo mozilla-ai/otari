@@ -207,10 +207,14 @@ def _holds_encrypted_secrets(connection: Connection) -> bool:
     return False
 
 
+def shipped_alembic_dir() -> Path:
+    """The `alembic/` directory beside the source tree, as the image lays it out."""
+    return Path(__file__).resolve().parents[3] / "alembic"
+
+
 def _run_migrations(database_url: str) -> None:
     alembic_cfg = Config()
-    alembic_dir = Path(__file__).resolve().parents[3] / "alembic"
-    alembic_cfg.set_main_option("script_location", str(alembic_dir))
+    alembic_cfg.set_main_option("script_location", str(shipped_alembic_dir()))
     # set_main_option stores the value in a configparser.ConfigParser, whose
     # interpolation treats a lone "%" as the start of a variable reference. A
     # URL-decoded password containing "%" (e.g. from an encoded "+") then
