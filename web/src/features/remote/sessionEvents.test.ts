@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { answeredTurn, remoteEvents } from "@/tests/remoteFixtures"
 
-import { transcriptOf } from "./sessionEvents"
+import { runningTurnOf, transcriptOf } from "./sessionEvents"
 
 describe("transcriptOf", () => {
   it("shows each prompt and the agent's whole reply once", () => {
@@ -117,5 +117,22 @@ describe("transcriptOf", () => {
       },
       { kind: "note", text: "Session closed", isFailure: false },
     ])
+  })
+})
+
+describe("runningTurnOf", () => {
+  it("knows which turn is still running", () => {
+    const [started, delta] = answeredTurn("turn_2", "Go on", "More")
+    const done = remoteEvents(answeredTurn("turn_1", "Hi", "Hello"))
+
+    expect(runningTurnOf(done)).toBeUndefined()
+    expect(runningTurnOf([...done, ...remoteEvents([started, delta], 6)])).toBe(
+      "cmd_turn_2",
+    )
+    expect(
+      runningTurnOf(
+        remoteEvents([started, { type: "turn.interrupted", turn: "turn_2" }]),
+      ),
+    ).toBeUndefined()
   })
 })

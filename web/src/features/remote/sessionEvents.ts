@@ -111,6 +111,29 @@ export function transcriptOf(
   return entries
 }
 
+/**
+ * The command id of the turn still running at the end of `events`, or
+ * undefined when none is.
+ */
+export function runningTurnOf(
+  events: readonly RemoteEvent[],
+): string | undefined {
+  let running: string | undefined
+  for (const event of events) {
+    if (event.type === "turn.started") running = event.payload.command_id
+    else if (TURN_ENDS.has(event.type)) running = undefined
+  }
+  return running
+}
+
+const TURN_ENDS = new Set<RemoteEvent["type"]>([
+  "turn.completed",
+  "turn.interrupted",
+  "turn.failed",
+  "session.failed",
+  "session.closed",
+])
+
 export const STATE_LABELS: Record<RemoteSessionState, string> = {
   created: "Starting",
   ready: "Ready",

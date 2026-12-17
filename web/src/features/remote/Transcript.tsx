@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react"
+
 import { Dot } from "@/design-system/indicators/Dot"
 
 import type { TranscriptEntry } from "./sessionEvents"
@@ -17,22 +19,59 @@ export function Transcript({
 }: {
   entries: readonly TranscriptEntry[]
 }) {
-  if (entries.length === 0) {
-    return (
-      <p className="text-sm text-muted">
-        Nothing has happened in this session yet.
-      </p>
-    )
-  }
+  const end = useFollowLatest(entries)
   return (
-    <ol aria-label="Transcript" className="flex flex-col gap-4">
-      {entries.map((entry) => (
-        <li key={entry.key}>
-          <Entry entry={entry} />
-        </li>
-      ))}
-    </ol>
+    <div>
+      {entries.length === 0 ? (
+        <p className="text-sm text-muted">
+          Nothing has happened in this session yet.
+        </p>
+      ) : (
+        <ol aria-label="Transcript" className="flex flex-col gap-4">
+          {entries.map((entry) => (
+            <li key={entry.key}>
+              <Entry entry={entry} />
+            </li>
+          ))}
+        </ol>
+      )}
+      <div aria-hidden ref={end} />
+    </div>
   )
+}
+
+// How close to the bottom, in pixels, still counts as reading the latest.
+const PINNED_WITHIN_PX = 80
+
+/**
+ * Keeps the newest text in view while the reader is at the bottom of the
+ * page, and leaves them where they are once they scroll up to read back. The
+ * page scrolls inside the shell's `main`, not the window.
+ */
+function useFollowLatest(entries: readonly TranscriptEntry[]) {
+  const end = useRef<HTMLDivElement>(null)
+  const isPinned = useRef(true)
+  const last = entries.at(-1)
+  const lastLength = last && "text" in last ? last.text.length : 0
+
+  useEffect(() => {
+    const scroller = end.current?.closest("main")
+    if (!scroller) return
+    const onScroll = () => {
+      const distance =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+      isPinned.current = distance <= PINNED_WITHIN_PX
+    }
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    return () => scroller.removeEventListener("scroll", onScroll)
+  }, [])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the transcript grows, which these two measure
+  useEffect(() => {
+    if (isPinned.current) end.current?.scrollIntoView({ block: "end" })
+  }, [entries.length, lastLength])
+
+  return end
 }
 
 function Entry({ entry }: { entry: TranscriptEntry }) {
