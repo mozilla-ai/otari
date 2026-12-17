@@ -22,9 +22,7 @@ CommandId = Annotated[
         description="Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
     ),
 ]
-ErrorCode = Annotated[
-    str, Field(pattern=r"^[a-z][a-z0-9_.]{0,63}$", description="A failure tag, never a message.")
-]
+ErrorCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.]{0,63}$", description="A failure tag, never a message.")]
 Text = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
 Summary = Annotated[str, Field(min_length=1, max_length=MAX_SUMMARY_CHARS)]
 
