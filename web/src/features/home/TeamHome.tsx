@@ -82,6 +82,7 @@ import {
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
 /** Rows shown before the rest folds behind "Show all". */
 const TOP_ROWS = 5
@@ -633,6 +634,7 @@ export function TeamHome({
               value={period}
               onChange={(next) => {
                 refreshClock()
+                rememberPeriod(next)
                 patch({ period: next })
               }}
             />

@@ -1,42 +1,37 @@
+import {
+  readRememberedChoice,
+  rememberChoice,
+} from "@/shared/helpers/rememberedChoice"
 import type { DashboardSearch } from "@/shared/helpers/search"
 import { findPreset } from "@/shared/helpers/timeRange"
 import { type ObserveView, rangesFor } from "./observeSearch"
 
-// The time range preset this browser last picked, per view. A range is where
-// this tab left off, so it is browser storage, and every access is best-effort:
-// without it a view opens on its own default.
+// The time range preset this browser last picked on Requests or Sessions. The
+// two are tabs of one view that already carry a window between them, so they
+// share one memory.
 //
 // Presets only. A custom window is two absolute dates, which are stale the next
 // day; the preset is the habit worth keeping.
 
 type RememberedView = Exclude<ObserveView, "usage">
 
-const KEY_PREFIX = "otari.observe.range."
+const STORAGE_KEY = "otari.observe.range"
 
-const storageKey = (view: RememberedView) => `${KEY_PREFIX}${view}`
-
-/** The view's last picked preset key, or undefined when none is stored or valid. */
+/** The last picked preset key if this view offers it, else undefined. */
 export function readRememberedRange(view: RememberedView): string | undefined {
-  try {
-    const key = window.localStorage.getItem(storageKey(view))
-    return key && findPreset(rangesFor(view).presets, key) ? key : undefined
-  } catch {
-    // A private window or a blocked-storage policy throws.
-    return undefined
-  }
+  return readRememberedChoice(
+    STORAGE_KEY,
+    (key) => findPreset(rangesFor(view).presets, key) !== undefined,
+  )
 }
 
-/** Remember the preset the view was last switched to. Best-effort. */
-export function rememberRange(view: RememberedView, key: string): void {
-  try {
-    window.localStorage.setItem(storageKey(view), key)
-  } catch {
-    // Quota or a blocked policy: the next visit opens on the default.
-  }
+/** Remember the preset the user switched to. Best-effort. */
+export function rememberRange(key: string): void {
+  rememberChoice(STORAGE_KEY, key)
 }
 
 /**
- * The search a view should be opened with so it lands on its remembered preset,
+ * The search a view should be opened with so it lands on the remembered preset,
  * or undefined when the URL already names a window or nothing differs from the
  * default. Any `range`, `start_date` or `end_date` in the URL wins.
  */

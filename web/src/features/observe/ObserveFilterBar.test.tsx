@@ -333,7 +333,7 @@ describe("ObserveFilterBar time range", () => {
     expect(urlParams().has("page")).toBe(false)
   })
 
-  it("remembers a preset per view, never a custom window or Usage's range", async () => {
+  it("remembers a preset picked on either view, never a custom window or Usage's range", async () => {
     const user = userEvent.setup()
     mockApi({ rows: [entry()] })
     localStorage.clear()
@@ -341,35 +341,31 @@ describe("ObserveFilterBar time range", () => {
     await renderBar("requests")
     await pickOption(user, "Time range", "7d")
     await waitFor(() => expect(urlParams().get("range")).toBe("7d"))
-    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
-    expect(localStorage.getItem("otari.observe.range.sessions")).toBeNull()
+    expect(localStorage.getItem("otari.observe.range")).toBe("7d")
 
     cleanup()
     await renderBar("sessions")
     await pickOption(user, "Time range", "30d")
     await waitFor(() => expect(urlParams().get("range")).toBe("30d"))
-    expect(localStorage.getItem("otari.observe.range.sessions")).toBe("30d")
-    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
+    expect(localStorage.getItem("otari.observe.range")).toBe("30d")
 
     cleanup()
     await renderBar("usage")
     await pickOption(user, "Time range", "90d")
     await waitFor(() => expect(urlParams().get("range")).toBe("90d"))
-    expect(localStorage.getItem("otari.observe.range.usage")).toBeNull()
-    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
-    expect(localStorage.getItem("otari.observe.range.sessions")).toBe("30d")
+    expect(localStorage.getItem("otari.observe.range")).toBe("30d")
   })
 
   it("remembers picking the default too", async () => {
     const user = userEvent.setup()
     mockApi({ rows: [entry()] })
-    localStorage.setItem("otari.observe.range.requests", "7d")
+    localStorage.setItem("otari.observe.range", "7d")
 
     await renderBar("requests", "?range=7d")
     await pickOption(user, "Time range", "24h")
 
     await waitFor(() => expect(urlParams().get("range")).toBe("24h"))
-    expect(localStorage.getItem("otari.observe.range.requests")).toBe("24h")
+    expect(localStorage.getItem("otari.observe.range")).toBe("24h")
   })
 
   it("still switches the range when storage is blocked", async () => {

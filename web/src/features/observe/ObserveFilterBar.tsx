@@ -128,7 +128,7 @@ export function ObserveFilterBar({
   ]
   const pickRange = (value: string) => {
     if (value === CUSTOM) return
-    if (view !== "usage") rememberRange(view, value)
+    if (view !== "usage") rememberRange(value)
     patch(
       value === TODAY
         ? { range: "", start_date: localMidnightIso(), end_date: "" }

@@ -18,12 +18,11 @@ afterEach(() => {
 })
 
 describe("remembered range", () => {
-  it("reads back what was remembered, per view", () => {
-    rememberRange("requests", "7d")
-    rememberRange("sessions", "1h")
+  it("reads back what was remembered", () => {
+    rememberRange("7d")
 
     expect(readRememberedRange("requests")).toBe("7d")
-    expect(readRememberedRange("sessions")).toBe("1h")
+    expect(readRememberedRange("sessions")).toBe("7d")
   })
 
   it("remembers nothing until a preset is picked", () => {
@@ -31,21 +30,13 @@ describe("remembered range", () => {
     expect(readRememberedRange("sessions")).toBeUndefined()
   })
 
-  it("leaves another view's memory alone", () => {
-    rememberRange("requests", "7d")
-
-    expect(readRememberedRange("sessions")).toBeUndefined()
-  })
-
   it("ignores a stored value that is not one of the view's presets", () => {
-    localStorage.setItem("otari.observe.range.requests", "12mo")
-    localStorage.setItem("otari.observe.range.sessions", "custom")
+    for (const stored of ["12mo", "custom", "", "nope"]) {
+      localStorage.setItem("otari.observe.range", stored)
 
-    expect(readRememberedRange("requests")).toBeUndefined()
-    expect(readRememberedRange("sessions")).toBeUndefined()
-
-    localStorage.setItem("otari.observe.range.requests", "")
-    expect(readRememberedRange("requests")).toBeUndefined()
+      expect(readRememberedRange("requests")).toBeUndefined()
+      expect(readRememberedRange("sessions")).toBeUndefined()
+    }
   })
 
   it("falls back when storage throws on read or write", () => {
@@ -56,7 +47,7 @@ describe("remembered range", () => {
       throw new DOMException("full", "QuotaExceededError")
     })
 
-    expect(() => rememberRange("requests", "7d")).not.toThrow()
+    expect(() => rememberRange("7d")).not.toThrow()
     expect(readRememberedRange("requests")).toBeUndefined()
     expect(searchWithRememberedRange("requests", {})).toBeUndefined()
   })
@@ -64,7 +55,7 @@ describe("remembered range", () => {
 
 describe("searchWithRememberedRange", () => {
   it("adds the remembered preset to a search that names no window", () => {
-    rememberRange("requests", "7d")
+    rememberRange("7d")
 
     expect(
       searchWithRememberedRange("requests", { model: "gpt-4o", page: "2" }),
@@ -76,13 +67,13 @@ describe("searchWithRememberedRange", () => {
   })
 
   it("leaves the default alone when that is what was remembered", () => {
-    rememberRange("requests", "24h")
+    rememberRange("24h")
 
     expect(searchWithRememberedRange("requests", {})).toBeUndefined()
   })
 
   it("lets a range, a start or an end in the URL win", () => {
-    rememberRange("requests", "7d")
+    rememberRange("7d")
 
     for (const search of [
       { range: "30d" },
@@ -95,11 +86,10 @@ describe("searchWithRememberedRange", () => {
     }
   })
 
-  it("applies each view's own memory", () => {
-    rememberRange("requests", "7d")
-    rememberRange("sessions", "all")
+  it("applies the one memory to both views", () => {
+    rememberRange("all")
 
-    expect(searchWithRememberedRange("requests", {})).toEqual({ range: "7d" })
+    expect(searchWithRememberedRange("requests", {})).toEqual({ range: "all" })
     expect(searchWithRememberedRange("sessions", {})).toEqual({ range: "all" })
   })
 })
@@ -124,8 +114,7 @@ async function open(url: string) {
 
 describe("opening Requests and Sessions", () => {
   it("lands on the remembered preset before the page mounts, in place", async () => {
-    rememberRange("requests", "7d")
-    rememberRange("sessions", "1h")
+    rememberRange("7d")
 
     const requests = await open("/requests?model=gpt-4o")
     expect(requests.path).toBe("/requests")
@@ -134,12 +123,12 @@ describe("opening Requests and Sessions", () => {
 
     const sessions = await open("/traces")
     expect(sessions.path).toBe("/traces")
-    expect(sessions.search).toEqual({ range: "1h" })
+    expect(sessions.search).toEqual({ range: "7d" })
     expect(sessions.entries).toBe(1)
   })
 
   it("keeps a link's own window", async () => {
-    rememberRange("requests", "7d")
+    rememberRange("7d")
 
     expect((await open("/requests?range=30d")).search).toEqual({
       range: "30d",
@@ -150,7 +139,7 @@ describe("opening Requests and Sessions", () => {
   })
 
   it("follows the old Activity path onto the remembered preset", async () => {
-    rememberRange("requests", "7d")
+    rememberRange("7d")
 
     const landed = await open("/activity")
     expect(landed.path).toBe("/requests")

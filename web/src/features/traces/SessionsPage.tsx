@@ -441,7 +441,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             }
             onPreset={(preset) => {
               pendingSelection.current = ""
-              rememberRange("sessions", preset.key)
+              rememberRange(preset.key)
               url.patch({
                 range: preset.key,
                 start_date: "",
