@@ -1,5 +1,5 @@
 import { useLocation } from "@tanstack/react-router"
-import { screen, waitFor } from "@testing-library/react"
+import { cleanup, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -331,6 +331,58 @@ describe("ObserveFilterBar time range", () => {
     expect(urlParams().has("start_date")).toBe(false)
     expect(urlParams().has("end_date")).toBe(false)
     expect(urlParams().has("page")).toBe(false)
+  })
+
+  it("remembers a preset per view, never a custom window or Usage's range", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [entry()] })
+    localStorage.clear()
+
+    await renderBar("requests")
+    await pickOption(user, "Time range", "7d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("7d"))
+    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
+    expect(localStorage.getItem("otari.observe.range.sessions")).toBeNull()
+
+    cleanup()
+    await renderBar("sessions")
+    await pickOption(user, "Time range", "30d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("30d"))
+    expect(localStorage.getItem("otari.observe.range.sessions")).toBe("30d")
+    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
+
+    cleanup()
+    await renderBar("usage")
+    await pickOption(user, "Time range", "90d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("90d"))
+    expect(localStorage.getItem("otari.observe.range.usage")).toBeNull()
+    expect(localStorage.getItem("otari.observe.range.requests")).toBe("7d")
+    expect(localStorage.getItem("otari.observe.range.sessions")).toBe("30d")
+  })
+
+  it("remembers picking the default too", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [entry()] })
+    localStorage.setItem("otari.observe.range.requests", "7d")
+
+    await renderBar("requests", "?range=7d")
+    await pickOption(user, "Time range", "24h")
+
+    await waitFor(() => expect(urlParams().get("range")).toBe("24h"))
+    expect(localStorage.getItem("otari.observe.range.requests")).toBe("24h")
+  })
+
+  it("still switches the range when storage is blocked", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [entry()] })
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+
+    await renderBar("requests")
+    await pickOption(user, "Time range", "7d")
+
+    await waitFor(() => expect(urlParams().get("range")).toBe("7d"))
   })
 
   it("offers Today on Usage as the local day so far", async () => {
