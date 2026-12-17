@@ -19,6 +19,7 @@ from gateway.models import (  # noqa: F401
     provider_keys,
     providers,
     rate_limits,
+    remote,
     routing,
     tenancy,
     tools,

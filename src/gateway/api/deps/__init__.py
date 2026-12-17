@@ -149,6 +149,7 @@ from gateway.api.deps.ports import (
     get_telemetry_storage_port,
     model_provider_port_on,
 )
+from gateway.api.deps.remote import build_remote_session_service
 from gateway.api.deps.routing import (
     CallerWorkspaceDep,
     SubagentDecisionServiceDep,
@@ -1136,6 +1137,7 @@ __all__ = [
     "build_invitation_link",
     "build_mcp_catalog_service",
     "build_personal_access_token_service",
+    "build_remote_session_service",
     "build_search_tool_refresh",
     "build_search_tool_service",
     "build_batch_results_service",

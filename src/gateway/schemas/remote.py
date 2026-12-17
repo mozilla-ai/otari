@@ -6,13 +6,14 @@ renders it as text, never as markup.
 
 from typing import Annotated, Final, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
-from gateway.models.remote import ApprovalOutcome, RemoteCommandKind, RemoteEventType
+from gateway.models.remote import ApprovalOutcome, RemoteCommandKind, RemoteEventType, RemoteSessionState
 
 REMOTE_SCHEMA_VERSION: Final = 1
 MAX_TEXT_CHARS = 64_000
 MAX_SUMMARY_CHARS = 500
+MAX_EVENTS_PER_BATCH = 100
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 CommandId = Annotated[
@@ -242,3 +243,40 @@ class AgentDescriptor(BaseModel):
     agent: Identifier
     label: str = Field(min_length=1, max_length=64)
     capabilities: AgentCapabilities
+
+
+class RunnerEvent(BaseModel):
+    """An event as a runner reports it: the gateway gives it its session and sequence, then checks the
+    payload against the event's type.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: Identifier = Field(description="Chosen by the runner. A resent event keeps its id and is recorded once.")
+    type: RemoteEventType
+    occurred_at: AwareDatetime
+    turn_id: Identifier | None = None
+    payload: dict[str, JsonValue]
+
+
+class RemoteRunnerPublic(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    label: str
+
+
+class RemoteSessionPublic(BaseModel):
+    """A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    runner_id: str
+    project_id: str
+    agent: str
+    model: str | None
+    state: RemoteSessionState
+    last_sequence: int
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
