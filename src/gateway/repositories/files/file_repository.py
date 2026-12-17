@@ -70,7 +70,7 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         self._users = UserAccessRepository(uow)
 
     async def owner_exists(self, user_id: str) -> bool:
-        return await self._users.exists(user_id)
+        return await self._users.is_live(user_id)
 
     async def add(self, record: FileObject) -> None:
         self.db.add(record)

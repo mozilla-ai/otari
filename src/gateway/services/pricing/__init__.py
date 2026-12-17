@@ -10,6 +10,7 @@ from gateway.services.pricing._price_rules import (
 from gateway.services.pricing._slot_pricing import (
     UNIT_METER,
     Quantities,
+    block_is_free,
     estimate_slot_cost,
     price_slot,
     search_rate,
@@ -110,6 +111,7 @@ __all__ = [
     "apply_rules",
     "billed_provider_searches",
     "bills_searches_per_request",
+    "block_is_free",
     "billed_search_units",
     "bundled_catalog",
     "bundled_generation",

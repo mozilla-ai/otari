@@ -35,6 +35,7 @@ from gateway.services.pricing import (
     ToolRateLookup,
     active_timeline,
     billed_search_units,
+    block_is_free,
     charge_tool_calls,
     has_completion_meter,
     paid_by_the_deployment,
@@ -551,14 +552,14 @@ async def current_rates_page(
 
 
 def is_free_pricing(pricing: ModelPricing | None) -> bool:
-    """A rate is free only when nothing it bills has a price: cache reads, cache writes and every
-    tier bill on their own even when the text rates are zero.
+    """A rate is free only when nothing it bills has a price: cache, tier and ``rates`` block
+    prices bill on their own even when the text rates are zero.
     """
-    if pricing is None:
+    if pricing is None or any(to_decimal(getattr(pricing, field)) for field in RATE_FIELDS):
         return False
     tiers = [tier for tier in pricing.pricing_tiers or () if isinstance(tier, dict)]
-    return all(not to_decimal(getattr(pricing, field)) for field in RATE_FIELDS) and all(
-        not to_decimal(tier.get(field)) for tier in tiers for field in RATE_FIELDS
+    return all(not to_decimal(tier.get(field)) for tier in tiers for field in RATE_FIELDS) and block_is_free(
+        pricing.rates
     )
 
 

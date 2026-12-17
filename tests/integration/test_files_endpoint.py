@@ -533,6 +533,25 @@ def test_a_master_key_upload_naming_an_unknown_user_is_a_404(
     assert up.headers.get(ERROR_CODE_HEADER) == USER_NOT_FOUND
 
 
+def test_a_master_key_upload_naming_a_deleted_user_is_a_404(
+    client: TestClient, master_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    created = client.post(f"{API_ROOT}/users", json={"user_id": "gone-user"}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    deleted = client.delete(f"{API_ROOT}/users/gone-user", headers=master_key_header)
+    assert deleted.status_code in (200, 204), deleted.text
+
+    up = client.post(
+        f"{API_ROOT}/files",
+        headers=master_key_header,
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"user": "gone-user"},
+    )
+
+    assert up.status_code == 404, up.text
+    assert up.headers.get(ERROR_CODE_HEADER) == USER_NOT_FOUND
+
+
 def test_a_service_key_keeps_each_end_users_files_apart(
     client: TestClient,
     api_key_header: dict[str, str],
