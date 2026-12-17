@@ -11,7 +11,12 @@ from langchain_core.load import dumps
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_otari import OtariAudioTranscriptionLoader, OtariImageEdit, OtariImageGeneration, OtariTextToSpeech
+from langchain_otari.multimedia import (
+    OtariAudioTranscriptionLoader,
+    OtariImageEdit,
+    OtariImageGeneration,
+    OtariTextToSpeech,
+)
 from pydantic import ValidationError
 
 

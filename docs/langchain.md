@@ -236,7 +236,7 @@ calling a tool yourself, pass a LangChain tool call with an ID to `invoke`
 or `ainvoke`. A plain string or argument dictionary returns only the status.
 
 ```python
-from langchain_otari import OtariTextToSpeech
+from langchain_otari.multimedia import OtariTextToSpeech
 
 speech = OtariTextToSpeech(model="openai:tts-1", voice="alloy")
 message = speech.invoke({
@@ -250,7 +250,7 @@ if message.status == "error":
 print(len(message.artifact), "bytes of MP3 audio")
 ```
 
-For images, use `OtariImageGeneration(model=alias)` or
+For images, use the same module and create `OtariImageGeneration(model=alias)` or
 `OtariImageEdit(model=alias, image=png_bytes)` and pass
 `{"prompt": "A lighthouse at dusk"}` as the call's `args`. Choose an image
 model that accepts `response_format="b64_json"`. The tool decodes one image
@@ -258,7 +258,7 @@ into `message.artifact` and never follows a returned URL. Your application
 supplies the PNG (up to 50 MiB). The agent can only supply the prompt.
 
 To transcribe a recording, import `OtariAudioTranscriptionLoader` from
-`langchain_otari` and create
+`langchain_otari.multimedia` and create
 `loader = OtariAudioTranscriptionLoader(model="openai:whisper-1", audio=mp3_bytes)`.
 Use `loader.load()[0].page_content` or `(await loader.aload())[0].page_content`
 for the transcript. Supply up to 25 MiB of audio bytes and set `audio_format`
