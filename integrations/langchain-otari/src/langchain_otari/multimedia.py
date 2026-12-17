@@ -21,6 +21,7 @@ _Upload = tuple[str, bytes, str]
 class _Media(_GatewayEndpoint):
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
     model: str = Field(min_length=1)
+    timeout: float = Field(default=120.0, gt=0, allow_inf_nan=False, strict=True)
     _limit: ClassVar[int]
     _content_type: ClassVar[str] = "application/json"
 
@@ -35,7 +36,7 @@ class _Media(_GatewayEndpoint):
             "POST",
             f"{self.base_url.rstrip('/')}/{self._endpoint}",
             headers=headers,
-            extensions={"timeout": httpx.Timeout(120).as_dict()},
+            extensions={"timeout": httpx.Timeout(self.timeout).as_dict()},
             json=None if files else body,
             data=body if files else None,
             files=files,

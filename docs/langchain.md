@@ -230,6 +230,9 @@ print(llm.with_structured_output(Weather).invoke("It is 21 degrees Celsius in Pa
 
 ## Images and audio
 
+Each media class defaults to a 120-second HTTP timeout. Set `timeout=180`
+on the constructor to allow longer waits for a response or the next chunk.
+
 All four media classes accept `user` and `end_user_budget_id`. With a service
 key, supply these from trusted application settings so the gateway applies
 the end user's budget. For a master key, supply an existing `user`. Use

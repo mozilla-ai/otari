@@ -51,7 +51,7 @@ def test_media_tool(
     endpoint: str,
 ) -> None:
     chat = ChatOtari(model="chat", api_key="chat-secret", base_url="https://chat.example/v1")
-    tool = cls.from_chat(chat, model="alias", user="trusted", end_user_budget_id="budget-id", **settings)
+    tool = cls.from_chat(chat, model="alias", timeout=180, user="trusted", end_user_budget_id="budget-id", **settings)
     schema = convert_to_openai_tool(tool)["function"]["parameters"]
     assert list(schema["properties"]) == [field]
     for serialized in (repr(tool), dumps(tool), tool.model_dump_json(), json.dumps(schema)):
@@ -64,7 +64,7 @@ def test_media_tool(
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == f"https://chat.example/v1/{endpoint}"
-        assert request.extensions["timeout"] == httpx.Timeout(120).as_dict()
+        assert request.extensions["timeout"] == httpx.Timeout(180).as_dict()
         assert request.headers["Otari-End-User-Budget"] == "budget-id"
         assert request.headers["authorization"] == "Bearer chat-secret"
         if endpoint == "audio/speech":
@@ -110,7 +110,7 @@ def test_transcription(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> N
         model="whisper", audio=b"private-audio", audio_format="wav", user="trusted", end_user_budget_id="budget-id"
     )
     assert "private-audio" not in repr(loader)
-    assert loader.model_dump() == {"model": "whisper", "audio_format": "wav"}
+    assert loader.model_dump() == {"model": "whisper", "audio_format": "wav", "timeout": 120.0}
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://gateway.example/api/v1/audio/transcriptions"
@@ -187,3 +187,9 @@ def test_audio_size_and_budget_boundaries() -> None:
         OtariAudioTranscriptionLoader(model="alias", audio=audio + b"x")
     with pytest.raises(ValueError, match="requires a user"):
         OtariImageGeneration(model="alias", end_user_budget_id="budget")
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan"), True])
+def test_invalid_timeout(timeout: float) -> None:
+    with pytest.raises(ValidationError):
+        OtariImageGeneration(model="alias", timeout=timeout)
