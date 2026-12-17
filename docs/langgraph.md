@@ -284,14 +284,24 @@ Policy exceptions also stop both calls.
 Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
 `langchain_otari.middleware`. Add
 `OtariModerationMiddleware(model="openai:omni-moderation-latest", authorize=authorize)` after
-`OtariMiddleware()` in the list above. Choose a moderation model available
-on your gateway. This makes a separate, potentially billable
+`OtariMiddleware()` in the list above. Verify that the agent's key and
+organization allow the resolved moderation model. If the gateway denies
+access, the agent stops before chat, even if a chat fallback is available.
+
+Each step makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every
 model step. It sends all human messages again, including earlier turns.
-Both calls count against the service key owner's shared rate limit, even
-when moderation is free. Allow at least two requests per model step. If
-moderation uses the last available request, chat can return HTTP 429.
-Restarting the step runs moderation again. Wait for capacity before retrying.
+
+Allow at least two requests per model step, even when moderation is free.
+The gateway admits the requests separately.
+
+- If moderation takes the last slot in the service key owner's shared rate
+  limit, chat can return HTTP 429. Wait for capacity before retrying.
+- If moderation uses the end user's last request in a budget period, chat
+  can raise `OtariBudgetExceeded`. Wait for the budget to reset or adjust
+  the allowance. A cheaper model still requires a request.
+
+Restarting the step runs moderation again.
 
 Moderation uses the same billing user and `Otari-End-User-Budget` header
 as chat. When `OtariContext.user` is absent, it uses the chat request's

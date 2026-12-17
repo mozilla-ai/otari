@@ -138,6 +138,7 @@ def test_no_chat_without_clear_moderation(invoke, results, error):
         ("budget_exceeded", OtariBudgetExceeded),
         ("guardrail_violation", OtariGuardrailViolation),
         ("user_mismatch", PermissionDeniedError),
+        ("model_not_allowed", PermissionDeniedError),
     ],
 )
 @pytest.mark.parametrize("moderate", [True, False])
@@ -271,4 +272,23 @@ def test_moderation_uses_chat_billing_identity(invoke, context, extra_body, expe
         extra_body=extra_body,
         model_kwargs={"user": "default-user", "extra_headers": {"Otari-End-User-Budget": "selected"}},
     )
+    assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"]
+
+
+def test_chat_budget_exhausted_after_successful_moderation(invoke):
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/moderations"):
+            return httpx.Response(200, json={"results": [{"flagged": False}, {"flagged": False}]})
+        return httpx.Response(
+            403,
+            headers={"Otari-Error-Code": "budget_exceeded", "Otari-Budget-Scope": "user"},
+            json={"error": {"message": "denied"}},
+        )
+
+    with pytest.raises(OtariBudgetExceeded) as caught:
+        invoke(respond, moderate=True)
+    assert caught.value.scope == "user"
     assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"]
