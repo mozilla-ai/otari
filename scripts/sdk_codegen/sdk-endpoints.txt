@@ -710,3 +710,16 @@ GET /api/v1/mcp-catalog/servers                                               # 
 GET /api/v1/mcp-catalog/popular                                               # dashboard-only
 GET /api/v1/mcp-catalog/sync                                                  # dashboard-only
 POST /api/v1/mcp-catalog/sync                                                 # dashboard-only
+# Otari Remote, off by default and still taking shape: its clients are the
+# dashboard and `otari remote`, and its runner is `otari runner`.
+GET /api/v1/remote/runners                                                    # Remote: not yet wrapped
+POST /api/v1/remote/runners                                                   # Remote runner protocol, spoken by `otari runner`
+PUT /api/v1/remote/runners/{runner_id}                                        # Remote runner protocol, spoken by `otari runner`
+POST /api/v1/remote/runners/{runner_id}/poll                                  # Remote runner protocol, spoken by `otari runner`
+POST /api/v1/remote/runners/{runner_id}/sessions/{session_id}/events          # Remote runner protocol, spoken by `otari runner`
+POST /api/v1/remote/runners/{runner_id}/sessions/{session_id}/commands/{command_id}/ack # Remote runner protocol, spoken by `otari runner`
+GET /api/v1/remote/sessions                                                   # Remote: not yet wrapped
+POST /api/v1/remote/sessions                                                  # Remote: not yet wrapped
+GET /api/v1/remote/sessions/{session_id}                                      # Remote: not yet wrapped
+GET /api/v1/remote/sessions/{session_id}/events                               # Remote: not yet wrapped
+POST /api/v1/remote/sessions/{session_id}/commands                            # Remote: not yet wrapped

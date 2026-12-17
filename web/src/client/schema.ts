@@ -7176,6 +7176,205 @@ export interface paths {
         patch: operations["rate-limits-update_rate_limit_rule"];
         trace?: never;
     };
+    "/api/v1/remote/runners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Remote Runners
+         * @description List your runners, what each offers, and whether each is reporting.
+         *
+         *     Takes a dashboard session or an API key with `remote:control`.
+         */
+        get: operations["remote-list_remote_runners"];
+        put?: never;
+        /**
+         * Register Remote Runner
+         * @description Register a runner for the calling key's member, in the key's workspace.
+         *
+         *     Runner routes take only an API key with `remote:run`, never a dashboard session.
+         */
+        post: operations["remote-register_remote_runner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/runners/{runner_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Refresh Remote Runner
+         * @description Replace what a runner offers, as it starts again.
+         */
+        put: operations["remote-refresh_remote_runner"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/runners/{runner_id}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Poll Remote Commands
+         * @description Claim the commands queued for this runner's sessions, in the order each session was sent them.
+         *
+         *     Each command is handed out once. Polling also tells the gateway the runner is reachable.
+         */
+        post: operations["remote-poll_remote_commands"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/runners/{runner_id}/sessions/{session_id}/commands/{command_id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack Remote Command
+         * @description Say whether the runner carried out a command it claimed. The first answer stands.
+         */
+        post: operations["remote-ack_remote_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/runners/{runner_id}/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report Remote Events
+         * @description Record events from a session bound to this runner. A resent event is recorded once.
+         */
+        post: operations["remote-report_remote_events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Remote Sessions
+         * @description List your sessions, most recently active first.
+         */
+        get: operations["remote-list_remote_sessions"];
+        put?: never;
+        /**
+         * Create Remote Session
+         * @description Start an agent session on one of your runners, in a project and with an agent it offers.
+         *
+         *     The session starts in `created`; it becomes `ready` once the runner reports its agent is up.
+         */
+        post: operations["remote-create_remote_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Remote Session
+         * @description Read one of your sessions. Anyone else's answers 404.
+         */
+        get: operations["remote-get_remote_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/sessions/{session_id}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Remote Command
+         * @description Queue a message, an interrupt or a close for the session's runner.
+         *
+         *     A message is refused with 409 while a turn is running or queued, and an interrupt while none
+         *     is. Sending the same `command_id` again returns the first command's receipt.
+         */
+        post: operations["remote-send_remote_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remote/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Remote Session Events
+         * @description Read a session's events in order. Agent text in them is untrusted: render it as text.
+         */
+        get: operations["remote-list_remote_session_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rerank": {
         parameters: {
             query?: never;
@@ -10952,6 +11151,105 @@ export interface components {
             name: string;
         };
         /**
+         * AgentCapabilities
+         * @description What a runner's adapter for one agent can really do. A false flag hides the operation.
+         */
+        AgentCapabilities: {
+            /**
+             * Approvals
+             * @description Holds a tool call until a decision arrives, and denies it on expiry.
+             */
+            approvals: boolean;
+            /** Interrupt */
+            interrupt: boolean;
+            /**
+             * Resume
+             * @description Restarts the agent on its saved session after the agent process is gone.
+             */
+            resume: boolean;
+            /**
+             * Steer
+             * @description Accepts a message while a turn runs, instead of refusing it as a conflict.
+             */
+            steer: boolean;
+        };
+        /** AgentDescriptor */
+        AgentDescriptor: {
+            /** Agent */
+            agent: string;
+            capabilities: components["schemas"]["AgentCapabilities"];
+            /** Label */
+            label: string;
+        };
+        /** AgentMessage */
+        AgentMessage: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["AgentTextPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "agent.message";
+        };
+        /** AgentMessageDelta */
+        AgentMessageDelta: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["AgentTextPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "agent.message.delta";
+        };
+        /**
          * AgentModelRecommendation
          * @description The model recommended for the subagent.
          * @example {
@@ -11465,6 +11763,13 @@ export interface components {
              */
             requests: number;
         };
+        /** AgentTextPayload */
+        AgentTextPayload: {
+            /** Message Id */
+            message_id: string;
+            /** Text */
+            text: string;
+        };
         /**
          * AliasRequest
          * @description Request to create or update an alias.
@@ -11793,6 +12098,100 @@ export interface components {
              * @constant
              */
             token_type: "Bearer";
+        };
+        /**
+         * ApprovalOutcome
+         * @description ``expired`` covers every way a request went unanswered, and the agent treats it as a denial.
+         * @enum {string}
+         */
+        ApprovalOutcome: "approved" | "denied" | "expired";
+        /** ApprovalRequested */
+        ApprovalRequested: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["ApprovalRequestedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "approval.requested";
+        };
+        /** ApprovalRequestedPayload */
+        ApprovalRequestedPayload: {
+            /** Approval Id */
+            approval_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Summary */
+            summary: string;
+            /** Tool */
+            tool: string;
+        };
+        /** ApprovalResolved */
+        ApprovalResolved: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["ApprovalResolvedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "approval.resolved";
+        };
+        /** ApprovalResolvedPayload */
+        ApprovalResolvedPayload: {
+            /** Approval Id */
+            approval_id: string;
+            outcome: components["schemas"]["ApprovalOutcome"];
         };
         /**
          * AudioContent
@@ -13387,6 +13786,19 @@ export interface components {
              */
             token_endpoint_auth_method: "none";
         };
+        /** CloseCommand */
+        CloseCommand: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "close";
+        };
         /**
          * CodeExecuteRequest
          * @description A direct code execution request: the code to run, and the sandbox to run it in.
@@ -14068,6 +14480,23 @@ export interface components {
              * @description Workspace this key belongs to, which must be one you may see in your active organization. Omitted means that organization's default workspace, refused when you are not a member of it.
              */
             workspace_id?: string | null;
+        };
+        /** CreateRemoteSessionRequest */
+        CreateRemoteSessionRequest: {
+            /**
+             * Agent
+             * @description One of the agents the runner advertises.
+             */
+            agent: string;
+            /** Model */
+            model?: string | null;
+            /**
+             * Project Id
+             * @description One of the projects the runner advertises.
+             */
+            project_id: string;
+            /** Runner Id */
+            runner_id: string;
         };
         /**
          * CreateScopedBudgetRequest
@@ -14912,6 +15341,8 @@ export interface components {
             /** Total Tokens */
             total_tokens: number;
         };
+        /** EmptyPayload */
+        EmptyPayload: Record<string, never>;
         /**
          * EnclaveAttestationRecord
          * @description The attestation of the Tinfoil enclave a private request was relayed to, as its row recorded it.
@@ -15366,6 +15797,14 @@ export interface components {
             timestamp: string;
             /** User Id */
             user_id?: string | null;
+        };
+        /** FailurePayload */
+        FailurePayload: {
+            /**
+             * Error
+             * @description A failure tag, never a message.
+             */
+            error: string;
         };
         /**
          * FallbackOfferingPublic
@@ -17305,6 +17744,19 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** InterruptCommand */
+        InterruptCommand: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "interrupt";
+        };
         /**
          * InvitationNextStep
          * @description What an invitee does to get in, as Otari decides it.
@@ -17420,6 +17872,7 @@ export interface components {
              */
             status: "invited";
         };
+        JsonValue: unknown;
         /**
          * JudgeVerdictRequest
          * @description One judge gate's verdict, as the caller's own model call produced it.
@@ -17613,7 +18066,7 @@ export interface components {
          *     only a service key may hold them.
          * @enum {string}
          */
-        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "vector-stores:read" | "vector-stores:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
+        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "vector-stores:read" | "vector-stores:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "remote:control" | "remote:run" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
         /**
          * KnownProviderSchema
          * @description A selected provider's autofill hints for the add-provider form.
@@ -18931,6 +19384,21 @@ export interface components {
              * @description What happened.
              */
             message: string;
+        };
+        /** MessageCommand */
+        MessageCommand: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "message";
+            /** Text */
+            text: string;
         };
         /**
          * MessagesRequest
@@ -23001,6 +23469,101 @@ export interface components {
              */
             name?: string | null;
         };
+        /**
+         * RemoteCommandReceipt
+         * @description Sending a command again with the same ``command_id`` returns this receipt as it now stands.
+         */
+        RemoteCommandReceipt: {
+            /** Command Id */
+            command_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Error
+             * @description The runner's failure tag when ``status`` is ``failed``.
+             */
+            error: string | null;
+            kind: components["schemas"]["RunnerCommandKind"];
+            status: components["schemas"]["RemoteCommandStatus"];
+        };
+        /**
+         * RemoteCommandStatus
+         * @description ``done`` means the runner carried the command out; what followed shows in the session's events.
+         * @enum {string}
+         */
+        RemoteCommandStatus: "queued" | "claimed" | "done" | "failed";
+        /** RemoteEventPage */
+        RemoteEventPage: {
+            /** Events */
+            events: (components["schemas"]["SessionCreated"] | components["schemas"]["SessionReady"] | components["schemas"]["SessionRunnerLost"] | components["schemas"]["SessionFailed"] | components["schemas"]["SessionClosed"] | components["schemas"]["TurnStarted"] | components["schemas"]["TurnCompleted"] | components["schemas"]["TurnInterrupted"] | components["schemas"]["TurnFailed"] | components["schemas"]["ApprovalRequested"] | components["schemas"]["ApprovalResolved"] | components["schemas"]["AgentMessageDelta"] | components["schemas"]["AgentMessage"] | components["schemas"]["ToolStarted"] | components["schemas"]["ToolCompleted"])[];
+            /**
+             * Last Sequence
+             * @description The session's latest sequence when this page was read.
+             */
+            last_sequence: number;
+        };
+        /**
+         * RemoteEventType
+         * @enum {string}
+         */
+        RemoteEventType: "session.created" | "session.ready" | "session.runner_lost" | "session.failed" | "session.closed" | "turn.started" | "turn.completed" | "turn.interrupted" | "turn.failed" | "approval.requested" | "approval.resolved" | "agent.message.delta" | "agent.message" | "tool.started" | "tool.completed";
+        /** RemoteRunnerPublic */
+        RemoteRunnerPublic: {
+            /** Agents */
+            agents: components["schemas"]["AgentDescriptor"][];
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Projects */
+            projects: string[];
+            reachability: components["schemas"]["RunnerReachability"];
+        };
+        /**
+         * RemoteSessionPublic
+         * @description A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date.
+         */
+        RemoteSessionPublic: {
+            /** Agent */
+            agent: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Last Sequence */
+            last_sequence: number;
+            /** Model */
+            model: string | null;
+            /** Project Id */
+            project_id: string;
+            /** Runner Id */
+            runner_id: string;
+            /** @description Whether the session's runner is reporting. Apart from ``state``, which only events move. */
+            runner_reachability: components["schemas"]["RunnerReachability"];
+            state: components["schemas"]["RemoteSessionState"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * RemoteSessionState
+         * @description Where a session stands, as its events leave it.
+         *
+         *     ``unknown`` means the runner was lost while a turn was in flight, so nobody can say whether the
+         *     agent is still working until the runner reports again.
+         * @enum {string}
+         */
+        RemoteSessionState: "created" | "ready" | "running" | "waiting_approval" | "unknown" | "failed" | "closed";
         /** RequestPasswordResetRequest */
         RequestPasswordResetRequest: {
             /**
@@ -23423,6 +23986,109 @@ export interface components {
              * @description The candidates that never became attempts, each with the reason it was left out.
              */
             dropped?: components["schemas"]["DroppedCandidateRecord"][];
+        };
+        /**
+         * RunnerCommand
+         * @description A command as its runner receives it. ``start`` carries the session's project, agent and model;
+         *     ``message`` carries the text.
+         */
+        RunnerCommand: {
+            /** Agent */
+            agent?: string | null;
+            /** Command Id */
+            command_id: string;
+            kind: components["schemas"]["RunnerCommandKind"];
+            /** Model */
+            model?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Session Id */
+            session_id: string;
+            /** Text */
+            text?: string | null;
+        };
+        /**
+         * RunnerCommandAck
+         * @description ``done`` once the runner carried a command out, ``failed`` with a tag when it could not.
+         */
+        RunnerCommandAck: {
+            /** Error */
+            error?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "done" | "failed";
+        };
+        /** RunnerCommandBatch */
+        RunnerCommandBatch: {
+            /** Commands */
+            commands: components["schemas"]["RunnerCommand"][];
+        };
+        /**
+         * RunnerCommandKind
+         * @description What a runner is told to do: a client's commands, and ``start``, which the gateway queues
+         *     when a session is created.
+         * @enum {string}
+         */
+        RunnerCommandKind: "start" | "message" | "interrupt" | "close";
+        /**
+         * RunnerEvent
+         * @description An event as a runner reports it: the gateway gives it its session and sequence, then checks the
+         *     payload against the event's type.
+         */
+        RunnerEvent: {
+            /**
+             * Event Id
+             * @description Chosen by the runner. A resent event keeps its id and is recorded once.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /** Payload */
+            payload: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Turn Id */
+            turn_id?: string | null;
+            type: components["schemas"]["RemoteEventType"];
+        };
+        /** RunnerEventBatch */
+        RunnerEventBatch: {
+            /** Events */
+            events: components["schemas"]["RunnerEvent"][];
+        };
+        /** RunnerEventReceipt */
+        RunnerEventReceipt: {
+            /**
+             * Sequences
+             * @description Each event's sequence, in the order sent.
+             */
+            sequences: number[];
+        };
+        /**
+         * RunnerReachability
+         * @description Whether the runner a session is bound to is reporting, kept apart from the session's state.
+         * @enum {string}
+         */
+        RunnerReachability: "online" | "stale" | "offline";
+        /**
+         * RunnerRegistration
+         * @description What a runner offers. Each registration replaces what it offered before.
+         */
+        RunnerRegistration: {
+            /** Agents */
+            agents: components["schemas"]["AgentDescriptor"][];
+            /** Label */
+            label: string;
+            /**
+             * Projects
+             * @description Project ids only. A project's path never leaves the runner.
+             */
+            projects: string[];
         };
         /**
          * SandboxCredentialPublic
@@ -24218,6 +24884,122 @@ export interface components {
             /** Transport */
             transport: string;
         };
+        /** SessionClosed */
+        SessionClosed: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["EmptyPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.closed";
+        };
+        /** SessionCreated */
+        SessionCreated: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["SessionCreatedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.created";
+        };
+        /** SessionCreatedPayload */
+        SessionCreatedPayload: {
+            /** Agent */
+            agent: string;
+            /** Model */
+            model?: string | null;
+            /**
+             * Project Id
+             * @description A project the runner advertises. Its path never leaves the runner.
+             */
+            project_id: string;
+            /** Runner Id */
+            runner_id: string;
+        };
+        /** SessionFailed */
+        SessionFailed: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["FailurePayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.failed";
+        };
         /**
          * SessionModelPublic
          * @description One model a session's requests named.
@@ -24238,6 +25020,48 @@ export interface components {
              * @description The catalog's name for the model, or, for a model the catalog does not list, its id without the maker's prefix.
              */
             name: string;
+        };
+        /** SessionReady */
+        SessionReady: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["SessionReadyPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.ready";
+        };
+        /** SessionReadyPayload */
+        SessionReadyPayload: {
+            /**
+             * Native Session Id
+             * @description The agent's own id for the session. Shown for correlation, never used to authorize.
+             */
+            native_session_id?: string | null;
         };
         /**
          * SessionResponse
@@ -24261,6 +25085,40 @@ export interface components {
              * @description The identity this session speaks for.
              */
             user_id: string;
+        };
+        /** SessionRunnerLost */
+        SessionRunnerLost: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["EmptyPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.runner_lost";
         };
         /**
          * SetPasswordRequest
@@ -25167,6 +26025,47 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ToolCompleted */
+        ToolCompleted: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["ToolCompletedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "tool.completed";
+        };
+        /** ToolCompletedPayload */
+        ToolCompletedPayload: {
+            /** Call Id */
+            call_id: string;
+            /** Is Error */
+            is_error: boolean;
+        };
         /**
          * ToolCostPublic
          * @description An estimate of what one tool call cost, from the model requests either side of it.
@@ -25270,6 +26169,49 @@ export interface components {
             sandbox_credential?: components["schemas"]["SandboxCredentialPublic"] | null;
             /** @description What runs generated code: 'protocol' (a sandbox at sandbox_url), 'e2b' or 'boxd'. Set at startup, not editable here. Null for a reader who does not operate the deployment. */
             sandbox_provider?: components["schemas"]["SandboxProvider"] | null;
+        };
+        /** ToolStarted */
+        ToolStarted: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["ToolStartedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "tool.started";
+        };
+        /** ToolStartedPayload */
+        ToolStartedPayload: {
+            /** Call Id */
+            call_id: string;
+            /** Summary */
+            summary?: string | null;
+            /** Tool */
+            tool: string;
         };
         /**
          * ToolsResponse
@@ -25567,6 +26509,108 @@ export interface components {
             /** User Id */
             user_id: string;
         };
+        /** TurnCompleted */
+        TurnCompleted: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["EmptyPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "turn.completed";
+        };
+        /** TurnFailed */
+        TurnFailed: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["FailurePayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "turn.failed";
+        };
+        /** TurnInterrupted */
+        TurnInterrupted: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["EmptyPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "turn.interrupted";
+        };
         /**
          * TurnPublic
          * @description One user prompt and the steps it caused.
@@ -25604,6 +26648,50 @@ export interface components {
             step_ids: string[];
             /** Tool Calls */
             tool_calls: number;
+        };
+        /** TurnStarted */
+        TurnStarted: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["TurnStartedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "turn.started";
+        };
+        /** TurnStartedPayload */
+        TurnStartedPayload: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /** Text */
+            text: string;
         };
         /**
          * UnitChargeLine
@@ -40590,6 +41678,366 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RateLimitRulePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-list_remote_runners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteRunnerPublic"][];
+                };
+            };
+        };
+    };
+    "remote-register_remote_runner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerRegistration"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteRunnerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-refresh_remote_runner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerRegistration"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteRunnerPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-poll_remote_commands": {
+        parameters: {
+            query?: {
+                /** @description Seconds to wait for a command. */
+                wait?: number;
+            };
+            header?: never;
+            path: {
+                runner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerCommandBatch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-ack_remote_command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+                session_id: string;
+                command_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerCommandAck"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteCommandReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-report_remote_events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runner_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerEventBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerEventReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-list_remote_sessions": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteSessionPublic"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-create_remote_session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRemoteSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteSessionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-get_remote_session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteSessionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-send_remote_command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageCommand"] | components["schemas"]["InterruptCommand"] | components["schemas"]["CloseCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteCommandReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "remote-list_remote_session_events": {
+        parameters: {
+            query?: {
+                /** @description Return events after this sequence. */
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteEventPage"];
                 };
             };
             /** @description Validation Error */

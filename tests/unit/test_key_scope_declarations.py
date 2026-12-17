@@ -21,6 +21,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from gateway.api.deps import (
+    get_remote_client_user,
     verify_api_key,
     verify_api_key_or_master_key,
     verify_catalog_reader,
@@ -42,6 +43,7 @@ _KEY_GATES: tuple[Callable[..., Any], ...] = (
     verify_service_key,
     verify_catalog_reader,
     verify_catalog_reader_or_public,
+    get_remote_client_user,
 )
 
 # Routes whose handler calls ``verify_api_key_or_master_key`` itself, after reading
@@ -94,6 +96,7 @@ def app(tmp_path_factory: pytest.TempPathFactory, monkeypatch_module: pytest.Mon
         federation_issuers=[FederationIssuer(issuer="https://scopes.invalid")],
         federation_audiences=["https://scopes.invalid"],
         feedback_enabled=True,
+        remote_enabled=True,
         # Gated, so the scrape takes a key the way a deployment that asks for it does.
         enable_metrics=True,
         metrics_require_api_key=True,

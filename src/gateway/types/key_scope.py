@@ -42,6 +42,8 @@ class KeyScope(StrEnum):
     MCP_EXECUTE = "mcp:execute"
     TELEMETRY_WRITE = "telemetry:write"
     AGENTS_WRITE = "agents:write"
+    REMOTE_CONTROL = "remote:control"
+    REMOTE_RUN = "remote:run"
     USAGE_READ = "usage:read"
     USAGE_WRITE = "usage:write"
     METRICS_READ = "metrics:read"

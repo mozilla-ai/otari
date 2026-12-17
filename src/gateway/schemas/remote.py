@@ -8,12 +8,23 @@ from typing import Annotated, Final, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
-from gateway.models.remote import ApprovalOutcome, RemoteCommandKind, RemoteEventType, RemoteSessionState
+from gateway.models.remote import (
+    ApprovalOutcome,
+    RemoteCommandKind,
+    RemoteCommandStatus,
+    RemoteEventType,
+    RemoteSessionState,
+    RunnerCommandKind,
+    RunnerReachability,
+)
 
 REMOTE_SCHEMA_VERSION: Final = 1
 MAX_TEXT_CHARS = 64_000
 MAX_SUMMARY_CHARS = 500
 MAX_EVENTS_PER_BATCH = 100
+MAX_EVENTS_PER_READ = 500
+MAX_ADVERTISED = 100
+MAX_POLL_WAIT_S = 25
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 CommandId = Annotated[
@@ -259,20 +270,44 @@ class RunnerEvent(BaseModel):
     payload: dict[str, JsonValue]
 
 
-class RemoteRunnerPublic(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class RunnerRegistration(BaseModel):
+    """What a runner offers. Each registration replaces what it offered before."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=64)
+    agents: list[AgentDescriptor] = Field(max_length=MAX_ADVERTISED)
+    projects: list[Identifier] = Field(
+        max_length=MAX_ADVERTISED, description="Project ids only. A project's path never leaves the runner."
+    )
+
+
+class RemoteRunnerPublic(BaseModel):
     id: str
     label: str
+    reachability: RunnerReachability
+    last_seen_at: AwareDatetime | None
+    agents: list[AgentDescriptor]
+    projects: list[str]
+
+
+class CreateRemoteSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runner_id: Identifier
+    project_id: Identifier = Field(description="One of the projects the runner advertises.")
+    agent: Identifier = Field(description="One of the agents the runner advertises.")
+    model: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class RemoteSessionPublic(BaseModel):
     """A session's snapshot. Replaying its events after ``last_sequence`` brings a client up to date."""
 
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     runner_id: str
+    runner_reachability: RunnerReachability = Field(
+        description="Whether the session's runner is reporting. Apart from ``state``, which only events move."
+    )
     project_id: str
     agent: str
     model: str | None
@@ -280,3 +315,55 @@ class RemoteSessionPublic(BaseModel):
     last_sequence: int
     created_at: AwareDatetime
     updated_at: AwareDatetime
+
+
+class RemoteEventPage(BaseModel):
+    events: list[RemoteEvent]
+    last_sequence: int = Field(description="The session's latest sequence when this page was read.")
+
+
+class RemoteCommandReceipt(BaseModel):
+    """Sending a command again with the same ``command_id`` returns this receipt as it now stands."""
+
+    command_id: str
+    kind: RunnerCommandKind
+    status: RemoteCommandStatus
+    error: str | None = Field(description="The runner's failure tag when ``status`` is ``failed``.")
+    created_at: AwareDatetime
+
+
+class RunnerCommand(BaseModel):
+    """A command as its runner receives it. ``start`` carries the session's project, agent and model;
+    ``message`` carries the text.
+    """
+
+    session_id: str
+    command_id: str
+    kind: RunnerCommandKind
+    project_id: str | None = None
+    agent: str | None = None
+    model: str | None = None
+    text: str | None = None
+
+
+class RunnerCommandBatch(BaseModel):
+    commands: list[RunnerCommand]
+
+
+class RunnerEventBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    events: list[RunnerEvent] = Field(min_length=1, max_length=MAX_EVENTS_PER_BATCH)
+
+
+class RunnerEventReceipt(BaseModel):
+    sequences: list[int] = Field(description="Each event's sequence, in the order sent.")
+
+
+class RunnerCommandAck(BaseModel):
+    """``done`` once the runner carried a command out, ``failed`` with a tag when it could not."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[RemoteCommandStatus.DONE, RemoteCommandStatus.FAILED]
+    error: ErrorCode | None = None
