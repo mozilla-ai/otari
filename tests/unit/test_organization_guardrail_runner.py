@@ -412,8 +412,10 @@ async def test_a_mandates_own_validate_arguments_are_handed_on(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_a_validate_argument_named_prompt_does_not_crash_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The text being judged is the first argument. A validate_kwargs entry of the same name is not a second one."""
+@pytest.mark.parametrize("argument", ["prompt", "guardrail", "guardrail_name"])
+async def test_a_validate_argument_named_like_an_evaluate_parameter_is_not_passed_on(
+    monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
     seen: dict[str, Any] = {}
 
     def _record(name: GuardrailName, guardrail: Any, prompt: str, **kwargs: Any) -> GuardrailOutput:
@@ -428,7 +430,7 @@ async def test_a_validate_argument_named_prompt_does_not_crash_the_check(monkeyp
     held = runner.handle(ORGANIZATION_ID, definition.id)
     assert held is not None
 
-    verdict = await held.check("hello", prompt="not the text")
+    verdict = await held.check("hello", **{argument: "not the text"})
 
     assert verdict.valid is True
     assert seen == {"prompt": "hello", "kwargs": {}}

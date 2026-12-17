@@ -525,11 +525,7 @@ def _flatten_result_block(
         parts.append(f"return_code: {content.return_code}")
     # A reference with no name was never fetched, so there is nothing the model could do with it.
     listed = [ref.filename for ref in content.content if ref.filename]
-    seen = set(listed)
-    for name in [*produced, *file_ids]:
-        if name not in seen:
-            listed.append(name)
-            seen.add(name)
+    listed = list(dict.fromkeys([*listed, *produced, *file_ids]))
     if listed:
         names = [f"{name} (file_id: {file_ids[name]})" if name in file_ids else name for name in listed]
         parts.append("files: " + ", ".join(names))

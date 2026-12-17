@@ -556,6 +556,7 @@ class _ResponsesToolLoopStrategy:
             ):
                 name = getattr(item, "name", "")
                 state.function_calls[output_index] = {
+                    "id": getattr(item, "id", None),
                     "call_id": getattr(item, "call_id", ""),
                     "name": name,
                     "arguments": getattr(item, "arguments", "") or "",
@@ -717,14 +718,15 @@ class _ResponsesToolLoopStrategy:
                 replay_items.append(state.reasoning_items[output_index])
             if output_index in state.function_calls:
                 spec = state.function_calls[output_index]
-                replay_items.append(
-                    {
-                        "type": "function_call",
-                        "call_id": spec["call_id"],
-                        "name": spec["name"],
-                        "arguments": spec["arguments"] or "{}",
-                    }
-                )
+                call = {
+                    "type": "function_call",
+                    "call_id": spec["call_id"],
+                    "name": spec["name"],
+                    "arguments": spec["arguments"] or "{}",
+                }
+                if spec["id"]:
+                    call["id"] = spec["id"]
+                replay_items.append(call)
         transcript.extend(_items_to_dicts(replay_items))
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
         return

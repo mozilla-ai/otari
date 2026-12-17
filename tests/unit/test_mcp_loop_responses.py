@@ -2042,7 +2042,7 @@ async def test_stream_replays_and_returns_compaction_from_hidden_iteration(
 async def test_stream_replays_the_reasoning_a_function_call_came_from(monkeypatch: pytest.MonkeyPatch) -> None:
     """A streamed round keeps the reasoning item the function call was issued from, as a finished response does."""
     reasoning = ResponseReasoningItem(id="rs_1", type="reasoning", summary=[])
-    function_call = _function_call("call_1", "fetch_url", "{}")
+    function_call = _function_call("call_1", "fetch_url", "{}").model_copy(update={"id": "fc_1"})
     iter_streams = iter(
         [
             _async_iter(
@@ -2077,6 +2077,7 @@ async def test_stream_replays_the_reasoning_a_function_call_came_from(monkeypatc
     replay = captured_inputs[1][1:]
     assert [item.get("type") for item in replay] == ["reasoning", "function_call", "function_call_output"]
     assert replay[0]["id"] == "rs_1"
+    assert replay[1]["id"] == "fc_1"
 
 
 @pytest.mark.asyncio

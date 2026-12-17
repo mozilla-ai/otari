@@ -21,7 +21,6 @@ import httpx
 import pytest
 
 from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter, _failure_detail
-from gateway.ports.code_execution_port import SandboxFileEntry
 from gateway.services.code_execution import ContainerLease
 from gateway.services.sandbox_backend import (
     CODE_EXECUTION_TOOL_NAME,
@@ -1472,85 +1471,8 @@ async def test_a_file_the_block_does_not_name_is_found_by_the_workspace_diff(mon
     ]
     assert fetched == ["out.txt"]
     assert files.stored == [("out.txt", b"hello")]
-    assert "files: out.txt (file_id: file-1)" in result
+    assert result.splitlines()[-1] == "files: out.txt (file_id: file-1)"
     assert execution.file_ids == {"out.txt": "file-1"}
-
-
-class _DiffSession:
-    session_id = "s1"
-    holds_across_requests = False
-
-    def __init__(self) -> None:
-        self.executed = False
-
-    def discard(self) -> None:
-        return None
-
-    async def execute(self, code: str, *, language: str, timeout_s: float) -> ResultBlock:
-        del code, language, timeout_s
-        self.executed = True
-        return ResultBlock.model_validate(
-            {
-                "type": "code_execution_tool_result",
-                "content": {
-                    "type": "code_execution_result",
-                    "stdout": "ok\n",
-                    "stderr": "",
-                    "return_code": 0,
-                    "content": [],
-                },
-            }
-        )
-
-    async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
-        del path, data, mime_type
-
-    async def list_files(self) -> list[SandboxFileEntry]:
-        if not self.executed:
-            return []
-        return [SandboxFileEntry(path="out.txt", size_bytes=5, modified_at=1.0)]
-
-    async def read_file(self, path: str, *, budget_bytes: int) -> AsyncIterator[bytes]:
-        del path, budget_bytes
-        yield b"hello"
-
-
-class _DiffPort:
-    label = "fake"
-    languages = ("python",)
-
-    def __init__(self) -> None:
-        self.session = _DiffSession()
-
-    @asynccontextmanager
-    async def open_session(self, **kwargs: Any) -> AsyncIterator[_DiffSession]:
-        del kwargs
-        yield self.session
-
-
-class _DiffFiles:
-    inputs: list[Any] = []
-    max_output_files = 10
-    max_output_bytes = 1024
-
-    async def read_input(self, staged: Any) -> bytes:
-        raise AssertionError(f"no input to seed: {staged!r}")
-
-    async def store_output(self, filename: str, chunks: AsyncIterator[bytes]) -> str | None:
-        del filename
-        data = b"".join([chunk async for chunk in chunks])
-        return "file-1" if data else None
-
-
-@pytest.mark.asyncio
-async def test_a_workspace_diff_output_is_listed_once() -> None:
-    async with SandboxBackend(port=_DiffPort(), files=_DiffFiles()) as backend:  # type: ignore[arg-type]
-        result = await backend.call_tool(
-            CODE_EXECUTION_TOOL_NAME,
-            {"language": "python", "code": "open('out.txt','w').write('hello')"},
-        )
-
-    assert result == "stdout:\nok\n\nfiles: out.txt (file_id: file-1)"
 
 
 @pytest.mark.asyncio
