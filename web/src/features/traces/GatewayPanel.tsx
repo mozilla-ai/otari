@@ -62,8 +62,8 @@ function Spend({
   )
 }
 
-// Past this many events each row shrinks to a sentence and a link, and the
-// rates move to each request's own detail.
+// Past this many events a routing row shrinks to a sentence and a link, and the
+// rates move to each request's own detail. A failure's copy is never cut.
 const COMPACT_AFTER = 2
 const SHOWN = 5
 
@@ -97,7 +97,9 @@ function SteppedIn({
             >
               <GatewayEventRow
                 event={event}
-                isCompact={events.length > COMPACT_AFTER}
+                isCompact={
+                  events.length > COMPACT_AFTER && event.requests !== undefined
+                }
                 onSelect={onSelect}
               />
               {event.action?.to === "billing" && openBilling ? (
