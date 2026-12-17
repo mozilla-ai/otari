@@ -288,11 +288,17 @@ Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
 on your gateway. This makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every
 model step. It sends all human messages again, including earlier turns.
-Moderation uses the same `OtariContext.user` and `Otari-End-User-Budget`
-header as chat. Set the budget in one place, either the model's default
+Both calls count against the service key owner's shared rate limit, even
+when moderation is free. Allow at least two requests per model step. If
+moderation uses the last available request, chat can return HTTP 429.
+Restarting the step runs moderation again. Wait for capacity before retrying.
+
+Moderation uses the same billing user and `Otari-End-User-Budget` header
+as chat. When `OtariContext.user` is absent, it uses the chat request's
+user, including model defaults. Set the budget in one place, either the model's default
 headers or its request headers. The first call can assign that budget even
-if moderation blocks the chat. Conversation
-IDs, tags and routing preferences from context apply only to chat.
+if moderation blocks the chat. Conversation IDs, tags and routing preferences
+from context apply only to chat.
 
 A checkpointer can save a rejected message before the model runs. Remove it
 or replace it before continuing on that thread. For example, assign an ID to

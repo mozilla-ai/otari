@@ -154,8 +154,17 @@ class OtariModerationMiddleware(AgentMiddleware):
         # Chat guardrails run after this separate provider call.
         if self.authorize(body["model"], tuple(texts), context) is not True:
             raise OtariModerationBlocked("Application policy denied moderation disclosure")
+        model = _chat(request)
+        settings = request.model_settings
+        extra = settings.get("extra_body", model.extra_body) or {}
         if context is not None and context.user is not None:
-            body["user"] = context.user
+            if "user" in extra:
+                raise ValueError("extra_body.user conflicts with OtariContext.user")
+            user = context.user
+        else:
+            user = extra.get("user", settings.get("user", model.model_kwargs.get("user")))
+        if user is not None:
+            body["user"] = user
         return body
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:

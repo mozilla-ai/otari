@@ -242,3 +242,33 @@ def test_conflicting_budget_stops_before_moderation(invoke):
             default_headers={"Otari-End-User-Budget": "first"},
             model_kwargs={"extra_headers": {"otari-end-user-budget": "second"}},
         )
+
+
+@pytest.mark.parametrize(
+    ("context", "extra_body", "expected"),
+    [
+        (OtariContext(), None, "default-user"),
+        (OtariContext(user="trusted"), None, "trusted"),
+        (OtariContext(), {"user": "body-user"}, "body-user"),
+    ],
+)
+def test_moderation_uses_chat_billing_identity(invoke, context, extra_body, expected):
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        assert json.loads(request.content)["user"] == expected
+        assert request.headers["Otari-End-User-Budget"] == "selected"
+        if request.url.path.endswith("/moderations"):
+            return httpx.Response(200, json={"results": [{"flagged": False}, {"flagged": False}]})
+        choice = {"message": {"role": "assistant", "content": "ok"}, "index": 0, "finish_reason": "stop"}
+        return httpx.Response(200, json={"id": "answer", "model": "alias", "choices": [choice]})
+
+    invoke(
+        respond,
+        context=context,
+        moderate=True,
+        extra_body=extra_body,
+        model_kwargs={"user": "default-user", "extra_headers": {"Otari-End-User-Budget": "selected"}},
+    )
+    assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"]
