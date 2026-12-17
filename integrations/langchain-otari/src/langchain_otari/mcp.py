@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -32,6 +33,7 @@ class _Catalog(BaseModel):
     server_id: UUID
     server_revision: str = Field(pattern=r"^[A-Za-z0-9._:\-]{1,128}$")
     tools: list[_Definition]
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _alias(server_id: UUID, name: str) -> str:
@@ -49,7 +51,12 @@ def _result(response: httpx.Response) -> dict[str, Any]:
         raise ToolException(_UNKNOWN)
     if not response.is_success:
         if body.get("execution_state") == "not_started":
-            raise ToolException(f"Otari MCP execution not_started (HTTP {response.status_code}).")
+            hint = {
+                "mcp_server_changed": "Rediscover tools and obtain fresh authorization.",
+                "mcp_tool_not_allowed": "Tool access denied.",
+                "mcp_sign_in_required": "Sign in to the MCP server.",
+            }.get(str(body.get("code")), "")
+            raise ToolException(f"Otari MCP execution not_started (HTTP {response.status_code}). {hint}".rstrip())
         raise ToolException(_UNKNOWN)
     if body.get("isError") is True:
         raise ToolException("The MCP server reported a tool error. Do not retry automatically.")
@@ -88,14 +95,14 @@ class OtariMCPToolkit(BaseToolkit):
 
     def _send(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
-            with httpx.Client(timeout=30) as client:
+            with httpx.Client(timeout=60 if body is not None else 30) as client:
                 return client.send(self._request(body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
 
     async def _asend(self, body: dict[str, Any] | None = None) -> httpx.Response:
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=60 if body is not None else 30) as client:
                 return await client.send(self._request(body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(_UNKNOWN if body is not None else "Otari MCP discovery failed.") from None
@@ -115,12 +122,16 @@ class OtariMCPToolkit(BaseToolkit):
             raise ToolException("Invalid Otari MCP catalog.") from None
         if catalog.server_id != self.server_id:
             raise ToolException("Unexpected Otari MCP server.")
+        if catalog.warnings:
+            warnings.warn(f"Otari omitted {len(catalog.warnings)} MCP tool(s) during discovery.", stacklevel=3)
         tools: dict[str, BaseTool] = {}
         for definition in catalog.tools:
             alias = _alias(self.server_id, definition.name)
             schema = definition.input_schema
-            if alias in tools or schema.get("type") != "object" or not isinstance(schema.get("properties", {}), dict):
-                raise ToolException("Ambiguous name or invalid MCP tool schema.")
+            if alias in tools:
+                raise ToolException("Ambiguous MCP tool name.")
+            if schema.setdefault("type", "object") != "object" or not isinstance(schema.get("properties", {}), dict):
+                raise ToolException("Unsupported MCP tool schema.")
             # BaseTool.args indexes properties even for tools that take no arguments.
             schema.setdefault("properties", {})
             tools[alias] = _MCPTool(
@@ -141,8 +152,11 @@ class _MCPTool(BaseTool):
 
     def _check_call(self, value: Any) -> None:
         # BaseTool unwraps a ToolCall without checking which tool it names.
-        if isinstance(value, dict) and value.get("type") == "tool_call" and value.get("name") != self.name:
-            raise ToolException("Mismatched MCP tool call.")
+        if isinstance(value, dict) and value.get("type") == "tool_call":
+            if value.get("name") != self.name:
+                raise ToolException("Mismatched MCP tool call.")
+            if not isinstance(value.get("args"), dict) or "id" not in value:
+                raise ToolException("Invalid MCP tool call.")
 
     def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         self._check_call(input)

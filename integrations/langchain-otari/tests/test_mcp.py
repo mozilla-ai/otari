@@ -30,6 +30,7 @@ def requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     seen = []
 
     def send(client: httpx.Client | httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        assert client.timeout.read == (30 if request.method == "GET" else 60)
         seen.append(request)
         return httpx.Response(200, json=CATALOG if request.method == "GET" else RESULT)
 
@@ -113,7 +114,8 @@ def test_invalid_catalog(
 @pytest.mark.parametrize(
     ("status", "data", "message"),
     [
-        (409, {"execution_state": "not_started"}, "not_started"),
+        (409, {"execution_state": "not_started", "code": "mcp_server_changed"}, "Rediscover"),
+        (403, {"execution_state": "not_started", "code": "project-secret"}, "not_started"),
         (502, {"execution_state": "outcome_unknown"}, "outcome_unknown"),
         (200, {"isError": True, "content": []}, "tool error"),
         (200, {}, "outcome_unknown"),
@@ -161,4 +163,27 @@ def test_wrong_target_and_policy_failure(requests: list[httpx.Request]) -> None:
     with pytest.raises(ToolException, match="authorization failed") as error:
         tool.invoke({})
     assert "project-secret" not in str(error.value)
+    assert len(requests) == 1
+
+
+def test_discovery_omissions_and_implicit_object(monkeypatch, requests):
+    catalog = CATALOG | {
+        "tools": [{"name": "ping", "input_schema": {}}],
+        "warnings": [{"tool_name": "private", "code": "unsupported_schema"}],
+    }
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=catalog))
+    with pytest.warns(UserWarning, match="omitted 1") as caught:
+        (tool,) = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()
+    assert "private" not in str(caught[0].message)
+    assert tool.args == {}
+
+
+@pytest.mark.parametrize("args", [None, [], "bad"])
+def test_malformed_tool_call(requests, args):
+    tool = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: pytest.fail("unexpected approval")).get_tools()[0]
+    call = {"type": "tool_call", "name": tool.name, "id": "call-1", "args": args}
+    with pytest.raises(ToolException, match="Invalid MCP"):
+        tool.invoke(call)
+    with pytest.raises(ToolException, match="Invalid MCP"):
+        asyncio.run(tool.ainvoke(call))
     assert len(requests) == 1

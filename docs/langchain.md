@@ -153,6 +153,7 @@ You can also construct the toolkit directly with the same `server_id` and
 
 1. Discover once per run with `tools = kit.get_tools()` or
    `tools = await kit.aget_tools()`. Each tool has a provider-safe name.
+   Discovery warns if the gateway omitted tools from the catalog.
    Use `llm.bind_tools(tools)` to propose calls without running them.
 2. Review the proposal in your application. Bind approval to the server ID,
    discovered revision, original remote tool name and **final JSON arguments**.
