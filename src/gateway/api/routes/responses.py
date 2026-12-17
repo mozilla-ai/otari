@@ -74,8 +74,10 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     InvocationClassifier,
     UpstreamFailure,
+    apply_reasoning_preference,
     bind_upstream_user,
     call_responses,
     provider_failure,
@@ -663,6 +665,7 @@ async def create_response(
         if tools.omitted_search and not tools.remaining_user_tools and not tools.use_tool_loop:
             request_fields.pop("tool_choice", None)
             request_fields.pop("parallel_tool_calls", None)
+        apply_reasoning_preference(request_fields, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal

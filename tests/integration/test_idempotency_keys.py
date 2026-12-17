@@ -494,7 +494,13 @@ def test_responses_retry_is_replayed(
     with patch("gateway.api.routes.responses.aresponses", new=provider):
         first = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=headers)
         second = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=headers)
+        changed = client.post(
+            f"{API_ROOT}/responses",
+            json=responses_request_body,
+            headers={**headers, "Otari-Omit-Reasoning-Effort": "true"},
+        )
 
+    assert changed.status_code == 422
     assert first.status_code == second.status_code == 200
     assert second.json() == first.json()
     assert second.headers[IDEMPOTENT_REPLAYED_HEADER] == "true"

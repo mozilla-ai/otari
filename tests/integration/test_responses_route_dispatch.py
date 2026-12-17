@@ -1543,3 +1543,55 @@ def test_codex_search_on_a_streamed_chat_completion(
     assert len(calls) == (2 if live else 1)
     if live:
         assert "Search result" in calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_codex_plan_effort_on_bridged_stream(client: TestClient, api_key_header: dict[str, str], omit: bool) -> None:
+    captured: dict[str, Any] = {}
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "Plan"}, finish_reason="stop")
+        yield _chat_chunk(None, usage=_CHAT_USAGE)
+
+    async def fake_acompletion(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        captured.update(kwargs)
+        return chunks()
+
+    headers = {**api_key_header, "originator": "codex_exec"}
+    if omit:
+        headers["Otari-Omit-Reasoning-Effort"] = "true"
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "Plan", "stream": True, "reasoning": {"effort": "medium"}},
+            headers=headers,
+        )
+
+    assert response.status_code == 200 and "response.completed" in response.text
+    if omit:
+        assert "reasoning_effort" not in captured and "reasoning" not in captured
+    else:
+        assert captured["reasoning_effort"] == "medium"
+
+
+@pytest.mark.parametrize("summary", [None, "auto"])
+def test_omit_effort_preserves_other_native_reasoning_options(
+    client: TestClient, api_key_header: dict[str, str], summary: str | None
+) -> None:
+    reasoning = {"effort": "medium"}
+    if summary:
+        reasoning["summary"] = summary
+    provider = AsyncMock(return_value=_response())
+    with patch("gateway.api.routes.responses.aresponses", new=provider):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _MODEL, "input": "Plan", "reasoning": reasoning},
+            headers={**api_key_header, "Otari-Omit-Reasoning-Effort": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert provider.await_args is not None
+    kwargs = provider.await_args.kwargs
+    if summary:
+        assert kwargs["reasoning"] == {"summary": summary}
+    else:
+        assert "reasoning" not in kwargs

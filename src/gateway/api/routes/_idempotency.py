@@ -31,6 +31,7 @@ from gateway.core.config import (
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     Admission,
     Claimed,
     IdempotentRequest,
@@ -69,7 +70,7 @@ _REQUEST_SHAPING_HEADERS = (
 )
 # Each counts only when sent, so a retry without it still matches a claim fingerprinted before it
 # existed.
-_LATER_SHAPING_HEADERS = (TAGS_HEADER,)
+_LATER_SHAPING_HEADERS = (TAGS_HEADER, OMIT_REASONING_EFFORT_HEADER)
 
 INVALID_IDEMPOTENCY_KEY_DETAIL = (
     f"{IDEMPOTENCY_KEY_HEADER} must be 1 to {IdempotentRequest.MAX_KEY_LENGTH} printable ASCII characters."

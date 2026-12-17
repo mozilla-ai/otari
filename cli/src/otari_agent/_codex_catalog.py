@@ -146,6 +146,8 @@ def launch_profile(profile: Path) -> str:
     if chat_only:
         if "model_catalog_json =" not in text:
             raise SetupError("Chat-only mode requires a Codex version with a readable model catalog.")
+        # Codex Plan mode supplies an effort independently of the model catalog.
+        text += '\n[model_providers.otari.http_headers]\nOtari-Omit-Reasoning-Effort = "true"\n'
         try:
             settings = tomllib.loads(text)
         except tomllib.TOMLDecodeError as error:

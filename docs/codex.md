@@ -165,13 +165,14 @@ still apply.
   `reasoning_effort`, try `OTARI_CODEX_CHAT_ONLY=1 otari codex`. This disables
   hosted search and removes freeform tools and reasoning presets from the
   launch profile, including hidden models selected with `-m`. Codex can
-  still edit files through shell commands. This
-  requires a Codex version with a readable model catalog. Remove any explicit
-  `model_reasoning_effort` from your Codex settings or command line, since it
-  overrides the catalog. Codex Plan mode can send its own reasoning effort
-  even with no configured override. Use the default mode for providers
-  that reject reasoning effort. For search alone, use
+  still edit files through shell commands. This requires a Codex version with
+  a readable model catalog. For search alone, use
   `otari codex -c 'web_search="disabled"'`.
+- Codex Plan mode sets its own reasoning effort. In chat-only mode the launcher
+  sends `Otari-Omit-Reasoning-Effort: true`, so Otari removes the effort before
+  calling the provider, including any effort set explicitly in Codex. For a
+  manual profile, add `http_headers = { "Otari-Omit-Reasoning-Effort" = "true" }`
+  under `[model_providers.otari]` or add that key to the existing headers.
 - Otari translates namespaced functions for Chat Completions providers.
   For custom tools or other unsupported Responses features, choose a provider
   with native support.

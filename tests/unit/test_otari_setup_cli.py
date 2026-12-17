@@ -4293,10 +4293,12 @@ def test_codex_chat_only_changes_only_the_launch_profile(
     pinned = home / ".codex" / f"{launched[-1][1][2]}.config.toml"
     settings = tomllib.loads(pinned.read_text())
     assert settings["web_search"] == "disabled"
+    assert settings["model_providers"]["otari"]["http_headers"] == {"Otari-Omit-Reasoning-Effort": "true"}
     chat = json.loads(Path(settings["model_catalog_json"]).read_text())["models"]
     assert chat == [{"visibility": mode, "supported_reasoning_levels": []} for mode in ("list", "hide")]
     profile = tomllib.loads((home / ".codex/otari.config.toml").read_text())
     assert "web_search" not in profile
+    assert "http_headers" not in profile["model_providers"]["otari"]
     assert Path(profile["model_catalog_json"]).read_text() == models
 
 
