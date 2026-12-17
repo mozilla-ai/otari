@@ -8,8 +8,12 @@ routing and usage tracking.
 Launch with `otari pi` for [all coding models](setup-coding-tools.md#manage-the-model-picker)
 and personal additions. The launcher sets `OTARI_MODELS_ONLY=1` for the
 pi-otari extension to limit picker visibility without trimming the discovery
-cache. Earlier extensions may also show other discovered models. An explicit
-`OTARI_MODELS` overrides the launcher's selection.
+cache. An explicit `OTARI_MODELS` overrides the launcher's selection.
+
+Filtering requires pi-otari 0.11.0 or later. Run `otari setup --tool pi` to
+update an older unpinned npm installation. If you pinned a version or manage
+the extension yourself, update it in Pi. Older copies can still show the
+full catalog. Launching `otari pi` never updates packages.
 
 ## Quickest way
 
