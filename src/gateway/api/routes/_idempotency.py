@@ -103,15 +103,13 @@ def _header_values(raw_request: Request, name: str) -> str | None:
     return ",".join(values) if values else None
 
 
-def _shaping_options(raw_request: Request) -> list[str | None]:
+def _shaping_options(raw_request: Request, endpoint: str) -> list[str | None]:
     options = [_header_values(raw_request, name) for name in _REQUEST_SHAPING_HEADERS]
     # Omitted headers must still match claims fingerprinted before these options existed.
-    for name, value in (
-        (TAGS_HEADER, _header_values(raw_request, TAGS_HEADER)),
-        (OMIT_REASONING_EFFORT_HEADER, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER)),
-    ):
-        if value is not None:
-            options.append(f"{name}: {value}")
+    if (tags := _header_values(raw_request, TAGS_HEADER)) is not None:
+        options.append(f"{TAGS_HEADER}: {tags}")
+    if endpoint == "/v1/responses" and (omit := raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER)) is not None:
+        options.append(f"{OMIT_REASONING_EFFORT_HEADER}: {omit}")
     return options
 
 
@@ -139,7 +137,7 @@ class IdempotencyGuard:
             self._key,
             endpoint=endpoint,
             body=await self._raw_request.body(),
-            options=_shaping_options(self._raw_request),
+            options=_shaping_options(self._raw_request, endpoint),
             user_id=user_id,
             api_key_id=api_key_id,
         )
