@@ -41,6 +41,7 @@ from gateway.repositories.remote import RemoteRepositories
 from gateway.schemas.remote import (
     AgentDescriptor,
     ApproveCommand,
+    CloseCommand,
     CreateRemoteSessionRequest,
     DenyCommand,
     MessageCommand,
@@ -709,3 +710,40 @@ async def test_a_mode_switch_is_queued_and_shows_once_the_runner_applies_it(
     await service.append_runner_events(owner.user_id, runner_id, session_id, [changed])
     snapshot = await service.get_session(owner.user_id, session_id)
     assert (snapshot.mode, snapshot.state) == (RemoteSessionMode.PLAN, RemoteSessionState.CREATED)
+
+
+async def test_a_runner_that_starts_again_fails_the_sessions_its_last_process_ran(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    other = await _owner(async_db, slug="globex")
+    runner_id, waiting = await _waiting(async_db, keys, owner)
+    service = _service(async_db, keys)
+    await service.send_command(owner.user_id, waiting, _approve("cmd_approve1"))
+    not_started = await service.create_session(
+        owner.user_id, CreateRemoteSessionRequest(runner_id=runner_id, project_id="prj_otari", agent="pi")
+    )
+
+    with pytest.raises(RemoteRunnerNotFoundError):
+        await service.refresh_runner(other.user_id, runner_id, _registration("laptop"))
+    await service.refresh_runner(owner.user_id, runner_id, _registration("laptop"))
+
+    snapshot = await service.get_session(owner.user_id, waiting)
+    assert snapshot.state is RemoteSessionState.FAILED
+    last = (await service.read_events(owner.user_id, waiting)).events[-1]
+    assert (last.type, last.payload.model_dump()) == ("session.failed", {"error": "session_lost"})
+    assert (await _approval(async_db, waiting)).outcome == "expired"
+    approve = await service.send_command(owner.user_id, waiting, _approve("cmd_approve1"))
+    assert (approve.status, approve.error) == ("failed", "session_lost")
+    assert (await service.get_session(owner.user_id, not_started.id)).state is RemoteSessionState.CREATED
+    await service.send_command(
+        owner.user_id, waiting, CloseCommand(kind=RemoteCommandKind.CLOSE, command_id="cmd_close001")
+    )
+    delivered = await service.poll_commands(owner.user_id, runner_id, wait_s=0)
+    assert {(command.session_id, command.kind) for command in delivered} == {
+        (not_started.id, "start"),
+        (waiting, "close"),
+    }
+
+    await service.refresh_runner(owner.user_id, runner_id, _registration("laptop"))
+    assert (await service.read_events(owner.user_id, waiting)).events[-1].event_id == last.event_id

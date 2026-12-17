@@ -7215,6 +7215,9 @@ export interface paths {
         /**
          * Refresh Remote Runner
          * @description Replace what a runner offers, as it starts again.
+         *
+         *     A runner starts again with no agent running, so the sessions its last process ran fail with
+         *     ``session_lost``.
          */
         put: operations["remote-refresh_remote_runner"];
         post?: never;

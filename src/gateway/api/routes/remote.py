@@ -167,7 +167,11 @@ async def refresh_remote_runner(
     caller: RemoteRunnerCallerDep,
     remote: RemoteSessionServiceDep,
 ) -> RemoteRunnerPublic:
-    """Replace what a runner offers, as it starts again."""
+    """Replace what a runner offers, as it starts again.
+
+    A runner starts again with no agent running, so the sessions its last process ran fail with
+    ``session_lost``.
+    """
     return await remote.refresh_runner(caller.user_id, runner_id, registration)
 
 

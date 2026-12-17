@@ -84,6 +84,7 @@ STREAM_CHECK_S = 2.0
 STREAM_KEEPALIVE_S = 15.0
 STREAM_MAX_S = 300.0
 MAX_COMMANDS_PER_POLL = 50
+SESSION_LOST = "session_lost"
 _INTERRUPTIBLE = frozenset(
     {RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL, RemoteSessionState.UNKNOWN}
 )
@@ -157,6 +158,9 @@ class RemoteSessionService:
     async def refresh_runner(
         self, user_id: str, runner_id: str, registration: RunnerRegistration
     ) -> RemoteRunnerPublic:
+        """A runner registers again as it starts, running no agent yet: the sessions its last process
+        ran were lost with it, so each fails, its waiting approval expires and its pending commands fail.
+        """
         async with self._uow:
             runner = await self._owned_runner(runner_id, user_id)
             runner = await self._repos.runners.update(
@@ -168,7 +172,30 @@ class RemoteSessionService:
                     "last_seen_at": self._clock(),
                 },
             )
-            return self._runner_public(runner)
+            lost = await self._fail_lost_sessions(runner)
+            public = self._runner_public(runner)
+        for session_id in lost:
+            self._signals.notify(session_id)
+        return public
+
+    async def _fail_lost_sessions(self, runner: RemoteRunner) -> list[str]:
+        """A session whose start is still queued has not reached a runner yet, so it is not lost."""
+        lost: list[str] = []
+        for session in await self._repos.sessions.open_on_runner(runner.id):
+            if session.state == RemoteSessionState.CREATED and await self._repos.commands.has_queued(
+                session.id, RunnerCommandKind.START
+            ):
+                continue
+            failed = RunnerEvent(
+                event_id=f"evt_{uuid.uuid4().hex}",
+                type=RemoteEventType.SESSION_FAILED,
+                occurred_at=self._clock(),
+                payload={"error": SESSION_LOST},
+            )
+            await self._append(session.id, runner.user_id, await self._session_key(session), [failed])
+            await self._repos.commands.fail_unfinished(session.id, error=SESSION_LOST, now=self._clock())
+            lost.append(session.id)
+        return lost
 
     async def list_runners(self, user_id: str) -> list[RemoteRunnerPublic]:
         async with self._uow:
