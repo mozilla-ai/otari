@@ -181,7 +181,9 @@ async def test_domain_policy_is_checked_before_dns() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("url", ["http://134744072/", "http://0x08080808/"], ids=["decimal", "hex"])
+@pytest.mark.parametrize(
+    "url", ["http://134744072/", "http://0x08080808/", "http://8.8.2056/"], ids=["decimal", "hex", "shorthand"]
+)
 async def test_blocked_ip_rule_refuses_equivalent_ipv4_spellings(url: str) -> None:
     policy = DomainPolicy(blocked=canonicalize_domain_rules(("8.8.8.8",)))
     resolver = StaticResolver((_OTHER_PUBLIC_V4,))

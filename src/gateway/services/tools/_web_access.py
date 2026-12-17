@@ -24,8 +24,8 @@ from gateway.services.web_retrieval_policy import (
     DomainRuleValidationError,
     canonicalize_domain_rule,
     canonicalize_domain_rules,
+    domain_rule_matches,
     intersect_domain_allow_lists,
-    narrower_allow_rule,
     union_domain_block_lists,
 )
 
@@ -195,11 +195,8 @@ def _intersect(requested: list[str], workspace: tuple[str, ...]) -> list[str]:
     kept: dict[str, None] = {}
     for host, candidate in requested_rules:
         for allowed, rule in workspace_rules:
-            narrower = narrower_allow_rule(candidate, rule)
-            if narrower is candidate:
+            if domain_rule_matches(rule, candidate):
                 kept.setdefault(host, None)
-            elif narrower is rule:
+            elif domain_rule_matches(candidate, rule):
                 kept.setdefault(allowed, None)
-            elif narrower is not None:
-                kept.setdefault(narrower.value, None)
     return list(kept)

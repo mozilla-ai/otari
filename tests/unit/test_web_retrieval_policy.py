@@ -199,13 +199,30 @@ def test_ip_rule_matches_only_exact_canonical_literal() -> None:
     [
         ("8.8.8.8", "134744072"),
         ("8.8.8.8", "0x08080808"),
+        ("8.8.8.8", "8.8.2056"),
         ("134744072", "8.8.8.8"),
         ("0x08080808", "134744072"),
     ],
-    ids=["dotted-rule-decimal-host", "dotted-rule-hex-host", "decimal-rule-dotted-host", "hex-rule-decimal-host"],
+    ids=[
+        "dotted-rule-decimal-host",
+        "dotted-rule-hex-host",
+        "dotted-rule-shorthand-host",
+        "decimal-rule-dotted-host",
+        "hex-rule-decimal-host",
+    ],
 )
-def test_ip_rule_matches_every_spelling_of_its_address(rule: str, host: str) -> None:
-    assert domain_rule_matches(canonicalize_domain_rule(rule), canonicalize_host(host))
+def test_block_rule_refuses_every_spelling_of_its_address(rule: str, host: str) -> None:
+    policy = DomainPolicy(blocked=canonicalize_domain_rules((rule,)))
+
+    assert not policy.permits(canonicalize_host(host))
+
+
+@pytest.mark.parametrize("host", ["134744072", "0x08080808", "8.8.2056"], ids=["decimal", "hex", "shorthand"])
+def test_allow_rule_matches_only_the_spelling_it_names(host: str) -> None:
+    policy = DomainPolicy(allowed=canonicalize_domain_rules(("8.8.8.8",)))
+
+    assert not policy.permits(canonicalize_host(host))
+    assert policy.permits(canonicalize_host("8.8.8.8"))
 
 
 def test_shorthand_rule_keeps_its_dns_suffix_reading() -> None:
@@ -247,22 +264,19 @@ def test_ip_allow_intersection_requires_exact_address() -> None:
         intersect_domain_allow_lists(first, other)
 
 
-@pytest.mark.parametrize(
-    ("workspace", "request_rule"),
-    [("8.8.8.8", "134744072"), ("134744072", "8.8.8.8"), ("0x08080808", "134744072")],
-    ids=["dotted-workspace", "decimal-workspace", "two-shorthands"],
-)
-def test_allow_intersection_by_address_keeps_only_the_address(workspace: str, request_rule: str) -> None:
-    result = intersect_domain_allow_lists(
-        canonicalize_domain_rules((workspace,)), canonicalize_domain_rules((request_rule,))
-    )
+def test_allow_intersection_grants_no_address_neither_side_named() -> None:
+    result = intersect_domain_allow_lists(canonicalize_domain_rules(("8",)), canonicalize_domain_rules(("8.8",)))
 
     assert result is not None
-    policy = DomainPolicy(allowed=result)
-    assert policy.permits(canonicalize_host("8.8.8.8"))
-    assert policy.permits(canonicalize_host("134744072"))
-    assert not policy.permits(canonicalize_host("svc.134744072"))
-    assert not policy.permits(canonicalize_host("svc.0x08080808"))
+    assert [rule.value for rule in result] == ["8.8"]
+    assert not DomainPolicy(allowed=result).permits(canonicalize_host("8.0.0.8"))
+
+
+def test_allow_intersection_keeps_dns_suffixes_of_a_numeric_rule() -> None:
+    result = intersect_domain_allow_lists(canonicalize_domain_rules(("1",)), canonicalize_domain_rules(("0.1",)))
+
+    assert result is not None
+    assert DomainPolicy(allowed=result).permits(canonicalize_host("svc.0.1"))
 
 
 def test_allow_intersection_keeps_a_shorthand_rule_both_sides_wrote() -> None:

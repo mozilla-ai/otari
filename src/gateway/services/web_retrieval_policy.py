@@ -243,28 +243,17 @@ def read_domain_list(value: object) -> tuple[str, ...] | None:
 
 
 def domain_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
-    address = rule.address
-    if address is not None and address == host.address:
-        return True
     if rule.is_ip or host.is_ip:
-        return False
+        return rule.ip is not None and host.ip is not None and rule.ip == host.ip
     return host.value == rule.value or host.value.endswith(f".{rule.value}")
 
 
-def narrower_allow_rule(first: CanonicalHost, second: CanonicalHost) -> CanonicalHost | None:
-    """What both rules permit. Two spellings of one address share only that address: a numeric name
-    such as ``134744072`` also reaches ``svc.134744072`` as a DNS suffix, which the other never granted.
+def _block_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
+    """A block rule also refuses every IPv4 spelling of its address. Only blocks read spellings as one
+    address: an allow rule doing so would grant hosts the rule as written never named.
     """
-    if first.value == second.value and first.is_ip == second.is_ip:
-        return first
-    address = first.address
-    if address is not None and address == second.address:
-        return CanonicalHost(value=address.compressed, ip=address)
-    if domain_rule_matches(first, second):
-        return second
-    if domain_rule_matches(second, first):
-        return first
-    return None
+    address = rule.address
+    return domain_rule_matches(rule, host) or (address is not None and address == host.address)
 
 
 def canonicalize_domain_rules(values: list[str] | tuple[str, ...]) -> tuple[CanonicalHost, ...]:
@@ -299,7 +288,11 @@ def intersect_domain_allow_lists(
     seen: set[tuple[str, bool]] = set()
     for left in first:
         for right in second:
-            narrower = narrower_allow_rule(left, right)
+            narrower: CanonicalHost | None = None
+            if domain_rule_matches(left, right):
+                narrower = right
+            elif domain_rule_matches(right, left):
+                narrower = left
             if narrower is not None:
                 key = (narrower.value, narrower.is_ip)
                 if key not in seen:
@@ -330,6 +323,6 @@ class DomainPolicy:
     blocked: tuple[CanonicalHost, ...] = ()
 
     def permits(self, host: CanonicalHost) -> bool:
-        if any(domain_rule_matches(rule, host) for rule in self.blocked):
+        if any(_block_rule_matches(rule, host) for rule in self.blocked):
             return False
         return not self.allowed or any(domain_rule_matches(rule, host) for rule in self.allowed)
