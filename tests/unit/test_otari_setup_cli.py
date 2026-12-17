@@ -203,6 +203,32 @@ def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str,
     assert argv[2].startswith("otari-") and argv[3:] == ["exec", "--full-auto"]
 
 
+@pytest.mark.parametrize("major", [1, 2])
+def test_opencode_setup_and_launch_agree_on_mixed_discovery_settings(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, major: int
+) -> None:
+    root = home / ".config" / "opencode"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "opencode.json").write_text(
+        json.dumps(
+            {
+                "plugin": ["opencode-models-discovery"],
+                "plugins": ["opencode-models-discovery"],
+                "providers": {"otari": {"settings": {"modelsDiscovery": {"enabled": False}}}},
+            }
+        )
+    )
+    legacy = {"provider": {"otari": {"options": {"modelsDiscovery": {"enabled": True}}}}}
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(legacy))
+    monkeypatch.setattr(_opencode, "major_version", lambda binary: major)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("opencode"))
+    launch = runner.invoke(cli, ["opencode", "models"])
+    assert setup.exit_code == launch.exit_code == 0 and launched
+    for output in (setup.output, launch.stderr):
+        assert ("modelsDiscovery.enabled" in output) == (major == 1)
+
+
 def test_opencode_migration_notices_leave_user_files_and_model_output_alone(
     home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
 ) -> None:

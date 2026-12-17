@@ -1414,7 +1414,7 @@ def _connect(
                 if tool.id == "claude-code":
                     item = _configure_claude_code(base, store, offered, list(chat), pending=pending)
                 elif tool.id == "opencode":
-                    for notice in _opencode_migration.picker_warnings():
+                    for notice in _opencode_migration.picker_warnings(binary=shutil.which(tool.binary)):
                         say(ui.warn(notice))
                     text = _opencode.configuration(base, chosen, offered)
                     item = _configure_opencode(text, pending=pending)

@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from otari_agent import _opencode
 from otari_agent._common import home_dir
 
 _MAX_SIZE = 2**20
@@ -69,7 +70,7 @@ def _enabled(config: dict[str, Any], provider: str, options: str) -> bool | None
     return node if isinstance(node, bool) else None
 
 
-def picker_warnings(major: int | None = None) -> Iterator[str]:
+def picker_warnings(major: int | None = None, *, binary: str | None = None) -> Iterator[str]:
     """Report likely conflicts without running plugins or expanding config references."""
     roots = [Path(os.environ.get("XDG_CONFIG_HOME") or home_dir() / ".config") / "opencode"]
     if custom := os.environ.get("OPENCODE_CONFIG_DIR"):
@@ -83,6 +84,9 @@ def picker_warnings(major: int | None = None) -> Iterator[str]:
             legacy_enabled = value
         if (value := _enabled(config, "providers", "settings")) is not None:
             modern_enabled = value
+
+    if (legacy or modern) and binary and major is None:
+        major = _opencode.major_version(binary)
 
     # v1 discovers OpenAI-compatible providers by default. v2 requires an explicit opt-in.
     default = os.environ.get("OPENCODE_MODELS_DISCOVERY_DEFAULT_ENABLED", "").strip().lower()
