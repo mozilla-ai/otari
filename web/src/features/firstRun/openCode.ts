@@ -57,7 +57,7 @@ function cost({
 }
 
 function listed(
-  values: readonly string[] | undefined,
+  values: readonly string[] | null | undefined,
   allowed: readonly string[],
 ): string[] | undefined {
   const result = allowed.filter(
