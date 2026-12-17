@@ -1,22 +1,48 @@
+import { useState } from "react"
+
+import type { RemoteSessionState } from "@/client"
+import { ConfirmButton } from "@/design-system/actions/ConfirmButton"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { ApiError } from "@/shared/api/client"
 import {
+  newCommandId,
   useRemoteEvents,
   useRemoteRunners,
   useRemoteSession,
+  useSendRemoteCommand,
 } from "@/shared/api/remote"
 import { BackLink } from "@/shared/components/BackLink"
-import { STATE_DOTS, STATE_LABELS, transcriptOf } from "./sessionEvents"
+import { SessionComposer } from "./SessionComposer"
+import {
+  runningTurnOf,
+  STATE_DOTS,
+  STATE_LABELS,
+  transcriptOf,
+} from "./sessionEvents"
 import { Transcript } from "./Transcript"
+import { useFollowSession } from "./useFollowSession"
+
+const IDLE = new Set<RemoteSessionState>(["created", "ready"])
+const ENDED = new Set<RemoteSessionState>(["failed", "closed"])
+const UNAVAILABLE: Partial<Record<RemoteSessionState, string>> = {
+  waiting_approval: "The agent is waiting for an approval",
+  unknown: "The runner stopped reporting",
+}
 
 export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
   const session = useRemoteSession(sessionId)
   const events = useRemoteEvents(sessionId)
   const runners = useRemoteRunners()
-  const entries = transcriptOf(events.data ?? [])
+  const message = useSendRemoteCommand(sessionId)
+  const control = useSendRemoteCommand(sessionId)
+  const [draft, setDraft] = useState("")
+  const list = events.data ?? []
+  const entries = transcriptOf(list)
+  const isClosed = list.at(-1)?.type === "session.closed"
+  useFollowSession(sessionId, events.isSuccess && !isClosed)
 
   const back = <BackLink to="/remote" label="Remote" />
   if (session.error instanceof ApiError && session.error.status === 404) {
@@ -33,6 +59,26 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
 
   const data = session.data
   const runner = runners.data?.find((one) => one.id === data?.runner_id)
+  const agent = runner?.agents.find((one) => one.agent === data?.agent)
+  const runningTurn = runningTurnOf(list)
+  const isTurnRunning = runningTurn !== undefined
+  const canSend =
+    data !== undefined &&
+    IDLE.has(data.state) &&
+    !isTurnRunning &&
+    !message.isPending
+  const hint = data ? UNAVAILABLE[data.state] : undefined
+
+  const send = () => {
+    message.mutate(
+      { kind: "message", command_id: newCommandId(), text: draft.trim() },
+      { onSuccess: () => setDraft("") },
+    )
+  }
+  const interrupt = () =>
+    control.mutate({ kind: "interrupt", command_id: newCommandId() })
+  const close = () =>
+    control.mutate({ kind: "close", command_id: newCommandId() })
   return (
     <div className="flex flex-col gap-6 pb-10">
       {back}
@@ -53,12 +99,39 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
             </span>
           ) : null
         }
+        action={
+          data && data.state !== "closed" ? (
+            <ConfirmButton
+              confirmLabel="Close session"
+              onConfirm={close}
+              isPending={control.isPending}
+            >
+              Close session
+            </ConfirmButton>
+          ) : null
+        }
       />
-      <ErrorBanner error={session.error ?? events.error} />
+      <ErrorBanner
+        error={session.error ?? events.error ?? message.error ?? control.error}
+      />
       {events.isPending ? (
         <PageLoading label="Loading the session…" />
       ) : events.data ? (
         <Transcript entries={entries} />
+      ) : null}
+      {data && !ENDED.has(data.state) && !isClosed ? (
+        <SessionComposer
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={send}
+          onInterrupt={interrupt}
+          canSend={canSend}
+          isTurnRunning={isTurnRunning}
+          canInterrupt={
+            agent?.capabilities.interrupt !== false && !control.isPending
+          }
+          hint={hint}
+        />
       ) : null}
     </div>
   )

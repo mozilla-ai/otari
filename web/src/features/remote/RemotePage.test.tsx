@@ -18,12 +18,19 @@ function json(body: unknown, status = 200): Response {
 }
 
 function mockApi(sessions: RemoteSession[], runners: RemoteRunner[]) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  const created: unknown[] = []
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input)
-    if (url.endsWith(`${API_ROOT}/remote/sessions`)) return json(sessions)
+    if (url.endsWith(`${API_ROOT}/remote/sessions`)) {
+      if (init?.method !== "POST") return json(sessions)
+      const request = JSON.parse(String(init.body))
+      created.push(request)
+      return json(remoteSession({ ...request, state: "created" }), 201)
+    }
     if (url.endsWith(`${API_ROOT}/remote/runners`)) return json(runners)
     return json({ detail: "Not found" }, 404)
   })
+  return created
 }
 
 async function renderPage() {
@@ -79,7 +86,7 @@ describe("RemotePage", () => {
 
     expect(
       await screen.findByText(
-        /Start one from a terminal with otari remote start/,
+        /Start one here, or from a terminal with otari remote start/,
       ),
     ).toBeInTheDocument()
     expect(
@@ -97,5 +104,66 @@ describe("RemotePage", () => {
     expect(await screen.findByTestId("location")).toHaveTextContent(
       `/remote/${SESSION_ID}`,
     )
+  })
+
+  it("starts a session with Pi on an online runner and opens it", async () => {
+    const created = mockApi(
+      [],
+      [
+        remoteRunner({
+          id: "rr_old",
+          label: "old desk",
+          reachability: "offline",
+        }),
+        remoteRunner({
+          agents: [
+            {
+              agent: "fake",
+              label: "Fake agent",
+              capabilities: {
+                interrupt: true,
+                approvals: false,
+                resume: false,
+                steer: false,
+              },
+            },
+            ...remoteRunner().agents,
+          ],
+        }),
+      ],
+    )
+    await renderPage()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Start session" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Model" }),
+      "qwen2.5:7b",
+    )
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Start session" }),
+    )
+
+    expect(await screen.findByTestId("location")).toHaveTextContent(
+      `/remote/${SESSION_ID}`,
+    )
+    expect(created).toEqual([
+      {
+        runner_id: "rr_laptop",
+        project_id: "otari",
+        agent: "pi",
+        model: "qwen2.5:7b",
+      },
+    ])
+  })
+
+  it("offers no start while no runner is online", async () => {
+    mockApi([], [remoteRunner({ reachability: "stale" })])
+    await renderPage()
+
+    await screen.findByText("Not reporting")
+    expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled()
   })
 })

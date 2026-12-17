@@ -1,6 +1,8 @@
 import { useNavigate } from "@tanstack/react-router"
+import { useState } from "react"
 
 import type { RemoteRunner, RemoteSession } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Dot } from "@/design-system/indicators/Dot"
@@ -8,7 +10,7 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { useRemoteRunners, useRemoteSessions } from "@/shared/api/remote"
 import { formatDateTimeMinutes } from "@/shared/helpers/format"
-
+import { StartSessionDialog } from "./StartSessionDialog"
 import { STATE_DOTS, STATE_LABELS } from "./sessionEvents"
 
 const REACHABILITY: Record<
@@ -40,6 +42,14 @@ export function RemotePage() {
   const navigate = useNavigate()
   const sessions = useRemoteSessions()
   const runners = useRemoteRunners()
+  const [isStarting, setStarting] = useState(false)
+  // Bumped on every open, so each open starts from the runners as they are then.
+  const [openCount, setOpenCount] = useState(0)
+  const canStart = (runners.data ?? []).some(
+    (runner) => runner.reachability === "online",
+  )
+  const openSession = (sessionId: string) =>
+    void navigate({ to: "/remote/$sessionId", params: { sessionId } })
 
   const sessionColumns: DataTableColumn<RemoteSession>[] = [
     {
@@ -105,6 +115,19 @@ export function RemotePage() {
         title="Sessions"
         count={sessions.data?.length}
         description="Coding agents running on your runners. Only you can see or drive them."
+        action={
+          <Button
+            variant="primary"
+            className="min-h-11 md:min-h-9"
+            isDisabled={!canStart}
+            onPress={() => {
+              setOpenCount((count) => count + 1)
+              setStarting(true)
+            }}
+          >
+            Start session
+          </Button>
+        }
       >
         <DataTable
           ariaLabel="Remote sessions"
@@ -112,14 +135,9 @@ export function RemotePage() {
           columns={sessionColumns}
           rows={sessions.data ?? []}
           getRowKey={(row) => row.id}
-          onRowAction={(sessionId) =>
-            void navigate({
-              to: "/remote/$sessionId",
-              params: { sessionId },
-            })
-          }
+          onRowAction={openSession}
           isLoading={sessions.isPending}
-          emptyContent="No sessions yet. Start one from a terminal with otari remote start."
+          emptyContent="No sessions yet. Start one here, or from a terminal with otari remote start."
         />
       </SettingsGroup>
 
@@ -138,6 +156,17 @@ export function RemotePage() {
           emptyContent="No runners yet. Connect one with otari runner start."
         />
       </SettingsGroup>
+
+      <StartSessionDialog
+        key={openCount}
+        isOpen={isStarting}
+        onOpenChange={setStarting}
+        runners={runners.data ?? []}
+        onStarted={(session) => {
+          setStarting(false)
+          openSession(session.id)
+        }}
+      />
     </div>
   )
 }

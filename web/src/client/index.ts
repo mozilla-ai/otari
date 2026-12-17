@@ -929,6 +929,12 @@ export type RemoteSession = Schemas["RemoteSessionPublic"]
 export type RemoteSessionState = Schemas["RemoteSessionState"]
 export type RemoteEventPage = Schemas["RemoteEventPage"]
 export type RemoteEvent = RemoteEventPage["events"][number]
+export type RemoteCommand =
+  | Schemas["MessageCommand"]
+  | Schemas["InterruptCommand"]
+  | Schemas["CloseCommand"]
+export type RemoteCommandReceipt = Schemas["RemoteCommandReceipt"]
+export type CreateRemoteSessionRequest = Schemas["CreateRemoteSessionRequest"]
 
 export type FeedbackSubmission =
   operations["feedback-submit_feedback"]["requestBody"]["content"]["application/json"]
