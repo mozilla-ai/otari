@@ -4,9 +4,10 @@ import json
 import uuid
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +34,7 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream", "MCP-Protocol-V
 @pytest.fixture
 def uncached_discovery_client(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
     """The shared client with discovery caching off, so a read that would answer from the cache dials."""
-    config: GatewayConfig = client.app.state.config
+    config: GatewayConfig = cast(FastAPI, client.app).state.config
     monkeypatch.setattr(config, "model_cache_ttl_seconds", 0)
     get_model_cache().clear()
     yield client
