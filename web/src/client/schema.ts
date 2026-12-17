@@ -235,6 +235,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-tasks/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Task Budget
+         * @description What the calling key's user means to spend on a branch, and what they have spent on it.
+         *
+         *     `otari hook` shows the answer to the agent working on the branch, so it can
+         *     plan inside the budget. The budget is the one the user set, else what three
+         *     of four of their other branches in the repository cost at most, once five
+         *     of them have a cost. It is advice: no request is refused for it. It takes an
+         *     API key, never the master key, which has no user to own a budget.
+         */
+        get: operations["receipts-read_task_budget"];
+        /**
+         * Set Task Budget
+         * @description Set what the calling key's user means to spend on a branch, or remove it with a null `limit_usd`.
+         *
+         *     Answers the budget then in force. A branch needs no session yet: the budget
+         *     can be set before the work starts.
+         */
+        put: operations["receipts-set_task_budget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-telemetry": {
         parameters: {
             query?: never;
@@ -5505,9 +5538,38 @@ export interface paths {
          *     session, usage imported from elsewhere, and sessions that reported nothing
          *     are in no receipt, so the receipts need not add up to the spend. With no
          *     dates, the last 30 days. `has_more` says a further page follows this one.
+         *
+         *     `with_budget` adds the caller's own budget to each branch they worked on or
+         *     set a budget for, whoever else the row counts. A budget counts the caller's
+         *     spend on the branch as far back as reports are kept, so it need not match
+         *     the row's cost.
          */
         get: operations["receipts-list_receipts"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/receipts/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Own Task Budget
+         * @description Set what the caller means to spend on one of their own branches, or remove it with a null `limit_usd`.
+         *
+         *     The budget is the caller's alone: nobody sets one for someone else. It is
+         *     kept in the workspace the caller last reported the branch in, which is
+         *     where their agent reads it.
+         */
+        put: operations["receipts-set_own_task_budget"];
         post?: never;
         delete?: never;
         options?: never;
@@ -22850,6 +22912,8 @@ export interface components {
         Receipt: {
             /** Branch */
             branch: string;
+            /** @description The caller's own budget for the branch, when `with_budget` asked and it is theirs. */
+            budget?: components["schemas"]["TaskBudget"] | null;
             /** Cost */
             cost: number;
             /** First Activity */
@@ -24998,6 +25062,83 @@ export interface components {
              * Format: uuid
              */
             organization_id: string;
+        };
+        /**
+         * TaskBudget
+         * @description What one user means to spend on a branch, and what they have spent on it.
+         *
+         *     Advice for the agent working on the branch: no request is refused for it.
+         */
+        TaskBudget: {
+            /**
+             * History Tasks
+             * @description How many other branches `suggested_usd` was read from.
+             */
+            history_tasks: number;
+            /**
+             * Limit Usd
+             * @description The budget in force, or null when there is none.
+             */
+            limit_usd: number | null;
+            /**
+             * Source
+             * @description `set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.
+             */
+            source: ("set" | "history") | null;
+            /**
+             * Spent Usd
+             * @description What the user's sessions on the branch cost, as far back as reports are kept.
+             */
+            spent_usd: number;
+            /**
+             * Suggested Usd
+             * @description What three of four of the user's other branches in the repository cost at most; null below five.
+             */
+            suggested_usd: number | null;
+        };
+        /** TaskBudgetState */
+        TaskBudgetState: {
+            /** Branch */
+            branch: string;
+            /**
+             * History Tasks
+             * @description How many other branches `suggested_usd` was read from.
+             */
+            history_tasks: number;
+            /**
+             * Limit Usd
+             * @description The budget in force, or null when there is none.
+             */
+            limit_usd: number | null;
+            /** Repo */
+            repo: string;
+            /**
+             * Source
+             * @description `set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.
+             */
+            source: ("set" | "history") | null;
+            /**
+             * Spent Usd
+             * @description What the user's sessions on the branch cost, as far back as reports are kept.
+             */
+            spent_usd: number;
+            /**
+             * Suggested Usd
+             * @description What three of four of the user's other branches in the repository cost at most; null below five.
+             */
+            suggested_usd: number | null;
+        };
+        /** TaskBudgetUpdate */
+        TaskBudgetUpdate: {
+            /** Branch */
+            branch: string;
+            /**
+             * Limit Usd
+             * @description The budget in USD. Null removes the one set, so history decides again.
+             */
+            limit_usd: number | null;
+            /** Repo */
+            repo: string;
         };
         /** TaskContextRecorded */
         TaskContextRecorded: {
@@ -28781,6 +28922,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskContextRecorded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-read_task_budget": {
+        parameters: {
+            query: {
+                repo: string;
+                branch: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-set_task_budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskBudgetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
                 };
             };
             /** @description Validation Error */
@@ -37596,6 +37802,8 @@ export interface operations {
                 workspace_id?: string | null;
                 skip?: number;
                 limit?: number;
+                /** @description Add the caller's own budget to each branch they worked on or set one for. */
+                with_budget?: boolean;
             };
             header?: never;
             path?: never;
@@ -37613,6 +37821,49 @@ export interface operations {
                 };
             };
             /** @description The caller cannot read `workspace_id`, or it does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-set_own_task_budget": {
+        parameters: {
+            query?: {
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskBudgetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
+                };
+            };
+            /** @description The caller reported this branch in no workspace in scope, or cannot read `workspace_id`. */
             404: {
                 headers: {
                     [name: string]: unknown;

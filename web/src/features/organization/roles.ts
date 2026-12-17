@@ -88,7 +88,7 @@ export function grantableRoleOptions(callerRole: string | undefined): readonly {
   label: string
   description: string
 }[] {
-  if (callerRole !== "owner" && callerRole !== "admin") return []
+  if (!isManagementRole(callerRole)) return []
   return GRANT_ORDER.filter(
     (role) => callerRole === "owner" || role !== "owner",
   ).map((role) => ({
@@ -122,7 +122,7 @@ export function isPromotionToManager(
 
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
-  return context !== undefined && MANAGEMENT_ROLES.includes(context.role)
+  return context !== undefined && isManagementRole(context.role)
 }
 
 /**
@@ -137,10 +137,7 @@ export function canManageWorkspace(
   context: OrganizationContext | undefined,
   workspaceRole: string | undefined,
 ): boolean {
-  return (
-    canManage(context) ||
-    (workspaceRole !== undefined && MANAGEMENT_ROLES.includes(workspaceRole))
-  )
+  return canManage(context) || isManagementRole(workspaceRole)
 }
 
 /** Whether the caller owns their organization, which is what deleting it takes. */

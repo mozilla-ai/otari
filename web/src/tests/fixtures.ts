@@ -44,6 +44,7 @@ import type {
   ScopedBudget,
   SubagentSavings,
   SubagentSavingsTotals,
+  TaskBudget,
   UpdateCheckStatus,
   UsageTotals,
   User,
@@ -1344,6 +1345,18 @@ export function receipt(overrides: Partial<Receipt> = {}): Receipt {
     tokens: 12_000,
     first_activity: "2026-12-10T09:00:00+00:00",
     last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** The signed-in person's budget for a branch: $5 set by them, $1.50 spent. */
+export function taskBudget(overrides: Partial<TaskBudget> = {}): TaskBudget {
+  return {
+    spent_usd: 1.5,
+    limit_usd: 5,
+    source: "set",
+    suggested_usd: null,
+    history_tasks: 0,
     ...overrides,
   }
 }

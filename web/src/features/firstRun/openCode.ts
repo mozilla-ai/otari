@@ -56,8 +56,11 @@ function cost({
     return { ...base, context_over_200k: { ...base, ...overrides } }
 }
 
-function known(values?: string[]) {
-  const result = modalities.filter(
+function listed(
+  values: readonly string[] | null | undefined,
+  allowed: readonly string[],
+): string[] | undefined {
+  const result = allowed.filter(
     (value) => Array.isArray(values) && values.includes(value),
   )
   return result.length ? result : undefined
@@ -75,12 +78,9 @@ function metadata(row: ModelObject) {
     row.supported_parameters.every((p) => typeof p === "string")
       ? row.supported_parameters
       : undefined
-  const input = known(architecture?.input_modalities)
-  const out = known(architecture?.output_modalities)
-  const supported = reasoning?.supported_efforts
-  const levels = efforts.filter(
-    (level) => Array.isArray(supported) && supported.includes(level),
-  )
+  const input = listed(architecture?.input_modalities, modalities)
+  const out = listed(architecture?.output_modalities, modalities)
+  const levels = listed(reasoning?.supported_efforts, efforts) ?? []
   return {
     limit:
       context &&
@@ -133,9 +133,8 @@ export function openCodeConfig(
   }
   const ids = [...selectedIds].filter((id) => rows.has(id))
   const model = ids[0]
-  if (!model) return
-  const selected = rows.get(model)
-  if (!selected) return
+  const selected = model ? rows.get(model) : undefined
+  if (!model || !selected) return
   const models = Object.fromEntries(
     ids.map((id) => {
       const entry = rows.get(id)?.metadata

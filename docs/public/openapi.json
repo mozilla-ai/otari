@@ -25604,6 +25604,17 @@
             "title": "Branch",
             "type": "string"
           },
+          "budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskBudget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's own budget for the branch, when `with_budget` asked and it is theirs."
+          },
           "cost": {
             "title": "Cost",
             "type": "number"
@@ -29816,6 +29827,183 @@
           "organization_id"
         ],
         "title": "SwitchActiveOrganizationRequest",
+        "type": "object"
+      },
+      "TaskBudget": {
+        "description": "What one user means to spend on a branch, and what they have spent on it.\n\nAdvice for the agent working on the branch: no request is refused for it.",
+        "properties": {
+          "history_tasks": {
+            "description": "How many other branches `suggested_usd` was read from.",
+            "title": "History Tasks",
+            "type": "integer"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The budget in force, or null when there is none.",
+            "title": "Limit Usd"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "set",
+                  "history"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.",
+            "title": "Source"
+          },
+          "spent_usd": {
+            "description": "What the user's sessions on the branch cost, as far back as reports are kept.",
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "suggested_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What three of four of the user's other branches in the repository cost at most; null below five.",
+            "title": "Suggested Usd"
+          }
+        },
+        "required": [
+          "spent_usd",
+          "limit_usd",
+          "source",
+          "suggested_usd",
+          "history_tasks"
+        ],
+        "title": "TaskBudget",
+        "type": "object"
+      },
+      "TaskBudgetState": {
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "history_tasks": {
+            "description": "How many other branches `suggested_usd` was read from.",
+            "title": "History Tasks",
+            "type": "integer"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The budget in force, or null when there is none.",
+            "title": "Limit Usd"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "set",
+                  "history"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.",
+            "title": "Source"
+          },
+          "spent_usd": {
+            "description": "What the user's sessions on the branch cost, as far back as reports are kept.",
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "suggested_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What three of four of the user's other branches in the repository cost at most; null below five.",
+            "title": "Suggested Usd"
+          }
+        },
+        "required": [
+          "spent_usd",
+          "limit_usd",
+          "source",
+          "suggested_usd",
+          "history_tasks",
+          "repo",
+          "branch"
+        ],
+        "title": "TaskBudgetState",
+        "type": "object"
+      },
+      "TaskBudgetUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Branch",
+            "type": "string"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 1e-06,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The budget in USD. Null removes the one set, so history decides again.",
+            "title": "Limit Usd"
+          },
+          "repo": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "limit_usd"
+        ],
+        "title": "TaskBudgetUpdate",
         "type": "object"
       },
       "TaskContextRecorded": {
@@ -39214,6 +39402,124 @@
           }
         ],
         "summary": "Report Task Context",
+        "tags": [
+          "receipts"
+        ],
+        "x-otari-key-scopes": [
+          "agents:write"
+        ]
+      }
+    },
+    "/api/v1/agent-tasks/budget": {
+      "get": {
+        "description": "What the calling key's user means to spend on a branch, and what they have spent on it.\n\n`otari hook` shows the answer to the agent working on the branch, so it can\nplan inside the budget. The budget is the one the user set, else what three\nof four of their other branches in the repository cost at most, once five\nof them have a cost. It is advice: no request is refused for it. It takes an\nAPI key, never the master key, which has no user to own a budget.",
+        "operationId": "receipts-read_task_budget",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Branch",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBudgetState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Read Task Budget",
+        "tags": [
+          "receipts"
+        ],
+        "x-otari-key-scopes": [
+          "agents:write"
+        ]
+      },
+      "put": {
+        "description": "Set what the calling key's user means to spend on a branch, or remove it with a null `limit_usd`.\n\nAnswers the budget then in force. A branch needs no session yet: the budget\ncan be set before the work starts.",
+        "operationId": "receipts-set_task_budget",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskBudgetUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBudgetState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Task Budget",
         "tags": [
           "receipts"
         ],
@@ -55785,7 +56091,7 @@
     },
     "/api/v1/organizations/me/receipts": {
       "get": {
-        "description": "What each Git branch cost, dearest first, within what the caller's membership lets them see.\n\nA branch's cost is the usage of every agent session that reported working\non it, from that report until the session's next one. What a session used\nbefore its first report counts toward its first branch. Usage outside a\nsession, usage imported from elsewhere, and sessions that reported nothing\nare in no receipt, so the receipts need not add up to the spend. With no\ndates, the last 30 days. `has_more` says a further page follows this one.",
+        "description": "What each Git branch cost, dearest first, within what the caller's membership lets them see.\n\nA branch's cost is the usage of every agent session that reported working\non it, from that report until the session's next one. What a session used\nbefore its first report counts toward its first branch. Usage outside a\nsession, usage imported from elsewhere, and sessions that reported nothing\nare in no receipt, so the receipts need not add up to the spend. With no\ndates, the last 30 days. `has_more` says a further page follows this one.\n\n`with_budget` adds the caller's own budget to each branch they worked on or\nset a budget for, whoever else the row counts. A budget counts the caller's\nspend on the branch as far back as reports are kept, so it need not match\nthe row's cost.",
         "operationId": "receipts-list_receipts",
         "parameters": [
           {
@@ -55889,6 +56195,18 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "Add the caller's own budget to each branch they worked on or set one for.",
+            "in": "query",
+            "name": "with_budget",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Add the caller's own budget to each branch they worked on or set one for.",
+              "title": "With Budget",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -55925,6 +56243,80 @@
           }
         ],
         "summary": "List Receipts",
+        "tags": [
+          "receipts"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts/budget": {
+      "put": {
+        "description": "Set what the caller means to spend on one of their own branches, or remove it with a null `limit_usd`.\n\nThe budget is the caller's alone: nobody sets one for someone else. It is\nkept in the workspace the caller last reported the branch in, which is\nwhere their agent reads it.",
+        "operationId": "receipts-set_own_task_budget",
+        "parameters": [
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskBudgetUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBudgetState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The caller reported this branch in no workspace in scope, or cannot read `workspace_id`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Own Task Budget",
         "tags": [
           "receipts"
         ]

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
-from gateway.core.sql import dialect_name
+from gateway.core.sql import WorkspaceIds, dialect_name, in_workspaces
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageTaskContext
 from gateway.repositories.base_repository import BaseRepository
@@ -139,11 +139,29 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
         await self.db.execute(delete(UsageTaskContext).where(UsageTaskContext.user_id.in_(list(user_ids))))
         await self.db.flush()
 
+    async def latest_workspace(
+        self, workspaces: WorkspaceIds | None, user_id: str, repo: str, branch: str
+    ) -> uuid.UUID | None:
+        """The workspace this user last reported the branch in, among ``workspaces``."""
+        statement = (
+            select(UsageTaskContext.workspace_id)
+            .where(
+                UsageTaskContext.user_id == user_id, UsageTaskContext.repo == repo, UsageTaskContext.branch == branch
+            )
+            .order_by(UsageTaskContext.observed_at.desc())
+            .limit(1)
+        )
+        if workspaces is not None:
+            statement = statement.where(in_workspaces(UsageTaskContext.workspace_id, workspaces))
+        result = await self.db.execute(statement)
+        return result.scalar_one_or_none()
+
     async def receipts(
-        self, filters: UsageFilters, scope: UsageScope, *, skip: int = 0, limit: int
+        self, filters: UsageFilters, scope: UsageScope, *, repo: str | None = None, skip: int = 0, limit: int
     ) -> list[ReceiptRow]:
         usage = session_usage(filters, scope, dialect_name(self.db))
         cost = func.coalesce(func.sum(usage.c.cost), 0)
+        named = () if repo is None else (UsageTaskContext.repo == repo,)
         result = await self.db.execute(
             select(
                 UsageTaskContext.repo,
@@ -157,6 +175,7 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
             )
             .select_from(usage)
             .join(UsageTaskContext, _claims(usage))
+            .where(*named)
             .group_by(UsageTaskContext.repo, UsageTaskContext.branch)
             .order_by(cost.desc(), UsageTaskContext.repo, UsageTaskContext.branch)
             .offset(skip)

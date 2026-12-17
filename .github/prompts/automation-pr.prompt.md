@@ -28,9 +28,10 @@ you check, deliberately, and anything older is fair to propose again:
   whatever fails. Run the test files you added or changed, and those that
   directly cover the code you touched, with `uv run pytest <files>` or
   `pnpm --dir web test <files>`, plus `uv run ruff check` and
-  `uv run ruff format` on the Python files you touched. Do not run a whole
-  suite, a `make` target, a type checker, or anything that needs Docker: CI
-  runs all of them on the PR. If no test covers the change, run none.
+  `uv run ruff format` on the Python files you touched, and `make typecheck`,
+  which takes about a minute and catches callers the tests miss. Do not run a
+  whole test suite, another `make` target, or anything that needs Docker: CI
+  runs them on the PR. If no test covers the change, run no tests.
 - If a change affects a generated artifact, regenerate it as
   [AGENTS.md](../../AGENTS.md#generated-artifacts) describes and commit it.
 - Commit messages follow Conventional Commits. Do not add a `Co-Authored-By`

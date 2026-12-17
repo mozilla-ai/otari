@@ -45,8 +45,10 @@ Otari never guesses from content.
   `hermes-agent`, `kimi-code`, `qwen-code`, `github-copilot`, `zed` and `curl`.
 - An SDK is shown by its own name, whichever of its clients sent the request:
   `AsyncOpenAI/Python` and `AzureOpenAI/Python` show as `openai`, and
-  `AnthropicBedrock/Python` as `anthropic`. Clients named `otari-<language>`,
-  such as `otari-rust`, show the Otari logo beside their name in Traces.
+  `AnthropicBedrock/Python` as `anthropic`. Otari's own clients (`otari-python`,
+  `otari-ts`, `otari-go`, `otari-rust`, `otari-vscode`, `otari-cli` and the
+  Playground) show the Otari logo beside their name in Traces. Any other client
+  named `otari-…` does not.
 - A session also records the client's language and version, from the request
   that opened it. The language comes from the SDK's own header
   (`x-stainless-lang`, `x-fern-language`), else from the `User-Agent`: a
@@ -474,6 +476,40 @@ only sessions you can see. For example, if two members worked on the same
 branch, each sees their own share and a workspace admin sees both.
 `GET /api/v1/organizations/me/receipts/detail` lists the same sessions with
 their user, trace ID and cost.
+
+## Task budgets
+
+A task budget is what one user means to spend on one branch of one repository.
+To set one and read it, see [Give a task a budget](task-budgets.md).
+
+- A budget belongs to one user in one workspace. Two people on the same branch
+  each have their own. Nobody sets a budget for someone else.
+- The budget in force is the one the user set. With none set, it is read from
+  history: the cost that three of four of the user's other branches in the same
+  repository stay under, rounded up to the cent. History needs five other
+  branches with a cost. Below that, there is no budget.
+- The spend counted is the user's own spend on the branch, in every session,
+  as far back as reports are kept (`trace_session_max_age_days`, 90 by default).
+  It is the spend [a receipt counts](#what-a-receipt-counts), so it has the
+  same limits. The **Tasks** tab shows a row's cost in the period you picked,
+  so the budget's spend can be more than that cost.
+- No request is refused for a budget. An agent is told the budget by
+  `otari hook`, and only after `otari receipts on`: on every prompt, and after
+  a tool call the first time the spend passes 50%, 80% and 100%.
+- When the budget runs out between two prompts, the hook denies the agent's
+  next tool call once and tells it to ask. The call after that passes. A
+  session is paused once for each budget amount, so a raised budget can pause
+  it again.
+- `otari hook` reads the budget from a file on the machine, never from the
+  network. A background process rewrites the file at most once every 10
+  seconds while the agent works. So the spend an agent reads can be that old.
+- A budget set by hand is kept until `trace_session_max_age_days` after it was
+  last set, and goes with its user's account.
+- The key reads its user's budget with `GET /api/v1/agent-tasks/budget` and
+  sets it with `PUT /api/v1/agent-tasks/budget`. Both take the `agents:write`
+  scope, as the branch report does. A signed-in person sets their own with
+  `PUT /api/v1/organizations/me/receipts/budget`. That call keeps the budget in
+  the workspace where they last reported the branch.
 
 ## Who reads content
 

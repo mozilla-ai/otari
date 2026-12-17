@@ -324,6 +324,25 @@ class UsageTaskContext(Base):
     branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH))
 
 
+class UsageTaskBudget(Base):
+    """What one user means to spend on one branch of one repository.
+
+    A row is a budget the user set by hand. It is advice an agent reads, never a
+    limit a request is checked against.
+    """
+
+    __tablename__ = "usage_task_budgets"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True, index=True)
+    repo: Mapped[str] = mapped_column(String(TASK_REPO_MAX_LENGTH), primary_key=True)
+    branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH), primary_key=True)
+    limit_usd: Mapped[Decimal] = mapped_column(UsdCost())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
+
+
 # Registered by the composition root: the provider domain owns that answer.
 _data_location_of: Callable[[str], str | None] | None = None
 

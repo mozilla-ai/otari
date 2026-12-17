@@ -32,6 +32,7 @@ from otari_agent import _common, _hermes, _opencode
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
+from otari_agent._pi_tools import pi_otari_version
 from otari_agent.cli import cli
 from otari_agent.setup import KeyStore
 
@@ -48,6 +49,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("OTARI_SETUP_HOME", str(tmp_path))
     monkeypatch.setenv("OTARI_SETUP_NO_KEYCHAIN", "1")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.delenv("OTARI_URL", raising=False)
     monkeypatch.delenv("OTARI_MODELS", raising=False)
@@ -199,6 +202,62 @@ def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str,
     binary, argv, _ = launched[0]
     assert binary == "codex" and argv[:2] == ["codex", "--profile"]
     assert argv[2].startswith("otari-") and argv[3:] == ["exec", "--full-auto"]
+
+
+@pytest.mark.parametrize("major", [1, 2])
+def test_opencode_setup_and_launch_agree_on_mixed_discovery_settings(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, major: int
+) -> None:
+    root = home / ".config" / "opencode"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "opencode.json").write_text(
+        json.dumps(
+            {
+                "plugin": ["opencode-models-discovery"],
+                "plugins": ["opencode-models-discovery"],
+                "providers": {"otari": {"settings": {"modelsDiscovery": {"enabled": False}}}},
+            }
+        )
+    )
+    legacy = {"provider": {"otari": {"options": {"modelsDiscovery": {"enabled": True}}}}}
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(legacy))
+    monkeypatch.setattr(_opencode, "major_version", lambda binary: major)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("opencode"))
+    launch = runner.invoke(cli, ["opencode", "models"])
+    assert setup.exit_code == launch.exit_code == 0 and launched
+    for output in (setup.output, launch.stderr):
+        assert ("modelsDiscovery.enabled" in output) == (major == 1)
+
+
+def test_opencode_migration_notices_leave_user_files_and_model_output_alone(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]]
+) -> None:
+    root = home / ".config" / "opencode"
+    (root / "plugins").mkdir(parents=True, exist_ok=True)
+    metadata = root / "plugins" / "otari-metadata.js"
+    metadata.write_text("throw new Error('do not run')")
+    path = root / "opencode.jsonc"
+    original = r"""{
+      // Discovery was installed before the Otari launcher.
+      "plugins": [["opencode-models-discovery@2.5.0", {}]],
+      "providers": {"otari": {"settings": {
+        "baseURL": "https://example.test/a/*b*/", "apiKey": "private-value",
+        "modelsDiscovery": {"enabled": true, /* keep */},
+      }}},
+    }"""
+    path.write_text(original)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("opencode"))
+    assert setup.exit_code == 0, setup.output
+    launch = runner.invoke(cli, ["opencode", "models"])
+    assert launch.exit_code == 0 and launched
+    for output in (setup.output, launch.stderr):
+        assert "modelsDiscovery.enabled" in output and "otari-metadata.js" in output
+        assert "private-value" not in output
+    assert "modelsDiscovery" not in launch.stdout
+    assert path.read_text() == original
+    assert metadata.read_text() == "throw new Error('do not run')"
 
 
 def test_otari_opencode_hands_opencode_the_key_and_its_config(
@@ -970,6 +1029,7 @@ class _Pi:
         self.argvs: list[list[str]] = []
         self.inputs: list[object] = []
         self.failing: set[str] = set()
+        self.latest = "0.11.0"
 
     def have(self, source: str, version: str) -> None:
         self._settings_add(source)
@@ -998,9 +1058,9 @@ class _Pi:
         if argv[1] in self.failing:
             return subprocess.CompletedProcess(argv, 1, "", "npm error network unreachable")
         if argv[:2] == ["pi", "install"]:
-            self.have(argv[2], "0.9.1")
+            self.have(argv[2], self.latest)
         elif argv[:2] == ["pi", "update"]:
-            self._package("0.9.1")
+            self._package(self.latest)
         elif argv[:2] == ["pi", "remove"]:
             path = self.pi_dir / "settings.json"
             settings = json.loads(path.read_text())
@@ -1068,14 +1128,92 @@ def test_setup_and_logout_leave_a_pi_otari_the_user_already_had(home: Path, pi: 
     assert otari_setup._pi_otari_present()  # noqa: SLF001
 
 
-def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path, pi: _Pi) -> None:
-    pi.have(otari_setup.PI_OTARI, "0.8.0")
+@pytest.mark.parametrize("version", ["0.8.0", "0.10.1"])
+def test_setup_updates_an_old_pi_otari_but_logout_does_not_remove_it(home: Path, pi: _Pi, version: str) -> None:
+    pi.have(otari_setup.PI_OTARI, version)
 
     assert CliRunner().invoke(cli, _setup("pi")).exit_code == 0
     assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
     assert CliRunner().invoke(cli, ["logout"]).exit_code == 0
 
     assert ["pi", "remove", otari_setup.PI_OTARI] not in pi.argvs
+
+
+@pytest.mark.parametrize("manifest", [None, "{}", "{invalid"])
+def test_pi_does_not_update_or_warn_about_an_unknown_version(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], manifest: str | None
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.11.0")
+    path = pi.pi_dir / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    if manifest is None:
+        path.unlink()
+    else:
+        path.write_text(manifest)
+    runner = CliRunner()
+    for args in (_setup("pi"), _setup("pi"), ["pi"]):
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert "extra models" not in result.output
+    assert pi_launched and not pi.argvs
+
+
+def test_rejected_setup_leaves_the_existing_pi_extension_alone(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def reject(*args: Any, **kwargs: Any) -> None:
+        raise otari_setup.SetupError("Could not save settings")
+
+    monkeypatch.setattr(otari_setup, "_write_manifest", reject)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code != 0 and "Could not save settings" in result.output
+    assert not pi.argvs
+    assert pi_otari_version() == (0, 10, 1)
+
+
+def test_pi_update_cannot_undo_a_successful_setup(pi: _Pi, monkeypatch: pytest.MonkeyPatch) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+
+    def unavailable(argv: list[str]) -> None:
+        assert argv == ["pi", "update", otari_setup.PI_OTARI]
+        assert "pi" in read_manifest()
+        raise FileNotFoundError
+
+    monkeypatch.setattr(otari_setup, "run_tool", unavailable)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "pi update" in result.output and "pi" in read_manifest()
+
+
+def test_setup_warns_when_pi_update_leaves_an_old_version(pi: _Pi) -> None:
+    pi.latest = "0.10.1"
+    pi.have(otari_setup.PI_OTARI, pi.latest)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "0.11.0" in result.output and "pi update" in result.output
+    assert pi.argvs == [["pi", "update", otari_setup.PI_OTARI]]
+
+
+def test_setup_does_not_update_pi_when_it_cannot_check_the_pin(pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+    path = pi.pi_dir / "settings.json"
+    path.write_text("{invalid")
+
+    result = CliRunner().invoke(cli, _setup("pi"))
+
+    assert result.exit_code == 0, result.output
+    assert "0.11.0" in result.output
+    assert path.read_text() == "{invalid" and not pi.argvs
+
+
+def test_setup_preserves_a_pi_package_pin_with_extension_settings(pi: _Pi) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.10.1")
+    path = pi.pi_dir / "settings.json"
+    original = json.dumps({"packages": [{"source": f"{otari_setup.PI_OTARI}@0.10.1", "extensions": ["*"]}]})
+    path.write_text(original)
+    result = CliRunner().invoke(cli, _setup("pi"))
+    assert result.exit_code == 0, result.output
+    assert "version pin" in result.output and "0.11.0" in result.output
+    assert path.read_text() == original and not pi.argvs
 
 
 def test_a_failed_update_still_leaves_pi_ready_and_logout_still_removes_what_setup_installed(
@@ -1140,6 +1278,8 @@ def test_otari_pi_names_only_coding_models_by_default(
     result = CliRunner().invoke(cli, ["pi", "-p", "hi"])
 
     assert result.exit_code == 0, result.output
+    assert "otari setup --tool pi" in result.stderr
+    assert not pi.argvs
     binary, argv, env = pi_launched[0]
     assert (binary, argv) == ("pi", ["pi", "-p", "hi"])
     assert env["OTARI_MODELS"] == "alibaba/qwen3-coder"
@@ -4204,6 +4344,49 @@ def test_offline_picker_requires_a_matching_key_and_no_recent_denial(
     catalog.status = 503
     assert runner.invoke(cli, [tool]).exit_code != 0
     assert len(launched) == 1
+
+
+@pytest.mark.parametrize("folder", ["otari", "model-providers/otari"])
+def test_hermes_warns_about_an_old_provider_without_changing_it(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    manifest = home / ".hermes" / "plugins" / folder / "plugin.yaml"
+    manifest.parent.mkdir(parents=True)
+    original = "name: otari\nversion: 0.1.0\n"
+    manifest.write_text(original)
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[1:] == ["--version"]
+        return subprocess.CompletedProcess(argv, 0, "Hermes Agent v0.22.5", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner = CliRunner()
+    setup = runner.invoke(cli, _setup("hermes"))
+    assert setup.exit_code == 0, setup.output
+    assert "hermes plugins update otari" in setup.output
+    launch = runner.invoke(cli, ["hermes"])
+    assert launch.exit_code == 0 and launched
+    assert "0.2.0" in launch.stderr and "hermes plugins update otari" in launch.stderr
+    listing = runner.invoke(cli, ["hermes", "--list-models"])
+    assert listing.exit_code == 0 and "plugins update" not in listing.output
+    assert manifest.read_text() == original
+
+
+@pytest.mark.parametrize("version", ["0.2.0", "0.10.0"])
+def test_hermes_current_plugin_needs_no_warning(home: Path, version: str) -> None:
+    directory = home / ".hermes" / "plugins" / "otari"
+    directory.mkdir(parents=True)
+    (directory / "plugin.yml").write_text(f'version: "{version}"')
+    assert _hermes.picker_warning() is None
+
+
+@pytest.mark.parametrize("contents", [None, "version: [", "version: unknown", "[]"])
+def test_hermes_unreadable_version_is_advisory(home: Path, contents: str | None) -> None:
+    directory = home / ".hermes" / "plugins" / "otari"
+    directory.mkdir(parents=True)
+    if contents:
+        (directory / "plugin.yaml").write_text(contents)
+    assert "Could not verify" in (_hermes.picker_warning() or "")
 
 
 def test_hermes_install_checks_version_preserves_existing_provider_and_never_gives_installer_a_key(
