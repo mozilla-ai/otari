@@ -183,7 +183,7 @@ class _CloseUploads:
         self.close_started = threading.Event()
         self.release_close = threading.Event()
         self.close_finished = threading.Event()
-        self.discarded = asyncio.Event()
+        self.discarded = threading.Event()
 
     def makedirs(self, path: str, exist_ok: bool = False) -> None:
         del path, exist_ok
@@ -212,10 +212,7 @@ async def test_a_cancelled_fsspec_upload_removes_the_blob_after_its_close_upload
 
     # Cancelling detaches the wait on close. The upload thread keeps running.
     task.cancel()
-    try:
-        await asyncio.wait_for(fs.discarded.wait(), timeout=0.2)
-    except TimeoutError:
-        pass
+    await asyncio.to_thread(fs.discarded.wait, 0.2)
     fs.release_close.set()
 
     with pytest.raises(asyncio.CancelledError):

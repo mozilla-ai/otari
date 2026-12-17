@@ -80,6 +80,7 @@ class ProviderCopies:
             raise ProviderUploadFailedError from exc
         ids: dict[str, str] = {}
         try:
+            needed: list[StagedFile] = []
             for staged in files:
                 copy = recorded.get(staged.file_id)
                 if copy is not None and copy.provider_file_id is not None:
@@ -91,6 +92,9 @@ class ProviderCopies:
                         "Provider %s no longer holds the copy of file %s", account.provider.value, staged.file_id
                     )
                     await self._cancel(copy.id, staged)
+                    self._lifetime(staged, account, datetime.now(UTC))
+                needed.append(staged)
+            for staged in needed:
                 ids[staged.file_id] = await self._copy(client, staged, account)
         finally:
             await client.aclose()

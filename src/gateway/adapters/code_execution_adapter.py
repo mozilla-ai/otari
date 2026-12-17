@@ -127,8 +127,9 @@ async def _end_session(
         await _finish_cleanup(stack.aclose())
     except asyncio.CancelledError as exc:
         pending = exc
-    if pending is not None:
-        raise pending
+    finally:
+        if pending is not None:
+            raise pending
 
 
 async def _finish_cleanup(step: Awaitable[Any]) -> None:

@@ -151,6 +151,14 @@ def _read(capture: Any, name: str) -> tuple[str, str]:
     return text, f"The program wrote {size} bytes to {name}; only the first {capture.limit} are kept.\n"
 
 
+def _write_err(err: io.TextIOWrapper, text: str) -> None:
+    """Report on ``err``, or straight to the captured descriptor once the program has closed it."""
+    try:
+        err.write(text)
+    except ValueError:
+        os.write(2, text.encode("utf-8", "replace"))
+
+
 def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dict[str, Any]:
     """Run ``source`` in ``namespace`` and report what it printed and how it ended.
 
@@ -189,7 +197,7 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
             if isinstance(exc.code, int):
                 return_code = exc.code
             elif exc.code is not None:
-                err.write(f"{exc.code}\n")
+                _write_err(err, f"{exc.code}\n")
                 return_code = 1
         except BaseException as exc:  # noqa: BLE001 - every failure of the program is its result
             if _timed_out:
@@ -197,7 +205,7 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
                 return_code = TIMEOUT_EXIT_CODE
                 timeout_reported = True
             else:
-                err.write(_user_traceback(exc))
+                _write_err(err, _user_traceback(exc))
                 return_code = 1
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)

@@ -779,6 +779,25 @@ def test_closing_a_stream_does_not_make_run_program_raise(tmp_path: Path, stream
     assert payload["ok"] is True, payload
 
 
+@pytest.mark.parametrize(
+    ("code", "reported"), [("1/0", "ZeroDivisionError"), ("raise SystemExit('stopped')", "stopped")]
+)
+def test_a_program_that_closes_stderr_and_fails_still_reports_why(tmp_path: Path, code: str, reported: str) -> None:
+    result_file = tmp_path / "result.json"
+    completed = subprocess.run(
+        [sys.executable, "-c", _CLOSED_STREAM, str(result_file), f"import sys; sys.stderr.close(); {code}"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    assert payload["ok"] is True, payload
+    assert payload["result"]["return_code"] == 1
+    assert reported in payload["result"]["stderr"]
+
+
 @pytest.mark.asyncio
 async def test_a_machine_from_a_snapshot_starts_without_the_snapshots_interpreter(
     monkeypatch: pytest.MonkeyPatch,

@@ -401,6 +401,22 @@ async def test_a_usable_recorded_copy_is_reused_when_the_file_has_less_than_the_
 
 
 @pytest.mark.asyncio
+async def test_a_dropped_copy_too_short_to_replace_refuses_before_any_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    fresh = replace(_STAGED, file_id="file-0")
+    short = replace(_STAGED, expires_at=now + timedelta(minutes=20))
+    copies = _Copies(_confirmed(now + timedelta(minutes=15)))
+    client = _Client()
+    client.gone = {"file_old"}
+
+    with pytest.raises(AttachedFileExpiresTooSoonError):
+        await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), fresh, short)
+
+    assert client.uploads == []
+    assert copies.events == ["cancel"]
+
+
+@pytest.mark.asyncio
 async def test_a_recorded_copy_is_checked_with_the_provider_before_it_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     copies = _Copies(_confirmed(datetime.now(UTC) + timedelta(hours=1)))
     client = _Client()
