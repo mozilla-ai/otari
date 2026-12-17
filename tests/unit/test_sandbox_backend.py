@@ -1471,7 +1471,7 @@ async def test_a_file_the_block_does_not_name_is_found_by_the_workspace_diff(mon
     ]
     assert fetched == ["out.txt"]
     assert files.stored == [("out.txt", b"hello")]
-    assert "files: out.txt (file_id: file-1)" in result
+    assert result.splitlines()[-1] == "files: out.txt (file_id: file-1)"
     assert execution.file_ids == {"out.txt": "file-1"}
 
 
