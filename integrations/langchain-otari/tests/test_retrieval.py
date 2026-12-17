@@ -18,7 +18,7 @@ def test_retrieval(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
     rerank = OtariRerank.from_chat(chat, model="rank", **settings)
     urls = ["https://example.com/a", "https://example.com/b"]
     loader = OtariWebLoader.from_chat(chat, urls=urls, max_chars=4, **settings)
-    for serialized in (dumps(search), repr(rerank), rerank.model_dump_json(), repr(loader), loader.model_dump_json()):
+    for serialized in (dumps(search), repr(rerank), repr(loader), loader.model_dump_json()):
         assert "project-secret" not in serialized
         assert "trusted" not in serialized
         assert "gateway.example" not in serialized

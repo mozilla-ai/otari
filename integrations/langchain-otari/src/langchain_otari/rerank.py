@@ -29,6 +29,8 @@ class OtariRerank(_GatewayEndpoint, BaseDocumentCompressor):
 
     model: str = Field(min_length=1)
     top_n: int | None = Field(default=None, gt=0, strict=True)
+    # Saved reranker configurations retain their gateway across environments.
+    base_url: str = Field(repr=False)
     _endpoint = "rerank"
 
     def __init__(self, *, model: str, top_n: int | None = None, **settings: Any) -> None:
