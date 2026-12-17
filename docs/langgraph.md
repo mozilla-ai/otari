@@ -255,7 +255,8 @@ Pass `OtariContext()` even when using only model defaults. Supplied fields
 replace the corresponding settings for this invocation. Tracing metadata,
 tags and thread IDs are never used as identity. Avoid conflicting raw
 headers or body overrides. The middleware rejects `extra_body.user` when
-context sets `user`, and body metadata that shadows context tags.
+context sets `user`, body metadata that shadows context tags and matching
+`default_headers` for context routing, conversation ID or tags, regardless of case.
 `region` is a preference with cross-region fallback. Set `router="off"`
 to disable automatic routing. Select an alias or policy on `ChatOtari`.
 
@@ -274,7 +275,14 @@ Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
 on your gateway. This makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every
 model step. It sends all human messages again, including earlier turns.
-Chat attribution and routing settings apply only to the chat request.
+Moderation uses the same `OtariContext.user` for end-user budgets. Conversation
+IDs, tags and routing preferences from context apply only to chat.
+
+A checkpointer can save a rejected message before the model runs. Remove it
+or replace it before continuing on that thread. For example, assign an ID to
+each human message and send corrected text with the rejected message's ID
+on the same thread. Appending a new message leaves the rejected content in
+the history and blocks the next call too.
 
 A flagged message raises `OtariModerationBlocked`. Missing human messages,
 blank text, content blocks, incomplete results and non-boolean flags stop

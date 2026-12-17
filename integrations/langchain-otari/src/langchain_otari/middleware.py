@@ -84,6 +84,13 @@ def _attributed(request: ModelRequest) -> ModelRequest:
             raise ValueError("Request metadata conflicts with OtariContext.otari_tags")
         settings["otari_tags"] = context.otari_tags
     headers = routing_headers(router=context.router, region=context.region)
+    reserved = {name.lower() for name in headers}
+    if context.conversation_id is not None:
+        reserved.add("otari-conversation-id")
+    if context.otari_tags is not None:
+        reserved.add("otari-tags")
+    if any(key.lower() in reserved for key in model.default_headers or {}):
+        raise ValueError("A default header conflicts with OtariContext")
     if headers:
         existing = settings.get("extra_headers", model.model_kwargs.get("extra_headers")) or {}
         names = {name.lower() for name in headers}
@@ -129,7 +136,11 @@ class OtariModerationMiddleware(AgentMiddleware):
         texts = [message.content for message in request.messages if isinstance(message, HumanMessage)]
         if not texts or not all(isinstance(text, str) and text.strip() for text in texts):
             raise ValueError("Otari moderation requires nonempty plain-text human messages")
-        return {"model": self.model, "input": texts}
+        body: dict[str, Any] = {"model": self.model, "input": texts}
+        context = request.runtime.context
+        if isinstance(context, OtariContext) and context.user is not None:
+            body["user"] = context.user
+        return body
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         client = _chat(request).root_client

@@ -8,7 +8,7 @@ import pytest
 from langchain_otari import ChatOtari
 from openai import PermissionDeniedError
 
-pytest.importorskip("langchain")
+pytest.importorskip("langchain", minversion="1.3.0")
 from langchain.agents import create_agent
 from langchain_otari.middleware import (
     OtariBudgetExceeded,
@@ -18,6 +18,7 @@ from langchain_otari.middleware import (
     OtariModerationBlocked,
     OtariModerationMiddleware,
 )
+from langgraph.checkpoint.memory import InMemorySaver
 
 
 @pytest.fixture(params=[False, True], ids=["sync", "async"])
@@ -65,7 +66,7 @@ def test_context_and_moderation(invoke):
         body = json.loads(request.content)
         assert "private" not in str(body) + str(request.headers)
         if request.url.path.endswith("/moderations"):
-            assert body == {"model": "openai:omni-moderation-latest", "input": ["earlier", "hello"]}
+            assert body == {"model": "openai:omni-moderation-latest", "user": "alice", "input": ["earlier", "hello"]}
             return httpx.Response(200, json={"results": [{"flagged": False}, {"flagged": False}]})
         assert body["user"] == "alice"
         assert body["model"] == "alias"
@@ -161,3 +162,30 @@ def test_invalid_context_or_content_stops_before_network(invoke):
             context=OtariContext(otari_tags={"team": "one"}),
             extra_body={"metadata": {"spend_logs_metadata": {"team": "two"}}},
         )
+
+    with pytest.raises(ValueError, match="default header"):
+        invoke(unexpected, context=OtariContext(region="eu"), default_headers={"otari-region": "us"})
+
+
+def test_replace_blocked_message_in_checkpoint():
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/moderations"):
+            assert "user" not in body
+            return httpx.Response(200, json={"results": [{"flagged": text == "blocked"} for text in body["input"]]})
+        assert [message["content"] for message in body["messages"]] == ["replacement"]
+        choice = {"message": {"role": "assistant", "content": "ok"}, "index": 0, "finish_reason": "stop"}
+        return httpx.Response(200, json={"id": "answer", "model": "alias", "choices": [choice]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        model = ChatOtari(model="alias", api_key="key", http_client=client)
+        agent = create_agent(
+            model,
+            middleware=[OtariModerationMiddleware(model="moderation")],
+            checkpointer=InMemorySaver(),
+        )
+        config = {"configurable": {"thread_id": "thread"}}
+        with pytest.raises(OtariModerationBlocked):
+            agent.invoke({"messages": [{"role": "user", "id": "turn", "content": "blocked"}]}, config)
+        result = agent.invoke({"messages": [{"role": "user", "id": "turn", "content": "replacement"}]}, config)
+        assert result["messages"][-1].content == "ok"
