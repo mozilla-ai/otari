@@ -147,7 +147,7 @@ reach. Then it offers what you may do to it:
 A service key's menu also has **End users…** (see [End users](end-users.md)).
 Where the deployment lets organizations manage workload identity, an owner's,
 an admin's and the operator's menus have **Workload identity…** (see
-[Workload identity](workload-identity.md)).
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md)).
 
 A key declared in a self-hosted deployment's config.yml behaves differently;
 see [What config.yml owns](configuration.md#what-configyml-owns).
@@ -174,7 +174,7 @@ for usage import or other traffic you mean to observe without enforcing.
 
 A backend on Google Cloud, or behind another OpenID Connect issuer, can
 authenticate as a key with its platform identity token instead of the secret.
-See [Workload identity](workload-identity.md).
+See [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ### Who manages which keys
 
