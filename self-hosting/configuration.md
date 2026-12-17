@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/aeb318b5faf8c52f45932dd8662c23ede98942be/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/b8e51db549ebef28164b3c7a3bd77d0868d6eb67/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -962,7 +962,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/aeb318b5faf8c52f45932dd8662c23ede98942be/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/b8e51db549ebef28164b3c7a3bd77d0868d6eb67/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1877,12 +1877,14 @@ laptop.
 
 ## Mail
 
-Mail is optional. An invitation that is not emailed returns its accept link, and an invitee new
-to the deployment chooses a password on the page it opens, so members can join
-a deployment with no transport configured. Without mail, signup, email verification, and password
-reset are unavailable. A member who forgot their password gets back in through a password link an
-operator creates from the dashboard's Accounts page and shares with them, or by signing in with a
-provider where one is configured.
+Mail is optional, and what a deployment loses without it depends on how its people sign in. A
+password signup proves the address it claims by a message reaching that mailbox, so with no
+transport password signup, email verification and password reset are all unavailable. A trusted
+sign-in provider proves the address itself, so where one is configured an invited address, or any
+address at all where signup is open, still reaches an account. With neither mail nor a provider,
+the operator the first boot provisions is the only way in. A member who forgot their password gets
+back in through a password link an operator creates from the dashboard's Accounts page and shares
+with them, or by signing in with a provider where one is configured.
 
 SMTP needs the deployment's public URL, a host, and a sender:
 
@@ -1945,25 +1947,21 @@ An invitation link expires after `invitation_expiry_hours` (default `168`, seven
 days). What an inviter and an invitee see is in
 [Invitations](https://docs.otari.ai/guides/organize/members#invitations).
 
-Invitation email is limited over any 24 hours, because it carries text an
-organization chose (its name, the inviter's name) from the deployment's own
-sender, and on a deployment where anyone can create an organization that would
-otherwise make it an open relay. Both limits are counted in `rate_limit_store`,
-so with Redis they hold across replicas, and `null` turns one off:
+Inviting is limited over any 24 hours, because an invitation sends email
+carrying text an organization chose (its name, the inviter's name) from the
+deployment's own sender, and on a deployment where anyone can create an
+organization that would otherwise make it an open relay. The limit is counted in `rate_limit_store`, so
+with Redis it holds across replicas, and `null` turns it off. Under the default `memory` store, and
+while a configured Redis is unreachable, each process counts its own, so a deployment of several
+replicas admits the limit once per replica:
 
 | Setting | Limits | Default |
 | --- | --- | --- |
-| `invitation_mail_limit_per_organization` | Invitation emails one organization sends | 250 |
-| `invitation_mail_limit_per_address` | Invitation emails one address receives, from every organization together | 5 |
+| `invitation_per_address_everywhere_per_day` | Invitations one address may be sent in 24 hours, from every organization together | 5 |
 
-An invitation over a limit is still created, and its link is returned to share
-by hand, as when mail is off: the link costs the deployment nothing, and
-refusing would stop a legitimate admin partway through a bulk invite.
-
-An invitation link can set its invitee's first password, which is what lets
-somebody in on a deployment with no mail and no provider sign-in: the link is
-shared by hand. Without one, a new address waits for an operator's password
-link.
+A request over the limit is refused and no invitation is created, so neither one
+organization re-inviting an address nor several organizations together can flood
+it.
 
 ## Signup
 
@@ -2124,7 +2122,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/aeb318b5faf8c52f45932dd8662c23ede98942be/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/b8e51db549ebef28164b3c7a3bd77d0868d6eb67/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
