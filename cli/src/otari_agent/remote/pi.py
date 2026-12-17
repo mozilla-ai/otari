@@ -7,6 +7,8 @@ https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
@@ -23,6 +25,9 @@ _READY_ID = "otari-ready"
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$")
 _DIALOGS = frozenset({"select", "confirm", "input", "editor"})
 _SUMMARY_ARGS = ("command", "path", "file_path", "pattern", "query", "url")
+GATE_EXTENSION = Path(__file__).with_name("pi_gate.ts")
+# The title ``pi_gate.ts`` gives the confirm dialog it holds a tool call with.
+_APPROVAL_TITLE = "otari-remote-approval"
 
 
 class PiSession:
@@ -33,10 +38,13 @@ class PiSession:
         native_session_id: str | None,
         emit: Emit,
         on_exit: OnExit,
+        gate: Gate,
     ) -> None:
         self._process = process
         self._native_session_id = native_session_id
         self._emit = emit
+        self._gate = gate
+        self._questions: set[asyncio.Task[None]] = set()
         self._turn_id: str | None = None
         self._message_id: str | None = None
         self._calls: dict[str, str] = {}
@@ -82,6 +90,9 @@ class PiSession:
     async def close(self) -> None:
         await self._process.stop()
         await self._pump
+        for question in self._questions:
+            question.cancel()
+        await asyncio.gather(*self._questions, return_exceptions=True)
 
     async def _command(self, command: dict[str, Any]) -> dict[str, Any]:
         self._requests += 1
@@ -106,9 +117,7 @@ class PiSession:
                 answered.set_result(record)
             return
         if kind == "extension_ui_request":
-            # No client can answer a dialog yet, so each is declined rather than left to block Pi.
-            if record.get("method") in _DIALOGS and isinstance(record.get("id"), str):
-                await self._process.send({"type": "extension_ui_response", "id": record["id"], "cancelled": True})
+            await self._dialog(record)
             return
         turn_id = self._turn_id
         if turn_id is None:
@@ -149,6 +158,27 @@ class PiSession:
             else:
                 await self._end(contract.TURN_COMPLETED, {})
 
+    async def _dialog(self, record: dict[str, Any]) -> None:
+        """Answers the gate's approval requests through the runner. No client can answer any other
+        dialog, so each is declined rather than left to block Pi.
+        """
+        dialog_id = record.get("id")
+        if record.get("method") not in _DIALOGS or not isinstance(dialog_id, str):
+            return
+        asked = _approval_request(record)
+        if asked is None:
+            await self._process.send({"type": "extension_ui_response", "id": dialog_id, "cancelled": True})
+            return
+        # Answered apart from this pump, so Pi's other output and its exit still arrive while it waits.
+        question = asyncio.create_task(self._answer(dialog_id, *asked))
+        self._questions.add(question)
+        question.add_done_callback(self._questions.discard)
+
+    async def _answer(self, dialog_id: str, tool: str, summary: str) -> None:
+        allowed = await self._gate(tool, summary)
+        with contextlib.suppress(AgentProcessError):
+            await self._process.send({"type": "extension_ui_response", "id": dialog_id, "confirmed": allowed})
+
     async def _message_ended(self, message: dict[str, Any], turn_id: str) -> None:
         stop = message.get("stopReason")
         self._errored = self._errored or stop == "error"
@@ -184,8 +214,10 @@ class PiSession:
 
 
 class PiAdapter:
+    """Runs Pi with ``pi_gate.ts``, which holds each tool call that is not a reading one."""
+
     name = "pi"
-    capabilities = Capabilities(interrupt=True, steer=False, resume=False, approvals=False)
+    capabilities = Capabilities(interrupt=True, steer=False, resume=False, approvals=True)
 
     def __init__(
         self, *, command: Sequence[str] = ("pi",), env: Mapping[str, str] | None = None, label: str = "Pi"
@@ -195,7 +227,7 @@ class PiAdapter:
         self.label = label
 
     async def start(self, *, cwd: Path, model: str | None, emit: Emit, on_exit: OnExit, gate: Gate) -> PiSession:
-        argv = [*self._command, "--mode", "rpc"]
+        argv = [*self._command, "--mode", "rpc", "--extension", str(GATE_EXTENSION)]
         if model is not None:
             if not _MODEL.fullmatch(model):
                 raise AgentProcessError("pi cannot take that model name", code="model_refused")
@@ -209,7 +241,7 @@ class PiAdapter:
             await process.stop(grace=2.0)
             raise AgentProcessError("pi did not start") from None
         session_id = _mapping(state.get("data")).get("sessionId")
-        return PiSession(process, messages, str(session_id) if session_id else None, emit, on_exit)
+        return PiSession(process, messages, str(session_id) if session_id else None, emit, on_exit, gate)
 
 
 async def _ready(messages: AsyncIterator[dict[str, Any]]) -> dict[str, Any]:
@@ -220,6 +252,21 @@ async def _ready(messages: AsyncIterator[dict[str, Any]]) -> dict[str, Any]:
                 break
             return record
     raise AgentProcessError("pi exited before it was ready")
+
+
+def _approval_request(record: dict[str, Any]) -> tuple[str, str] | None:
+    """The tool and summary of a gate's confirm dialog, or ``None`` for any other dialog."""
+    if record.get("method") != "confirm" or record.get("title") != _APPROVAL_TITLE:
+        return None
+    try:
+        asked = json.loads(str(record.get("message")))
+    except ValueError:
+        return None
+    if not isinstance(asked, dict):
+        return None
+    tool = _identifier(asked.get("tool"), fallback="tool")
+    summary = asked.get("summary")
+    return tool, summary if isinstance(summary, str) else ""
 
 
 def _mapping(value: object) -> dict[str, Any]:
