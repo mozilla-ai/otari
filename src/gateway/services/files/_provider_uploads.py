@@ -80,25 +80,42 @@ class ProviderCopies:
             raise ProviderUploadFailedError from exc
         ids: dict[str, str] = {}
         try:
-            needed: list[StagedFile] = []
+            held: dict[str, tuple[FileProviderCopy, str]] = {}
             for staged in files:
                 copy = recorded.get(staged.file_id)
                 if copy is not None and copy.provider_file_id is not None:
                     if await client.holds(copy.provider_file_id):
-                        ids[staged.file_id] = copy.provider_file_id
+                        held[staged.file_id] = (copy, copy.provider_file_id)
                         continue
                     # The provider dropped the copy before its expiry; one fresh copy replaces it.
-                    logger.info(
-                        "Provider %s no longer holds the copy of file %s", account.provider.value, staged.file_id
-                    )
+                    self._note_dropped(staged, account)
                     await self._cancel(copy.id, staged)
                     self._lifetime(staged, account, datetime.now(UTC))
-                needed.append(staged)
-            for staged in needed:
-                ids[staged.file_id] = await self._copy(client, staged, account)
+            uploaded = False
+            for staged in files:
+                if staged.file_id not in held:
+                    ids[staged.file_id] = await self._copy(client, staged, account)
+                    uploaded = True
+                    continue
+                copy, provider_file_id = held[staged.file_id]
+                # A copy can be dropped while an earlier file uploads. One too short to copy again
+                # is passed on, since a refusal has to come before any upload.
+                if (
+                    uploaded
+                    and self._copy_ttl(staged, account, datetime.now(UTC)) is not None
+                    and not await client.holds(provider_file_id)
+                ):
+                    self._note_dropped(staged, account)
+                    await self._cancel(copy.id, staged)
+                    ids[staged.file_id] = await self._copy(client, staged, account)
+                    continue
+                ids[staged.file_id] = provider_file_id
         finally:
             await client.aclose()
         return ids
+
+    def _note_dropped(self, staged: StagedFile, account: ProviderAccount) -> None:
+        logger.info("Provider %s no longer holds the copy of file %s", account.provider.value, staged.file_id)
 
     async def _usable(self, files: Sequence[StagedFile], account: ProviderAccount) -> dict[str, FileProviderCopy]:
         try:
@@ -164,7 +181,7 @@ class ProviderCopies:
         except DATABASE_ERRORS as exc:
             logger.warning("Could not cancel the reserved copy of file %s: %s", staged.file_id, exc)
 
-    def _lifetime(self, staged: StagedFile, account: ProviderAccount, now: datetime) -> timedelta:
+    def _copy_ttl(self, staged: StagedFile, account: ProviderAccount, now: datetime) -> timedelta | None:
         """A copy outliving its file would leave the provider holding something Otari no longer
         serves and can no longer reach.
         """
@@ -174,6 +191,12 @@ class ProviderCopies:
         if staged.expires_at is not None:
             ttl = min(ttl, _as_utc(staged.expires_at) - now - _ACCEPT_SLACK)
         if ttl < minimum_copy_lifetime(account.provider) or ttl <= _REUSE_MARGIN:
+            return None
+        return ttl
+
+    def _lifetime(self, staged: StagedFile, account: ProviderAccount, now: datetime) -> timedelta:
+        ttl = self._copy_ttl(staged, account, now)
+        if ttl is None:
             logger.warning(
                 "File %s has less life left than provider %s will hold a copy for; "
                 "files_retention_hours must exceed that floor for a copy to be possible",
