@@ -22,6 +22,7 @@ from gateway.services.tools import (
     decide_candidate_tools,
     extract_web_tools,
     read_web_declarations,
+    responses_search_defaults,
 )
 from gateway.services.tools._web_declarations import (
     extract_web_search_tool,
@@ -379,8 +380,22 @@ def test_claimed_search_preserves_responses_domain_restrictions_without_mutating
 
 @pytest.mark.parametrize(
     "options",
-    [{"external_web_access": False}, {"external_web_access": "false"}, {"filters": {"allowed_domains": "bad"}}],
+    [
+        {"external_web_access": False},
+        {"external_web_access": "false"},
+        {"filters": {"allowed_domains": "bad"}},
+        {"filters": {"unsupported": True}},
+        {"allowed_domains": ["example.com"], "filters": {"allowed_domains": ["example.org"]}},
+    ],
 )
 def test_claimed_search_refuses_unsupported_restrictions(options: dict[str, Any]) -> None:
     with pytest.raises(WebToolDeclarationError):
         extract_web_tools([{**OPENAI_BARE, **options}], config=GatewayConfig(), claims=WebClaims(search=True))
+
+
+def test_codex_does_not_treat_an_empty_allowlist_as_permission_to_drop_required_search() -> None:
+    choice = {"type": "allowed_tools", "mode": "required", "tools": []}
+    search = {**OPENAI_BARE, "external_web_access": False}
+    defaults = responses_search_defaults({"originator": "codex_exec"}, [search], choice)
+    assert defaults.auto
+    assert not defaults.omit_if_claimed

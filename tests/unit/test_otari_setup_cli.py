@@ -4302,6 +4302,24 @@ def test_codex_chat_only_changes_only_the_launch_profile(
     assert Path(profile["model_catalog_json"]).read_text() == models
 
 
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('model = "vendor/coder"', "requires a Codex version with a readable model catalog"),
+        ('model_catalog_json = "unterminated', "Could not read the Codex profile"),
+    ],
+)
+def test_chat_only_rejects_an_unusable_profile(
+    home: Path, monkeypatch: pytest.MonkeyPatch, text: str, message: str
+) -> None:
+    monkeypatch.setenv("OTARI_CODEX_CHAT_ONLY", "1")
+    profile = home / "otari.config.toml"
+    profile.write_text(text)
+    with pytest.raises(_common.SetupError, match=message):
+        _codex_catalog.launch_profile(profile)
+    assert profile.read_text() == text
+
+
 @pytest.mark.parametrize("search", ["disabled", "live"])
 def test_chat_only_profile_with_existing_search_setting(
     home: Path, monkeypatch: pytest.MonkeyPatch, search: str

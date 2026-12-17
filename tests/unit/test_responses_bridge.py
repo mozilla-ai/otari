@@ -18,6 +18,7 @@ from gateway.api.routes.responses import _ADAPTER
 from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
+    apply_reasoning_preference,
     aresponses_via_chat_completions,
     call_responses,
     responses_user_fields,
@@ -884,6 +885,14 @@ async def test_chat_side_unsupported_parameter_is_not_replaced_by_the_native_err
         await call_responses(native, request)
 
 
+def test_omitting_effort_drops_an_empty_extra_body_without_mutating_provider_defaults() -> None:
+    defaults = {"reasoning_effort": "high"}
+    fields = {"extra_body": defaults}
+    apply_reasoning_preference(fields, "true")
+    assert "extra_body" not in fields
+    assert defaults == {"reasoning_effort": "high"}
+
+
 @pytest.mark.asyncio
 async def test_responses_only_extra_body_keys_stay_out_of_the_chat_request() -> None:
     _, chat_calls = await _call_responses(
@@ -1367,10 +1376,16 @@ async def test_long_namespace_members_keep_distinct_chat_names() -> None:
 
 
 @pytest.mark.asyncio
-async def test_namespace_rejects_custom_members() -> None:
-    tools = [{"type": "namespace", "name": "editor", "tools": [{"type": "custom", "name": "apply_patch"}]}]
-    with pytest.raises(UnsupportedParameterError, match="namespace member"):
-        await _call({}, _completion({"content": "ok"}), input_data="hi", tools=tools)
+@pytest.mark.parametrize(
+    ("members", "message"),
+    [([], "namespace tool"), ([{"type": "custom", "name": "apply_patch"}], "namespace member")],
+)
+async def test_namespace_rejects_missing_or_unsupported_members(members: list[dict[str, str]], message: str) -> None:
+    tools = [{"type": "namespace", "name": "editor", "tools": members}]
+    captured: dict[str, Any] = {}
+    with pytest.raises(UnsupportedParameterError, match=message):
+        await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools)
+    assert not captured
 
 
 @pytest.mark.asyncio
@@ -1442,6 +1457,8 @@ async def test_completed_call_without_argument_fragments_has_an_empty_object(str
         (["crm"], True, {"name": "lookup"}, "lookup"),
         (["crm", "mail"], True, {"name": "lookup", "namespace": "mail"}, "mail__lookup"),
         (["crm", "mail"], False, {"name": "lookup"}, None),
+        (["crm"], False, {"namespace": "crm"}, None),
+        (["crm"], True, {"name": "lookup", "namespace": ""}, None),
         (["crm"], True, {"name": "lookup", "namespace": "missing"}, None),
     ],
 )
