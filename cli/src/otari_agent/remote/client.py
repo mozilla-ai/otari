@@ -7,7 +7,7 @@ import ipaddress
 import json
 import re
 import urllib.parse
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -94,7 +94,7 @@ class RemoteClient:
             body["text"] = text
         return dict(await self._call("POST", f"/sessions/{session_id}/commands", json=body))
 
-    async def follow(self, session_id: str, *, after: int = 0) -> AsyncIterator[dict[str, Any]]:
+    async def follow(self, session_id: str, *, after: int = 0) -> AsyncGenerator[dict[str, Any]]:
         """The session's events after ``after``, reconnecting from the last one seen whenever the
         stream ends or drops, until the session closes.
         """

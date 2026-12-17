@@ -1,12 +1,12 @@
 """Otari Remote's HTTP API: clients drive sessions, runners claim commands and report events."""
 
 import asyncio
+import functools
 import json
 import threading
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,23 +16,18 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlmodel import col
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.remote import RemoteCommand
-from gateway.models.tenancy import OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.remote import _service as remote_service
 from gateway.services.remote._signals import SESSION_SIGNALS
 from gateway.services.secret_box import generate_secret_key
 from otari_agent.remote.client import RemoteClient, Transcript, attach, pick_agent, pick_runner
-from otari_agent.remote.fake import FakeAdapter
-from otari_agent.remote.link import GatewayLink
-from otari_agent.remote.projects import Project
 
 from .conftest import build_test_client, declared_test_providers, shared_test_config
+from .remote_support import REMOTE, Member, ThroughTestClient, add_member, call, runner_link, until_state
 
-REMOTE = f"{API_ROOT}/remote"
 PI = {
     "agent": "pi",
     "label": "Pi",
@@ -51,52 +46,20 @@ def _content_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
 
 
-@dataclass(frozen=True)
-class _Member:
-    user_id: str
-    control: dict[str, str]
-    run: dict[str, str]
-
-
-def _key(client: TestClient, scopes: list[str]) -> dict[str, str]:
-    created = client.post(f"{API_ROOT}/organizations/me/keys", json={"key_name": scopes[0], "scopes": scopes})
-    assert created.status_code == 200, created.text
-    return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
-
-
 @pytest.fixture
 def member(
     client: TestClient, signed_in_member: Callable[..., TenancyUser], db_session: Session
-) -> Callable[[str], _Member]:
-    """Sign a member of the operator's default workspace in, and mint their client and runner keys.
-
-    The client keeps the last member's cookie.
-    """
-
-    def _member(email: str) -> _Member:
-        identity = signed_in_member(email=email)
-        membership = db_session.query(OrganizationMember).filter(col(OrganizationMember.user_id) == identity.id).one()
-        workspace = (
-            db_session.query(Workspace)
-            .filter(col(Workspace.organization_id) == membership.organization_id)
-            .order_by(col(Workspace.created_at))
-            .first()
-        )
-        assert workspace is not None
-        db_session.add(WorkspaceMember(workspace_id=workspace.id, user_id=identity.id, role="member", status="active"))
-        db_session.commit()
-        return _Member(str(identity.id), _key(client, ["remote:control"]), _key(client, ["remote:run"]))
-
-    return _member
+) -> Callable[[str], Member]:
+    return functools.partial(add_member, client, signed_in_member, db_session)
 
 
-def _runner(client: TestClient, member: _Member) -> str:
+def _runner(client: TestClient, member: Member) -> str:
     registered = client.post(f"{REMOTE}/runners", json=REGISTRATION, headers=member.run)
     assert registered.status_code == 201, registered.text
     return str(registered.json()["id"])
 
 
-def _session(client: TestClient, member: _Member, runner_id: str) -> str:
+def _session(client: TestClient, member: Member, runner_id: str) -> str:
     created = client.post(
         f"{REMOTE}/sessions",
         json={"runner_id": runner_id, "project_id": "prj_otari", "agent": "pi"},
@@ -106,20 +69,20 @@ def _session(client: TestClient, member: _Member, runner_id: str) -> str:
     return str(created.json()["id"])
 
 
-def _poll(client: TestClient, member: _Member, runner_id: str) -> list[dict[str, Any]]:
+def _poll(client: TestClient, member: Member, runner_id: str) -> list[dict[str, Any]]:
     polled = client.post(f"{REMOTE}/runners/{runner_id}/poll", headers=member.run)
     assert polled.status_code == 200, polled.text
     commands: list[dict[str, Any]] = polled.json()["commands"]
     return commands
 
 
-def _report(client: TestClient, member: _Member, runner_id: str, session_id: str, *events: dict[str, Any]) -> Any:
+def _report(client: TestClient, member: Member, runner_id: str, session_id: str, *events: dict[str, Any]) -> Any:
     return client.post(
         f"{REMOTE}/runners/{runner_id}/sessions/{session_id}/events", json={"events": list(events)}, headers=member.run
     )
 
 
-def _ack(client: TestClient, member: _Member, runner_id: str, command: dict[str, Any], **body: Any) -> Any:
+def _ack(client: TestClient, member: Member, runner_id: str, command: dict[str, Any], **body: Any) -> Any:
     return client.post(
         f"{REMOTE}/runners/{runner_id}/sessions/{command['session_id']}/commands/{command['command_id']}/ack",
         json=body or {"status": "done"},
@@ -141,7 +104,7 @@ def _message(command_id: str, text: str) -> dict[str, str]:
     return {"command_id": command_id, "kind": "message", "text": text}
 
 
-def _ready(client: TestClient, member: _Member) -> tuple[str, str]:
+def _ready(client: TestClient, member: Member) -> tuple[str, str]:
     """A runner, and a session on it whose agent is up: (runner id, session id)."""
     runner_id = _runner(client, member)
     session_id = _session(client, member, runner_id)
@@ -152,7 +115,7 @@ def _ready(client: TestClient, member: _Member) -> tuple[str, str]:
 
 
 def test_a_message_round_trips_from_client_to_runner_and_back(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     runner_id = _runner(client, alice)
@@ -213,7 +176,7 @@ def test_a_message_round_trips_from_client_to_runner_and_back(
     assert (snapshot["state"], snapshot["runner_reachability"]) == ("ready", "online")
 
 
-def test_a_signed_in_member_drives_sessions_without_a_key(client: TestClient, member: Callable[[str], _Member]) -> None:
+def test_a_signed_in_member_drives_sessions_without_a_key(client: TestClient, member: Callable[[str], Member]) -> None:
     alice = member("alice@example.com")
     runner_id = _runner(client, alice)
 
@@ -224,7 +187,7 @@ def test_a_signed_in_member_drives_sessions_without_a_key(client: TestClient, me
 
 
 def test_each_side_takes_only_its_own_scope_and_never_the_master_key(
-    client: TestClient, member: Callable[[str], _Member], master_key_header: dict[str, str]
+    client: TestClient, member: Callable[[str], Member], master_key_header: dict[str, str]
 ) -> None:
     alice = member("alice@example.com")
     runner_id = _runner(client, alice)
@@ -239,7 +202,7 @@ def test_each_side_takes_only_its_own_scope_and_never_the_master_key(
 
 
 def test_another_member_can_neither_see_nor_drive_a_session(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
@@ -264,7 +227,7 @@ def test_another_member_can_neither_see_nor_drive_a_session(
 
 
 def test_a_session_needs_a_project_and_agent_its_runner_offers(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     runner_id = _runner(client, alice)
@@ -279,7 +242,7 @@ def test_a_session_needs_a_project_and_agent_its_runner_offers(
 
 
 def test_one_turn_at_a_time_and_a_resent_command_is_queued_once(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
@@ -297,7 +260,7 @@ def test_one_turn_at_a_time_and_a_resent_command_is_queued_once(
     assert [command["command_id"] for command in _poll(client, alice, runner_id)] == ["cmd_first01"]
 
 
-def test_interrupt_and_close_follow_the_session_state(client: TestClient, member: Callable[[str], _Member]) -> None:
+def test_interrupt_and_close_follow_the_session_state(client: TestClient, member: Callable[[str], Member]) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
     commands = f"{REMOTE}/sessions/{session_id}/commands"
@@ -316,7 +279,7 @@ def test_interrupt_and_close_follow_the_session_state(client: TestClient, member
     assert [command["kind"] for command in _poll(client, alice, runner_id)] == ["message", "interrupt", "close"]
 
 
-def test_a_runner_answers_each_claimed_command_once(client: TestClient, member: Callable[[str], _Member]) -> None:
+def test_a_runner_answers_each_claimed_command_once(client: TestClient, member: Callable[[str], Member]) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
     client.post(
@@ -337,7 +300,7 @@ def test_a_runner_answers_each_claimed_command_once(client: TestClient, member: 
     assert resent.json()["status"] == "failed"
 
 
-def test_a_message_is_sealed_at_rest(client: TestClient, member: Callable[[str], _Member], db_session: Session) -> None:
+def test_a_message_is_sealed_at_rest(client: TestClient, member: Callable[[str], Member], db_session: Session) -> None:
     alice = member("alice@example.com")
     _, session_id = _ready(client, alice)
     client.post(
@@ -369,7 +332,7 @@ def test_the_dashboard_offers_remote_only_where_it_is_on(client: TestClient) -> 
 
 def _stream(
     client: TestClient,
-    member: _Member,
+    member: Member,
     session_id: str,
     *,
     headers: dict[str, str] | None = None,
@@ -402,7 +365,7 @@ def _turn(turn: str, command_id: str) -> list[dict[str, Any]]:
 
 
 def test_a_stream_replays_a_closed_session_and_resumes_after_the_last_event_id(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
@@ -421,7 +384,7 @@ def test_a_stream_replays_a_closed_session_and_resumes_after_the_last_event_id(
 
 
 def test_two_clients_following_one_session_see_the_same_events_as_they_arrive(
-    client: TestClient, member: Callable[[str], _Member], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, member: Callable[[str], Member], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The test client hands a streamed body over only once it ends, so the followers are known to be
     open by their watching the session, and the session closes to end them.
@@ -452,7 +415,7 @@ def test_two_clients_following_one_session_see_the_same_events_as_they_arrive(
 
 
 def test_only_the_owner_follows_a_session_and_only_with_the_control_scope(
-    client: TestClient, member: Callable[[str], _Member]
+    client: TestClient, member: Callable[[str], Member]
 ) -> None:
     alice = member("alice@example.com")
     _, session_id = _ready(client, alice)
@@ -464,82 +427,20 @@ def test_only_the_owner_follows_a_session_and_only_with_the_control_scope(
     assert client.get(path, headers={**alice.control, "Last-Event-ID": "not-a-sequence"}).status_code == 422
 
 
-class _ThroughTestClient(httpx.AsyncBaseTransport):
-    """Hands a runner's requests to the test client, whose app runs on an event loop of its own."""
-
-    def __init__(self, client: TestClient) -> None:
-        self._client = client
-        self._in_flight: set[object] = set()
-
-    async def drained(self) -> None:
-        """Waits for requests a cancelled runner abandoned: their threads run on, and the gateway never hears."""
-        while self._in_flight:
-            await asyncio.sleep(0.05)
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        forwarded = ("authorization", "content-type", "last-event-id")
-        headers = {name: value for name, value in request.headers.items() if name in forwarded}
-        content = await request.aread()
-
-        token = object()
-
-        def forward() -> Any:
-            try:
-                return self._client.request(request.method, str(request.url), content=content, headers=headers)
-            finally:
-                self._in_flight.discard(token)
-
-        self._in_flight.add(token)
-        answered = await asyncio.to_thread(forward)
-        return httpx.Response(
-            answered.status_code, headers={"content-type": answered.headers["content-type"]}, content=answered.content
-        )
-
-
-def _runner_link(client: TestClient, member: _Member, tmp_path: Path, bridge: _ThroughTestClient) -> GatewayLink:
-    (tmp_path / "work").mkdir(exist_ok=True)
-    http = httpx.AsyncClient(
-        base_url=str(client.base_url), headers={"Authorization": member.run[API_KEY_HEADER]}, transport=bridge
-    )
-    return GatewayLink(
-        http,
-        label="laptop",
-        projects={"prj_otari": Project("prj_otari", tmp_path / "work")},
-        adapters=[FakeAdapter()],
-        state_path=tmp_path / "runner.json",
-        poll_wait=0.2,
-    )
-
-
-async def _call(client: TestClient, method: str, path: str, member: _Member, **kwargs: Any) -> Any:
-    return await asyncio.to_thread(client.request, method, path, headers=member.control, **kwargs)
-
-
-async def _until_state(client: TestClient, member: _Member, session_id: str, state: str) -> list[dict[str, Any]]:
-    """The session's events, once it is in ``state``."""
-    async with asyncio.timeout(15):
-        while True:
-            snapshot = (await _call(client, "GET", f"{REMOTE}/sessions/{session_id}", member)).json()
-            if snapshot["state"] == state:
-                page = await _call(client, "GET", f"{REMOTE}/sessions/{session_id}/events", member)
-                return list(page.json()["events"])
-            await asyncio.sleep(0.05)
-
-
 @pytest.mark.asyncio
 async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_across_restarts(
-    client: TestClient, member: Callable[[str], _Member], tmp_path: Path
+    client: TestClient, member: Callable[[str], Member], tmp_path: Path
 ) -> None:
     carol = member("carol@example.com")
-    bridge = _ThroughTestClient(client)
-    link = _runner_link(client, carol, tmp_path, bridge)
+    bridge = ThroughTestClient(client)
+    link = runner_link(client, carol, tmp_path, bridge)
     serving = asyncio.create_task(link.run())
     async with asyncio.timeout(15):
         while link.runner_id is None:
             await asyncio.sleep(0.01)
     runner_id = link.runner_id
 
-    created = await _call(
+    created = await call(
         client,
         "POST",
         f"{REMOTE}/sessions",
@@ -548,21 +449,21 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
     )
     assert created.status_code == 201, created.text
     session_id = created.json()["id"]
-    await _until_state(client, carol, session_id, "ready")
-    sent = await _call(
+    await until_state(client, carol, session_id, "ready")
+    sent = await call(
         client, "POST", f"{REMOTE}/sessions/{session_id}/commands", carol, json=_message("cmd_hello01", "hello there")
     )
     assert sent.status_code == 202, sent.text
 
     async with asyncio.timeout(15):
-        while (events := await _until_state(client, carol, session_id, "ready"))[-1]["type"] != "turn.completed":
+        while (events := await until_state(client, carol, session_id, "ready"))[-1]["type"] != "turn.completed":
             await asyncio.sleep(0.05)
     types = [event["type"] for event in events]
     assert types[:3] == ["session.created", "session.ready", "turn.started"]
     assert types[-2:] == ["agent.message", "turn.completed"]
     assert {event["type"] for event in events[3:-2]} == {"agent.message.delta"}
     assert events[-2]["payload"]["text"] == "You said: hello there"
-    resent = await _call(
+    resent = await call(
         client, "POST", f"{REMOTE}/sessions/{session_id}/commands", carol, json=_message("cmd_hello01", "hello there")
     )
     assert resent.json()["status"] == "done"
@@ -570,13 +471,13 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
     serving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await serving
-    stopped = await _until_state(client, carol, session_id, "failed")
+    stopped = await until_state(client, carol, session_id, "failed")
     assert stopped[-1]["payload"] == {"error": "runner_stopped"}
     await bridge.drained()
 
-    restarted = _runner_link(client, carol, tmp_path, bridge)
+    restarted = runner_link(client, carol, tmp_path, bridge)
     serving = asyncio.create_task(restarted.run())
-    closed = await _call(
+    closed = await call(
         client,
         "POST",
         f"{REMOTE}/sessions/{session_id}/commands",
@@ -584,9 +485,9 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
         json={"command_id": "cmd_close01", "kind": "close"},
     )
     assert closed.status_code == 202, closed.text
-    await _until_state(client, carol, session_id, "closed")
+    await until_state(client, carol, session_id, "closed")
     assert restarted.runner_id == runner_id
-    runners = (await _call(client, "GET", f"{REMOTE}/runners", carol)).json()
+    runners = (await call(client, "GET", f"{REMOTE}/runners", carol)).json()
     assert [(runner["id"], runner["reachability"]) for runner in runners] == [(runner_id, "online")]
     serving.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -595,14 +496,14 @@ async def test_otari_runner_start_serves_a_clients_session_and_keeps_its_id_acro
 
 @pytest.mark.asyncio
 async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
-    client: TestClient, member: Callable[[str], _Member], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, member: Callable[[str], Member], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The test client hands a streamed body over only once it ends, so streams end every half second
     and the terminal client reconnects from the last event it showed.
     """
     monkeypatch.setattr(remote_service, "STREAM_MAX_S", 0.5)
     carol = member("carol@example.com")
-    link = _runner_link(client, carol, tmp_path, _ThroughTestClient(client))
+    link = runner_link(client, carol, tmp_path, ThroughTestClient(client))
     serving = asyncio.create_task(link.run())
     async with asyncio.timeout(15):
         while link.runner_id is None:
@@ -611,7 +512,7 @@ async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
         httpx.AsyncClient(
             base_url=str(client.base_url),
             headers={"Authorization": carol.control[API_KEY_HEADER]},
-            transport=_ThroughTestClient(client),
+            transport=ThroughTestClient(client),
         )
     )
     shown: list[str] = []
