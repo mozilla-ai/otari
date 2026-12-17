@@ -271,7 +271,9 @@ unchanged. No local spend counter, retry or substitute answer is added.
 **Chat input guardrails run too late to protect disclosure to a moderation
 provider.** Enable this middleware only if your application can enforce the
 applicable input policy before sending text to the moderation provider.
-Otherwise leave it disabled and use gateway guardrails on chat.
+Approval covers the requested selector. Account for all providers it can
+route to, including fallbacks. If a gateway chat guardrail must run before
+any provider receives the text, leave this middleware disabled.
 
 Supply a synchronous `authorize(model, texts, context)` function that checks
 the moderation model, the full tuple of human messages and the trusted
@@ -286,7 +288,10 @@ Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
 on your gateway. This makes a separate, potentially billable
 `POST /moderations` with the chat client's gateway and key before every
 model step. It sends all human messages again, including earlier turns.
-Moderation uses the same `OtariContext.user` for end-user budgets. Conversation
+Moderation uses the same `OtariContext.user` and `Otari-End-User-Budget`
+header as chat. Set the budget in one place, either the model's default
+headers or its request headers. The first call can assign that budget even
+if moderation blocks the chat. Conversation
 IDs, tags and routing preferences from context apply only to chat.
 
 A checkpointer can save a rejected message before the model runs. Remove it

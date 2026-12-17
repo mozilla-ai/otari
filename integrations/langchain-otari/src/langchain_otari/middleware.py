@@ -123,6 +123,17 @@ def _check_results(response: Any, count: int) -> None:
         raise OtariModerationBlocked("Otari moderation flagged a human message")
 
 
+def _moderation_headers(request: ModelRequest) -> dict[str, str]:
+    model = _chat(request)
+    extra = request.model_settings.get("extra_headers", model.model_kwargs.get("extra_headers")) or {}
+    # The first billable request can assign the end user's budget permanently.
+    name = "otari-end-user-budget"
+    budgets = {k: v for k, v in extra.items() if k.lower() == name}
+    if len(budgets) > 1 or (budgets and any(k.lower() == name for k in model.default_headers or {})):
+        raise ValueError("Conflicting Otari end-user budget headers")
+    return budgets
+
+
 class OtariModerationMiddleware(AgentMiddleware):
     """Check all plain-text human messages before each ChatOtari call."""
 
@@ -151,7 +162,9 @@ class OtariModerationMiddleware(AgentMiddleware):
         client = _chat(request).root_client
         body = self._body(request)
         with _gateway_errors():
-            response = client.post("/moderations", body=body, cast_to=object)
+            response = client.post(
+                "/moderations", body=body, cast_to=object, options={"headers": _moderation_headers(request)}
+            )
         _check_results(response, len(body["input"]))
         return handler(request)
 
@@ -161,6 +174,8 @@ class OtariModerationMiddleware(AgentMiddleware):
         client = _chat(request).root_async_client
         body = self._body(request)
         with _gateway_errors():
-            response = await client.post("/moderations", body=body, cast_to=object)
+            response = await client.post(
+                "/moderations", body=body, cast_to=object, options={"headers": _moderation_headers(request)}
+            )
         _check_results(response, len(body["input"]))
         return await handler(request)

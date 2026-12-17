@@ -76,7 +76,10 @@ def test_context_and_moderation(invoke):
         assert request.headers["authorization"] == "Bearer key"
         body = json.loads(request.content)
         assert "private" not in str(body) + str(request.headers)
+        assert request.headers["Otari-End-User-Budget"] == "selected"
         if request.url.path.endswith("/moderations"):
+            assert "Other" not in request.headers
+            assert "Otari-Region" not in request.headers
             assert body == {"model": "openai:omni-moderation-latest", "user": "alice", "input": ["earlier", "hello"]}
             return httpx.Response(200, json={"results": [{"flagged": False}, {"flagged": False}]})
         assert body["user"] == "alice"
@@ -104,7 +107,7 @@ def test_context_and_moderation(invoke):
         tools=[lookup],
         moderate=True,
         context=context,
-        model_kwargs={"extra_headers": {"Other": "kept", "otari-region": "us"}},
+        model_kwargs={"extra_headers": {"Other": "kept", "otari-region": "us", "otari-end-user-budget": "selected"}},
     )
     assert result["messages"][-1].content == "ok"
     assert paths == ["/api/v1/moderations", "/api/v1/chat/completions"] * 2
@@ -229,3 +232,13 @@ def test_moderation_requires_explicit_disclosure_approval(invoke, decision):
 
     with pytest.raises(OtariModerationBlocked, match="disclosure"):
         invoke(unexpected, moderate=True, authorize=policy)
+
+
+def test_conflicting_budget_stops_before_moderation(invoke):
+    with pytest.raises(ValueError, match="budget headers"):
+        invoke(
+            lambda *_: pytest.fail("unexpected network call"),
+            moderate=True,
+            default_headers={"Otari-End-User-Budget": "first"},
+            model_kwargs={"extra_headers": {"otari-end-user-budget": "second"}},
+        )
