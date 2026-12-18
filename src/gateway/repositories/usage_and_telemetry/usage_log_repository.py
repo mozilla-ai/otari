@@ -516,6 +516,7 @@ def usage_cells(
     end: datetime | None = None,
     workspace_ids: Collection[uuid.UUID] | None = None,
     conditions: Sequence[ColumnElement[bool]] = (),
+    keyed: bool = True,
 ) -> Select[Any]:
     """The matching usage rows summed by their ``usage_hourly`` cell, labeled as its columns, in key order.
 
@@ -523,7 +524,8 @@ def usage_cells(
     sum of the per-row expressions the summaries read, so a cell built here and a
     summary over the same rows agree. Ordered so two writers upserting overlapping
     cells lock them in the same order rather than deadlocking on each other.
-    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution.
+    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution, and
+    ``keyed=False`` leaves out ``cell_key``, which only a write needs.
     """
     described: list[tuple[str, Any]] = [
         ("model", func.coalesce(UsageLog.model, ROLLUP_NONE)),
@@ -540,7 +542,7 @@ def usage_cells(
     key: list[tuple[str, Any]] = [
         ("workspace_id", UsageLog.workspace_id),
         ("hour", usage_hour(dialect)),
-        ("cell_key", _cell_key(dialect, [expr for _, expr in described])),
+        *([("cell_key", _cell_key(dialect, [expr for _, expr in described]))] if keyed else []),
         *described,
     ]
     measures: list[tuple[str, Any]] = [
