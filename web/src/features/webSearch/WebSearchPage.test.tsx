@@ -211,6 +211,8 @@ function mockApi(
     toolPages?: Partial<
       Record<"search" | "fetch", Record<number, SearchToolsResponse>>
     >
+    onToolCreated?: () => void
+    beforeInventoryRead?: () => Promise<void>
     /** The rates in force, keyed `kind:model_key`; anything else answers 404. */
     rates?: Record<string, PricingResponse>
     settings?: Record<string, ToolSettingField["value"]>
@@ -262,6 +264,7 @@ function mockApi(
     }
     if (path.pathname === `${API_ROOT}/search-tools`) {
       if (method === "POST") {
+        opts.onToolCreated?.()
         return jsonResponse(
           {
             ...body,
@@ -290,6 +293,7 @@ function mockApi(
           has_more: skip + stored.length < tools.stored_total,
         })
       }
+      await opts.beforeInventoryRead?.()
       const pages = opts.toolPages?.[kind]
       if (pages) {
         const page = pages[skip]
@@ -518,6 +522,72 @@ describe("WebSearchPage", () => {
     expect(
       screen.queryByRole("dialog", { name: "Add search tool" }),
     ).not.toBeInTheDocument()
+  })
+
+  it("keeps the add result visible when tool 26 triggers an inventory reload", async () => {
+    const user = userEvent.setup()
+    const grown = withFullFirstPage(SEARCH_TOOLS)
+    const searchTools = {
+      ...grown,
+      stored: grown.stored.slice(0, 25),
+      stored_total: 25,
+    }
+    let releaseInventory = () => {}
+    const pendingInventory = new Promise<void>((resolve) => {
+      releaseInventory = resolve
+    })
+    const requests = mockApi({
+      searchTools,
+      onToolCreated: () => Object.assign(searchTools, grown),
+      beforeInventoryRead: () => pendingInventory,
+      priceRefusal: "Pricing is read-only here.",
+    })
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    await pickOption(user, "Provider", "exa", dialog)
+    await user.type(within(dialog).getByLabelText(/API key/), "test-key")
+    await user.type(
+      within(dialog).getByLabelText("Price per call, USD"),
+      "0.01",
+    )
+
+    try {
+      await user.click(
+        within(dialog).getByRole("button", { name: "Add search tool" }),
+      )
+      await waitFor(() =>
+        expect(listingReads(requests).map(({ url }) => url)).toContain(
+          `${API_ROOT}/search-tools`,
+        ),
+      )
+      const result = await screen.findByRole("dialog", {
+        name: "Search tool added",
+      })
+      expect(
+        within(result).getByText(
+          /Its price was not saved: Pricing is read-only here/,
+        ),
+      ).toBeInTheDocument()
+      releaseInventory()
+      await user.click(
+        within(result).getByRole("button", { name: "Add another" }),
+      )
+      const next = await screen.findByRole("dialog", {
+        name: "Add search tool",
+      })
+      await pickOption(user, "Provider", "exa", next)
+      expect(
+        within(next).getByText(/leave blank to name it exa-2/),
+      ).toBeInTheDocument()
+    } finally {
+      releaseInventory()
+    }
   })
 
   it("refuses a caller who does not operate the deployment without asking for its tools", async () => {
