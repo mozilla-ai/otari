@@ -48,7 +48,7 @@ class InvitationResendPublic(BaseModel):
 
 
 class InvitationSenderPublic(BaseModel):
-    """The account that last sent an invitation, named as the organization's roster names it."""
+    """The account that last sent an invitation. It is named even after leaving the organization."""
 
     email: str | None = Field(description="The sender's address.")
     full_name: str | None = Field(description="The sender's name, where they gave one.")

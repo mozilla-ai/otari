@@ -80,6 +80,7 @@ def organization(
     design = _workspace(client, master_key_header, "Design")
     research = _workspace(client, master_key_header, "Research")
     seats: dict[str, tuple[OrganizationMemberRole, tuple[str, WorkspaceMemberRole] | None]] = {
+        "org-owner": ("owner", None),
         "org-admin": ("admin", None),
         "design-admin": ("member", (design, "admin")),
         "design-owner": ("member", (design, "owner")),
@@ -114,7 +115,8 @@ def _read(client: TestClient, cookie: str | None, headers: dict[str, str], **par
 @pytest.mark.parametrize(
     ("seat", "status"),
     [
-        ("owner", 200),
+        ("master-key", 200),
+        ("org-owner", 200),
         ("org-admin", 200),
         ("design-admin", 200),
         ("design-owner", 200),
@@ -126,7 +128,7 @@ def _read(client: TestClient, cookie: str | None, headers: dict[str, str], **par
 def test_who_may_read_the_invitations_to_one_workspace(
     client: TestClient, master_key_header: dict[str, str], organization: _Organization, seat: str, status: int
 ) -> None:
-    cookie = None if seat == "owner" else organization.cookies[seat]
+    cookie = None if seat == "master-key" else organization.cookies[seat]
 
     response = _read(client, cookie, master_key_header, workspace_id=organization.design)
 
@@ -151,10 +153,13 @@ def test_a_workspace_filter_keeps_who_will_be_in_that_workspace(
     assert page["count"] == 2
 
 
+@pytest.mark.parametrize("seat", ["master-key", "design-admin"])
 def test_a_workspace_filter_counts_past_the_page(
-    client: TestClient, master_key_header: dict[str, str], organization: _Organization
+    client: TestClient, master_key_header: dict[str, str], organization: _Organization, seat: str
 ) -> None:
-    page = _read(client, None, master_key_header, workspace_id=organization.design, limit=1).json()
+    cookie = None if seat == "master-key" else organization.cookies[seat]
+
+    page = _read(client, cookie, master_key_header, workspace_id=organization.design, limit=1).json()
 
     assert [entry["email"] for entry in page["data"]] == ["ada@example.com"]
     assert page["count"] == 2
@@ -239,10 +244,13 @@ def test_a_workspace_admins_address_filter_stays_inside_their_workspace(
     assert [entry["email"] for entry in page["data"]] == ["ada@example.com"]
 
 
+@pytest.mark.parametrize("seat", ["master-key", "design-admin"])
 def test_a_workspace_outside_the_organization_is_not_found(
-    client: TestClient, master_key_header: dict[str, str], organization: _Organization
+    client: TestClient, master_key_header: dict[str, str], organization: _Organization, seat: str
 ) -> None:
-    response = _read(client, None, master_key_header, workspace_id="00000000-0000-0000-0000-000000000000")
+    cookie = None if seat == "master-key" else organization.cookies[seat]
+
+    response = _read(client, cookie, master_key_header, workspace_id="00000000-0000-0000-0000-000000000000")
 
     assert response.status_code == 404, response.text
 
