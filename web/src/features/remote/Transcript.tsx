@@ -1,9 +1,16 @@
 import { useEffect, useRef } from "react"
 
+import type { ReviewedFile } from "@/client"
 import { Button } from "@/design-system/actions/Button"
+import { CodeBlock } from "@/design-system/content/CodeBlock"
 import { Dot } from "@/design-system/indicators/Dot"
+import { Disclosure } from "@/design-system/navigation/Disclosure"
 
-import type { ApprovalOutcome, TranscriptEntry } from "./sessionEvents"
+import {
+  type ApprovalOutcome,
+  type TranscriptEntry,
+  visible,
+} from "./sessionEvents"
 
 type Decide = (approvalId: string, isApproved: boolean) => void
 
@@ -165,6 +172,8 @@ function Entry({
           ) : null}
         </section>
       )
+    case "review":
+      return <Review entry={entry} />
     case "note":
       return (
         <p
@@ -174,4 +183,84 @@ function Entry({
         </p>
       )
   }
+}
+
+const FILE_STATUSES: Record<ReviewedFile["status"], string> = {
+  modified: "Modified",
+  added: "Added",
+  deleted: "Deleted",
+  renamed: "Renamed",
+  copied: "Copied",
+  type_changed: "Type changed",
+  conflicted: "Conflicted",
+  untracked: "Untracked",
+}
+
+const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
+
+/**
+ * What changed in the session's project when a client asked: its files and
+ * its diff against the last commit. Paths and diff are the project's content,
+ * as untrusted as agent text.
+ */
+function Review({
+  entry,
+}: {
+  entry: Extract<TranscriptEntry, { kind: "review" }>
+}) {
+  const count = entry.files.length + entry.moreFiles
+  const where = [
+    entry.branch ? `on ${visible(entry.branch)}` : null,
+    entry.head ? `at ${entry.head.slice(0, 7)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ")
+  const summary = count === 0 ? "No changes" : `${files(count)} changed`
+  return (
+    <section
+      aria-label="Changes in the project"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-4 py-3"
+    >
+      <p className="text-caption">{where ? `${summary} ${where}` : summary}</p>
+      {entry.files.length > 0 ? (
+        <ul className="flex flex-col gap-1">
+          {entry.files.map((file) => (
+            <li
+              key={file.path}
+              className="flex flex-wrap items-baseline gap-x-2 text-mono-caption"
+            >
+              <span className="text-muted">{FILE_STATUSES[file.status]}</span>
+              <span className="break-all">
+                {file.previous_path
+                  ? `${visible(file.previous_path)} → ${visible(file.path)}`
+                  : visible(file.path)}
+              </span>
+              {file.insertions != null ? (
+                <span className="text-muted">
+                  {`+${file.insertions} −${file.deletions ?? 0}`}
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {entry.moreFiles > 0 ? (
+        <p className="text-caption">
+          {`And ${files(entry.moreFiles)} more, not listed`}
+        </p>
+      ) : null}
+      {entry.diff ? (
+        <Disclosure heading="Diff" isFlush>
+          <CodeBlock label="diff" value={entry.diff} isBounded>
+            {visible(entry.diff)}
+          </CodeBlock>
+          {entry.isDiffTruncated ? (
+            <p className="mt-2 text-caption">
+              The diff stops here: it is longer than a review carries.
+            </p>
+          ) : null}
+        </Disclosure>
+      ) : null}
+    </section>
+  )
 }

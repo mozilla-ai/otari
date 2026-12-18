@@ -937,6 +937,8 @@ export type RemoteCommand =
   | Schemas["ApproveCommand"]
   | Schemas["DenyCommand"]
   | Schemas["SetModeCommand"]
+  | Schemas["ReviewCommand"]
+export type ReviewedFile = Schemas["ReviewedFile"]
 export type RemoteCommandReceipt = Schemas["RemoteCommandReceipt"]
 export type CreateRemoteSessionRequest = Schemas["CreateRemoteSessionRequest"]
 

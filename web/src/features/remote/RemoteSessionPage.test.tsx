@@ -420,6 +420,72 @@ describe("RemoteSessionPage", () => {
     )
   })
 
+  it("asks for a review and shows the project's changes once they arrive", async () => {
+    const gateway = mockGateway({ events: READY })
+    await renderPage()
+
+    const ask = await screen.findByRole("button", { name: "Review changes" })
+    await userEvent.click(ask)
+    await waitFor(() =>
+      expect(gateway.commands).toEqual([
+        { kind: "review", command_id: expect.stringMatching(/^cmd_/) },
+      ]),
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Review changes/ }),
+      ).toHaveAttribute("aria-disabled", "true"),
+    )
+
+    const commandId = String(gateway.commands[0].command_id)
+    gateway.push(
+      remoteEvents(
+        [
+          {
+            type: "workspace.reviewed",
+            payload: {
+              command_id: commandId,
+              branch: "main",
+              head: "c94265a6dbcf0123456789abcdef0123456789ab",
+              files: [
+                {
+                  path: "README.md",
+                  status: "modified",
+                  insertions: 1,
+                  deletions: 1,
+                },
+                { path: "hello\u202e.py", status: "untracked" },
+              ],
+              more_files: 0,
+              diff: "-hello\n+Otters hold hands\n",
+              diff_truncated: false,
+            },
+          },
+        ],
+        3,
+      ),
+    )
+
+    const review = await screen.findByRole("region", {
+      name: "Changes in the project",
+    })
+    expect(
+      within(review).getByText("2 files changed on main at c94265a"),
+    ).toBeInTheDocument()
+    expect(within(review).getByText("README.md")).toBeInTheDocument()
+    expect(within(review).getByText("+1 −1")).toBeInTheDocument()
+    expect(within(review).getByText("hello\ufffd.py")).toBeInTheDocument()
+    await userEvent.click(within(review).getByRole("button", { name: /Diff/ }))
+    expect(
+      await within(review).findByText(/\+Otters hold hands/),
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Review changes" }),
+      ).not.toHaveAttribute("aria-disabled"),
+    )
+  })
+
   it("offers no mode for an agent that cannot hold a tool call", async () => {
     const pi = remoteRunner().agents[0]
     mockGateway({

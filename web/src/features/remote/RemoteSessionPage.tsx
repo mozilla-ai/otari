@@ -1,6 +1,7 @@
 import { useState } from "react"
 
 import type { RemoteSessionMode, RemoteSessionState } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { ConfirmButton } from "@/design-system/actions/ConfirmButton"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
@@ -18,6 +19,7 @@ import {
 import { BackLink } from "@/shared/components/BackLink"
 import { SessionComposer } from "./SessionComposer"
 import {
+  isReviewAnswered,
   MODE_DESCRIPTIONS,
   MODE_LABELS,
   runningTurnOf,
@@ -44,7 +46,9 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
   const control = useSendRemoteCommand(sessionId)
   const decision = useSendRemoteCommand(sessionId)
   const modeSwitch = useSendRemoteCommand(sessionId)
+  const review = useSendRemoteCommand(sessionId)
   const [draft, setDraft] = useState("")
+  const [reviewId, setReviewId] = useState<string>()
   const list = events.data ?? []
   const entries = transcriptOf(list)
   const isClosed = list.at(-1)?.type === "session.closed"
@@ -97,6 +101,16 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
       modeSwitch.mutate({ kind: "set_mode", command_id: newCommandId(), mode })
     }
   }
+  const askForReview = () => {
+    const commandId = newCommandId()
+    setReviewId(commandId)
+    review.mutate(
+      { kind: "review", command_id: commandId },
+      { onError: () => setReviewId(undefined) },
+    )
+  }
+  const isReviewing =
+    reviewId !== undefined && !isReviewAnswered(list, reviewId)
   const isOpen = data !== undefined && !ENDED.has(data.state) && !isClosed
   return (
     <div className="flex flex-col gap-6 pb-10">
@@ -120,13 +134,24 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
         }
         action={
           data && data.state !== "closed" ? (
-            <ConfirmButton
-              confirmLabel="Close session"
-              onConfirm={close}
-              isPending={control.isPending}
-            >
-              Close session
-            </ConfirmButton>
+            <div className="flex flex-wrap gap-2">
+              {isOpen ? (
+                <Button
+                  size="sm"
+                  onPress={askForReview}
+                  isPending={isReviewing}
+                >
+                  Review changes
+                </Button>
+              ) : null}
+              <ConfirmButton
+                confirmLabel="Close session"
+                onConfirm={close}
+                isPending={control.isPending}
+              >
+                Close session
+              </ConfirmButton>
+            </div>
           ) : null
         }
       />
@@ -137,7 +162,8 @@ export function RemoteSessionPage({ sessionId }: { sessionId: string }) {
           message.error ??
           control.error ??
           decision.error ??
-          modeSwitch.error
+          modeSwitch.error ??
+          review.error
         }
       />
       {isOpen && agent?.capabilities.approvals ? (
