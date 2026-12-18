@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { FiSend, FiXCircle } from "react-icons/fi"
 
 import type {
@@ -90,6 +90,16 @@ export function useInvitationActions(): InvitationActions {
   // Switching organization keeps the page mounted, so an answer from the one
   // left behind is dropped rather than shown under the new one.
   if (resent && resent.organizationId !== organizationId) setResent(undefined)
+  // Raised from state rather than from the answer, so the check above has run.
+  useEffect(() => {
+    if (!resent || resent.issued.accept_link !== null) return
+    // Nothing to hand over, so the only sign it worked is this.
+    toast.show({
+      title: "Invitation sent again",
+      description: resent.issued.email,
+    })
+    setResent(undefined)
+  }, [resent, toast])
   const cancel = useCancelOrganizationMemberInvitation()
   const resend = useResendOrganizationMemberInvitation()
   // One request at a time, so an answer cannot land on another's dialog.
@@ -111,17 +121,8 @@ export function useInvitationActions(): InvitationActions {
           const askedIn = organizationId
           setResending({ email: one.email, organizationId: askedIn })
           resend.mutate(one.id, {
-            onSuccess: (issued) => {
-              if (issued.accept_link === null) {
-                // Nothing to hand over, so the only sign it worked is this.
-                toast.show({
-                  title: "Invitation sent again",
-                  description: issued.email,
-                })
-                return
-              }
-              setResent({ issued, organizationId: askedIn })
-            },
+            onSuccess: (issued) =>
+              setResent({ issued, organizationId: askedIn }),
           })
         },
       },

@@ -251,6 +251,39 @@ describe("OrganizationInvitationsTable", () => {
     ).toBeNull()
   })
 
+  it("says nothing of a delivered resend that lands after switching organization", async () => {
+    const actor = userEvent.setup()
+    const api = mockApi({
+      isResendHeld: true,
+      invitations: [
+        organizationInvitation({ id: "inv-1", email: "ada@example.com" }),
+      ],
+      resendResult: {
+        email: "ada@example.com",
+        accept_link: null,
+        invitation: organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+        }),
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderTable({}, client)
+    await screen.findByText("ada@example.com")
+    await pressRowAction(actor, /^Send again/)
+
+    api.switchOrganization("org-elsewhere")
+    await act(() => client.invalidateQueries())
+    await act(async () => api.release())
+    await waitFor(() =>
+      expect(api.filter((one) => one.method === "POST")).toHaveLength(1),
+    )
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(screen.queryByText("Invitation sent again")).toBeNull()
+  })
+
   it("confirms a resend the deployment delivered, where no link comes back", async () => {
     const actor = userEvent.setup()
     mockApi({
