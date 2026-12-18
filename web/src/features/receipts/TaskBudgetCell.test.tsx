@@ -27,6 +27,7 @@ describe("TaskBudgetCell", () => {
     expect(screen.queryByText("auto")).toBeNull()
     expect(bar(container)?.style.width).toBe("30%")
     expect(screen.queryByText("The budget is spent.")).toBeNull()
+    expect(screen.queryByText(/over/)).toBeNull()
   })
 
   it("tags a budget read from history as auto", () => {
@@ -46,11 +47,11 @@ describe("TaskBudgetCell", () => {
     expect(bar(container)?.style.width).toBe("100%")
   })
 
-  it("caps the bar and says so when the spend is past the limit", () => {
+  it("caps the bar and says over when the spend is past the limit", () => {
     const { container } = render(
       <TaskBudgetCell budget={taskBudget({ spent_usd: 12 })} />,
     )
-    expect(screen.getByText("The budget is spent.")).toBeInTheDocument()
+    expect(screen.getByText(/\$12\.00 of \$5\.00 over/)).toBeVisible()
     expect(bar(container)?.style.width).toBe("100%")
   })
 })
