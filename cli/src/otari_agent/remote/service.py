@@ -10,6 +10,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ LABEL = "ai.otari.runner"
 # Read by the runner and the agents it starts, so a runner set up under another home keeps it.
 PASSED_ENV = ("OTARI_SETUP_HOME", "OTARI_SETUP_NO_KEYCHAIN", "PI_CODING_AGENT_DIR", "CODEX_HOME")
 RESTART_AFTER_S = 30
+UNLOAD_WAIT_S = 10.0
 
 
 class ServiceError(Exception):
@@ -68,7 +70,7 @@ def start(otari: str, path: str) -> None:
     plist = plist_path()
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(definition(otari, path)))
-    _launchctl("bootout", f"{_domain()}/{LABEL}")
+    _unload()
     done = _launchctl("bootstrap", _domain(), str(plist))
     if done.returncode:
         raise ServiceError(f"launchctl could not start the runner: {done.stderr.strip() or done.returncode}")
@@ -78,10 +80,20 @@ def stop() -> bool:
     """Stops the runner and removes its LaunchAgent, so it does not start again at login."""
     if not supported():
         raise ServiceError("The runner runs as a service on macOS only.")
-    stopped = _launchctl("bootout", f"{_domain()}/{LABEL}").returncode == 0
+    stopped = _unload()
     existed = plist_path().exists()
     plist_path().unlink(missing_ok=True)
     return stopped or existed
+
+
+def _unload() -> bool:
+    """launchctl answers bootout before the job is gone, and loading it again meanwhile fails."""
+    if _launchctl("bootout", f"{_domain()}/{LABEL}").returncode:
+        return False
+    deadline = time.monotonic() + UNLOAD_WAIT_S
+    while _launchctl("print", f"{_domain()}/{LABEL}").returncode == 0 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return True
 
 
 def status() -> dict[str, Any]:

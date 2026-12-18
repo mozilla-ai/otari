@@ -148,20 +148,30 @@ def test_installing_an_agent_without_its_installer_says_what_is_missing(home: Pa
 
 
 class _Launchctl:
-    """Stands in for launchctl: records each call and answers ``print`` as a running job would."""
+    """Stands in for launchctl: records each call, answers ``print`` as a running job would, and like
+    the real one, leaves a booted-out job loaded for a few more calls, refusing to load it meanwhile.
+    """
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.loaded = False
+        self.unloading = 0
 
     def __call__(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(arguments)
-        if arguments[0] == "bootstrap":
+        verb = arguments[0]
+        if verb == "bootstrap":
+            if self.loaded or self.unloading:
+                return subprocess.CompletedProcess(arguments, 5, "", "Bootstrap failed: 5: Input/output error")
             self.loaded = True
-        if arguments[0] == "bootout":
-            was, self.loaded = self.loaded, False
-            return subprocess.CompletedProcess(arguments, 0 if was else 3, "", "")
-        if arguments[0] == "print":
+        elif verb == "bootout":
+            if not self.loaded:
+                return subprocess.CompletedProcess(arguments, 3, "", "")
+            self.loaded, self.unloading = False, 2
+        elif verb == "print":
+            if self.unloading:
+                self.unloading -= 1
+                return subprocess.CompletedProcess(arguments, 0, "\tstate = exiting\n", "")
             out = "\tstate = running\n\tpid = 4242\n" if self.loaded else ""
             return subprocess.CompletedProcess(arguments, 0 if self.loaded else 113, out, "")
         return subprocess.CompletedProcess(arguments, 0, "", "")
@@ -208,6 +218,16 @@ def test_the_service_runs_the_saved_runner_without_its_key(home: Path, launchctl
         "last_exit_code": None,
         "log_path": None,
     }
+
+
+def test_starting_a_running_service_waits_for_the_old_runner_to_go(home: Path, launchctl: _Launchctl) -> None:
+    _ready_to_serve(home)
+    assert CliRunner().invoke(otari, ["runner", "service", "start"]).exit_code == 0
+
+    result = CliRunner().invoke(otari, ["runner", "service", "start"])
+
+    assert result.exit_code == 0, result.output
+    assert launchctl.loaded is True
 
 
 def test_the_service_will_not_start_a_runner_that_would_fail(home: Path, launchctl: _Launchctl) -> None:
