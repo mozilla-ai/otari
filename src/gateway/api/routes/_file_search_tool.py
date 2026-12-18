@@ -19,8 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from gateway.api.deps import build_budget_service, get_unit_of_work
-from gateway.api.deps.vector_stores import build_file_search
+from gateway.api.deps import build_budget_service, build_file_search, get_unit_of_work
 from gateway.api.key_scopes import may_read_files
 from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.database import create_session
