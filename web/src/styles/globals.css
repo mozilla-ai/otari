@@ -2597,6 +2597,13 @@ body {
 .otari-breakdown .table__column:first-child {
   min-width: 11.25rem;
 }
+/* A task's tables by model and by session sit side by side at the same width.
+   Their shared lanes are fixed, so the first lane takes the rest in both and
+   the columns line up. */
+.otari-receipt-detail .table__column[data-key="requests"],
+.otari-receipt-detail .table__column[data-key="cost"] {
+  width: 7.5rem;
+}
 
 /* Models and Providers, on the same terms as the tables before them. Models'
    `policy` lane is the one place the separation rule bites so far: it is a

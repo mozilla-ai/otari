@@ -117,7 +117,7 @@ export function ReceiptDetailPanel({
 
   return (
     <div
-      className={`grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
+      className={`otari-receipt-detail grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
       aria-busy={detail.isPlaceholderData}
     >
       {budget !== undefined ? (
