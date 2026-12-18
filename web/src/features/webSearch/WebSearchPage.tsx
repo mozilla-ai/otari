@@ -116,7 +116,7 @@ export function WebSearchPage() {
   const [dialog, setDialog] = useState<ToolDialogState>({ type: "none" })
   const [openCount, setOpenCount] = useState(0)
   const [dialogInventory, setDialogInventory] = useState<{
-    search: SearchToolsResponse
+    search?: SearchToolsResponse
     fetch: SearchToolsResponse
   }>()
   const dialogKind =
@@ -125,24 +125,28 @@ export function WebSearchPage() {
       : dialog.type === "edit"
         ? dialog.tool.kind
         : undefined
-  const needsInventory = isOperator && dialogKind !== undefined
+  const needsSearchInventory = dialog.type === "add"
+  const needsFetchInventory = needsSearchInventory || dialogKind === "search"
   const searchInventoryQuery = useSearchTools(
     "search",
-    needsInventory && !completeSearchPage,
+    isOperator && needsSearchInventory && !completeSearchPage,
   )
   const fetchInventoryQuery = useSearchTools(
     "fetch",
-    needsInventory && !completeFetchPage,
+    isOperator && needsFetchInventory && !completeFetchPage,
   )
-  const currentSearchInventory = completeSearchPage ?? searchInventoryQuery.data
-  const currentFetchInventory = completeFetchPage ?? fetchInventoryQuery.data
+  const currentSearchInventory = needsSearchInventory
+    ? (completeSearchPage ?? searchInventoryQuery.data)
+    : undefined
+  const currentFetchInventory = needsFetchInventory
+    ? (completeFetchPage ?? fetchInventoryQuery.data)
+    : undefined
   // A create can make the first page incomplete before the full inventory arrives.
   if (
-    needsInventory &&
-    currentSearchInventory &&
     currentFetchInventory &&
+    (!needsSearchInventory || currentSearchInventory) &&
     (dialogInventory?.search !== currentSearchInventory ||
-      dialogInventory.fetch !== currentFetchInventory)
+      dialogInventory?.fetch !== currentFetchInventory)
   ) {
     setDialogInventory({
       search: currentSearchInventory,
@@ -151,9 +155,11 @@ export function WebSearchPage() {
   }
   const searchInventory = currentSearchInventory ?? dialogInventory?.search
   const fetchInventory = currentFetchInventory ?? dialogInventory?.fetch
+  const waitingForSearch = needsSearchInventory && !searchInventory
+  const waitingForFetch = needsFetchInventory && !fetchInventory
   const inventoryError =
-    (!searchInventory && searchInventoryQuery.error) ||
-    (!fetchInventory && fetchInventoryQuery.error)
+    (waitingForSearch && searchInventoryQuery.error) ||
+    (waitingForFetch && fetchInventoryQuery.error)
 
   // Gated on the answer as well as the queries: a disabled query still answers
   // whatever another page left in the cache.
@@ -314,7 +320,7 @@ export function WebSearchPage() {
         <PageLoading label="Loading web search…" />
       )}
 
-      {dialogKind && searchInventory && fetchInventory ? (
+      {dialogKind && !waitingForSearch && !waitingForFetch ? (
         <WebToolDialog
           // Every opening starts from blank, or from the stored tool.
           key={dialog.type === "edit" ? dialog.tool.name : openCount}
@@ -325,12 +331,16 @@ export function WebSearchPage() {
               ? searchCatalog.data
               : fetchCatalog.data) ?? []
           }
-          takenNames={[
-            ...searchInventory.stored,
-            ...searchInventory.config,
-            ...fetchInventory.stored,
-            ...fetchInventory.config,
-          ].map((tool) => tool.name)}
+          takenNames={
+            searchInventory && fetchInventory
+              ? [
+                  ...searchInventory.stored,
+                  ...searchInventory.config,
+                  ...fetchInventory.stored,
+                  ...fetchInventory.config,
+                ].map((tool) => tool.name)
+              : []
+          }
           fetchTools={listWebTools("fetch", fetchInventory)}
           fetchProviders={fetchCatalog.data ?? []}
           fetchDefault={fetchDefault}
@@ -351,10 +361,10 @@ export function WebSearchPage() {
             inventoryError ? (
               <Button
                 onPress={() => {
-                  if (!searchInventory && searchInventoryQuery.isError) {
+                  if (waitingForSearch && searchInventoryQuery.isError) {
                     void searchInventoryQuery.refetch()
                   }
-                  if (!fetchInventory && fetchInventoryQuery.isError) {
+                  if (waitingForFetch && fetchInventoryQuery.isError) {
                     void fetchInventoryQuery.refetch()
                   }
                 }}
