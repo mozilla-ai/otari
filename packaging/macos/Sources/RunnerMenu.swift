@@ -35,7 +35,21 @@ struct RunnerMenu: View {
                 AgentsSection(model: model, status: status)
             }
             Divider()
-            DisclosureGroup("Settings", isExpanded: $model.showSettings) {
+            // A DisclosureGroup's toggle does not take clicks in a MenuBarExtra window.
+            Button {
+                model.showSettings.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: model.showSettings ? "chevron.down" : "chevron.right")
+                        .font(.caption.bold())
+                        .frame(width: 10)
+                    Text("Settings")
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if model.showSettings {
                 SettingsForm(model: model)
             }
             Divider()
@@ -141,7 +155,10 @@ private struct AgentsSection: View {
                     )) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(agent.label)
-                            Text(state(of: agent)).font(.caption).foregroundStyle(.secondary)
+                            Text(state(of: agent))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .toggleStyle(.checkbox)
@@ -160,7 +177,7 @@ private struct AgentsSection: View {
     }
 
     private func state(of agent: RunnerStatus.Agent) -> String {
-        if !agent.installed { return "Not installed" }
+        if !agent.installed { return "Not found. Install it, or add its folder under Settings, Extra PATH." }
         if agent.onOtari { return "Ready, on Otari" }
         if agent.offered { return "Ready, on its own providers" }
         return agent.problem ?? "Not ready"
