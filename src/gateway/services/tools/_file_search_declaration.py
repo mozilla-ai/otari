@@ -10,7 +10,6 @@ filter, the count and the ranking. The model only ever supplies a query.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -51,8 +50,10 @@ class FileSearchDeclaration:
     options: FileSearchOptions
 
 
-# The most ids of an OpenAI ``file_search`` declaration looked up to tell whose stores it names.
-_MAX_LOOKUP_IDS = 100
+# The most distinct ids one request's OpenAI ``file_search`` declarations are looked up by, in one query.
+MAX_LOOKUP_IDS_PER_REQUEST = 1_000
+# The ranking options a declaration may set; ``hybrid_search`` is named only to be refused.
+_RANKING_KEYS = frozenset({"ranker", "score_threshold", "hybrid_search"})
 
 
 def declares_file_search(entry: object) -> bool:
@@ -69,12 +70,20 @@ def declares_openai_file_search(entry: object) -> bool:
 
 
 def listed_store_ids(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
-    """The distinct ids an OpenAI ``file_search`` declaration lists, or None where it lists none Otari could hold."""
+    """The distinct ids an OpenAI ``file_search`` declaration lists, or None where it lists none Otari could hold.
+
+    Collecting stops one past ``MAX_LOOKUP_IDS_PER_REQUEST``, which is enough for admission to refuse the request.
+    """
     value = entry.get("vector_store_ids")
-    if not isinstance(value, list) or not value or len(value) > _MAX_LOOKUP_IDS:
+    if not isinstance(value, list):
         return None
-    ids = tuple(dict.fromkeys(item for item in value if _could_name_a_store(item)))
-    return ids or None
+    ids: dict[str, None] = {}
+    for item in value:
+        if _could_name_a_store(item):
+            ids[item] = None
+            if len(ids) > MAX_LOOKUP_IDS_PER_REQUEST:
+                break
+    return tuple(ids) or None
 
 
 def _could_name_a_store(value: object) -> bool:
@@ -116,14 +125,13 @@ def read_file_search_declaration(
 def _store_ids(value: object) -> tuple[str, ...]:
     if not isinstance(value, list) or not value:
         raise FileSearchDeclarationError("vector_store_ids must list at least one vector store")
-    ids: list[str] = []
+    ids: dict[str, None] = {}
     for item in value:
         if not _could_name_a_store(item):
             raise FileSearchDeclarationError("each vector_store_ids entry must be a vector store id")
-        if item not in ids:
-            ids.append(item)
-    if len(ids) > MAX_VECTOR_STORES:
-        raise FileSearchDeclarationError(f"vector_store_ids may name at most {MAX_VECTOR_STORES} vector stores")
+        ids[item] = None
+        if len(ids) > MAX_VECTOR_STORES:
+            raise FileSearchDeclarationError(f"vector_store_ids may name at most {MAX_VECTOR_STORES} vector stores")
     return tuple(ids)
 
 
@@ -140,6 +148,11 @@ def _ranking(value: object) -> dict[str, Any]:
         return {}
     if not isinstance(value, dict):
         raise FileSearchDeclarationError("ranking_options must be an object")
+    unknown = sorted(str(key) for key in value if key not in _RANKING_KEYS)
+    if unknown:
+        raise FileSearchDeclarationError(
+            f"ranking_options.{unknown[0]} is not a ranking option; send ranker or score_threshold"
+        )
     if value.get("hybrid_search") is not None:
         raise FileSearchDeclarationError("ranking_options.hybrid_search weights are not supported")
     ranking: dict[str, Any] = {}
@@ -152,12 +165,8 @@ def _ranking(value: object) -> dict[str, Any]:
         ranking["ranker"] = ranker
     threshold = value.get("score_threshold")
     if threshold is not None:
-        if (
-            isinstance(threshold, bool)
-            or not isinstance(threshold, int | float)
-            or not math.isfinite(threshold)
-            or not 0 <= threshold <= 1
-        ):
+        # A comparison, unlike math.isfinite, takes an int of any size; NaN and infinities fail it too.
+        if isinstance(threshold, bool) or not isinstance(threshold, int | float) or not 0 <= threshold <= 1:
             raise FileSearchDeclarationError("ranking_options.score_threshold must be a number from 0 to 1")
         ranking["score_threshold"] = float(threshold)
     return ranking

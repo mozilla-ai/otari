@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchUnavailableError
+from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.services.tools._file_search_backend import FileSearchBackend
 from gateway.services.tools._file_search_declaration import (
     FILE_SEARCH_TOOL_NAME,
+    MAX_LOOKUP_IDS_PER_REQUEST,
     declares_file_search,
     declares_openai_file_search,
     listed_store_ids,
@@ -29,8 +31,6 @@ if TYPE_CHECKING:
 # What a key needs to search: the stores, the files' text the model reads, and the query's embedding.
 _SCOPES = (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
 _RESPONSES_ONLY = "otari_file_search runs on the Responses API only, for now."
-# The most distinct ids one request's OpenAI file_search declarations are looked up by, in one query.
-MAX_LOOKUP_IDS_PER_REQUEST = 1_000
 _KEY_REQUIRED = "File search needs an API key: a vector store belongs to the workspace of the key that searches it."
 
 
@@ -69,13 +69,16 @@ class FileSearchAdmission:
     """How a request's file search is admitted."""
 
     @staticmethod
-    def scopes_declared(tools: list[dict[str, Any]] | None) -> tuple[KeyScope, ...]:
+    def scopes_declared(tools: list[dict[str, Any]] | None, config: GatewayConfig) -> tuple[KeyScope, ...]:
         """The scopes a key needs for the file search ``tools`` declare, read from the body alone.
 
         Only ``otari_file_search`` is known to run here before any lookup; OpenAI's
-        type may name OpenAI's stores, which need no scope of Otari's.
+        type may name OpenAI's stores, which need no scope of Otari's. Where files
+        are off none is needed: admission answers that the stores are not served.
         """
-        if any(declares_file_search(entry) and entry["type"] == FILE_SEARCH_TOOL_NAME for entry in tools or []):
+        if config.files_api_enabled and any(
+            declares_file_search(entry) and entry["type"] == FILE_SEARCH_TOOL_NAME for entry in tools or []
+        ):
             return _SCOPES
         return ()
 
@@ -100,6 +103,7 @@ class FileSearchAdmission:
             FileSearchDeclarationError: the declaration is malformed, mixes Otari's stores with others
                 (in one declaration or across two), or a function tool takes the gateway's name (400).
             FileSearchUnavailableError: the surface does not serve file search, or no API key made the request (400).
+            VectorStoresDisabledError: the deployment serves no files, so no vector stores (404).
             KeyScopeMissingError: the key lacks ``vector-stores:read``, ``files:read`` or ``inference:run`` (403).
             FileSearchStoreNotFoundError: a store is not in the key's workspace (404).
             TenancyError: the port refused an option (its own status).
@@ -109,7 +113,12 @@ class FileSearchAdmission:
         port = None if source is None or api_key is None else source.port_for(api_key)
         # Only a key that may read the workspace's stores has its ids looked up, so no other key can
         # learn which ids exist; for any other key OpenAI's type names OpenAI's stores.
-        lookup = port if api_key is not None and KeyScope.VECTOR_STORES_READ in api_key.scopes else None
+        # A deployment that serves no files holds no stores, so OpenAI's type names OpenAI's.
+        lookup = (
+            port
+            if config.files_api_enabled and api_key is not None and KeyScope.VECTOR_STORES_READ in api_key.scopes
+            else None
+        )
         left_alone = await _openai_declarations_left_alone(tools or [], lookup)
         claimed = [entry for entry in tools or [] if declares_file_search(entry) and id(entry) not in left_alone]
         if not claimed:
@@ -124,6 +133,9 @@ class FileSearchAdmission:
         remaining = [tool for tool in tools or [] if not any(tool is entry for entry in claimed)]
         if source is None or port is None:
             raise FileSearchUnavailableError(_RESPONSES_ONLY if source is None else _KEY_REQUIRED)
+        if not config.files_api_enabled:
+            # As the vector store routes refuse every call where files are off, before any scope.
+            raise VectorStoresDisabledError
         assert api_key is not None  # port is built for a key
         for scope in _SCOPES:
             if scope not in api_key.scopes:

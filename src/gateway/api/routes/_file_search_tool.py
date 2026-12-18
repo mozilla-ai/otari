@@ -24,7 +24,6 @@ from gateway.api.deps.vector_stores import get_vector_store_search
 from gateway.api.key_scopes import may_read_files
 from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.database import create_session
-from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.log_config import logger
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT
 from gateway.services.tools import AdmittedFileSearch, FileSearchFailedError, FileSearchResult, VectorStoreFileSearch
@@ -65,15 +64,9 @@ class _KeyFileSearch:
         self._source = source
 
     async def owned(self, store_ids: Sequence[str]) -> frozenset[str]:
-        # A deployment that serves no files holds no vector stores, so every id is someone else's.
-        if not self._source.config.files_api_enabled:
-            return frozenset()
         return frozenset(await self._source.stores.reachable_store_ids(self._caller, store_ids))
 
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
-        if not self._source.config.files_api_enabled:
-            # As the vector store routes refuse every call where files are off.
-            raise VectorStoresDisabledError
         VectorStoreFileSearch.options(options)
         reached = await self._source.stores.reachable_store_ids(self._caller, store_ids)
         VectorStoreFileSearch.check_reached(store_ids, reached)

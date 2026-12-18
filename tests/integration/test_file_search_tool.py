@@ -1539,3 +1539,64 @@ def test_too_many_store_ids_across_declarations_are_refused_before_any_lookup(
     assert "at most 1000" in response.text
     assert not sent
     assert lookups == []
+
+
+@pytest.mark.usefixtures("files_off")
+def test_with_files_off_openais_file_search_goes_to_the_provider_however_many_ids_it_lists(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    body = _openai_body()
+    body["tools"] = [
+        {"type": "file_search", "vector_store_ids": [f"vs_{n}_{i}" for i in range(100)]} for n in range(11)
+    ]
+    with _passed_through() as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert sent[0]["tools"] == body["tools"]
+
+
+@pytest.mark.usefixtures("files_off")
+def test_with_files_off_a_key_without_the_scopes_gets_the_same_404(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], store_id: str
+) -> None:
+    created = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "inference only", "scopes": ["inference:run"]}, headers=master_key_header
+    )
+    assert created.status_code == 200, created.text
+    narrow = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+    body = _body(store_id, tool_type="otari_file_search")
+    with _scripted([]) as sent:
+        refused = client.post(f"{API_ROOT}/responses", json=body, headers=narrow)
+        scoped = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert refused.status_code == scoped.status_code == 404, refused.text
+    assert refused.json()["detail"] == scoped.json()["detail"]
+    assert not sent
+
+
+def test_one_declaration_naming_more_than_the_requests_limit_is_refused(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    body = _openai_body(store_id, *(f"vs_{n}" for n in range(1_000)))
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert "at most 1000" in response.text
+    assert not sent
+
+
+def test_a_reachable_store_listed_many_times_runs_here(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    body = _openai_body(*([store_id] * 101))
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert [asked for asked, _query, _options in fake.asked] == [store_id]
+    assert sent

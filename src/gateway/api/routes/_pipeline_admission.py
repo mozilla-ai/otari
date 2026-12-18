@@ -1862,7 +1862,7 @@ async def resolve_request_context(
         api_key_id = api_key.id if api_key else None
         # Runs before the reservation and pricing gate, and before the end user is resolved, because
         # resolving one may create it.
-        _require_declared_tool_scopes(adapter, api_key, declared)
+        _require_declared_tool_scopes(adapter, api_key, declared, config)
         workspace_id = await resolve_workspace_id(db, api_key)
         # Limited before the end user is resolved because resolving one may create it; the limit
         # bounds how fast a service key adds end users.
@@ -2717,7 +2717,7 @@ def _declares_mcp(declared: DeclaredTools) -> bool:
 
 
 def _require_declared_tool_scopes(
-    adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools
+    adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools, config: GatewayConfig
 ) -> None:
     for tool in BUILTIN_TOOLS:
         if not tool.declares(declared.tools):
@@ -2726,7 +2726,7 @@ def _require_declared_tool_scopes(
             raise domain_error(adapter, missing)
     if _declares_mcp(declared) and (missing := _missing_scope(api_key, KeyScope.MCP_EXECUTE, "calling MCP tools")):
         raise domain_error(adapter, missing)
-    for scope in FileSearchAdmission.scopes_declared(declared.tools):
+    for scope in FileSearchAdmission.scopes_declared(declared.tools, config):
         if missing := _missing_scope(api_key, scope, f"the {AdmittedFileSearch.TOOL_NAME} tool"):
             raise domain_error(adapter, missing)
 

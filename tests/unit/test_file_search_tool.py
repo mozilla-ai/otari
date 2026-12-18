@@ -20,7 +20,11 @@ from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailabl
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
 from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
-from gateway.services.tools._file_search_declaration import read_file_search_declaration
+from gateway.services.tools._file_search_declaration import (
+    MAX_LOOKUP_IDS_PER_REQUEST,
+    listed_store_ids,
+    read_file_search_declaration,
+)
 from gateway.services.tools._file_search_responses import RENDERING
 from gateway.services.tools._file_search_stores import VectorStoreFileSearch, _SharedEmbeddings
 from gateway.services.tools._native import Dialect, NativeCall
@@ -557,3 +561,36 @@ async def test_a_cancellation_during_an_embedding_that_then_fails_is_not_swallow
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 1)
+
+
+def test_a_repeated_id_is_one_id_however_often_it_is_listed() -> None:
+    assert listed_store_ids({"type": "file_search", "vector_store_ids": ["vs_a"] * 101}) == ("vs_a",)
+
+
+def test_listing_stops_one_past_the_requests_lookup_limit() -> None:
+    entry = {"type": "file_search", "vector_store_ids": [f"vs_{n}" for n in range(5_000)]}
+    ids = listed_store_ids(entry)
+    assert ids is not None and len(ids) == MAX_LOOKUP_IDS_PER_REQUEST + 1
+
+
+def test_repeats_of_ten_stores_fit_and_an_eleventh_store_is_refused() -> None:
+    ten = [f"vs_{n}" for n in range(10)]
+    declaration, _ = read_file_search_declaration([{"type": "file_search", "vector_store_ids": ten * 50}])
+    assert declaration is not None and declaration.store_ids == tuple(ten)
+    with pytest.raises(FileSearchDeclarationError, match="at most 10"):
+        read_file_search_declaration([{"type": "file_search", "vector_store_ids": [*ten, "vs_10"]}])
+
+
+def test_an_unknown_ranking_option_is_refused() -> None:
+    with pytest.raises(FileSearchDeclarationError, match="score_treshold"):
+        read_file_search_declaration(
+            [{"type": "file_search", "vector_store_ids": ["vs_a"], "ranking_options": {"score_treshold": 0.5}}]
+        )
+
+
+@pytest.mark.parametrize("threshold", [10**309, -(10**309), float("inf"), float("nan")])
+def test_a_score_threshold_out_of_range_is_refused_whatever_its_size(threshold: float) -> None:
+    with pytest.raises(FileSearchDeclarationError, match="score_threshold"):
+        read_file_search_declaration(
+            [{"type": "file_search", "vector_store_ids": ["vs_a"], "ranking_options": {"score_threshold": threshold}}]
+        )
