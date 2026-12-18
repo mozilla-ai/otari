@@ -90,7 +90,12 @@ READS = {
     "catalog-model": Read("/api/v1/catalog/models/{model}", cold=True),
     "catalog-model-speed": Read("/api/v1/catalog/models/{model}", (("include_speed", "true"),)),
     "catalog-list": Read("/api/v1/catalog/models"),
-    "usage-summary": Read("/api/v1/usage/summary", cold=True),
+    # Home's spend summary: these four breakdowns, as the dashboard asks for them.
+    "usage-summary": Read(
+        "/api/v1/usage/summary",
+        (("dimensions", "user"), ("dimensions", "api_key"), ("dimensions", "model"), ("dimensions", "provider")),
+        cold=True,
+    ),
     "usage-tool": Read("/api/v1/usage/summary", (("dimensions", "tool"), ("tool", "code_execution"))),
     "fallbacks": Read("/api/v1/organizations/me/automatic-fallbacks", cold=True),
 }
