@@ -907,6 +907,64 @@ describe("WebSearchPage", () => {
     expect(writes(requests, "POST", "/pricing")).toHaveLength(0)
   })
 
+  it("rotates a fetch tool key without requesting either full inventory", async () => {
+    const user = userEvent.setup()
+    const updatedAt = "2026-10-20T10:00:00"
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage({
+        ...FETCH_TOOLS,
+        stored: [{ ...FETCH_TOOLS.stored[0], updated_at: updatedAt }],
+      }),
+      toolPages: { search: {}, fetch: {} },
+    })
+    await renderPage()
+
+    await pressRowAction(user, "Edit alpha-fetch-01")
+    const dialog = await screen.findByRole("dialog", {
+      name: "Configure alpha-fetch-01",
+    })
+    expect(listingReads(requests)).toHaveLength(2)
+    await user.type(within(dialog).getByLabelText(/API key/), "test-rotated")
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(
+        writes(requests, "PATCH", "/search-tools/alpha-fetch-01")[0]?.body,
+      ).toEqual({
+        expected_updated_at: updatedAt,
+        api_key: "test-rotated",
+      }),
+    )
+  })
+
+  it("loads only the fetch inventory when editing a search tool", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage(FETCH_TOOLS),
+      toolPages: { search: {} },
+    })
+    await renderPage()
+
+    await pressRowAction(user, "Edit alpha-search-01")
+    const dialog = await screen.findByRole("dialog", {
+      name: "Configure alpha-search-01",
+    })
+    expect(listingReads(requests).map(({ url }) => url)).toEqual([
+      expect.stringMatching(/\/search-tools\?/),
+      expect.stringMatching(/\/search-tools\?/),
+      `${API_ROOT}/search-tools?kind=fetch`,
+    ])
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    await pickOption(user, "Enrich with", "tabstack", dialog)
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+  })
+
   it("lets a search tool read no pages through Enrich with", async () => {
     const user = userEvent.setup()
     const requests = mockApi()
