@@ -818,9 +818,9 @@ by what they are worth, so `1` matches `1.0`. A number of 2^53 or more
 on a file matches nothing: send a large id as a string. A number nearer to 0
 than 1e-50, other than 0, is refused too (400): SQLite reads some of them as
 the number next to them, so two different values would match. A number too
-small for a 64-bit float, such as `1e-324`, is read as 0 and matches 0. So is a string longer
-than 512 characters (400), since no attribute holds one; OpenAI documents no
-such limit on a filter. A file without the attribute
+small for a 64-bit float, such as `1e-324`, is read as 0 and matches 0. A
+filter string longer than 512 characters is refused (400), since no attribute
+holds one; OpenAI documents no such limit on a filter. A file without the attribute
 matches no comparison on it, under `eq` and `in` alike: inside `or` it can still
 match another comparison, inside `and` it cannot match. A filter that matches no
 file answers an empty page, and the query is neither embedded nor billed.
@@ -878,7 +878,14 @@ Those it returned are still the best-ranked ones. In a store of fewer than
 `incomplete` is also true when a file the filter still selects was ingested
 again while the search ran: its old chunks are dropped and its new ones were not
 looked for. Searching again finds them. A file whose new attributes no longer
-match has nothing to add, so it does not make the page incomplete.
+match has nothing to add, so it does not make the page incomplete. A search
+past the limits above, which does not name the matching files to your database,
+cannot tell such a file from chunks an earlier ingestion left behind, so there
+`incomplete` does not cover a file ingested again while the search ran.
+
+`incomplete` is true as well when checking the hits against Otari's records has
+taken a second in all before `max_num_results` were found: Otari asks your
+database for no more and returns what it has checked.
 
 ### Empty stores and errors
 

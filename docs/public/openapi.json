@@ -35747,7 +35747,7 @@
           },
           "incomplete": {
             "default": false,
-            "description": "Otari's own: true when more chunks may match than are returned, because the search reached the 200 chunks it looks at before finding max_num_results, or a file the filter still selects was ingested again while it ran.",
+            "description": "Otari's own: true when more chunks may match than are returned, because the search reached the 200 chunks it looks at before finding max_num_results, a file the filter still selects was ingested again while it ran, or checking the hits reached its one-second limit before max_num_results were found.",
             "title": "Incomplete",
             "type": "boolean"
           },
