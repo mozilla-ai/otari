@@ -1522,7 +1522,7 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_an_unnamed_call_runs_on_the_workspaces_own_key_priced_as_web_search(
     default_tool_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """The key serves in the default tool's place, and is priced under otari:web_search (decisions 33, 51)."""
+    """The key serves in the default tool's place, as web_search on its own provider at the otari:web_search rate."""
     client = default_tool_client
     headers = _keyed(client, master_key_header, "org-key-user")
     _add_org_search_key(client, master_key_header, "tvly-org-secret")
@@ -1532,20 +1532,43 @@ def test_an_unnamed_call_runs_on_the_workspaces_own_key_priced_as_web_search(
     resp = client.post(f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers=headers)
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["search_tool"] == "fake-search"
+    assert resp.json()["search_tool"] == "web_search"
     assert resp.json()["results"][0]["url"] == "https://example.com/tavily"
     [request] = seen
     assert (request.url.host, request.headers["authorization"]) == ("api.tavily.com", "Bearer tvly-org-secret")
     (row,) = _search_rows(client, master_key_header, "org-key-user")
-    # The row keeps the tool's names; the cost is the otari:web_search rate, not the tool's.
-    assert (row["model"], row["provider"]) == ("fake-search", "fake")
+    assert (row["model"], row["provider"]) == ("web_search", "tavily")
+    # The otari:web_search rate; the default tool's own row is 0.009.
     assert row["cost"] == pytest.approx(0.005)
+
+
+def test_a_keys_usage_summary_tells_the_organization_keys_searches_from_the_deployments(
+    default_tool_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    """The key's provider and web_search name its searches, and only the default tool's count as deployment-paid."""
+    client = default_tool_client
+    headers = _keyed(client, master_key_header, "summary-user")
+    _price(client, master_key_header, "otari:web_search", 5000.0)
+    on_the_tool = client.post(f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers=headers)
+    _add_org_search_key(client, master_key_header, "tvly-org-secret")
+    _provider_answers(client, _TAVILY_ANSWER)
+    on_the_key = client.post(f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers=headers)
+
+    assert (on_the_tool.status_code, on_the_key.status_code) == (200, 200)
+    assert (on_the_tool.json()["search_tool"], on_the_key.json()["search_tool"]) == ("fake-search", "web_search")
+    summary = client.get(f"{API_ROOT}/key/usage/summary", params={"dimensions": ["model", "provider"]}, headers=headers)
+    assert summary.status_code == 200, summary.text
+    by_provider = {row["key"]: row["cost"] for row in summary.json()["by_provider"]}
+    assert by_provider == {"fake": pytest.approx(0.007), "tavily": pytest.approx(0.005)}
+    assert sorted(row["key"] for row in summary.json()["by_model"]) == ["fake-search", "web_search"]
+    totals = summary.json()["totals"]
+    assert (totals["cost"], totals["deployment_paid_cost"]) == (pytest.approx(0.012), pytest.approx(0.007))
 
 
 def test_an_unnamed_call_on_an_exa_key_runs_through_any_search_with_the_key(
     default_tool_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """A key on a library provider runs on the library, with its own key and options, under the tool's names."""
+    """A key on a library provider runs on the library, with its own key and options, as web_search on Exa."""
     client = default_tool_client
     headers = _keyed(client, master_key_header, "exa-key-user")
     created = client.post(
@@ -1574,14 +1597,14 @@ def test_an_unnamed_call_on_an_exa_key_runs_through_any_search_with_the_key(
     resp = client.post(f"{API_ROOT}/search", json={**SEARCH_PAYLOAD, "include_raw": True}, headers=headers)
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["search_tool"] == "fake-search"
+    assert resp.json()["search_tool"] == "web_search"
     assert resp.json()["results"][0]["snippet"] == "From Exa."
     [request] = seen
     assert (request.url.host, request.headers["x-api-key"]) == ("api.exa.ai", "exa-org-secret")
     # The key's own options, not the default tool's, which belong to another provider.
     assert json.loads(request.content)["type"] == "fast"
     (row,) = _search_rows(client, master_key_header, "exa-key-user")
-    assert (row["model"], row["provider"]) == ("fake-search", "fake")
+    assert (row["model"], row["provider"]) == ("web_search", "exa")
     # Exa's reported cost comes before the otari:web_search rate.
     assert row["cost"] == pytest.approx(0.004)
 
@@ -1622,13 +1645,42 @@ def test_a_named_call_runs_on_the_tools_own_key_though_the_workspace_has_one(
 
     for resp in (by_path, by_body):
         assert resp.status_code == 200, resp.text
+        assert resp.json()["search_tool"] == "fake-search"
         assert resp.json()["results"][0]["snippet"] == _HIT["snippet"]
     assert seen == []
     # Billed as the tool's own search, at the provider's reported cost.
-    assert [row["cost"] for row in _search_rows(client, master_key_header, "named-call")] == [
-        pytest.approx(0.007),
-        pytest.approx(0.007),
+    assert [
+        (row["model"], row["provider"], row["cost"]) for row in _search_rows(client, master_key_header, "named-call")
+    ] == [
+        ("fake-search", "fake", pytest.approx(0.007)),
+        ("fake-search", "fake", pytest.approx(0.007)),
     ]
+
+
+def test_the_default_tool_grants_a_search_the_organizations_key_serves(
+    default_tool_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    """allowed_tools reads the tool the call was picked as, and a call it refuses is recorded under that tool."""
+    client = default_tool_client
+    _add_org_search_key(client, master_key_header, "tvly-org-secret")
+    seen = _provider_answers(client, _TAVILY_ANSWER)
+    granted = _key_with(client, master_key_header, {"user_id": "default-tool-granted"}, allowed_tools=["fake-search"])
+    other = _key_with(client, master_key_header, {"user_id": "another-tool-granted"}, allowed_tools=["fake-fast"])
+
+    served = client.post(
+        f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers={API_KEY_HEADER: f"Bearer {granted.json()['key']}"}
+    )
+    refused = client.post(
+        f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers={API_KEY_HEADER: f"Bearer {other.json()['key']}"}
+    )
+
+    assert served.status_code == 200, served.text
+    assert served.json()["search_tool"] == "web_search"
+    assert refused.status_code == 403, refused.text
+    assert "Search tool 'fake-search' is not permitted" in refused.json()["detail"]
+    assert len(seen) == 1
+    (row,) = _search_rows(client, master_key_header, "another-tool-granted")
+    assert (row["model"], row["provider"], row["status_code"]) == ("fake-search", "fake", 403)
 
 
 def test_a_pick_that_raises_answers_with_the_errors_own_status(
@@ -1688,6 +1740,7 @@ def test_a_workspace_key_its_provider_cannot_be_called_with_is_a_generic_502(
     assert not {name.lower() for name in _FAILURE_HEADERS} & set(resp.headers)
     (row,) = _search_rows(client, master_key_header, "refused-key")
     assert "API key" in row["error_message"]
+    assert (row["model"], row["provider"]) == ("fake-search", "fake")
 
 
 @pytest.fixture
@@ -1774,7 +1827,7 @@ def test_an_unnamed_call_runs_on_the_credential_the_port_answers(
     assert (request.url.host, request.headers["authorization"]) == ("api.tavily.com", "Bearer tavily-key")
 
 
-def test_a_failure_on_the_organization_key_names_the_keys_provider_in_the_headers(
+def test_a_failure_on_the_organization_key_names_the_keys_provider(
     default_tool_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
     client = default_tool_client
@@ -1785,8 +1838,10 @@ def test_a_failure_on_the_organization_key_names_the_keys_provider_in_the_header
     resp = client.post(f"{API_ROOT}/search", json=SEARCH_PAYLOAD, headers=headers)
 
     assert resp.status_code == 502
-    # Tavily, not the default tool's fake provider.
+    # Tavily, not the default tool's fake provider, in the headers and on the usage row.
     assert tuple(resp.headers.get(name) for name in _FAILURE_HEADERS) == ("tavily", "503", "http_error", "true")
+    (row,) = _search_rows(client, master_key_header, "port-key-failure")
+    assert (row["model"], row["provider"], row["status"], row["status_code"]) == ("web_search", "tavily", "error", 503)
 
 
 def test_the_ceiling_the_port_answers_lowers_the_count(client: TestClient, api_key_header: dict[str, str]) -> None:
@@ -2167,6 +2222,12 @@ def test_a_search_the_workspaces_own_key_serves_needs_the_web_search_row(
     assert "Tools & Guardrails" not in detail
     assert served.status_code == 200, served.text
     assert len(seen) == 1
+    # The refused call is recorded under the tool it was picked as, the served one under what served it.
+    rows = _search_rows(client, master_key_header, "org-key-unpriced")
+    assert sorted((row["model"], row["provider"], row["status"]) for row in rows) == [
+        ("fake-search", "fake", "error"),
+        ("web_search", "tavily", "success"),
+    ]
 
 
 def test_a_search_is_answered_and_recorded_under_its_request_id(

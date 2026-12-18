@@ -15622,7 +15622,7 @@ export interface components {
             content_type: string;
             /**
              * Fetch Tool
-             * @description The configured fetch tool that served the request
+             * @description The configured fetch tool that served the request, or web_fetch when the workspace's organization fetch key served it
              */
             fetch_tool: string;
             /**
@@ -24123,7 +24123,7 @@ export interface components {
             results: components["schemas"]["SearchResultItem"][];
             /**
              * Search Tool
-             * @description The configured search tool that served the request
+             * @description The configured search tool that served the request, or web_search when the workspace's organization search key served it
              */
             search_tool: string;
         };
