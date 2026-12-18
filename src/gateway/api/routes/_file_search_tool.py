@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from gateway.api.deps import build_budget_service, get_unit_of_work
-from gateway.api.deps.vector_stores import get_vector_store_search
+from gateway.api.deps.vector_stores import build_file_search
 from gateway.api.key_scopes import may_read_files
 from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.database import create_session
@@ -89,11 +89,8 @@ class _KeyFileSearch:
                     user=source.user,
                     within_request=source.request_id,
                 )
-                stores = VectorStoreFileSearch(
-                    get_vector_store_search(get_unit_of_work(db), source.config, source.databases),
-                    embedder,
-                    self._caller,
-                    deadline=source.config.file_search_call_timeout,
+                stores = build_file_search(
+                    get_unit_of_work(db), source.config, source.databases, embedder, self._caller
                 )
                 results = await stores.run(store_ids, query, search_options)
         except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
