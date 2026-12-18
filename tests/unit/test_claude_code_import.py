@@ -464,7 +464,6 @@ def test_model_ids_are_folded_into_the_endpoint_grammar(raw: str | None, expecte
         ("gpt-5-mini", "openai"),
         ("gemini-2-5-pro", "google"),
         ("kimi-k2", "moonshot"),
-        ("o4-mini", "openai"),
         ("deepseek-v4-flash", "deepseek"),
         ("glm-4.7", "zai"),
         ("grok-4.6", "xai"),

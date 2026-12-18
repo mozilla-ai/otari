@@ -39,7 +39,6 @@ _PROVIDER_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("gpt", "openai"),
     ("o1", "openai"),
     ("o3", "openai"),
-    ("o4", "openai"),
     ("gemini", "google"),
     ("kimi", "moonshot"),
     ("deepseek", "deepseek"),
