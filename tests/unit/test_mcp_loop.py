@@ -630,7 +630,7 @@ async def test_a_tool_choice_naming_a_used_up_search_is_dropped(monkeypatch: pyt
         ),
         (
             {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "web_search"}]},
-            None,
+            "none",
         ),
         (
             {"type": "tool", "name": "web_search", "disable_parallel_tool_use": True},

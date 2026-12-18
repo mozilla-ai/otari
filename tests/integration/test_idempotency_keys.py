@@ -268,14 +268,21 @@ def test_reusing_a_key_with_different_routing_headers_is_refused(
     assert provider.await_count == 1
 
 
-def test_the_retired_router_task_header_does_not_change_the_fingerprint(
-    client: TestClient, master_key_header: dict[str, str], user: None
+@pytest.mark.parametrize(
+    ("original", "retry"),
+    [
+        ({"Otari-Router-Task": "first"}, {"Otari-Router-Task": "second"}),
+        ({}, {"Otari-Omit-Reasoning-Effort": "true"}),
+    ],
+)
+def test_ignored_headers_do_not_change_the_chat_fingerprint(
+    client: TestClient, master_key_header: dict[str, str], user: None, original: dict[str, str], retry: dict[str, str]
 ) -> None:
     provider = AsyncMock(return_value=_completion())
-    headers = _keyed(master_key_header, "retired-router-task")
+    headers = _keyed(master_key_header, "ignored-header")
 
-    assert _post_chat(client, {**headers, "Otari-Router-Task": "first"}, provider).status_code == 200
-    replayed = _post_chat(client, {**headers, "Otari-Router-Task": "second"}, provider)
+    assert _post_chat(client, {**headers, **original}, provider).status_code == 200
+    replayed = _post_chat(client, {**headers, **retry}, provider)
 
     assert replayed.status_code == 200, replayed.text
     assert replayed.headers[IDEMPOTENT_REPLAYED_HEADER] == "true"
@@ -470,7 +477,11 @@ def test_messages_retry_is_replayed(
     headers = _keyed(master_key_header, "messages-1")
 
     with patch("gateway.api.routes.messages.amessages", new=provider):
-        first = client.post(f"{API_ROOT}/messages", json=messages_request_body, headers=headers)
+        first = client.post(
+            f"{API_ROOT}/messages",
+            json=messages_request_body,
+            headers={**headers, "Otari-Omit-Reasoning-Effort": "true"},
+        )
         second = client.post(f"{API_ROOT}/messages", json=messages_request_body, headers=headers)
 
     assert first.status_code == second.status_code == 200
@@ -479,8 +490,13 @@ def test_messages_retry_is_replayed(
     assert provider.await_count == 1
 
 
+@pytest.mark.parametrize(("initial", "retry"), [([], "true"), (["true", "false"], "true,false")])
 def test_responses_retry_is_replayed(
-    client: TestClient, master_key_header: dict[str, str], responses_request_body: dict[str, Any]
+    client: TestClient,
+    master_key_header: dict[str, str],
+    responses_request_body: dict[str, Any],
+    initial: list[str],
+    retry: str,
 ) -> None:
     class _Result:
         usage = None
@@ -490,11 +506,19 @@ def test_responses_retry_is_replayed(
 
     provider = AsyncMock(return_value=_Result())
     headers = _keyed(master_key_header, "responses-1")
+    omit = "Otari-Omit-Reasoning-Effort"
+    original = [*headers.items(), *((omit, value) for value in initial)]
 
     with patch("gateway.api.routes.responses.aresponses", new=provider):
-        first = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=headers)
-        second = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=headers)
+        first = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=original)
+        second = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=original)
+        changed = client.post(
+            f"{API_ROOT}/responses",
+            json=responses_request_body,
+            headers={**headers, omit: retry},
+        )
 
+    assert changed.status_code == 422
     assert first.status_code == second.status_code == 200
     assert second.json() == first.json()
     assert second.headers[IDEMPOTENT_REPLAYED_HEADER] == "true"

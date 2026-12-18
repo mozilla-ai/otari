@@ -506,7 +506,14 @@ async def prepare_gateway_tools(
         mcp = await _admit_mcp_servers(adapter, ctx, declared, backends.ports.mcp_server)
         code = await _declare_code_execution(adapter, ctx, declared, backends)
         candidates = _combined(web_candidates, _decide_for_candidates(adapter, ctx, [code.provider_declaration()]))
-        answers = await _admit_candidates(adapter, ctx, code, candidates, web_policy=web_policy)
+        answers = await _admit_candidates(
+            adapter,
+            ctx,
+            code,
+            candidates,
+            web_policy=web_policy,
+            omit_claimed_search=declared.search_defaults.omit_if_claimed,
+        )
         if not any(isinstance(answer, _AdmittedTools) for answer in answers.values()):
             refusal = answers[candidates[0].claimed]
             assert isinstance(refusal, _ToolRefusal)
@@ -579,6 +586,7 @@ async def prepare_gateway_tools(
             sandbox_containers=code.containers,
             web=web_access,
             remaining_user_tools=web.remaining_user_tools,
+            omitted_search=web.omitted_search,
             max_tool_iterations=min(
                 declared.max_tool_iterations or DEFAULT_MAX_TOOL_ITERATIONS,
                 MAX_TOOL_ITERATIONS_CAP,
@@ -652,13 +660,19 @@ async def _admit_candidates(
     candidates: Sequence[CandidateTools],
     *,
     web_policy: _RequestWebPolicy,
+    omit_claimed_search: bool = False,
 ) -> dict[frozenset[str], _AdmittedTools | _ToolRefusal]:
     beside_sandbox = any(CODE_EXECUTION_TOOL_NAME in candidate.claimed for candidate in candidates)
     claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
     for candidate in candidates:
         if candidate.claimed not in claims:
             claims[candidate.claimed] = await _declare_claims(
-                adapter, ctx, code, candidate.claimed, beside_sandbox=beside_sandbox
+                adapter,
+                ctx,
+                code,
+                candidate.claimed,
+                beside_sandbox=beside_sandbox,
+                omit_claimed_search=omit_claimed_search,
             )
     await _release_unused_claims(claims.values())
     requested = [
@@ -683,6 +697,7 @@ async def _declare_claims(
     claimed: frozenset[str],
     *,
     beside_sandbox: bool,
+    omit_claimed_search: bool,
 ) -> _DeclaredClaims | _ToolRefusal:
     try:
         admitted = await code.admit(claimed=CODE_EXECUTION_TOOL_NAME in claimed, beside_sandbox=beside_sandbox)
@@ -690,7 +705,9 @@ async def _declare_claims(
         return _ToolRefusal(domain_error(adapter, exc))
     web_claims = WebClaims(search=WEB_SEARCH_TOOL_NAME in claimed, fetch=WEB_FETCH_TOOL_NAME in claimed)
     try:
-        web = extract_web_tools(admitted.tools_after_sandbox, config=ctx.config, claims=web_claims)
+        web = extract_web_tools(
+            admitted.tools_after_sandbox, config=ctx.config, claims=web_claims, omit_claimed_search=omit_claimed_search
+        )
     except WebToolDeclarationError as exc:
         return _refuse_after_admission(adapter, admitted, exc)
     return _DeclaredClaims(code=admitted, web=web)
@@ -1036,6 +1053,7 @@ async def _web_declarations(
     return await read_web_declarations(
         declared.tools,
         web_search_header=declared.web_search_header,
+        default_search_auto=declared.search_defaults.auto,
         web_fetch_header=declared.web_fetch_header,
         config=ctx.config,
         uniform=False,
