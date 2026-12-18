@@ -95,13 +95,21 @@ async function renderPeople(
     invitations = [] as OrganizationInvitation[],
     // Addresses someone else invites between the dialog's lookup and submit.
     invitedMeanwhile = [] as string[],
-    resend = "answers" as "answers" | "hangs" | "fails",
+    // "held" answers once the test calls `releaseResend`.
+    resend = "answers" as "answers" | "hangs" | "fails" | "held",
+    // "held-fails" refuses once the test calls `releaseCancel`.
+    cancel = "answers" as "answers" | "held-fails",
+    // Invite answers once the test calls `releaseInvite`.
+    isInviteHeld = false,
   } = {},
 ) {
   window.localStorage.setItem("otari.dashboard.selectedWorkspace", selected)
   const roster = [...members]
   const held = [...invitations]
   const calls: Call[] = []
+  let releaseResend = () => {}
+  let releaseCancel = () => {}
+  let releaseInvite = () => {}
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost")
     const path = url.pathname.slice(
@@ -160,11 +168,32 @@ async function renderPeople(
     )
     if (invitationAt && invitationAt[1] !== "bulk") {
       const index = held.findIndex((one) => one.id === invitationAt[1])
+      if (method === "DELETE" && cancel === "held-fails") {
+        return new Promise<Response>((resolve) => {
+          releaseCancel = () =>
+            resolve(
+              Response.json(
+                { detail: "This invitation was already answered." },
+                { status: 409 },
+              ),
+            )
+        })
+      }
       if (method === "DELETE") {
         held.splice(index, 1)
         return new Response(null, { status: 204 })
       }
       if (resend === "hangs") return new Promise<Response>(() => {})
+      if (resend === "held") {
+        const answer = {
+          accept_link: `/accept-invitation#token=${index}`,
+          email: held[index].email,
+          invitation: held[index],
+        }
+        return new Promise<Response>((resolve) => {
+          releaseResend = () => resolve(Response.json(answer))
+        })
+      }
       if (resend === "fails") {
         return Response.json(
           { detail: "This invitation cannot be sent again yet." },
@@ -254,28 +283,33 @@ async function renderPeople(
             }),
           )
         }
-        return Response.json({
-          issued: body.emails
-            .filter((email: string) => !raced.includes(email))
-            .map((email: string) => ({
-              accept_link: null,
-              email,
-              invitation: {
-                id: `inv-${email}`,
+        const answer = () =>
+          Response.json({
+            issued: body.emails
+              .filter((email: string) => !raced.includes(email))
+              .map((email: string) => ({
+                accept_link: null,
                 email,
-                role: body.role,
-                state: "pending",
-                created_at: "2026-12-15T00:00:00Z",
-                expires_at: "2026-12-22T00:00:00Z",
-                resend: { available_at: null, refusal: null },
-                workspaces: [],
-              },
+                invitation: {
+                  id: `inv-${email}`,
+                  email,
+                  role: body.role,
+                  state: "pending",
+                  created_at: "2026-12-15T00:00:00Z",
+                  expires_at: "2026-12-22T00:00:00Z",
+                  resend: { available_at: null, refusal: null },
+                  workspaces: [],
+                },
+              })),
+            refused: raced.map((email: string) => ({
+              email,
+              code: null,
+              detail: `${email} already has an invitation to this organization. Resend it, or cancel it to invite with other terms.`,
             })),
-          refused: raced.map((email: string) => ({
-            email,
-            code: null,
-            detail: `${email} already has an invitation to this organization. Resend it, or cancel it to invite with other terms.`,
-          })),
+          })
+        if (!isInviteHeld) return answer()
+        return new Promise<Response>((resolve) => {
+          releaseInvite = () => resolve(answer())
         })
       }
       case "/organizations/me/traces":
@@ -321,7 +355,12 @@ async function renderPeople(
       ),
     },
   )
-  return { calls }
+  return {
+    calls,
+    releaseResend: () => releaseResend(),
+    releaseCancel: () => releaseCancel(),
+    releaseInvite: () => releaseInvite(),
+  }
 }
 
 // The switcher lives in the shell, not on this page; this hands a test its
@@ -1168,6 +1207,157 @@ describe("People", () => {
     expect(
       screen.getByRole("dialog", { name: "0 of 1 added to Platform" }),
     ).toBeVisible()
+  })
+
+  it("keeps a refused address's actions on its result when its chip was removed during Invite", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      invitedMeanwhile: ["lee@example.com"],
+      isInviteHeld: true,
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "lee@example.com")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("lee@example.com· To be invited"),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove lee@example.com" }),
+    )
+
+    await act(async () => mock.releaseInvite())
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    expect(
+      await within(result).findByRole("button", {
+        name: "Cancel invitation for lee@example.com",
+      }),
+    ).toBeVisible()
+  })
+
+  it("shows the link from a Send again pressed under Invited after the view changed", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "held",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    await user.click(
+      await within(table).findByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Send again/ }),
+    )
+    await user.click(screen.getByRole("button", { name: /^Members/ }))
+    await screen.findByRole("grid", { name: "People" })
+
+    await act(async () => mock.releaseResend())
+    expect(
+      await screen.findByRole("dialog", { name: "Share the new link" }),
+    ).toHaveTextContent("/accept-invitation#token=0")
+  })
+
+  it("says so when a cancel fails after its confirmation was put away", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      cancel: "held-fails",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    await user.click(
+      await within(table).findByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Cancel invitation/ }),
+    )
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Cancel this invitation?",
+    })
+    await user.click(
+      within(confirm).getByRole("button", { name: "Cancel invitation" }),
+    )
+    await user.keyboard("{Escape}")
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("alertdialog", { name: "Cancel this invitation?" }),
+      ).toBeNull(),
+    )
+
+    await act(async () => mock.releaseCancel())
+    expect(
+      await screen.findByText("li@example.com was not canceled"),
+    ).toBeVisible()
+  })
+
+  it("keeps a Send again on its way through edits to the addresses, then shows its link", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "held",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@example.com")
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+
+    await addEntry(user, dialog, "bob@example.com")
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove bob@example.com" }),
+    )
+    await user.keyboard("{Escape}")
+    expect(
+      screen.getByRole("dialog", { name: "Add people to Platform" }),
+    ).toBeVisible()
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled()
+
+    await act(async () => mock.releaseResend())
+    expect(
+      await screen.findByRole("dialog", { name: "Share the new link" }),
+    ).toHaveTextContent("/accept-invitation#token=0")
   })
 
   it("forgets a failed Send again once the addresses change, and on a new submit", async () => {

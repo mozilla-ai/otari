@@ -630,7 +630,12 @@ export function useBulkInviteOrganizationMembers() {
 
 // Sending again mints a fresh link and deadline, which stops the old link
 // working. The entry's `resend` says beforehand whether this caller may ask.
-export function useResendOrganizationMemberInvitation() {
+// `onIssued` rides the mutation's own options rather than a `mutate` call's:
+// TanStack Query drops a call's callbacks once its observer unmounts or is
+// reset, and the link it carries is handed out once.
+export function useResendOrganizationMemberInvitation(
+  onIssued: (issued: IssuedInvitation) => void = () => {},
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (invitationId: string) =>
@@ -638,16 +643,21 @@ export function useResendOrganizationMemberInvitation() {
         `/organizations/me/member-invitations/${encodeURIComponent(invitationId)}/resend`,
         { method: "POST" },
       ),
-    onSuccess: () => {
+    onSuccess: (issued) => {
       void queryClient.invalidateQueries({
         queryKey: [ORGANIZATION_INVITATIONS],
       })
+      onIssued(issued)
     },
   })
 }
 
 // Canceling leaves nothing behind, so the same address can be invited again.
-export function useCancelOrganizationMemberInvitation() {
+// `onFailed` rides the mutation's own options, as `onIssued` does on resend, so
+// a failure is still heard after the dialog that asked has gone.
+export function useCancelOrganizationMemberInvitation(
+  onFailed: (error: Error, invitationId: string) => void = () => {},
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (invitationId: string) =>
@@ -660,6 +670,7 @@ export function useCancelOrganizationMemberInvitation() {
         queryKey: [ORGANIZATION_INVITATIONS],
       })
     },
+    onError: onFailed,
   })
 }
 

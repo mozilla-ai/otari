@@ -147,6 +147,9 @@ export function AddPeopleDialog({
   const [isPending, setPending] = useState(false)
   const [isChecked, setChecked] = useState(false)
   const [results, setResults] = useState<AdditionResult[]>()
+  // The addresses an Invite sent. The chips stay editable while it runs, and
+  // its result rows look their invitations up by these, not by the chips.
+  const [submitted, setSubmitted] = useState<string[]>()
   // What the last change to the chips did, for a screen reader.
   const [announcement, setAnnouncement] = useState("")
   // What is typed in the field and not yet a chip.
@@ -193,7 +196,7 @@ export function AddPeopleDialog({
   // Someone who may not invite reads only the invitations into this workspace,
   // which are the ones that change what they can do here.
   const lookup = useOrganizationInvitationsTo(
-    addresses.filter(
+    (submitted ?? addresses).filter(
       (one) => looksLikeAddress(one) && !activeAddresses.has(one.toLowerCase()),
     ),
     canInvite ? "" : workspaceId,
@@ -294,7 +297,7 @@ export function AddPeopleDialog({
   const choose = (next: string[]) => {
     const added = next.filter((entry) => !entries.includes(entry))
     const removed = entries.filter((entry) => !next.includes(entry))
-    actions.reset()
+    actions.clearError()
     setEntries(next)
     setAnnouncement(
       added.length > 0
@@ -323,13 +326,14 @@ export function AddPeopleDialog({
   }
 
   const close = () => {
-    actions.reset()
+    actions.clearError()
     onOpenChange(false)
     setEntries([])
     setQuery("")
     setRole("member")
     setChecked(false)
     setResults(undefined)
+    setSubmitted(undefined)
     setAnnouncement("")
   }
 
@@ -338,7 +342,8 @@ export function AddPeopleDialog({
   const submit = async () => {
     setChecked(true)
     if (problem || isChecking) return
-    actions.reset()
+    actions.clearError()
+    setSubmitted(addresses)
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],
     )
@@ -486,7 +491,7 @@ export function AddPeopleDialog({
         isPending={isPending}
         isCloseBlocked={actions.isPending}
         isSubmitDisabled={isChecking}
-        error={lookup.error ?? actions.error}
+        error={actions.error ?? lookup.error}
         isDirty={entries.length > 0}
         footerNotice={notice}
         onSubmit={() => void submit()}

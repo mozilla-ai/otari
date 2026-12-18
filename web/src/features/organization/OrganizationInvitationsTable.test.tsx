@@ -8,6 +8,7 @@ import type {
   OrganizationInvitation,
   Workspace,
 } from "@/client"
+import { InvitationLinksProvider } from "@/features/organization/InvitationLinks"
 import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
 import { API_ROOT } from "@/shared/api/client"
 import { ToastProvider } from "@/shared/hooks/useToast"
@@ -75,7 +76,9 @@ function renderTable(props: { workspaceId?: string; canAct?: boolean } = {}) {
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <OrganizationInvitationsTable {...props} />
+        <InvitationLinksProvider>
+          <OrganizationInvitationsTable {...props} />
+        </InvitationLinksProvider>
       </ToastProvider>
     </QueryClientProvider>,
   )
