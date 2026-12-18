@@ -852,7 +852,9 @@ late attempt, and anything in the collection Otari did not write are skipped.
 Otari asks your database for the live generations of the files the filter
 matches, then checks each hit against its own records again, since a file can be
 removed or changed, or a store turned private, while the query is being
-embedded. It first makes sure the collection indexes `ingestion_id`, which a
+embedded. A store turned private, or a file removed, after that last check
+does not change the answer of a search that passed it: the search answers as
+it stood then. It first makes sure the collection indexes `ingestion_id`, which a
 Qdrant collection in strict mode needs before it filters on it. Search creates no
 index for your attributes.
 
@@ -884,8 +886,10 @@ cannot tell such a file from chunks an earlier ingestion left behind, so there
 `incomplete` does not cover a file ingested again while the search ran.
 
 `incomplete` is true as well when checking the hits against Otari's records has
-taken a second in all before `max_num_results` were found: Otari asks your
-database for no more and returns what it has checked.
+taken a second in all before `max_num_results` were found and your database
+could have had more: Otari asks it for no more and returns what it has checked.
+A round in which your database returned fewer chunks than asked is complete
+however long the check took.
 
 ### Empty stores and errors
 
