@@ -50,8 +50,19 @@ class _RaisingStore(InMemoryRateLimitStore):
         return await super().hit(key, limit, window_sec, cost)
 
 
-def _limits(store: RateLimitStorePort, *, per_day: int, per_address_per_day: int) -> InvitationLimits:
-    return InvitationLimits(store, per_day=per_day, per_address_per_day=per_address_per_day)
+def _limits(
+    store: RateLimitStorePort,
+    *,
+    per_day: int,
+    per_address_per_day: int,
+    per_address_everywhere_per_day: int | None = None,
+) -> InvitationLimits:
+    return InvitationLimits(
+        store,
+        per_day=per_day,
+        per_address_per_day=per_address_per_day,
+        per_address_everywhere_per_day=per_address_everywhere_per_day,
+    )
 
 
 async def test_admit_counts_one_ask_on_each_of_the_four_keys() -> None:
@@ -288,3 +299,44 @@ async def test_the_window_is_24_hours() -> None:
     assert isinstance(admission, Admission)
 
     assert store.windows and all(window == 86400.0 for window in store.windows)
+
+
+async def test_one_address_is_bounded_across_every_organization() -> None:
+    """No per-organization count can see an address being invited by organizations it has no tie to.
+
+    Each ask here comes from a different organization and a different account, so every other key
+    is untouched and this bound is the only thing that can refuse the third.
+    """
+    limits = _limits(InMemoryRateLimitStore(), per_day=100, per_address_per_day=100, per_address_everywhere_per_day=2)
+
+    outcomes = [
+        await limits.admit(account_id=uuid.uuid4(), email="one@example.com", organization_id=uuid.uuid4())
+        for _ in range(3)
+    ]
+
+    assert [isinstance(outcome, Admission) for outcome in outcomes] == [True, True, False]
+    assert outcomes[2] is InvitationLimitCeiling.ADDRESS
+
+
+async def test_another_address_keeps_its_own_room_across_organizations() -> None:
+    limits = _limits(InMemoryRateLimitStore(), per_day=100, per_address_per_day=100, per_address_everywhere_per_day=1)
+    first = await limits.admit(account_id=uuid.uuid4(), email="one@example.com", organization_id=uuid.uuid4())
+    assert isinstance(first, Admission)
+
+    other = await limits.admit(account_id=uuid.uuid4(), email="two@example.com", organization_id=uuid.uuid4())
+
+    assert isinstance(other, Admission)
+
+
+async def test_no_bound_across_organizations_leaves_the_address_to_the_other_keys() -> None:
+    """A deployment that sets none gets the per-organization and per-account counts alone."""
+    limits = _limits(
+        InMemoryRateLimitStore(), per_day=100, per_address_per_day=100, per_address_everywhere_per_day=None
+    )
+
+    outcomes = [
+        await limits.admit(account_id=uuid.uuid4(), email="one@example.com", organization_id=uuid.uuid4())
+        for _ in range(5)
+    ]
+
+    assert all(isinstance(outcome, Admission) for outcome in outcomes)

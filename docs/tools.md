@@ -50,8 +50,8 @@ so its `direct_available` is `null`.
 ## Who runs a tool
 
 An `otari_*` type is executed by Otari. A provider-native web-search type is
-forwarded to the provider unless [interception](#web-search-interception), the
-workspace's pin or the request's `Otari-Web-Search` header says otherwise.
+normally forwarded to the provider. [Web-search interception](#web-search-interception)
+describes the Codex default, workspace pins and request overrides.
 Anthropic's web-fetch type is forwarded unless the workspace's pin or the
 request's [`Otari-Web-Fetch`](#anthropics-web-fetch) header says otherwise.
 A provider-native code-execution type is decided by the request's
@@ -63,8 +63,14 @@ Function tools remain the caller's responsibility.
 
 Some clients can declare only provider-native search types: `web_search`,
 `web_search_<date>`, and `web_search_preview`. By default such a declaration is
-forwarded to the provider. Set `web_search_intercept: true` to run every one of
-them on Otari's configured backend instead. Interception is off by default.
+forwarded to the provider. For [Codex](codex.md#web-search) on Responses,
+`web_search` defaults to `auto` when a search backend is configured. An explicit
+header or workspace pin takes precedence over that default. Otari cannot run
+a cached-only search. When it would handle one, it omits optional Codex
+search or refuses the attempt for other requests.
+
+Set `web_search_intercept: true` to route all provider-native search declarations
+to Otari's configured backend. Interception is off by default.
 
 Without interception, a request can choose for itself with the
 `Otari-Web-Search` header:

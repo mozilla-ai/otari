@@ -301,7 +301,10 @@ def test_responses_endpoint_provider_error_non_streaming(
         result = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=master_key_header)
 
     assert result.status_code == 502
-    assert result.json() == {"detail": "LLM provider error"}
+    assert result.json() == {
+        "detail": "LLM provider error",
+        "error": {"message": "LLM provider error", "type": "api_error", "detail": "LLM provider error"},
+    }
 
 
 def test_responses_endpoint_provider_error_streaming(
@@ -321,7 +324,10 @@ def test_responses_endpoint_provider_error_streaming(
         result = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=master_key_header)
 
     assert result.status_code == 502
-    assert result.json() == {"detail": "LLM provider error"}
+    assert result.json() == {
+        "detail": "LLM provider error",
+        "error": {"message": "LLM provider error", "type": "api_error", "detail": "LLM provider error"},
+    }
 
 
 def test_responses_endpoint_no_usage_data(

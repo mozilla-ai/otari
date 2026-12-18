@@ -171,6 +171,7 @@ def test_a_key_name_must_be_an_identifier() -> None:
         ({"budget_duration_sec": 86400, "reset_alignment": "calendar_day"}, "not both"),
         ({"max_budget": -1}, "greater than or equal to 0"),
         ({"rpm_limit": 0}, "greater than or equal to 1"),
+        ({"budget_duration_sec": 10**14}, "less than or equal to"),
         ({"reset_alignment": "fortnightly"}, "calendar_day"),
         ({"max_budgt": 1}, "Extra inputs are not permitted"),
     ],

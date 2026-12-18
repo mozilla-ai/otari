@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import ceil
@@ -410,6 +410,8 @@ class ReservationHandle:
     request_estimate: int = 0
     scoped_request_estimate: int = 0
     reservation_id: str | None = None
+    # The row's commit reported failure and the fence that would tell whether it landed failed too.
+    row_unconfirmed: bool = False
     _claim_id: str | None = field(default=None, repr=False, compare=False)
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
     key_refusal_hint: KeyRefusalHint | None = None
@@ -735,6 +737,7 @@ async def _held_handle(
     on failure.
     """
     reservation_id: str | None = None
+    row_unconfirmed = False
     if user_hold_uncommitted:
         try:
             if record_reservation:
@@ -798,18 +801,33 @@ async def _held_handle(
                 scoped_budgets=scoped,
                 ceiling_held=ceiling_held,
                 ttl_seconds=ttl_seconds,
+                commit=False,
             )
+            if reservation_id is not None:
+                await db.commit()
         except SQLAlchemyError:
             # Leave the session usable for the caller's own settlement writes; a
             # failed commit otherwise poisons it for the rest of the request.
             with contextlib.suppress(SQLAlchemyError):
                 await db.rollback()
-            logger.warning(
-                "Could not write the reservation ledger row for user %s; the hold is live but "
-                "unledgered, so it settles through the handle and is not reclaimable by the sweep.",
-                user_id,
-                exc_info=True,
-            )
+            # A commit can land and still report failure; the handle then settles through that row,
+            # or the sweep would release its holds a second time.
+            if reservation_id is not None:
+                try:
+                    if not await ledger.recorded(db, reservation_id, user_id=user_id):
+                        reservation_id = None
+                except SQLAlchemyError:
+                    with contextlib.suppress(SQLAlchemyError):
+                        await db.rollback()
+                    # Dropping the id would let the request release a row the sweep may also release.
+                    row_unconfirmed = True
+            if reservation_id is None:
+                logger.warning(
+                    "Could not write the reservation ledger row for user %s; the hold is live but "
+                    "unledgered, so it settles through the handle and is not reclaimable by the sweep.",
+                    user_id,
+                    exc_info=True,
+                )
     return ReservationHandle(
         user_id=user_id,
         estimate=user_held.amount,
@@ -823,9 +841,21 @@ async def _held_handle(
         request_estimate=user_held.requests,
         scoped_request_estimate=ceiling_held.requests,
         reservation_id=reservation_id,
+        row_unconfirmed=row_unconfirmed,
         reservation_ttl_sec=ttl_seconds,
         scope_ceilings=scope_ceilings,
     )
+
+
+async def _confirm_row(db: AsyncSession, handle: ReservationHandle) -> None:
+    """Never commits, so the fence lands with whatever the caller writes next: a row that never
+    landed is fenced and the handle settles unledgered; one that did is claimed like any other.
+    """
+    if not handle.row_unconfirmed or handle.reservation_id is None:
+        return
+    if not await ledger.landed(db, handle.reservation_id, user_id=handle.user_id):
+        handle.reservation_id = None
+    handle.row_unconfirmed = False
 
 
 async def reserve_budget(
@@ -1119,6 +1149,7 @@ async def _stage_settlement(
     # Claim the terminal transition first: only the winner releases the hold and records spend. A
     # request holding nothing writes the claim itself, and an already-terminated claim makes this a
     # retry.
+    await _confirm_row(db, handle)
     row = handle.reservation_id
     if row is None and handle.holds_nothing:
         row = handle.claim_id
@@ -1209,6 +1240,7 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
     """Idempotent by reservation identity, as reconcile_reservation is: release_reservation is
     reachable from many sites and only control flow keeps two from firing for one request.
     """
+    await _confirm_row(db, handle)
     if not await ledger.try_terminate(db, handle.reservation_id, RESERVATION_RELEASED):
         # Commit the empty transaction: nothing matched, and rollback() expires every ORM instance,
         # making the caller's next attribute read sync IO on an async session.
@@ -1272,6 +1304,7 @@ async def increase_reservation(
     # top-up path would otherwise re-enter the enforced flow and reserve against the user's budget.
     if not handle.counts_toward_budget:
         return
+    await _confirm_row(db, handle)
     if additional > ZERO or grown_tokens > 0:
         scoped_usd = None if model_is_free and additional <= ZERO else additional
         refused = await reserve_scoped(
@@ -1375,37 +1408,35 @@ async def hold_tool_call(
 ) -> Decimal | None:
     """All or nothing: a refusal gives back growth on ceilings that had room so the ledger matches
     counters. The commit ends the transaction so no budget row stays locked across the next
-    provider call; on DB error the handle is restored.
+    provider call. On a DB error the handle keeps every growth that committed, so its settlement or
+    refund gives it back, but not one whose release was sent.
     """
     held = max(to_usd(amount), ZERO) * calls
     held_tokens = max(tokens, 0) * calls
     before = replace(handle)
     try:
-        try:
-            await increase_reservation(
-                db,
-                handle,
-                estimate=max(handle.estimate, handle.scoped_estimate) + held,
-                tokens=max(handle.token_estimate, handle.scoped_token_estimate) + held_tokens if held_tokens else 0,
-                model_is_free=model_is_free,
-                strategy=strategy,
-            )
-        except HTTPException:
-            # The ceilings are grown before the per-user leg, so a refusal there leaves them grown.
-            await release_scoped(
-                db,
-                handle.scoped_budget_ids,
-                handle.scoped_estimate - before.scoped_estimate,
-                tokens=handle.scoped_token_estimate - before.scoped_token_estimate,
-                commit=False,
-            )
-            handle.scoped_estimate = before.scoped_estimate
-            handle.scoped_token_estimate = before.scoped_token_estimate
-            await db.commit()
-            return None
+        await increase_reservation(
+            db,
+            handle,
+            estimate=max(handle.estimate, handle.scoped_estimate) + held,
+            tokens=max(handle.token_estimate, handle.scoped_token_estimate) + held_tokens if held_tokens else 0,
+            model_is_free=model_is_free,
+            strategy=strategy,
+        )
+    except HTTPException:
+        # The ceilings are grown before the per-user leg, so a refusal there leaves them grown.
+        await release_scoped(
+            db,
+            handle.scoped_budget_ids,
+            handle.scoped_estimate - before.scoped_estimate,
+            tokens=handle.scoped_token_estimate - before.scoped_token_estimate,
+            commit=False,
+        )
+        # Before the commit, since one that reports failure may have landed: a release counted
+        # twice takes another request's hold, a release lost only leaves this growth held.
+        handle.scoped_estimate = before.scoped_estimate
+        handle.scoped_token_estimate = before.scoped_token_estimate
         await db.commit()
-    except DATABASE_ERRORS:
-        for item in fields(handle):
-            setattr(handle, item.name, getattr(before, item.name))
-        raise
+        return None
+    await db.commit()
     return held

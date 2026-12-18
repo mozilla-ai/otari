@@ -14,6 +14,7 @@ PI_OTARI_SOURCE = "npm:@mozilla-ai/pi-otari"
 PI_MIN_VERSION = (0, 99, 0)
 # The first pi-otari that takes a candidate by its catalog id, such as alibaba/qwen3.6.
 PI_OTARI_MIN_VERSION = (0, 9, 0)
+PI_OTARI_MIN_PICKER_VERSION = (0, 11, 0)
 # The first pi-otari release whose guardrails enforce correctly.
 PI_OTARI_MIN_GUARDRAILS_VERSION = (0, 7, 2)
 
@@ -66,16 +67,23 @@ def pi_otari_version() -> tuple[int, ...] | None:
     return parse_semver(str(read_json_dict(package).get("version", "")))
 
 
-def pi_package_listed(extension: str = PI_OTARI_SOURCE) -> bool:
+def pi_package_source(extension: str = PI_OTARI_SOURCE) -> str | None:
     try:
         packages = read_json_dict(pi_settings_path()).get("packages", [])
     except SetupError:
-        return False
+        return None
+    listed = None
     for package in packages if isinstance(packages, list) else []:
         source = package.get("source") if isinstance(package, dict) else package
-        if isinstance(source, str) and (source == extension or source.startswith(f"{extension}@")):
-            return True
-    return False
+        if isinstance(source, str) and source.startswith(f"{extension}@"):
+            return source
+        if source == extension:
+            listed = extension
+    return listed
+
+
+def pi_package_listed(extension: str = PI_OTARI_SOURCE) -> bool:
+    return pi_package_source(extension) is not None
 
 
 def pi_user_extension(listing: str) -> PiExtensionInstall | None:

@@ -103,7 +103,12 @@ def _ensure_ip_consent(gate: CountryGate, provider_type: str, *, under: str) -> 
 
 
 def ensure_provider_country(
-    config: GatewayConfig, gate: CountryGate | None, instance: str, provider_type: str | None = None
+    config: GatewayConfig,
+    gate: CountryGate | None,
+    instance: str,
+    provider_type: str | None = None,
+    *,
+    type_decides: bool = False,
 ) -> None:
     """Refuse a request ``instance``'s provider type does not serve under ``provider_supported_countries``.
 
@@ -111,6 +116,8 @@ def ensure_provider_country(
 
     ``provider_type`` is the type the selector resolved to. It decides for an instance ``providers`` does not
     declare, such as an organization key named by its slug, whose name ``provider_vendor`` would read as a type.
+    ``type_decides`` makes it decide even for a name ``providers`` declares, as for a decision provider, whose
+    names are a namespace of their own.
 
     Raises:
         CountryNotServedError: the type lists countries and the request's or its account's is not one of them,
@@ -120,7 +127,7 @@ def ensure_provider_country(
         return
     vendor = (
         provider_type
-        if provider_type is not None and instance not in config.providers
+        if provider_type is not None and (type_decides or instance not in config.providers)
         else provider_vendor(config, instance)
     )
     closed = gate.closed_to(config.provider_supported_countries.get(vendor) if vendor is not None else None)

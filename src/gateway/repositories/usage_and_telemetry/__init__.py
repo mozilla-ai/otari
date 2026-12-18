@@ -1,3 +1,4 @@
+from gateway.repositories.usage_and_telemetry.task_budget_repository import TaskBudgetRepository
 from gateway.repositories.usage_and_telemetry.task_context_repository import (
     ReceiptRow,
     ReceiptSessionRow,
@@ -22,6 +23,7 @@ __all__ = [
     "ServedTraffic",
     "SpeedSample",
     "SummaryAggregates",
+    "TaskBudgetRepository",
     "TaskContextRepository",
     "UsageFilters",
     "UsageLogRepository",

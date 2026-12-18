@@ -39,12 +39,13 @@ from gateway.schemas.usage_and_telemetry import (
     SeriesGroupBy,
     SummaryDimension,
     ToolFilter,
+    UsageCost,
     UsageCount,
     UsageEntry,
     UsageGroupedSeries,
     UsageSummary,
 )
-from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters
+from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters, resolve_window
 
 router = APIRouter(
     prefix="/organizations/me/usage",
@@ -176,6 +177,24 @@ async def count_organization_usage(
     return UsageCount(total=await usage.count(filters, scope))
 
 
+@router.get("/cost")
+async def organization_usage_cost(
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
+    usage: UsageServiceDep,
+    start_date: datetime | None = Query(default=None, description=_START_DESC),
+    end_date: datetime | None = Query(default=None, description=_END_DESC),
+    user_id: Annotated[list[str] | None, Query(max_length=MAX_FILTER_VALUES, description=_USER_MULTI_DESC)] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
+) -> UsageCost:
+    """Total cost over the same bounded window and visible requests as the organization summary."""
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
+    start, end = resolve_window(start_date, end_date)
+    filters = UsageFilters(start_date=start, end_date=end, user_id=user_id, workspace_id=workspace_id)
+    cost, _ = await usage.cost_and_requests(filters, scope)
+    return UsageCost(cost=cost)
+
+
 @router.get("/summary")
 async def organization_usage_summary(
     identity: CurrentIdentity,
@@ -202,6 +221,9 @@ async def organization_usage_summary(
     workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Aggregate spend, tokens and request volume for the caller's organization.
@@ -232,7 +254,9 @@ async def organization_usage_summary(
         deployment_paid=deployment_paid,
         workspace_id=workspace_id,
     )
-    return await usage.summary(filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag)
+    return await usage.summary(
+        filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag, include_series=include_series
+    )
 
 
 @router.get("/series")

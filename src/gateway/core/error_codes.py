@@ -63,6 +63,7 @@ DISPOSABLE_EMAIL_ADDRESS = "disposable_email_address"
 SIGNUP_VERIFICATION_REQUIRED = "signup_verification_required"
 MEMBER_ADDRESS_UNPROVEN = "member_address_unproven"
 WEB_ACCESS_DISABLED = "web_access_disabled"
+STORED_STATE_ON_MANAGED_CREDENTIAL = "stored_state_on_managed_credential"
 
 
 class ErrorKind(Enum):

@@ -5,7 +5,29 @@ agent. The [Otari provider plugin](https://github.com/mozilla-ai/hermes-provider
 adds Otari as a model provider, so one Otari key reaches every model your
 workspace serves.
 
-## Quick start
+## Start through Otari
+
+Use Hermes Agent 0.22.5 or later. Setup installs the Otari provider plugin
+if absent. It leaves an existing installation in place.
+
+```bash
+otari setup --tool hermes
+otari hermes
+```
+
+The launcher supplies the key and gateway to this process. It passes
+[coding models and personal additions](setup-coding-tools.md#manage-the-model-picker)
+to the plugin in `OTARI_MODELS`. Use `otari hermes -m <id>` to choose a model
+for one session.
+
+Picker filtering requires **Otari provider plugin 0.2.0 or later**. Setup and
+launch warn if the installed version is older or cannot be verified. You can
+still start Hermes, but its picker may show the full catalog. Run
+`hermes plugins update otari` once the catalog offers a compatible release,
+or update a local checkout yourself. Use `otari hermes --list-models` to see
+the selection Otari passes to Hermes.
+
+## Set it up by hand
 
 You need Hermes Agent 0.22.5 or later and an Otari API key.
 

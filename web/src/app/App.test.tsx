@@ -110,12 +110,13 @@ describe("App", () => {
         path.startsWith("/invitations/validate")
       ) {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -340,12 +341,13 @@ describe("App", () => {
     vi.mocked(apiFetch).mockImplementation(async (path) => {
       if (path === "/invitations/validate") {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -354,8 +356,8 @@ describe("App", () => {
     renderApp(bootstrap())
     expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
 
-    // The router hears the route change too, and its catch-all must not send
-    // the path to the overview before the page above it can read it.
+    // The router hears the route change too, and its catch-all must not rewrite
+    // the path before the page above it can read it.
     window.history.replaceState(null, "", "/accept-invitation?token=abc123")
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument()
     expect(currentRoute()).toBe("/accept-invitation?token=abc123")
@@ -380,15 +382,16 @@ describe("App", () => {
       ) {
         const body = init?.body ? JSON.parse(String(init.body)) : {}
         return {
-          email:
+          invited_email:
             body.token === "first-token"
               ? "ada@example.com"
               : "bob@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never

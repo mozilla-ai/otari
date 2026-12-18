@@ -41,6 +41,7 @@ from gateway.services.tools import WorkspaceCodeExecutionPolicies
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScopeSet
 from gateway.types.normalization_target import NormalizationTarget
+from gateway.types.session_principal import SessionPrincipal
 
 _VISION_USAGE = CompletionUsage(prompt_tokens=200, completion_tokens=50, total_tokens=250)
 # The describe model's rate, chosen so the call's 200 prompt and 50 output tokens cost exactly a cent.
@@ -171,6 +172,7 @@ async def _resolve(
     normalize: Any = _normalize_with_vision,
     db: Any = None,
     log_writer: Any = None,
+    session_principal: SessionPrincipal | None = None,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -203,6 +205,7 @@ async def _resolve(
         code_execution_policies=cast(WorkspaceCodeExecutionPolicies, object()),
         model_provider=cast(ModelProviderPort, object()),
         normalize_messages=normalize,
+        session_principal=session_principal,
         declared=pipeline.DeclaredTools(
             guardrails=None,
             guardrail_targets=tuple,
@@ -259,6 +262,20 @@ async def test_vision_side_call_billed_on_successful_setup(monkeypatch: pytest.M
     assert recorder.usage_logged[0]["request_facts"].at == ctx.price_facts.at is not None
     assert recorder.reconciled == [0.01]
     assert recorder.refunded == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sessions_describe_call_is_billed_in_the_sessions_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    workspace_id = uuid.uuid4()
+    principal = SessionPrincipal(user_id="user-1", workspace_id=workspace_id, allowed_models=None)
+
+    await _resolve(_config(), session_principal=principal)
+
+    (logged,) = recorder.usage_logged
+    assert logged["api_key_id"] is None
+    assert logged.get("workspace_id") == workspace_id
 
 
 @pytest.mark.asyncio

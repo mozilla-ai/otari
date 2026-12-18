@@ -103,8 +103,8 @@ class OrganizationMemberAlreadyExistsError(TenancyConflictError):
 
 
 class OrganizationMemberDeactivatedError(TenancyConflictError):
-    """The message does not say why: the admin asking did not deactivate the account, and its state
-    is not theirs to learn.
+    """The message does not say why: on a multi-tenant deployment the admin asking is not the one
+    who deactivated the account, and its state is not theirs to learn.
     """
 
     def __init__(self, identifier: object):

@@ -13,7 +13,7 @@ Use one Otari key to call models from different providers, set a
 [spending limit](https://github.com/mozilla-ai/otari/blob/main/docs/api-keys.md#cap-a-keys-spend)
 and see which model answered each request.
 
-[Chat](#quickstart) · [Spend and routing](#track-spend-and-fallbacks) · [Models](#discover-models-and-capabilities) · [Web tools](#give-an-agent-web-access) · [Retrieval](#embed-and-rerank-documents)
+[Chat](#quickstart) · [Spend and routing](#track-spend-and-fallbacks) · [Models](#discover-models-and-capabilities) · [Web tools](#give-an-agent-web-access) · [Sandboxes](#run-a-deep-agent-in-a-sandbox) · [Retrieval](#embed-and-rerank-documents)
 
 ## Quickstart
 
@@ -21,7 +21,7 @@ Requires Python 3.10+ and an [Otari API key](https://github.com/mozilla-ai/otari
 with access to the model you choose. Install the package and set the key in your shell.
 
 ```bash
-pip install langchain-otari
+pip install "langchain-otari>=0.3.0"
 export OTARI_API_KEY="your-otari-key"
 ```
 
@@ -32,6 +32,18 @@ or self-hosted gateways, set `OTARI_BASE_URL` before making a request.
 | --- | --- |
 | Otari EU | `https://eu.api.otari.ai/api/v1` |
 | Local example | `http://localhost:8000/api/v1` |
+
+Use HTTPS for all adapters. HTTP works on `localhost` and loopback IPs.
+For an internal HTTP gateway on a trusted network, set
+`OTARI_TRUSTED_HTTP_BASE_URL` to the exact gateway URL, including its path
+and any trailing slash. Separate multiple exact URLs with spaces. This
+opt-in sends credentials and request data in cleartext. Keep it unset on
+untrusted networks. The MCP toolkit bypasses environment proxies for
+loopback HTTP. For other adapters, include local hosts in `NO_PROXY`.
+
+Configure the final API URL directly. Chat and embedding clients do not
+follow redirects. Custom HTTP clients must disable automatic redirects.
+A nonempty `base_url` takes precedence over `openai_api_base`.
 
 Explicit `api_key` and `base_url` arguments override the environment.
 The integration never falls back to `OPENAI_API_KEY`.
@@ -50,8 +62,8 @@ one, or an alias or routing policy configured on your gateway.
 `ChatOtari` extends `ChatOpenAI` and supports `stream`, `ainvoke`, `bind_tools`
 and `with_structured_output` when the selected model does.
 
-**Version note.** The quickstart works with 0.1.0. The examples below use
-0.2.0 or later. To use the version in this repository, run
+**Upgrading to 0.3.0.** Non-loopback HTTP gateways now require an explicit
+opt-in via `OTARI_TRUSTED_HTTP_BASE_URL`. To use the version in this repository, run
 `pip install ./integrations/langchain-otari` from the repository root.
 
 ## Track spend and fallbacks
@@ -133,6 +145,57 @@ their own settings. For shared service keys, pass the trusted `user` and any
 budget. Direct search skips workspace domain lists. Direct fetch enforces them.
 See [web access controls](https://github.com/mozilla-ai/otari/blob/main/docs/langchain.md#web-search-and-fetch)
 before giving an agent access.
+
+## Run a Deep Agent in a sandbox
+
+On Python 3.11+, install the optional [Deep Agents sandbox](https://docs.langchain.com/oss/python/integrations/sandboxes)
+backend with `pip install 'langchain-otari[sandbox]'`. Your gateway needs code
+execution and container reuse enabled and an environment with Bash and Python 3.
+The sandbox needs `code:execute` and `files:read`. The example also needs
+`inference:run` for `ChatOtari`.
+
+```python
+from deepagents import create_deep_agent
+from langchain_otari import ChatOtari
+from langchain_otari.sandbox import OtariSandbox
+
+sandbox = OtariSandbox()
+agent = create_deep_agent(model=ChatOtari(model="openai:gpt-4o-mini"), backend=sandbox)
+result = agent.invoke({"messages": [{"role": "user", "content": "Run pwd and report the directory."}]})
+print(result["messages"][-1].content)
+```
+
+Each command runs in a fresh Bash process in the same remote container.
+Use a separate instance per session. The container keeps its files until it expires.
+When the [Files API](https://github.com/mozilla-ai/otari/blob/main/docs/files.md)
+is enabled, the gateway can also store copies of uploads and command outputs
+from the working directory. Those copies have their own retention policy and
+can outlive the container.
+After the first operation, pass `sandbox.container_id` as `container_id` to
+resume it with the same workspace and user. Set `environment` to select an image.
+With a service key, pass the same `user` when resuming the session.
+
+Shell commands and file operations use [direct code execution](https://github.com/mozilla-ai/otari/blob/main/docs/tools.md#running-code-without-a-model).
+Each request that reaches the sandbox can incur a charge, including failed commands.
+Command output is capped at 3 MiB, or 750 KiB if the compressed output exceeds 750 KiB.
+Large file batches can span multiple requests. Downloads share a 512 KiB allowance
+per `download_files` call. Files exceeding the remaining allowance return a per-file error.
+
+### Recovering from interrupted requests
+
+A command or upload can finish and incur a charge even if its response is lost.
+If the gateway returns a completed result without confirming the first container
+ID, the backend returns the result and sets `sandbox.allocation_uncertain` to
+`True`. A lost first response also sets this flag. In either case the instance
+blocks further requests to avoid silently switching workspaces. Check for side
+effects before starting a new session. If the gateway cannot extend an existing
+lease, the backend keeps the known ID and returns the result. The previous
+expiry still applies.
+
+If any transfer request fails, earlier files keep their individual results.
+The failed request reports `request_refused` for a client error or
+`outcome_unknown` if the operation may have run. Remaining files report
+`not_attempted`. Inspect the workspace before retrying uncertain writes.
 
 ## Embed and rerank documents
 

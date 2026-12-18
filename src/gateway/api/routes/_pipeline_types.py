@@ -163,6 +163,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     WebFetchBackend,
     WebSearchBackend,
+    WebSearchDefaults,
     WebToolCallCap,
     anthropic_code_execution_is_free,
     build_web_search_backends,
@@ -495,6 +496,7 @@ class RequestContext:
         self.deployment_charge: DeploymentCharge | None = None
         self.tool_funding: DeploymentCharge | None = None
         self.deployment_paid = False
+        self.stored_state_refusal: HTTPException | None = None
         self.started_at = started_at
         # Splits ``Server-Timing`` into the gateway's time and the provider's.
         self.dispatched_at: float | None = None
@@ -742,6 +744,7 @@ class ToolContext:
         sandbox_containers: SandboxContainerRegistry | None = None,
         web: AdmittedWebTools | None = None,
         remaining_user_tools: list[dict[str, Any]] | None,
+        omitted_search: bool = False,
         max_tool_iterations: int,
         tools_header: str | None,
         trace: RequestTrace | None = None,
@@ -775,6 +778,7 @@ class ToolContext:
         self.web = web if web is not None else NO_WEB_TOOLS
         self.web_provider_client = web_provider_client
         self.remaining_user_tools = remaining_user_tools
+        self.omitted_search = omitted_search
         self.max_tool_iterations = max_tool_iterations
         self.tools_header = tools_header
         # One tally per request lives here, not on the backend, because the streaming path tears the
@@ -857,7 +861,8 @@ class ToolContext:
     @property
     def tools_extracted(self) -> bool:
         return (
-            self.sandbox_tool_entry is not None
+            self.omitted_search
+            or self.sandbox_tool_entry is not None
             or self.web_search_tool_entry is not None
             or self.web_fetch_tool_entry is not None
         )
@@ -994,6 +999,7 @@ class DeclaredTools:
     tools_header: str | None
     web_fetch_header: str | None = None
     web_search_header: str | None = None
+    search_defaults: WebSearchDefaults = WebSearchDefaults()
 
     def declares_any(self) -> bool:
         """A function the caller runs itself is not one: the model only names it and the caller's

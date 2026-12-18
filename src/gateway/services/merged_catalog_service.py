@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
@@ -332,11 +332,17 @@ async def get_pricing_map(
     provider_filter: str | None = None,
     model_keys: Sequence[str] | None = None,
 ) -> dict[str, ModelPricing]:
-    """Model-kind rows only: a search or fetch tool's own price is not a model."""
+    """Model-kind rows at the rate in force, or the earliest scheduled one where none is yet, the rule
+    current_rates_page follows. A tool price is not a model.
+    """
+    lookup_time = normalize_effective_at(None)
     latest_effective = (
         select(
             ModelPricing.model_key.label("model_key"),
-            func.max(ModelPricing.effective_at).label("effective_at"),
+            func.coalesce(
+                func.max(case((ModelPricing.effective_at <= lookup_time, ModelPricing.effective_at))),
+                func.min(ModelPricing.effective_at),
+            ).label("effective_at"),
         )
         .where(ModelPricing.kind == MODEL_KIND)
         .group_by(ModelPricing.model_key)
@@ -364,6 +370,22 @@ async def get_pricing_map(
     result = await db.execute(stmt)
     pricings = result.scalars().all()
     return {p.model_key: p for p in pricings}
+
+
+def _one_spelling_per_model(config: GatewayConfig, pricing_map: dict[str, ModelPricing]) -> dict[str, ModelPricing]:
+    """A model priced under both spellings keeps the one settlement bills: the canonical key, unless
+    only the legacy key has a rate in force.
+    """
+    now = normalize_effective_at(None)
+    kept = dict(pricing_map)
+    for model_key, pricing in pricing_map.items():
+        canonical = normalize_pricing_key(config, model_key)
+        twin = pricing_map.get(canonical) if canonical != model_key else None
+        if twin is None:
+            continue
+        legacy_wins = normalize_effective_at(pricing.effective_at) <= now < normalize_effective_at(twin.effective_at)
+        kept.pop(canonical if legacy_wins else model_key, None)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -695,7 +717,7 @@ async def build_merged_catalog(
         include_offered=include_offered,
         workspace_id=workspace_id,
     )
-    pricing_map = await get_pricing_map(db, provider_filter=provider)
+    pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
     # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
     # would otherwise never match their alias.
     pricing_lookup = normalized_pricing_lookup(config, pricing_map)
@@ -742,7 +764,7 @@ async def build_merged_catalog(
             if normalize_pricing_key(config, model_key) in alias_targets:
                 continue
             discovered_keys.add(model_key)
-            pricing = pricing_map.pop(model_key, None)
+            pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
             merged[model_key] = ModelObject(
                 id=model_key,
                 created=created_timestamp(model),
@@ -1016,8 +1038,9 @@ async def apply_organization_pricing(
     """
     if organization_id is None:
         return
+    # Normalized because a model priced only under its legacy spelling is listed under that spelling.
     keys = {
-        obj.id: normalize_pricing_key(config, aliases[obj.id]) if obj.id in aliases else obj.id
+        obj.id: normalize_pricing_key(config, aliases.get(obj.id, obj.id))
         for obj in models
         if obj.pricing_source != "dynamic"
     }

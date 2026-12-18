@@ -15,8 +15,9 @@ it is the step an overlay that wants to supply its own adapter would add.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -55,6 +56,8 @@ _TOOL_KIND_BY_LANGUAGE: dict[str, str] = {"python": CODE_EXECUTION_TOOL}
 # Extra wall-clock the HTTP call gets over the exec budget, so the backend
 # always answers before the client read timeout fires.
 _EXEC_TIMEOUT_BUFFER_S = 10.0
+# A response that keeps trickling in resets httpx's read timeout, so a canceled request needs its own bound.
+_CANCELLED_CLEANUP_LIMIT_S = 30.0
 
 
 def _contract_violation(exc: ValidationError) -> str:
@@ -103,6 +106,54 @@ def _chained_cause(exc: Exception) -> Exception | None:
     what the message just masked.
     """
     return None if isinstance(exc, httpx.HTTPStatusError) else exc
+
+
+async def _end_session(
+    client: httpx.AsyncClient,
+    stack: AsyncExitStack,
+    *,
+    delete_url: str,
+    session_id: str,
+    destroy: bool,
+) -> None:
+    """A cancellation during teardown still has to finish the DELETE before the client closes."""
+    pending: asyncio.CancelledError | None = None
+    if destroy:
+        try:
+            await _finish_cleanup(client.delete(delete_url))
+        except httpx.HTTPError:
+            logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
+        except asyncio.CancelledError as exc:
+            pending = exc
+    try:
+        await _finish_cleanup(stack.aclose())
+    except asyncio.CancelledError as exc:
+        pending = exc
+    finally:
+        if pending is not None:
+            raise pending
+
+
+async def _finish_cleanup(step: Awaitable[Any]) -> None:
+    """Wait out ``step`` even when this request is canceled, then pass the cancellation on."""
+    task = asyncio.ensure_future(step)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        deadline = asyncio.get_running_loop().time() + _CANCELLED_CLEANUP_LIMIT_S
+        while not task.done() and (left := deadline - asyncio.get_running_loop().time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=left)
+            except asyncio.CancelledError:
+                pass
+        if not task.done():
+            logger.warning("sandbox session cleanup gave up after %ss", _CANCELLED_CLEANUP_LIMIT_S)
+            task.cancel()
+        elif not task.cancelled():
+            exc = task.exception()
+            if isinstance(exc, httpx.HTTPError):
+                logger.warning("sandbox session cleanup failed", exc_info=exc)
+        raise
 
 
 class ProtocolCodeExecutionAdapter(CodeExecutionPort):
@@ -170,12 +221,13 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             yield session
         finally:
-            if not session.holds_across_requests:
-                try:
-                    await client.delete(f"{self._sandbox_url}/sessions/{session_id}")
-                except httpx.HTTPError:
-                    logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
-            await stack.aclose()
+            await _end_session(
+                client,
+                stack,
+                delete_url=f"{self._sandbox_url}/sessions/{session_id}",
+                session_id=session_id,
+                destroy=not session.holds_across_requests,
+            )
 
     async def _create_session(
         self, client: httpx.AsyncClient, *, image: str | None, keep_alive_s: float | None

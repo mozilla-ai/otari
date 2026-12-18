@@ -31,7 +31,7 @@ import {
   useOrganizationMembers,
 } from "@/shared/api/organizations"
 import {
-  NO_BREAKDOWNS,
+  useOrganizationUsageCost,
   useUsageSummary,
   useWorkspaceSpendSummaries,
 } from "@/shared/api/usage"
@@ -179,7 +179,11 @@ export function peopleRows(
   // Spend with nobody on the roster behind it: someone who left, a service
   // account, the Playground. Listed so the rows still add up to the total.
   for (const row of usage) {
-    if (row.cost <= 0 || (!row.is_other && claimed.has(row.key))) continue
+    if (
+      (row.cost <= 0 && row.requests <= 0) ||
+      (!row.is_other && claimed.has(row.key))
+    )
+      continue
     const isNobody = row.is_other || row.key === null
     rows.push({
       id: row.is_other ? "user:other" : `user:${row.key ?? "none"}`,
@@ -337,12 +341,18 @@ export function filterValues(row: SpendRow): string[] {
   return row.spellings ?? (row.filterKey === null ? [] : [row.filterKey])
 }
 
+/** A listed spender who is a person other than an active member. */
+const isSomeoneElse = (row: SpendRow) =>
+  !row.isMember && (row.filterKey !== null || row.id === "user:other")
+
 export interface Spend {
   totals: UsageTotals | undefined
   /** The window before this one, or null where there is nothing to compare. */
   previousCost: number | undefined
   series: UsageSeriesPoint[]
   people: SpendRow[]
+  /** Whether `people` lists someone who is not an active member. */
+  hasOtherSpenders: boolean
   keys: SpendRow[]
   models: SpendRow[]
   providers: SpendRow[]
@@ -367,6 +377,7 @@ export function useSpend(
     isEnabled = true,
     resetEndedAt,
     withPrevious = true,
+    includeSeries = true,
   }: {
     /** Narrows every figure, and a person's limits, to one workspace. */
     workspaceId?: string
@@ -375,6 +386,7 @@ export function useSpend(
     isEnabled?: boolean
     /** Reads the window before this one, for `previousCost`. */
     withPrevious?: boolean
+    includeSeries?: boolean
     /**
      * Reads every ceiling as of this time, so one whose period has ended counts
      * as nothing spent.
@@ -394,17 +406,15 @@ export function useSpend(
     ["user", "api_key", "model", "provider"],
     isEnabled,
     "organization",
+    { includeSeries },
   )
-  const previous = useUsageSummary(
+  const previous = useOrganizationUsageCost(
     {
       ...scope,
       start_date: window.previousStart,
       end_date: window.previousEnd,
     },
-    "day",
-    NO_BREAKDOWNS,
     isEnabled && withPrevious,
-    "organization",
   )
   const members = useOrganizationMembers()
   const keys = useKeys()
@@ -431,9 +441,22 @@ export function useSpend(
   }
 
   const summary = current.data
+  const people = peopleRows(
+    summary?.by_user ?? [],
+    memberList,
+    (member) =>
+      reads.limits === "ready"
+        ? limitsOnPerson(
+            ceilingList,
+            workspaceId ? placedIn(member, workspaceId) : member,
+          )
+        : UNKNOWN_LIMITS,
+    canSetLimits,
+    { isUnread, isRosterRead: reads.roster === "ready" },
+  )
   const organizationId = context?.organization?.id
   const organizationLimits = limitsOf("organization", organizationId)
-  const priorCost = previous.data?.totals.cost ?? 0
+  const priorCost = previous.data?.cost ?? 0
 
   return {
     totals: summary?.totals,
@@ -444,19 +467,8 @@ export function useSpend(
         ? priorCost
         : undefined,
     series: summary?.series ?? [],
-    people: peopleRows(
-      summary?.by_user ?? [],
-      memberList,
-      (member) =>
-        reads.limits === "ready"
-          ? limitsOnPerson(
-              ceilingList,
-              workspaceId ? placedIn(member, workspaceId) : member,
-            )
-          : UNKNOWN_LIMITS,
-      canSetLimits,
-      { isUnread, isRosterRead: reads.roster === "ready" },
-    ),
+    people,
+    hasOtherSpenders: people.some(isSomeoneElse),
     keys: keyRows(
       summary?.by_api_key ?? [],
       keys.data ?? [],

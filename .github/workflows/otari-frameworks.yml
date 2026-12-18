@@ -104,3 +104,11 @@ jobs:
       run: >-
         "$RUNNER_TEMP/floors/bin/python" -m pytest -v -c integrations/e2e/pyproject.toml --rootdir integrations
         integrations/pydantic-ai-otari/tests integrations/langchain-otari/tests
+
+    # The middleware extra raises the langchain-core floor. Keep the base package test independent.
+    - name: Test the optional middleware at its declared minimum
+      working-directory: integrations/e2e
+      run: |
+        uv pip install --python "$RUNNER_TEMP/floors" --resolution lowest-direct --extra middleware \
+          -r ../langchain-otari/pyproject.toml
+        "$RUNNER_TEMP/floors/bin/python" -m pytest -v -c pyproject.toml ../langchain-otari/tests/test_middleware.py

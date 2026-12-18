@@ -1,8 +1,12 @@
 import { useLocation } from "@tanstack/react-router"
-import { screen, waitFor } from "@testing-library/react"
+import { cleanup, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useEffect } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
+import {
+  UserColumnProvider,
+  useUserColumnState,
+} from "@/features/users/UserColumnContext"
 import { API_ROOT } from "@/shared/api/client"
 import { localMidnightIso } from "@/shared/helpers/timeRange"
 import {
@@ -17,6 +21,22 @@ import { pickOption, selectTrigger } from "@/tests/select"
 import { ObserveFilterBar } from "./ObserveFilterBar"
 import type { ObserveView } from "./observeSearch"
 
+// Two members, so the bar offers its User picker; a test about a solo
+// workspace passes its own roster.
+const TEAM = [
+  organizationMember(),
+  organizationMember({
+    organization_member_id: "22222222-2222-2222-2222-222222222223",
+    user_id: "44444444-4444-4444-4444-444444444444",
+    attribution_user_id: "44444444-4444-4444-4444-444444444444",
+    full_name: "Second",
+  }),
+]
+
+function mockTeamApi(opts: Parameters<typeof mockApi>[0] = {}) {
+  return mockApi({ members: TEAM, ...opts })
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -24,6 +44,12 @@ afterEach(() => {
 function UrlProbe() {
   const { searchStr } = useLocation()
   return <output aria-label="Search in the URL">{searchStr}</output>
+}
+
+function ReportsUserColumn() {
+  const report = useUserColumnState()?.report
+  useEffect(() => report?.(true), [report])
+  return null
 }
 
 const PATHS: Record<ObserveView, string> = {
@@ -41,6 +67,8 @@ async function renderBar(view: ObserveView, search = "") {
     `${PATHS[view]}${search}`,
   )
   await screen.findByText("Time range")
+  // The User picker's slot is held until the roster has been read.
+  await waitFor(() => expect(document.querySelector("[inert]")).toBeNull())
 }
 
 // The pickers read their options only once a menu opens, so a test about those
@@ -85,7 +113,7 @@ const startAge = (url: URL | undefined) =>
 
 describe("ObserveFilterBar options", () => {
   it("reads each view's own window", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?range=7d")
     await openPickers("requests")
 
@@ -96,7 +124,7 @@ describe("ObserveFilterBar options", () => {
   })
 
   it("opens Usage on its 30 days and Sessions on 24 hours", async () => {
-    const charts = mockApi({ rows: [entry()] })
+    const charts = mockTeamApi({ rows: [entry()] })
     await renderBar("usage")
     await openPickers("usage")
     await waitFor(() => expect(reading(charts.calls, "user")).toBeDefined())
@@ -104,7 +132,7 @@ describe("ObserveFilterBar options", () => {
       719 * HOUR_MS,
     )
 
-    const sessions = mockApi({ rows: [entry()] })
+    const sessions = mockTeamApi({ rows: [entry()] })
     await renderBar("sessions")
     await openPickers("sessions")
     await waitFor(() => expect(reading(sessions.calls, "user")).toBeDefined())
@@ -112,7 +140,7 @@ describe("ObserveFilterBar options", () => {
   })
 
   it("prefers explicit bounds to the range", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar(
       "requests",
       "?range=7d&start_date=2026-10-01T00:00:00.000Z&end_date=2026-10-02T00:00:00.000Z",
@@ -128,7 +156,7 @@ describe("ObserveFilterBar options", () => {
   })
 
   it("reads the deployment's usage for an operator and the organization's otherwise", async () => {
-    const operator = mockApi({ rows: [entry()], deploymentOperator: true })
+    const operator = mockTeamApi({ rows: [entry()], deploymentOperator: true })
     await renderBar("requests")
     await openPickers("requests")
     await waitFor(() => expect(reading(operator.calls, "user")).toBeDefined())
@@ -136,7 +164,7 @@ describe("ObserveFilterBar options", () => {
       `${API_ROOT}/usage/summary`,
     )
 
-    const member = mockApi({ rows: [entry()], deploymentOperator: false })
+    const member = mockTeamApi({ rows: [entry()], deploymentOperator: false })
     await renderBar("requests")
     await openPickers("requests")
     await waitFor(() => expect(reading(member.calls, "user")).toBeDefined())
@@ -147,7 +175,7 @@ describe("ObserveFilterBar options", () => {
 
   it("offers only users in the member’s usage summary, even with a full roster", async () => {
     const user = userEvent.setup()
-    mockApi({
+    mockTeamApi({
       deploymentOperator: false,
       role: "member",
       users: ["alice"],
@@ -171,7 +199,7 @@ describe("ObserveFilterBar options", () => {
   })
 
   it("scopes the reads to the selected workspace", async () => {
-    const { calls, mock } = mockApi({ rows: [entry()] })
+    const { calls, mock } = mockTeamApi({ rows: [entry()] })
     const answer = mock.getMockImplementation() as typeof fetch
     mock.mockImplementation(async (input, init) =>
       String(input).endsWith(`${API_ROOT}/organizations/me`)
@@ -204,7 +232,7 @@ describe("ObserveFilterBar options", () => {
     // The model list stays narrowed by the user and key, and the user and key
     // lists by the model, but none by itself, or a picked value would be the
     // only one left on offer.
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?model=gpt-4o&user_id=alice&api_key_id=key-1")
     await openPickers("requests")
 
@@ -222,7 +250,7 @@ describe("ObserveFilterBar options", () => {
 
   it("reads no options until a picker opens", async () => {
     const user = userEvent.setup()
-    const { calls } = mockApi({ rows: [entry({ model: "claude-x" })] })
+    const { calls } = mockTeamApi({ rows: [entry({ model: "claude-x" })] })
     await renderBar("requests")
 
     expect(summaryReads(calls)).toEqual([])
@@ -236,7 +264,7 @@ describe("ObserveFilterBar options", () => {
   })
 
   it("reads the people and keys at once when a chip needs their names", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?api_key_id=key-1")
 
     await waitFor(() => expect(reading(calls, "dimensions=user")).toBeDefined())
@@ -245,7 +273,7 @@ describe("ObserveFilterBar options", () => {
 
   it("lists the models and users of the window", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry({ model: "claude-x" })] })
+    mockTeamApi({ rows: [entry({ model: "claude-x" })] })
     await renderBar("requests")
 
     await user.click(screen.getByRole("combobox", { name: "Model" }))
@@ -258,7 +286,7 @@ describe("ObserveFilterBar options", () => {
 describe("ObserveFilterBar writing the URL", () => {
   it("adds a picked value and returns to the first page", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?user_id=alice&page=3")
 
     await user.click(screen.getByRole("combobox", { name: "User" }))
@@ -272,7 +300,7 @@ describe("ObserveFilterBar writing the URL", () => {
 
   it("takes a free-text model on Enter", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests")
 
     const input = screen.getByRole("combobox", { name: "Model" })
@@ -287,7 +315,7 @@ describe("ObserveFilterBar writing the URL", () => {
 
   it("writes the status and returns to the first page", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?page=2")
 
     await pickOption(user, "Status", "Error")
@@ -297,7 +325,7 @@ describe("ObserveFilterBar writing the URL", () => {
   })
 
   it("names a status the URL invented rather than react-aria's placeholder", async () => {
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?status=bogus")
 
     await waitFor(() =>
@@ -309,7 +337,7 @@ describe("ObserveFilterBar writing the URL", () => {
 
 describe("ObserveFilterBar time range", () => {
   it("names each view's default window", async () => {
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("usage")
     await waitFor(() =>
       expect(selectTrigger("Time range")).toHaveTextContent("30d"),
@@ -318,7 +346,7 @@ describe("ObserveFilterBar time range", () => {
 
   it("writes a preset and drops explicit bounds", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar(
       "requests",
       "?start_date=2026-01-01T00:00:00Z&end_date=2026-01-02T00:00:00Z&page=2",
@@ -333,9 +361,57 @@ describe("ObserveFilterBar time range", () => {
     expect(urlParams().has("page")).toBe(false)
   })
 
-  it("offers Today on Usage as the local day so far", async () => {
+  it("remembers a preset picked on either view, never a custom window or Usage's range", async () => {
     const user = userEvent.setup()
     mockApi({ rows: [entry()] })
+    localStorage.clear()
+
+    await renderBar("requests")
+    await pickOption(user, "Time range", "7d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("7d"))
+    expect(localStorage.getItem("otari.observe.range")).toBe("7d")
+
+    cleanup()
+    await renderBar("sessions")
+    await pickOption(user, "Time range", "30d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("30d"))
+    expect(localStorage.getItem("otari.observe.range")).toBe("30d")
+
+    cleanup()
+    await renderBar("usage")
+    await pickOption(user, "Time range", "90d")
+    await waitFor(() => expect(urlParams().get("range")).toBe("90d"))
+    expect(localStorage.getItem("otari.observe.range")).toBe("30d")
+  })
+
+  it("remembers picking the default too", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [entry()] })
+    localStorage.setItem("otari.observe.range", "7d")
+
+    await renderBar("requests", "?range=7d")
+    await pickOption(user, "Time range", "24h")
+
+    await waitFor(() => expect(urlParams().get("range")).toBe("24h"))
+    expect(localStorage.getItem("otari.observe.range")).toBe("24h")
+  })
+
+  it("still switches the range when storage is blocked", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [entry()] })
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+
+    await renderBar("requests")
+    await pickOption(user, "Time range", "7d")
+
+    await waitFor(() => expect(urlParams().get("range")).toBe("7d"))
+  })
+
+  it("offers Today on Usage as the local day so far", async () => {
+    const user = userEvent.setup()
+    mockTeamApi({ rows: [entry()] })
     await renderBar("usage", "?range=7d")
 
     await pickOption(user, "Time range", "Today")
@@ -351,7 +427,7 @@ describe("ObserveFilterBar time range", () => {
 describe("ObserveFilterBar chips", () => {
   it("shows a chip for every applied filter, each clearing only itself", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar(
       "requests",
       "?user_id=alice&user_id=bob&model=gpt-4o&api_key_id=key-1&status=error&page=2",
@@ -379,7 +455,7 @@ describe("ObserveFilterBar chips", () => {
 
   it("clears every shared filter at once and leaves the window alone", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar(
       "requests",
       "?range=7d&user_id=alice&model=gpt-4o&api_key_id=key-1&status=error",
@@ -395,7 +471,7 @@ describe("ObserveFilterBar chips", () => {
   })
 
   it("offers no Clear all while nothing is applied", async () => {
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests")
 
     expect(
@@ -407,7 +483,7 @@ describe("ObserveFilterBar chips", () => {
 describe("ObserveFilterBar provider", () => {
   it("offers the window's providers by name on Requests and writes the id", async () => {
     const user = userEvent.setup()
-    const { calls } = mockApi({
+    const { calls } = mockTeamApi({
       rows: [
         entry({ id: "a", provider: "anthropic" }),
         entry({ id: "b", provider: "openai" }),
@@ -428,7 +504,7 @@ describe("ObserveFilterBar provider", () => {
 
   it("names a linked provider and clears it from its chip", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry({ provider: "openai" })] })
+    mockTeamApi({ rows: [entry({ provider: "openai" })] })
     await renderBar("requests", "?provider=gemini&model=gpt-4o")
 
     expect(selectTrigger("Provider")).toHaveTextContent("Google Gemini")
@@ -442,7 +518,7 @@ describe("ObserveFilterBar provider", () => {
 
   it("is cleared with the rest", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?provider=openai&status=error")
 
     await user.click(screen.getByRole("button", { name: "Clear all" }))
@@ -452,7 +528,7 @@ describe("ObserveFilterBar provider", () => {
   })
 
   it("narrows the model list by the provider, and the provider list by the model", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?provider=openai&model=gpt-4o")
     await openPickers("requests")
 
@@ -469,7 +545,7 @@ describe("ObserveFilterBar provider", () => {
 
   it("is not offered where it cannot apply, and a linked one says so", async () => {
     const user = userEvent.setup()
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("sessions", "?provider=openai")
     await openPickers("sessions")
 
@@ -496,7 +572,7 @@ describe("ObserveFilterBar provider", () => {
 
 describe("ObserveFilterBar status by view", () => {
   it("applies every status to Requests", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("requests", "?status=absorbed")
     await openPickers("requests")
 
@@ -508,7 +584,7 @@ describe("ObserveFilterBar status by view", () => {
   })
 
   it("applies an outcome to Sessions", async () => {
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("sessions", "?status=error")
     await openPickers("sessions")
 
@@ -519,7 +595,7 @@ describe("ObserveFilterBar status by view", () => {
 
   it("reads a status with no session meaning as not applied, and still removable", async () => {
     const user = userEvent.setup()
-    const { calls } = mockApi({ rows: [entry()] })
+    const { calls } = mockTeamApi({ rows: [entry()] })
     await renderBar("sessions", "?status=absorbed")
     await openPickers("sessions")
 
@@ -536,7 +612,7 @@ describe("ObserveFilterBar status by view", () => {
   })
 
   it("offers Usage no status control, and reads one it was handed as not applied", async () => {
-    mockApi({ rows: [entry()] })
+    mockTeamApi({ rows: [entry()] })
     await renderBar("usage", "?status=error")
 
     expect(
@@ -545,5 +621,93 @@ describe("ObserveFilterBar status by view", () => {
     expect(
       screen.queryByRole("button", { name: /Status$/ }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("ObserveFilterBar User picker", () => {
+  const solo = [organizationMember()]
+
+  it("is left out for one member", async () => {
+    mockApi({ members: solo, deploymentOperator: false })
+    await renderBar("sessions")
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
+    expect(screen.getByRole("combobox", { name: "Model" })).toBeVisible()
+  })
+
+  it("is offered for two members", async () => {
+    mockTeamApi()
+    await renderBar("sessions")
+    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("is offered to a deployment operator alone in their organization", async () => {
+    mockApi({ members: solo, deploymentOperator: true })
+    await renderBar("sessions")
+    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("is offered when the roster cannot be read", async () => {
+    const { mock } = mockApi({})
+    const answer = mock.getMockImplementation() as typeof fetch
+    mock.mockImplementation(async (input, init) =>
+      /\/organizations\/me\/members/.test(String(input))
+        ? jsonResponse({ detail: "no" }, 403)
+        : answer(input, init),
+    )
+    await renderBar("sessions")
+    expect(screen.getByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("draws the solo layout until the roster says there is a team", async () => {
+    const { mock } = mockApi({ members: TEAM, deploymentOperator: false })
+    const answer = mock.getMockImplementation() as typeof fetch
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mock.mockImplementation(async (input, init) => {
+      if (/\/organizations\/me\/members/.test(String(input))) await held
+      return answer(input, init)
+    })
+    renderPage(<ObserveFilterBar view="sessions" />, "/traces")
+
+    await screen.findByRole("combobox", { name: "Model" })
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
+    expect(document.querySelector("[inert]")).toBeNull()
+    release()
+    expect(await screen.findByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("is offered to one member when the table beside it draws a User column", async () => {
+    mockApi({ members: solo, deploymentOperator: false })
+    renderPage(
+      <UserColumnProvider>
+        <ObserveFilterBar view="sessions" />
+        <ReportsUserColumn />
+      </UserColumnProvider>,
+      "/traces",
+    )
+    expect(await screen.findByRole("combobox", { name: "User" })).toBeVisible()
+  })
+
+  it("reads no window of users to decide", async () => {
+    const { calls } = mockApi({ members: solo, deploymentOperator: false })
+    await renderBar("sessions")
+    expect(summaryReads(calls)).toHaveLength(0)
+  })
+
+  it("is not drawn under scope=mine, whoever is on the roster", async () => {
+    mockTeamApi({ callerId: "33333333-3333-3333-3333-333333333333" })
+    await renderBar("sessions", "?scope=mine")
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
+  })
+
+  it("keeps a user filter from the URL as a removable chip for one member", async () => {
+    mockApi({ members: solo, deploymentOperator: false })
+    await renderBar("sessions", "?user_id=gone-user")
+    expect(screen.queryByRole("combobox", { name: "User" })).toBeNull()
+    expect(
+      screen.getByRole("button", { name: /Remove User filter/ }),
+    ).toBeVisible()
   })
 })

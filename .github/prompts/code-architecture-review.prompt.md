@@ -37,7 +37,7 @@ step, so leave time for validation and the PR.
      `scripts/check_architecture.py`'s baselines and can now come off it
    - naming and structure clarity problems
 4. Apply only targeted refactors that preserve behavior.
-5. Validate with the commands below.
+5. Validate as the section below says.
 6. Create a PR as [automation-pr.prompt.md](automation-pr.prompt.md) describes.
    Include every validated fix you made, up to the five the scope allows.
 
@@ -49,14 +49,9 @@ step, so leave time for validation and the PR.
   shrinking a baseline is fine, loosening a rule is not.
 - Prefer small, reviewable PRs.
 
-## Validation commands
+## Validation
 
-- `make lint` and `make typecheck`
-- `uv run pytest` on the unit and integration test files that cover the
-  modules you touched, never the whole of either suite. Integration tests need
-  Docker, which the runner has. The rest of the suite runs on the PR in CI.
-- For dashboard changes: `pnpm --dir web run lint`, `pnpm --dir web run typecheck`,
-  and `pnpm --dir web test <test files>` with the touched components' test
-  files; without them it runs the whole Vitest suite.
+Check the change narrowly, as [automation-pr.prompt.md](automation-pr.prompt.md)
+describes. CI runs the full suites on the PR.
 
 If no improvements are justified, say so and exit without creating a PR.

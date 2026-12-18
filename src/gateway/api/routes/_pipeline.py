@@ -104,7 +104,7 @@ from gateway.api.routes._pipeline_admission import (
     _provider_not_configured as _provider_not_configured,
 )
 from gateway.api.routes._pipeline_admission import (
-    _record_funding_refusal as _record_funding_refusal,
+    _record_refusal as _record_refusal,
 )
 from gateway.api.routes._pipeline_admission import (
     _refuse_if_hosted_model_switched_off as _refuse_if_hosted_model_switched_off,

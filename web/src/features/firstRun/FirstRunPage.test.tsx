@@ -468,7 +468,13 @@ describe("the fork and the send step", () => {
 
   it("opens the coding-agent path on OpenCode, with each step's code in one panel and the wait as its last row", async () => {
     const user = userEvent.setup()
-    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+    await renderPage(
+      {
+        hosted: ["openai"],
+        models: ["openai/gpt-4o-mini", "openai/gpt-5-codex"],
+      },
+      { hasProvider: true },
+    )
 
     await user.click(await screen.findByText("Use Otari in my coding agent"))
 
@@ -488,6 +494,13 @@ describe("the fork and the send step", () => {
     expect(
       screen.getAllByRole("button", { name: /^Copy / }).length,
     ).toBeGreaterThan(0)
+    const summary = await screen.findByRole("region", {
+      name: "OpenCode model summary",
+    })
+    expect(summary).toHaveTextContent("openai/gpt-5-codex")
+    expect(summary).not.toHaveTextContent("$0")
+    await user.click(screen.getByRole("button", { name: "Codex" }))
+    expect(summary).not.toBeInTheDocument()
   })
 
   it("offers one brew command and an agent prompt when the otari CLI is registered", async () => {
@@ -580,7 +593,10 @@ describe("the fork and the send step", () => {
 
   it("names the Codex profile the way the hosted recipe writes it", async () => {
     const user = userEvent.setup()
-    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+    await renderPage(
+      { hosted: ["openai"], models: ["openai/gpt-5-codex"] },
+      { hasProvider: true },
+    )
     await user.click(await screen.findByText("Use Otari in my coding agent"))
 
     await user.click(await screen.findByRole("button", { name: "Codex" }))

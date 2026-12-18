@@ -350,7 +350,7 @@ class DeclaredCodeExecution:
     async def _give_back(self, container_request: str, lease: ContainerLease) -> None:
         del self._leases[container_request]
         if self.container_registry is not None:
-            await self.container_registry.release(lease.container_id)
+            await self.container_registry.release(lease)
 
     async def _lease(self, container_request: str) -> ContainerLease:
         if container_request not in self._leases:

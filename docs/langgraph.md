@@ -10,19 +10,25 @@ fallback routing and guardrails.
 Install LangGraph and the package:
 
 ```bash
-pip install langgraph langchain-otari
+pip install langgraph "langchain-otari>=0.3.0"
 ```
 
 Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
 dashboard and export it:
 
 ```bash
-export OTARI_API_KEY=<your-otari-key>
+export OTARI_API_KEY="your-otari-key"
 ```
 
 On otari.ai, the key is all you need, as long as your organization has credit or
-its own provider keys (otherwise requests answer `402`). For a gateway you run,
-use a key it issued and also export its API root:
+its own provider keys (otherwise requests answer `402`). For EU accounts, export
+the regional API root before starting Python.
+
+```bash
+export OTARI_BASE_URL=https://eu.api.otari.ai/api/v1
+```
+
+For a gateway you run, use a key it issued and export its API root.
 
 ```bash
 export OTARI_BASE_URL=http://localhost:8000/api/v1   # your gateway's URL plus /api/v1
@@ -103,18 +109,23 @@ or alias name); see [Model format](models.md#model-format) and
 
 ## Attribute spend and see which model answered
 
-Give each graph run a unique `conversation_id` of up to 512 printable ASCII characters
-to group its calls in one
-[session](sessions.md). Tag each node with `otari_tags` to break down spend by
-workflow and node. Set a [budget on the key](api-keys.md#cap-a-keys-spend)
-to cap spend across runs. Tags label usage and do not enforce a limit.
+This graph drafts a support reply and checks it against the original
+question. Both nodes use the same `conversation_id` so you can find the run
+in [Sessions](sessions.md). Each node sets its own `otari_tags` so you can
+compare the cost of drafting and reviewing.
+
+Set a [budget on the key](api-keys.md#cap-a-keys-spend) to cap spend across
+runs. If the budget runs out between steps, the graph reports the budget
+scope instead of returning an unchecked draft. Tags only label usage.
 
 ```python
 from uuid import uuid4
 
+from langchain_core.messages import HumanMessage
 from langchain_otari import ChatOtari
-from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from openai import PermissionDeniedError
+
 
 class RunState(MessagesState):
     conversation_id: str
@@ -123,22 +134,33 @@ class RunState(MessagesState):
 llm = ChatOtari(model="openai:gpt-4o")
 
 
-def answer(state: RunState) -> dict:
+def ask(state: RunState, node: str, instruction: str) -> dict:
     reply = llm.invoke(
-        state["messages"],
+        [*state["messages"], HumanMessage(content=instruction)],
         conversation_id=state["conversation_id"],
-        otari_tags={"workflow": "support", "node": "answer"},
+        otari_tags={"workflow": "support", "node": node},
     )
     route = reply.response_metadata.get("otari", {})
-    print("Request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
+    print(node, "request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
     print("Served by", route.get("provider"), route.get("model"), "after", route.get("attempt_count"), "attempt(s)")
     print("Used fallback", route.get("fallback"))
     return {"messages": [reply]}
 
 
+def draft(state: RunState) -> dict:
+    return ask(state, "draft", "Draft a short support reply to the question.")
+
+
+def review(state: RunState) -> dict:
+    return ask(state, "review", "Remove unsupported product details and return the revised reply.")
+
+
 graph = StateGraph(RunState)
-graph.add_node("answer", answer)
-graph.add_edge(START, "answer")
+graph.add_node("draft", draft)
+graph.add_node("review", review)
+graph.add_edge(START, "draft")
+graph.add_edge("draft", "review")
+graph.add_edge("review", END)
 app = graph.compile()
 try:
     result = app.invoke({
@@ -152,14 +174,19 @@ except PermissionDeniedError as exc:
     print("Budget reached for", exc.response.headers.get("Otari-Budget-Scope", "this key"))
 ```
 
+A successful run prints two request IDs and one final reply. Look up each
+ID in **Requests** to compare the attempts for that step. Use a unique
+`conversation_id` for each run. It must contain 1 to 512 printable ASCII
+characters and cannot start or end with a space.
+
 To see a fallback, replace `openai:gpt-4o` with a [routing policy](routing.md)
 that has a backup. A skipped candidate does not count as an attempt, so check
-`fallback` directly. Look up the request ID in **Requests** to inspect the attempts.
+`fallback` directly.
 For Chat Completions streams, routing arrives on the first chunk and the
 [USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
 chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
 
-Structured output streams can omit routing headers. The Responses API does
+Streams with `response_format` omit routing headers. The Responses API does
 not expose normalized cost through this adapter. LangChain cache hits can
 replay the original request's metadata. Use Otari's usage records for totals.
 
@@ -175,6 +202,129 @@ LangChain tracing tags and metadata are not forwarded to Otari. Use non-sensitiv
 them on usage rows and tracers can capture invocation parameters.
 Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
 keep a model's prompt cache warm across turns.
+
+## LangChain agents
+
+For `create_agent`, install `pip install "langchain-otari[middleware]"`.
+The optional middleware runs around each agent model step, including steps
+after tools. It requires `ChatOtari`. It does not intercept arbitrary
+LangGraph nodes, tool execution, or model calls inside tools.
+
+Build an `OtariContext` in your application from authenticated identity and
+server-side routing choices. Never let a prompt or client choose the billed
+user. With a [service key](end-users.md), set `user` to your end-user ID.
+With an ordinary key, omit it or supply the key's own user ID. A mismatch
+can cause a 403.
+
+```python
+from uuid import uuid4
+
+from langchain.agents import create_agent
+from langchain_otari import ChatOtari
+from langchain_otari.middleware import (
+    OtariBudgetExceeded,
+    OtariContext,
+    OtariGuardrailViolation,
+    OtariMiddleware,
+)
+
+agent = create_agent(
+    ChatOtari(model="openai:gpt-4o"),
+    context_schema=OtariContext,
+    middleware=[OtariMiddleware()],
+)
+context = OtariContext(
+    conversation_id=str(uuid4()),
+    otari_tags={"workflow": "support"},
+    region="eu",
+)
+try:
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "How do I reset my password?"}]},
+        context=context,
+    )
+    print(result["messages"][-1].content)
+except OtariBudgetExceeded as exc:
+    print("Budget reached", exc.scope, "Retry-After", exc.retry_after)
+except OtariGuardrailViolation:
+    print("The gateway blocked this step.")
+```
+
+Use the same context with `await agent.ainvoke(..., context=context)`.
+Pass `OtariContext()` even when using only model defaults. Supplied fields
+replace the corresponding settings for this invocation. Tracing metadata,
+tags and thread IDs are never used as identity. Avoid conflicting raw
+headers or body overrides. The middleware rejects `extra_body.user` when
+context sets `user`, body metadata that shadows context tags and matching
+`default_headers` for context routing, conversation ID or tags, regardless of case.
+`region` is a preference with cross-region fallback. Set `router="off"`
+to disable automatic routing. Select an alias or policy on `ChatOtari`.
+
+Otari alone enforces budgets. The middleware translates only HTTP 403
+responses with `Otari-Error-Code` of `budget_exceeded` or
+`guardrail_violation`. It preserves the SDK exception as the cause.
+Other failures, including errors inside an already-open stream, propagate
+unchanged. No local spend counter, retry or substitute answer is added.
+
+### Check human messages before calling the model
+
+**Chat input guardrails run too late to protect disclosure to a moderation
+provider.** Enable this middleware only if your application can enforce the
+applicable input policy before sending text to the moderation provider.
+Approval covers the requested selector. Account for all providers it can
+route to, including fallbacks. If a gateway chat guardrail must run before
+any provider receives the text, leave this middleware disabled.
+
+Supply a synchronous `authorize(model, texts, context)` function that checks
+the moderation model, the full tuple of human messages and the trusted
+`OtariContext` (or `None` when absent). Only an explicit `True` permits
+dispatch. A denial raises `OtariModerationBlocked` before either request.
+Policy exceptions also stop both calls.
+
+Import `OtariModerationMiddleware` and `OtariModerationBlocked` from
+`langchain_otari.middleware`. Add
+`OtariModerationMiddleware(model="openai:omni-moderation-latest", authorize=authorize)` after
+`OtariMiddleware()` in the list above. Verify that the agent's key and
+organization allow the resolved moderation model. If the gateway denies
+access, the agent stops before chat, even if a chat fallback is available.
+
+Each step makes a separate, potentially billable
+`POST /moderations` with the chat client's gateway and key before every
+model step. It sends all human messages again, including earlier turns.
+The entire batch must fit the moderation model's input limits. If it is
+too large, shorten the history for both calls before retrying.
+
+Allow at least two requests per model step, even when moderation is free.
+The gateway admits the requests separately.
+
+- If moderation takes the last slot in the service key owner's shared rate
+  limit, chat can return HTTP 429. Wait for capacity before retrying.
+- If moderation uses the end user's last request in a budget period, chat
+  can raise `OtariBudgetExceeded`. Wait for the budget to reset or adjust
+  the allowance. A cheaper model still requires a request.
+
+Restarting the step runs moderation again.
+
+Moderation uses the same billing user and `Otari-End-User-Budget` header
+as chat. Even without `OtariMiddleware`, the moderation middleware applies
+`OtariContext.user` to both requests. When absent, it uses the chat request's
+user, including model defaults. Set the budget in one place, either the model's default
+headers or its request headers. The first call can assign that budget even
+if moderation blocks the chat. Conversation IDs, tags and routing preferences
+from context apply only to chat.
+
+A checkpointer can save a rejected message before the model runs. Remove it
+or replace it before continuing on that thread. For example, assign an ID to
+each human message and send corrected text with the rejected message's ID
+on the same thread. Appending a new message leaves the rejected content in
+the history and blocks the next call too.
+
+A flagged message raises `OtariModerationBlocked`. Missing human messages,
+blank text, content blocks, incomplete results and non-boolean flags stop
+the call with `ValueError`. Gateway and transport failures also stop the
+call. This check covers plain-text human messages only. Use
+[gateway guardrails](configure-guardrails.md) for output and tool-call
+policies.
 
 ## See also
 

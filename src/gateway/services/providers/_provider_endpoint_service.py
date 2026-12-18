@@ -31,6 +31,7 @@ from gateway.schemas.providers import (
     ProviderEndpointsPublic,
     ProviderEndpointUpdateRequest,
 )
+from gateway.services.providers._hosted_name_index import hosted_implementation
 from gateway.services.providers._owned_endpoint_network import (
     OwnedEndpointAddressError,
     check_owned_endpoint_api_base,
@@ -205,6 +206,8 @@ class ProviderEndpointService:
             raise ProviderEndpointInvalidError(
                 f"'{trimmed}' is a configured provider instance, so it cannot name an endpoint"
             )
+        if hosted_implementation(trimmed) is not None:
+            raise ProviderEndpointInvalidError(f"'{trimmed}' names a hosted provider, so it cannot name an endpoint")
         return trimmed
 
     async def _refresh(self) -> None:

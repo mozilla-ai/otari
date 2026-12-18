@@ -127,6 +127,11 @@ HOLDS_NOTHING_ON_SQLITE = {
         "rather than trusting the ids, which is what keeps it correct without the hold."
     ),
     "repositories/organizations/organization_invitation_repository.py"
+    "::OrganizationInvitationRepository.lock_live_addressed_to": (
+        "Reads whether an invitation to the address can still be accepted and hands the hold to a caller "
+        "that claims an account on the answer, so on SQLite a cancellation can commit between the two."
+    ),
+    "repositories/organizations/organization_invitation_repository.py"
     "::OrganizationInvitationRepository.get_by_token_hash": (
         "Reads the invitation as committed and hands the hold to a caller that accepts or deletes it."
     ),

@@ -102,9 +102,16 @@ async def claim_container_row(uow: UnitOfWork, container_id: str, *, now: dateti
     return bool(result.rowcount)
 
 
-async def release_container_claim(uow: UnitOfWork, container_id: str) -> None:
+async def release_container_claim(uow: UnitOfWork, container_id: str, *, claimed_until: datetime) -> None:
+    """Only the claim that wrote ``claimed_until`` is cleared: once it lapses, a successor's claim
+    holds a later time and survives.
+    """
     db = session_for(uow)
-    await db.execute(update(SandboxContainer).where(SandboxContainer.id == container_id).values(in_use_until=None))
+    await db.execute(
+        update(SandboxContainer)
+        .where(SandboxContainer.id == container_id, SandboxContainer.in_use_until == claimed_until)
+        .values(in_use_until=None)
+    )
     await db.flush()
 
 

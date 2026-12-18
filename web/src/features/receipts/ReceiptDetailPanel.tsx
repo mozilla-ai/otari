@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router"
 
-import type { ReceiptModel, ReceiptSession } from "@/client"
+import type { ReceiptModel, ReceiptSession, TaskBudget } from "@/client"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
+import { TaskBudgetEditor } from "@/features/receipts/TaskBudgetEditor"
 import {
   type ReceiptFilters,
   type ReceiptTask,
@@ -47,13 +48,19 @@ const MODEL_COLUMNS: DataTableColumn<ReceiptModel>[] = [
   { id: "cost", header: "Cost", align: "end", cell: (row) => money(row.cost) },
 ]
 
-/** One branch's cost by model and by session, opened under its row. */
+/**
+ * One branch's cost by model and by session, opened under its row. With
+ * `budget` given, the branch is one the signed-in person worked on, and they
+ * can set their own budget for it.
+ */
 export function ReceiptDetailPanel({
   task,
   filters,
+  budget,
 }: {
   task: ReceiptTask
   filters: ReceiptFilters
+  budget?: TaskBudget
 }) {
   const detail = useReceiptDetail(task, filters)
   const hasTraces = useSurfaces()("traces")
@@ -118,6 +125,14 @@ export function ReceiptDetailPanel({
       className={`grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
       aria-busy={detail.isPlaceholderData}
     >
+      {budget !== undefined ? (
+        <TaskBudgetEditor
+          key={filters.workspace_id ?? ""}
+          task={task}
+          budget={budget}
+          workspaceId={filters.workspace_id}
+        />
+      ) : null}
       <section aria-label="By model" className="flex min-w-0 flex-col gap-2">
         <h3 className="text-title">By model</h3>
         <DataTable
