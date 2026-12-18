@@ -14,6 +14,7 @@ from gateway.api.deps import (
 from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes.usage import _END_DESC, _START_DESC, _USER_MULTI_DESC, _WORKSPACE_DESC
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.sql import MAX_FILTER_VALUES
@@ -136,7 +137,7 @@ async def read_receipt(
     return detail
 
 
-async def _retention(config: GatewayConfig) -> None:
+async def _retention(config: GatewayConfig, _container: Container) -> None:
     await TaskContextRetention(
         get_usage_service, max_age_days=config.trace_session_max_age_days, interval=_RETENTION_INTERVAL_S
     ).run()

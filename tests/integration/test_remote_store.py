@@ -30,6 +30,7 @@ from gateway.models.remote import (
     RemoteApproval,
     RemoteCommandKind,
     RemoteEventType,
+    RemoteRunner,
     RemoteSession,
     RemoteSessionEvent,
     RemoteSessionMode,
@@ -747,3 +748,49 @@ async def test_a_runner_that_starts_again_fails_the_sessions_its_last_process_ra
 
     await service.refresh_runner(owner.user_id, runner_id, _registration("laptop"))
     assert (await service.read_events(owner.user_id, waiting)).events[-1].event_id == last.event_id
+
+
+async def _runner_quiet_for(db: AsyncSession, runner_id: str, quiet: timedelta) -> None:
+    await db.execute(
+        update(RemoteRunner).where(RemoteRunner.id == runner_id).values(last_seen_at=datetime.now(UTC) - quiet)
+    )
+    await db.commit()
+
+
+async def test_a_session_in_a_turn_whose_runner_goes_offline_shows_its_runner_lost(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, waiting = await _waiting(async_db, keys, owner)
+    service = _service(async_db, keys)
+    idle = await service.create_session(
+        owner.user_id, CreateRemoteSessionRequest(runner_id=runner_id, project_id="prj_otari", agent="pi")
+    )
+    await service.append_runner_events(owner.user_id, runner_id, idle.id, [_event(RemoteEventType.SESSION_READY, {})])
+    await _runner_quiet_for(async_db, runner_id, timedelta(minutes=6))
+
+    assert await service.mark_runners_lost() == [waiting]
+
+    assert (await service.get_session(owner.user_id, waiting)).state is RemoteSessionState.UNKNOWN
+    lost = (await service.read_events(owner.user_id, waiting)).events[-1]
+    assert (lost.type, lost.payload.model_dump()) == ("session.runner_lost", {})
+    assert (await _approval(async_db, waiting)).outcome == "expired"
+    assert (await service.get_session(owner.user_id, idle.id)).state is RemoteSessionState.READY
+    assert await service.mark_runners_lost() == []
+    assert (await service.read_events(owner.user_id, waiting)).events[-1].event_id == lost.event_id
+
+    completed = _event(RemoteEventType.TURN_COMPLETED, {}, turn_id="turn_01")
+    await service.append_runner_events(owner.user_id, runner_id, waiting, [completed])
+    assert (await service.get_session(owner.user_id, waiting)).state is RemoteSessionState.READY
+
+
+async def test_a_runner_that_is_only_late_keeps_its_sessions_running(
+    async_db: AsyncSession, keys: ContentKeyPort
+) -> None:
+    owner = await _owner(async_db, slug="acme")
+    runner_id, waiting = await _waiting(async_db, keys, owner)
+    await _runner_quiet_for(async_db, runner_id, timedelta(minutes=4))
+    service = _service(async_db, keys)
+
+    assert await service.mark_runners_lost() == []
+    assert (await service.get_session(owner.user_id, waiting)).state is RemoteSessionState.WAITING_APPROVAL

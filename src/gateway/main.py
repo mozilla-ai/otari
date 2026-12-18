@@ -1041,12 +1041,12 @@ async def _stop_refreshers(refreshers: list[tuple[asyncio.Task[None], str]]) -> 
             _log_refresher_stop(task, name)
 
 
-async def _run_feature_worker(name: str, worker: Worker, config: GatewayConfig) -> None:
+async def _run_feature_worker(name: str, worker: Worker, config: GatewayConfig, container: Container) -> None:
     """Refreshers catch their own errors; a feature worker is another feature's code and may not, so
     the error is handled here once.
     """
     try:
-        await worker(config)
+        await worker(config, container)
     except Exception:
         logger.exception("%s worker stopped with an unexpected error and will not run again", name)
 
@@ -1206,7 +1206,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         workers = _start_lifespan_workers(config, container, app, in_app=False)
         feature_workers = [
             (
-                asyncio.create_task(_run_feature_worker(feature.name, feature.worker, config)),
+                asyncio.create_task(_run_feature_worker(feature.name, feature.worker, config, container)),
                 f"{feature.name} worker",
             )
             for feature in app.state.enabled_features

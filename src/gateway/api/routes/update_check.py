@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from gateway.api.deps import UpdateCheckServiceDep, build_update_check_service, require_deployment_operator
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -30,7 +31,7 @@ async def answer_update_check(service: UpdateCheckServiceDep, body: UpdateCheckA
     return await service.answer(body)
 
 
-async def _poll(config: GatewayConfig) -> None:
+async def _poll(config: GatewayConfig, _container: Container) -> None:
     def build(uow: UnitOfWork) -> UpdateCheckService:
         return build_update_check_service(uow, config)
 

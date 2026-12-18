@@ -89,6 +89,7 @@ _INTERRUPTIBLE = frozenset(
     {RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL, RemoteSessionState.UNKNOWN}
 )
 _IDLE = frozenset({RemoteSessionState.CREATED, RemoteSessionState.READY})
+_MID_TURN = frozenset({RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL})
 _ENDED = frozenset({RemoteSessionState.FAILED, RemoteSessionState.CLOSED})
 
 
@@ -497,6 +498,43 @@ class RemoteSessionService:
                 for row in rows
             ]
             return RemoteEventPage(events=events, last_sequence=session.last_sequence), state
+
+    async def mark_runners_lost(self) -> list[str]:
+        """A session in a turn whose runner went offline becomes ``unknown``: nobody can say whether its
+        agent still works until the runner reports again. A tool call waiting there expires. Each
+        session is checked again under its lock, so one whose runner came back is left alone.
+        """
+        lost: list[str] = []
+        for session_id, user_id in await self._silent_mid_turn():
+            async with self._uow:
+                session = await self._repos.sessions.lock_owned(session_id, user_id)
+                if session is None or session.state not in _MID_TURN:
+                    continue
+                runner = await self._repos.runners.get_owned(session.runner_id, user_id)
+                if (
+                    runner is not None
+                    and reachability(runner.last_seen_at, self._clock()) != RunnerReachability.OFFLINE
+                ):
+                    continue
+                event = RunnerEvent(
+                    event_id=f"evt_{uuid.uuid4().hex}",
+                    type=RemoteEventType.SESSION_RUNNER_LOST,
+                    occurred_at=self._clock(),
+                    payload={},
+                )
+                await self._append(session_id, user_id, await self._session_key(session), [event])
+            lost.append(session_id)
+        for session_id in lost:
+            self._signals.notify(session_id)
+        return lost
+
+    async def _silent_mid_turn(self) -> list[tuple[str, str]]:
+        async with self._uow:
+            in_turn = await self._repos.sessions.in_turn()
+            silent = await self._repos.runners.silent_since(
+                {runner_id for _, _, runner_id in in_turn}, self._clock() - OFFLINE_AFTER
+            )
+        return [(session_id, user_id) for session_id, user_id, runner_id in in_turn if runner_id in silent]
 
     async def purge_idle(self, retention_days: int) -> int:
         async with self._uow:

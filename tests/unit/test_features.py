@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from gateway import features
 from gateway.api.deps import reset_config
 from gateway.api.routes.bootstrap import SURFACES, published_surfaces
+from gateway.container import Container
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import reset_db
 from gateway.core.feature import CoreFeature, Worker
@@ -142,7 +143,7 @@ class _Probe:
         self.task: asyncio.Task[None] | None = None
         self.config: GatewayConfig | None = None
 
-    async def run(self, config: GatewayConfig) -> None:
+    async def run(self, config: GatewayConfig, _container: Container) -> None:
         self.task = asyncio.current_task()
         self.config = config
         self.started.set()
@@ -184,7 +185,7 @@ async def test_a_worker_that_dies_is_reported_when_it_dies(
     """Not only at shutdown, which is the one place the supervisor otherwise looks."""
     died = asyncio.Event()
 
-    async def worker(_config: GatewayConfig) -> None:
+    async def worker(_config: GatewayConfig, _container: Container) -> None:
         died.set()
         raise RuntimeError("probe worker blew up")
 
@@ -210,7 +211,7 @@ async def test_a_worker_that_will_not_stop_is_abandoned_and_named_as_a_worker(
     started = asyncio.Event()
     tasks: list[asyncio.Task[Any]] = []
 
-    async def stubborn(_config: GatewayConfig) -> None:
+    async def stubborn(_config: GatewayConfig, _container: Container) -> None:
         task = asyncio.current_task()
         assert task is not None
         tasks.append(task)
@@ -251,7 +252,7 @@ def test_a_switch_changed_after_the_app_is_built_moves_nothing(
     switch = {"on": built_enabled}
     started = threading.Event()
 
-    async def worker(_config: GatewayConfig) -> None:
+    async def worker(_config: GatewayConfig, _container: Container) -> None:
         started.set()
         await asyncio.sleep(3600)
 

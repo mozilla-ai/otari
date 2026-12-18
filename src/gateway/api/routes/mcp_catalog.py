@@ -12,6 +12,7 @@ from gateway.api.deps import (
     verify_master_key,
 )
 from gateway.api.routes._logo_response import LOGO_RESPONSES, logo_response
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -131,7 +132,7 @@ async def request_mcp_catalog_sync(
     )
 
 
-async def _poll(config: GatewayConfig) -> None:
+async def _poll(config: GatewayConfig, _container: Container) -> None:
     await McpCatalogService.poll(lambda uow: build_mcp_catalog_service(uow, config), config)
 
 

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.remote import RemoteRunner
@@ -48,3 +48,15 @@ class RemoteRunnerRepository(BaseRepository[RemoteRunner, Never, Never]):
             .order_by(RemoteRunner.created_at, RemoteRunner.id)
         )
         return list(result.scalars().all())
+
+    async def silent_since(self, runner_ids: set[str], cutoff: datetime) -> set[str]:
+        """Those of ``runner_ids`` that have sent nothing since ``cutoff``."""
+        if not runner_ids:
+            return set()
+        result = await self.db.execute(
+            select(RemoteRunner.id).where(
+                RemoteRunner.id.in_(runner_ids),
+                or_(RemoteRunner.last_seen_at.is_(None), RemoteRunner.last_seen_at < cutoff),
+            )
+        )
+        return set(result.scalars().all())

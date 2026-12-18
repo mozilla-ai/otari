@@ -233,7 +233,11 @@ mark, and the terminal leaves them out.
   client catches up when it reconnects.
 - **The runner stops reporting.** Clients show the runner as stale after a
   minute without a request from it, and offline after five. Commands sent
-  meanwhile wait, and the runner picks them up when it reconnects.
+  meanwhile wait, and the runner picks them up when it reconnects. A session
+  in the middle of a turn when its runner goes offline shows **Runner lost**,
+  since nobody can tell whether its agent is still working, and a tool call
+  waiting for a decision there expires. The session settles again as soon as
+  the runner reports how the turn went.
 - **The runner stops with Ctrl-C.** It stops each agent, and their sessions
   fail with `runner_stopped`.
 - **The runner's machine crashes or the runner is killed.** When the runner
