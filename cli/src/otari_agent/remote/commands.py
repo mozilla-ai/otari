@@ -7,8 +7,10 @@ import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import click
@@ -17,16 +19,26 @@ import httpx
 from otari_agent._common import SetupError, state_dir
 from otari_agent.remote import contract
 from otari_agent.remote.adapters import AgentAdapter
+from otari_agent.remote.agents import CATALOG, agent_status
 from otari_agent.remote.client import encrypted_or_local
 from otari_agent.remote.codex import CodexAdapter
 from otari_agent.remote.fake import FakeAdapter
 from otari_agent.remote.link import GatewayError, GatewayLink
 from otari_agent.remote.pi import PiAdapter
-from otari_agent.remote.projects import ProjectError, config_path, load_projects
+from otari_agent.remote.projects import ProjectError, add_project, config_path, load_projects, remove_project
 from otari_agent.remote.runner import Runner, RunnerError
+from otari_agent.remote.settings import (
+    RunnerKeyStore,
+    RunnerSettings,
+    SettingsError,
+    load_settings,
+    save_settings,
+    settings_path,
+)
 
 TRY_TIMEOUT_S = 300.0
 KEY_ENV = "OTARI_RUNNER_KEY"
+DEFAULT_URL = "http://localhost:8000"
 AGENTS = ("pi", "codex", "fake")
 # Reach pi from the runner's own environment, besides what Otari's setup gives it.
 PI_INHERITED_ENV = ("PI_CODING_AGENT_DIR",)
@@ -44,15 +56,156 @@ def runner() -> None:
     """Run coding agents on this machine for Otari Remote."""
 
 
-@runner.command("projects")
-def projects_command() -> None:
+@runner.group("projects", invoke_without_command=True)
+@click.pass_context
+def projects_command(context: click.Context) -> None:
     """List the projects agents may work in, from ~/.config/otari/remote.yml."""
+    if context.invoked_subcommand is not None:
+        return
     projects = _projects_or_exit()
     if not projects:
         click.echo(f"No projects configured. Add them to {config_path()}:\n\nprojects:\n  my-app: ~/src/my-app")
         return
     for project in projects.values():
         click.echo(f"{project.id}\t{project.path}")
+
+
+@projects_command.command("add")
+@click.argument("project_id")
+@click.argument("directory", type=click.Path(exists=True, file_okay=False, path_type=Path))
+def add_project_command(project_id: str, directory: Path) -> None:
+    """Let agents work in DIRECTORY, which clients name PROJECT_ID. A running runner offers it once it restarts."""
+    try:
+        project = add_project(project_id, directory)
+    except ProjectError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"{project.id}\t{project.path}")
+
+
+@projects_command.command("remove")
+@click.argument("project_id")
+def remove_project_command(project_id: str) -> None:
+    """Stop offering PROJECT_ID. A running runner stops offering it once it restarts."""
+    try:
+        removed = remove_project(project_id)
+    except ProjectError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not removed:
+        raise click.ClickException(f"No project {project_id} is configured.")
+
+
+def _settings_or_exit() -> RunnerSettings:
+    try:
+        return load_settings()
+    except SettingsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@runner.command("configure")
+@click.option("--url", help="Base URL of the Otari gateway.")
+@click.option("--label", help="How clients name this runner.")
+@click.option(
+    "--agent", "agents", multiple=True, type=click.Choice(AGENTS), help="An agent to offer; repeat for several."
+)
+@click.option("--allow-http/--no-allow-http", default=None, help="Send the key over plain HTTP to another machine.")
+@click.option(
+    "--key-stdin", is_flag=True, help="Read the runner's remote:run key from stdin, or ask for it unseen, and store it."
+)
+def configure_command(
+    url: str | None, label: str | None, agents: tuple[str, ...], allow_http: bool | None, key_stdin: bool
+) -> None:
+    """Save what `otari runner start` uses when its options are left out. Options not given keep their saved value."""
+    saved = _settings_or_exit()
+    settings = RunnerSettings(
+        url=(url.rstrip("/") if url else saved.url),
+        label=label or saved.label,
+        agents=agents or saved.agents,
+        allow_http=saved.allow_http if allow_http is None else allow_http,
+    )
+    target = settings.url or DEFAULT_URL
+    if not settings.allow_http and not encrypted_or_local(target):
+        raise click.ClickException(f"{target} is plain HTTP on another machine. Use https, or pass --allow-http.")
+    if key_stdin:
+        key = (click.prompt("Runner key", hide_input=True) if sys.stdin.isatty() else sys.stdin.readline()).strip()
+        if not key:
+            raise click.ClickException("No key on stdin.")
+        store = RunnerKeyStore(target)
+        store.save(key)
+        click.echo(f"Stored the runner's key in {store.where}.", err=True)
+    save_settings(settings)
+    click.echo(f"Saved {settings_path()}.", err=True)
+
+
+@runner.command("status")
+@click.option("--json", "as_json", is_flag=True, help="Print one JSON object.")
+def status_command(as_json: bool) -> None:
+    """What this runner would offer: its gateway, whether its key is stored, its projects and its agents."""
+    report = _status()
+    if as_json:
+        click.echo(json.dumps(report))
+        return
+    click.echo(f"Gateway: {report['url']}{'' if report['key_stored'] else ' (no key stored)'}")
+    if report["projects_error"]:
+        click.echo(f"Projects: {report['projects_error']}")
+    for project in report["projects"]:
+        click.echo(f"Project: {project['id']}\t{project['path']}")
+    for agent in report["agents"]:
+        click.echo(f"Agent: {agent['name']}\t{'ready' if agent['offered'] else agent['problem']}")
+
+
+def _status() -> dict[str, Any]:
+    settings = _settings_or_exit()
+    url = settings.url or DEFAULT_URL
+    try:
+        projects = [{"id": project.id, "path": str(project.path)} for project in load_projects().values()]
+        projects_error = None
+    except ProjectError as exc:
+        projects, projects_error = [], str(exc)
+    try:
+        key_stored = RunnerKeyStore(url).load() is not None
+    except click.ClickException:
+        key_stored = False
+    return {
+        "url": url,
+        "label": settings.label or _default_label(),
+        "agents_offered": list(settings.agents or ("pi",)),
+        "allow_http": settings.allow_http,
+        "key_stored": key_stored,
+        "settings_path": str(settings_path()),
+        "projects_path": str(config_path()),
+        "projects": projects,
+        "projects_error": projects_error,
+        "agents": [agent_status(kind) for kind in CATALOG.values()],
+    }
+
+
+@runner.group("agents", invoke_without_command=True)
+@click.pass_context
+def agents_command(context: click.Context) -> None:
+    """The coding agents this machine has, and whether each uses Otari."""
+    if context.invoked_subcommand is not None:
+        return
+    for kind in CATALOG.values():
+        agent = agent_status(kind)
+        click.echo(f"{agent['name']}\t{'ready' if agent['offered'] else agent['problem']}")
+
+
+@agents_command.command("install")
+@click.argument("name", type=click.Choice(sorted(CATALOG)))
+def install_agent_command(name: str) -> None:
+    """Install an agent with its upstream installer, then connect it with `otari setup --tool NAME`."""
+    kind = CATALOG[name]
+    if shutil.which(kind.install[0]) is None:
+        raise click.ClickException(f"{kind.install[0]} is not installed. {kind.label} needs it: see {kind.homepage}")
+    click.echo(f"Running: {' '.join(kind.install)}", err=True)
+    done = subprocess.run(kind.install, check=False)  # noqa: S603
+    if done.returncode:
+        raise click.ClickException(f"{' '.join(kind.install)} exited with {done.returncode}.")
+    click.echo(f"{kind.label} is installed. Connect it to Otari with: otari setup --tool {name}", err=True)
+
+
+def _default_label() -> str:
+    return socket.gethostname()[:64] or "runner"
 
 
 def _adapters(names: Sequence[str]) -> list[AgentAdapter]:
@@ -98,13 +251,9 @@ def _pi_adapter() -> PiAdapter:
 
 @runner.command("start")
 @click.option(
-    "--url",
-    envvar="OTARI_URL",
-    default="http://localhost:8000",
-    show_default=True,
-    help="Base URL of the Otari gateway.",
+    "--url", envvar="OTARI_URL", help="Base URL of the Otari gateway. Default: the saved one, else localhost:8000."
 )
-@click.option("--label", help="How clients name this runner. Default: this machine's name.")
+@click.option("--label", help="How clients name this runner. Default: the saved one, else this machine's name.")
 @click.option(
     "--allow-http", is_flag=True, help="Send the runner's key over plain HTTP to a gateway on another machine."
 )
@@ -112,33 +261,37 @@ def _pi_adapter() -> PiAdapter:
     "--agent",
     "agents",
     multiple=True,
-    default=("pi",),
-    show_default=True,
     type=click.Choice(AGENTS),
-    help="An agent to offer; repeat for several.",
+    help="An agent to offer; repeat for several. Default: the saved ones, else pi.",
 )
-def start_command(url: str, label: str | None, allow_http: bool, agents: tuple[str, ...]) -> None:
+def start_command(url: str | None, label: str | None, allow_http: bool, agents: tuple[str, ...]) -> None:
     """Run the sessions an Otari gateway's clients start on this machine, until Ctrl-C.
 
-    The runner's key is read from OTARI_RUNNER_KEY: a member's API key with the remote:run scope.
-    Agents work only in the projects listed by `otari runner projects`.
+    The runner's key is read from OTARI_RUNNER_KEY, else from where `otari runner configure` stored it:
+    a member's API key with the remote:run scope. Agents work only in the projects listed by
+    `otari runner projects`.
     """
-    key = os.environ.get(KEY_ENV)
+    saved = _settings_or_exit()
+    url = url or saved.url or DEFAULT_URL
+    key = os.environ.get(KEY_ENV) or RunnerKeyStore(url).load()
     if not key:
-        raise click.ClickException(f"Set {KEY_ENV} to a member's API key with the remote:run scope.")
-    if not allow_http and not encrypted_or_local(url):
+        raise click.ClickException(
+            f"Set {KEY_ENV}, or store a key with `otari runner configure --key-stdin`: "
+            "a member's API key with the remote:run scope."
+        )
+    if not (allow_http or saved.allow_http) and not encrypted_or_local(url):
         raise click.ClickException(f"{url} is plain HTTP on another machine. Use https, or pass --allow-http.")
     projects = _projects_or_exit()
     if not projects:
         raise click.ClickException(f"No projects configured. Add them to {config_path()}.")
-    adapters = _adapters(agents)
+    adapters = _adapters(agents or saved.agents or ("pi",))
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(message)s"))
     remote_logger = logging.getLogger("otari_agent.remote")
     remote_logger.addHandler(handler)
     remote_logger.setLevel(logging.INFO)
     try:
-        asyncio.run(_serve(url, key, label or socket.gethostname()[:64] or "runner", projects, adapters))
+        asyncio.run(_serve(url, key, label or saved.label or _default_label(), projects, adapters))
     except GatewayError as exc:
         raise click.ClickException(str(exc)) from exc
     except (KeyboardInterrupt, asyncio.CancelledError):
