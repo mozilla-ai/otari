@@ -1,7 +1,5 @@
-"""What an organization's own service key may be, apart from the budgets it lists.
-
-An organization's service key belongs to the organization, not to whoever made it: it is owned by a user minted for it
-alone, because end users belong to their key's user and a person's own user serves every organization they belong to.
+"""An organization's service key is owned by a user minted for it, because end users belong to their
+key's user.
 """
 
 from collections.abc import Mapping
@@ -20,35 +18,24 @@ if TYPE_CHECKING:
     from gateway.services.budgets import BudgetService
     from gateway.services.tenancy import OrganizationService
 
-# The end users an organization's service key may have until the organization
-# sets another cap. Each new id a request names creates a row, so an
-# organization's key always has a cap; only an operator may leave one off.
+# Each new id a request names creates a row, so an organization's service key always has a cap; only
+# an operator may leave one off.
 DEFAULT_ORGANIZATION_MAX_END_USERS = 10_000
 
 END_USER_SETTINGS = frozenset({"end_user_budget_id", "end_user_budget_ids", "max_end_users"})
 
 
 def refuse_end_user_settings_on_plain_key(*, is_service_key: bool, sets_end_users: bool) -> None:
-    """Refuse end-user budgets or a cap on a key that is not a service key, where they would never apply."""
     if sets_end_users and not is_service_key:
         raise EndUserSettingsOnPlainKeyError
 
 
 def refuse_service_key_flag_change(key: APIKey, requested: bool | None) -> None:
-    """Refuse turning a key a member or an organization made into a service key or back, from either route.
-
-    An organization's service key has an owner of its own that its end users depend on, and a member's key is owned by
-    the member's own user, which every organization they belong to shares, so neither may change what it is.
-    """
     if key.self_service and requested is not None and requested != key.is_service_key:
         raise ServiceKeyFlagFixedError
 
 
 def organization_max_end_users(requested: int | None, *, explicit: bool = False) -> int:
-    """The cap an organization's service key keeps: ``requested``, or the default when a create names none.
-
-    ``explicit`` is an update that named the field, where null would remove the cap and is refused.
-    """
     if requested is not None:
         return requested
     if explicit:
@@ -65,12 +52,7 @@ async def admit_organization_key(
     is_service_key: bool,
     requested: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """The end-user columns a key an organization creates starts with, once the caller may create it.
-
-    ``requested`` holds the request's end-user settings. A service key takes an owner or admin and this organization's
-    budgets, and always gets a cap; a plain key takes none of the settings. Runs before anything is staged, since the
-    budget check commits a Unit of Work block.
-    """
+    """Runs before anything is staged, since the budget check commits a Unit of Work block."""
     refuse_end_user_settings_on_plain_key(
         is_service_key=is_service_key, sets_end_users=any(value is not None for value in requested.values())
     )
@@ -98,10 +80,8 @@ async def organization_key_changes(
     requested: Mapping[str, Any],
     revoking: bool,
 ) -> dict[str, Any]:
-    """The end-user columns an update to an organization's key changes, from the settings it named in ``requested``.
-
-    Only an organization's own service key takes them, on that organization's budgets, and its cap cannot be cleared.
-    The budget check's commit releases the workspace lock the caller's load took, so it is taken again.
+    """The budget check's commit releases the workspace lock the caller's load took, so it is taken
+    again.
     """
     if not requested:
         return {}
@@ -127,7 +107,6 @@ async def organization_key_changes(
 
 
 def operator_max_end_users(key: APIKey, requested: int | None) -> int | None:
-    """The cap an operator's update leaves a key: ``requested``, except that an organization's service key keeps one."""
     if key.is_organization_service_key():
         return organization_max_end_users(requested, explicit=True)
     return requested

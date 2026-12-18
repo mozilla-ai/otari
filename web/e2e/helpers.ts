@@ -1,8 +1,11 @@
 import {
+  type APIRequestContext,
   type APIResponse,
+  type Browser,
   expect,
   type Locator,
   type Page,
+  test,
 } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 
@@ -263,6 +266,161 @@ export async function expectOk(
     response.ok(),
     `${what}: ${response.status()} ${await response.text()}`,
   ).toBe(true)
+}
+
+// ---------- invitations ----------
+
+// Mailpit's API, on the port docker-compose.yml's `mail` profile maps and the
+// workflow's service container publishes.
+const INBOX = "http://127.0.0.1:8025/api/v1"
+
+// The send is a background poll every 30 seconds that sleeps before its first
+// step (POLL_SECONDS in src/gateway/services/organizations/_delivery.py), so a
+// message is owed well after the invite answers.
+const INBOX_WAIT = 45_000
+
+interface InboxMessage {
+  ID: string
+  To: { Address: string }[]
+  Created: string
+}
+
+async function tokenInInbox(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  const listed = await request.get(`${INBOX}/messages?limit=200`)
+  if (!listed.ok()) {
+    return ""
+  }
+  const { messages } = (await listed.json()) as { messages: InboxMessage[] }
+  // Newest first, as Mailpit lists them, so a resend's token is found before the
+  // one it replaced.
+  for (const one of messages) {
+    const addressed = one.To.some(
+      (to) => to.Address.toLowerCase() === email.toLowerCase(),
+    )
+    if (!addressed || Date.parse(one.Created) < since) {
+      continue
+    }
+    const body = await request.get(`${INBOX}/message/${one.ID}`)
+    if (!body.ok()) {
+      continue
+    }
+    const { Text } = (await body.json()) as { Text: string }
+    const found = /accept-invitation#token=([\w.-]+)/.exec(Text)
+    if (found) {
+      return found[1]
+    }
+  }
+  return ""
+}
+
+/**
+ * The token from the invitation sent to `email`, waiting for it to arrive.
+ *
+ * The invitation row keeps only the token's hash, so its inbox is the only place
+ * the token itself exists. `since` is read before the invite is issued, because
+ * the sink outlives a run and an earlier token for the same address names an
+ * invitation this run's database does not hold.
+ */
+export async function invitationTokenFor(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  // One wait can outlast the default budget on its own, and a test may wait
+  // twice, so the cost is declared here rather than at each call site.
+  test.slow()
+  let token = ""
+  await expect
+    .poll(
+      async () => {
+        token = await tokenInInbox(request, email, since)
+        return token
+      },
+      {
+        message: `no invitation reached ${email}`,
+        timeout: INBOX_WAIT,
+        intervals: [500, 1000],
+      },
+    )
+    .not.toBe("")
+  return token
+}
+
+/**
+ * Put the account that holds `email` in the organization that invited it.
+ *
+ * Signing up against the invitation verifies the address, because the link
+ * reached that mailbox, so the account can sign in at once. Accepting is bound
+ * to a session holding the invited address, so this takes one in a context of
+ * its own and leaves the caller's session alone.
+ */
+export async function joinFromInvitation(
+  browser: Browser,
+  {
+    email,
+    password,
+    token,
+  }: { email: string; password: string; token: string },
+): Promise<void> {
+  const joining = await browser.newContext()
+  try {
+    // An account outlives the membership a run removed, so PLAYWRIGHT_REUSE_SERVER
+    // keeps one that signs in already. Signing up again would be refused.
+    const existing = await joining.request.post(`${API_ROOT}/auth/session`, {
+      data: { email, password },
+    })
+    if (!existing.ok()) {
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/signup`, {
+          data: { email, password, invite: token, terms_accepted: true },
+        }),
+        `sign ${email} up`,
+      )
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/session`, {
+          data: { email, password },
+        }),
+        `sign ${email} in`,
+      )
+    }
+    await expectOk(
+      await joining.request.post(`${API_ROOT}/invitations/accept`, {
+        data: { token },
+      }),
+      `accept the invitation for ${email}`,
+    )
+  } finally {
+    await joining.close()
+  }
+}
+
+/**
+ * What `DELETE /organizations/me/members/{id}` addresses this member by.
+ *
+ * Read from the members list because an invitation writes no membership, so
+ * issuing one hands back no id to clean up by.
+ */
+export async function organizationMemberId(
+  request: APIRequestContext,
+  email: string,
+): Promise<string> {
+  const listed = await request.get(
+    `${API_ROOT}/organizations/me/members?search=${encodeURIComponent(email)}`,
+    { headers: authHeaders },
+  )
+  await expectOk(listed, `find ${email} in the organization`)
+  const { data } = (await listed.json()) as {
+    data: { email: string; organization_member_id: string }[]
+  }
+  const member = data.find((one) => one.email === email)
+  if (member === undefined) {
+    throw new Error(`${email} is not a member of this organization`)
+  }
+  return member.organization_member_id
 }
 
 // ---------- filters ----------

@@ -105,6 +105,7 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
         "passkeys_ready": False,
         "organization_oidc_enabled": True,
         "oauth_providers": [],
+        "ip_consent_providers": [],
         "feedback_enabled": False,
         "platform_connect": True,
         "federation_member_rules": False,
@@ -416,6 +417,7 @@ SURFACE_ROUTE_PREFIXES = {
     "organization_providers": f"{API_ROOT}/organizations/me/provider-keys",
     "organization_sso": f"{API_ROOT}/organizations/me/sso",
     "organization_usage": f"{API_ROOT}/organizations/me/usage",
+    "receipts": f"{API_ROOT}/organizations/me/receipts",
     "subagent_savings": f"{API_ROOT}/organizations/me/subagent-savings",
 }
 

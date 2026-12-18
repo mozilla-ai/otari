@@ -201,10 +201,14 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
                   L{node.depth}
                 </span>
                 <span className="text-right text-mono-caption text-muted">
-                  {formatRelativeTime(obs.startMs, showMs)}
+                  {obs.timing === "unavailable"
+                    ? ""
+                    : formatRelativeTime(obs.startMs, showMs)}
                 </span>
                 <span className="text-right text-mono-caption text-muted">
-                  {formatDuration(obs.endMs - obs.startMs)}
+                  {obs.timing === "unavailable"
+                    ? "Timing unavailable"
+                    : formatDuration(obs.endMs - obs.startMs)}
                 </span>
               </button>
               {isOpen ? (

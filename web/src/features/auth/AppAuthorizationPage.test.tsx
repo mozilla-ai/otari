@@ -539,7 +539,9 @@ it("gives a self-registered client a read-only token with no workspace or limit"
   expect(
     await screen.findByRole("heading", { name: "Connect Claude Code" }),
   ).toBeVisible()
-  expect(screen.getByText(/Otari has not verified this site/)).toBeVisible()
+  expect(
+    await screen.findByText(/Otari has not verified this site/),
+  ).toBeVisible()
   expect(screen.getByText(/cannot change anything or call/)).toBeVisible()
   expect(screen.queryByText("Workspace")).not.toBeInTheDocument()
   expect(

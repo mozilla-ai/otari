@@ -20,6 +20,9 @@ key. Setup stores the key, writes Claude Code's settings for Otari to
 otari claude
 ```
 
+Each launch refreshes `/model` with [all coding models](setup-coding-tools.md#manage-the-model-picker)
+and your personal additions. Use `otari models search <text>` to find more.
+
 Anything after `otari claude` goes to Claude Code unchanged, and a plain
 `claude` behaves as before. On Windows, or without Homebrew, see [Set up coding
 tools with one command](setup-coding-tools.md). Leave out `--tool` to connect

@@ -1,23 +1,3 @@
-"""The maintenance-mode switch: freeze and unfreeze dashboard sign-ins.
-
-Two endpoints under ``/api/v1/settings``, operator-gated like
-the rest of the management API. The state itself, and why it is stored the way
-it is, belongs to ``services/maintenance_mode_service.py``.
-
-It sits here rather than in ``settings.py`` because that module's payload is a
-projection of ``GatewayConfig`` fields, and this is not one: it is deployment
-state with no config field behind it, read per sign-in attempt rather than from
-the running worker's config. ``mail.py`` already sets the precedent for a
-``/api/v1/settings/*`` surface owning its own module.
-
-``GET /api/v1/bootstrap`` publishes the same flag unauthenticated, so the sign-in
-screen can say a deployment is down for maintenance rather than presenting a
-form whose only outcome is a refusal. This pair is what an operator toggles it
-with, and it is separate from the bootstrap because the settings page needs a
-value that changes when the switch is flipped, while the bootstrap is read once
-per page load.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends

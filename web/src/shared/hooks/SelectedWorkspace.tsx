@@ -8,19 +8,29 @@ import {
   useState,
 } from "react"
 
-import type { CallerWorkspaceMembership } from "@/client"
+import type { CallerWorkspace, CallerWorkspaceMembership } from "@/client"
 import {
   isNoOrganizationError,
+  openableWorkspaces,
   useOrganizationContext,
 } from "@/shared/api/organizations"
 
 const STORAGE_KEY = "otari.dashboard.selectedWorkspace"
 
 interface SelectedWorkspace {
-  /** The workspaces the caller belongs to, in the order the server returned. */
+  /**
+   * The workspaces the caller is a member of, in the order the server returned.
+   * For an organization owner or admin that is every one.
+   */
+  workspaces: readonly CallerWorkspace[]
+  /**
+   * The workspaces the caller was added to. `workspaces` is what to list: an
+   * organization owner or admin is a member of more than these. Edition
+   * overlays read this field.
+   */
   memberships: readonly CallerWorkspaceMembership[]
   /** The selected workspace, or null before the context answers. */
-  selected: CallerWorkspaceMembership | null
+  selected: CallerWorkspace | null
   select: (workspaceId: string) => void
   /**
    * How many times `select` has been called. A pick of the workspace already
@@ -40,7 +50,7 @@ interface SelectedWorkspace {
   isSettled: boolean
   /**
    * The context read failed with no answer to fall back on, so `selected` is
-   * null because nothing is known, not because the caller belongs to no
+   * null because nothing is known, not because the caller can open no
    * workspace. A 404 is the answer that there is no organization, not a failure.
    */
   isUnknown: boolean
@@ -55,7 +65,7 @@ function readStored(): string | undefined {
   } catch {
     // Private-mode Safari and a disabled-storage policy both throw here. A
     // remembered workspace is a convenience, so losing it is not worth failing
-    // the shell over; the first membership is picked instead.
+    // the shell over; the first workspace is picked instead.
     return undefined
   }
 }
@@ -63,10 +73,10 @@ function readStored(): string | undefined {
 /**
  * Which workspace the shell is looking at.
  *
- * Seeded from `workspace_memberships` on the organization context, so no extra
+ * Seeded from `workspaces` on the organization context, so no extra
  * request is made to render the switcher. The selection is remembered per
- * browser, and falls back to the first membership when the stored id names a
- * workspace the caller is no longer in (removed from it, or the deployment was
+ * browser, and falls back to the first workspace when the stored id names one
+ * the caller can no longer open (removed from it, or the deployment was
  * rebuilt), which would otherwise leave the switcher pointing at nothing.
  */
 export function SelectedWorkspaceProvider({
@@ -75,19 +85,30 @@ export function SelectedWorkspaceProvider({
   children: ReactNode
 }) {
   const context = useOrganizationContext()
+  const workspaces = useMemo(
+    () => openableWorkspaces(context.data),
+    [context.data],
+  )
   const memberships = useMemo(
     () => context.data?.workspace_memberships ?? [],
     [context.data],
   )
   const [chosen, setChosen] = useState(readStored)
+  // The workspace on screen, kept when a refetched list puts another one first.
+  // Apart from `chosen`, which may name a new workspace not in the list yet.
+  const [shown, setShown] = useState<string | undefined>(undefined)
 
   const selected = useMemo(() => {
-    if (memberships.length === 0) return null
+    if (workspaces.length === 0) return null
     return (
-      memberships.find((membership) => membership.workspace_id === chosen) ??
-      memberships[0]
+      workspaces.find((one) => one.workspace_id === chosen) ??
+      workspaces.find((one) => one.workspace_id === shown) ??
+      workspaces[0]
     )
-  }, [memberships, chosen])
+  }, [workspaces, chosen, shown])
+  if (selected && selected.workspace_id !== shown) {
+    setShown(selected.workspace_id)
+  }
 
   // Write the resolved id back, not the chosen one, so a stale stored id is
   // repaired rather than kept and re-resolved on every load.
@@ -114,6 +135,7 @@ export function SelectedWorkspaceProvider({
     !isNoOrganizationError(context.error)
   const value = useMemo(
     () => ({
+      workspaces,
       memberships,
       selected,
       select,
@@ -123,6 +145,7 @@ export function SelectedWorkspaceProvider({
       isUnknown,
     }),
     [
+      workspaces,
       memberships,
       selected,
       select,
@@ -137,11 +160,12 @@ export function SelectedWorkspaceProvider({
 }
 
 // What a caller outside the provider sees. Not an error: "no workspace
-// selected" is a real state inside the shell too (a caller who belongs to none),
+// selected" is a real state inside the shell too (a caller who can open none),
 // and every consumer already handles it by falling back to the deployment-wide
 // view. A page rendered on its own therefore behaves like one whose switcher has
 // nothing to offer, rather than crashing.
 const NO_WORKSPACE: SelectedWorkspace = {
+  workspaces: [],
   memberships: [],
   selected: null,
   select: () => {},

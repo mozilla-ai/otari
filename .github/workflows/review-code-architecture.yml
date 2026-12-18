@@ -10,11 +10,12 @@ jobs:
   review:
     uses: ./.github/workflows/automation-review.yml
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OTARI_API_KEY: ${{ secrets.OTARI_API_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
     permissions:
       contents: read
       actions: read
-      id-token: write
+      pull-requests: read
     with:
       task: code-architecture
       prompt: .github/prompts/code-architecture-review.prompt.md

@@ -6,6 +6,7 @@ import {
   useCreateOrganization,
   useSwitchOrganization,
 } from "@/shared/api/organizations"
+import { useToast } from "@/shared/hooks/useToast"
 
 // Create an organization and move into it. Two calls, because the server keeps
 // them apart on purpose: creating one does not change which organization the
@@ -22,6 +23,7 @@ export function CreateOrganizationForm({
 }) {
   const create = useCreateOrganization()
   const switchTo = useSwitchOrganization()
+  const toast = useToast()
   const [name, setName] = useState("")
   // Only the second call is left to retry once the first has succeeded, so the
   // organization it returned is held here and the submit becomes that call.
@@ -29,6 +31,16 @@ export function CreateOrganizationForm({
   // is the one failure of this pair an operator cannot undo from the menu.
   const [created, setCreated] = useState<Organization>()
   const trimmed = name.trim()
+  const switchInto = (organization: Organization) =>
+    switchTo.mutate(organization.id, {
+      onSuccess: () => {
+        onClose()
+        toast.show({
+          title: "Organization created",
+          description: organization.name,
+        })
+      },
+    })
   return (
     <FormDialog
       isOpen={isOpen}
@@ -44,7 +56,7 @@ export function CreateOrganizationForm({
       submitLabel={created ? "Switch to organization" : "Create organization"}
       onSubmit={() => {
         if (created) {
-          switchTo.mutate(created.id, { onSuccess: onClose })
+          switchInto(created)
           return
         }
         create.mutate(
@@ -52,7 +64,7 @@ export function CreateOrganizationForm({
           {
             onSuccess: (organization) => {
               setCreated(organization)
-              switchTo.mutate(organization.id, { onSuccess: onClose })
+              switchInto(organization)
             },
           },
         )

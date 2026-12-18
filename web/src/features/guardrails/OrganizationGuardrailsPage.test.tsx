@@ -10,6 +10,7 @@ import type {
 } from "@/client"
 import { OrganizationGuardrailsPage } from "@/features/guardrails/OrganizationGuardrailsPage"
 import { API_ROOT } from "@/shared/api/client"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   organizationContext,
   organizationGuardrail,
@@ -88,7 +89,9 @@ function renderPage() {
   })
   render(
     <QueryClientProvider client={client}>
-      <OrganizationGuardrailsPage />
+      <ToastProvider>
+        <OrganizationGuardrailsPage />
+      </ToastProvider>
     </QueryClientProvider>,
   )
 }
@@ -264,6 +267,30 @@ describe("OrganizationGuardrailsPage", () => {
       expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
         enabled: false,
       }),
+    )
+  })
+
+  it("undoes a pause from its toast", async () => {
+    const calls = mockApi({
+      mandates: [organizationGuardrail({ id: "a", profile: "pii" })],
+    })
+    renderPage()
+
+    const user = userEvent.setup()
+    await pressRowAction(
+      user,
+      "Pause pii",
+      await rowElement("Where they run", "pii"),
+    )
+    expect(await screen.findByText("Mandate paused")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        calls
+          .filter((call) => call.method === "PATCH")
+          .map((call) => call.body),
+      ).toEqual([{ enabled: false }, { enabled: true }]),
     )
   })
 

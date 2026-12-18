@@ -125,13 +125,17 @@ the corresponding startup value after the database is available.
 | `health_checks_enabled` | Offer the Health page and its scheduled checks of the hosted providers' models. Defaults to `true`; startup setting. See [Health checks](health-checks.md). |
 | `mcp_catalog_enabled` | Offer the MCP server catalog. Defaults to `true`; startup setting. See [MCP server catalog](mcp-catalog.md). |
 | `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](vector-stores.md). |
+| `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](vector-stores.md#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](vector-stores.md). |
+| `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](vector-stores.md#search). |
 | `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores (default `true`). Files attached while it is off wait in the queue. See [Ingestion](vector-stores.md#ingestion). |
-| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many files one process ingests at once (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds). |
-| `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, at least 30), and how many tries a file gets before it fails (default 5). A worker stopped at shutdown hands its file back at once, without using up a try. |
-| `vector_store_ingestion_job_timeout_sec` | The longest one try at a file may run (default 1800 seconds, at least 60). A try that runs over is stopped and retried later. |
-| `vector_store_ingestion_max_file_bytes`, `vector_store_ingestion_max_chunks_per_file` | The largest file ingestion reads (default 64 MiB) and the most chunks one file may make (default 20000); a file over either fails as `invalid_file`. |
-| `vector_store_ingestion_embedding_batch` | How many chunks are embedded in one call (default 64), each call one usage row. Otari does not know each provider's cap on inputs per call, so keep this at or below the lowest cap among the models your stores use (Cohere's is 96). |
+| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
+| `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](vector-stores.md#limits). |
+| `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, 60 to 86400), and how many tries a file gets before it fails (default 5, 1 to 50). The clocks of every process sharing the database must agree to well within two thirds of the lease. A worker stopped at shutdown tries to hand its file back at once, without using up a try; if that hand-back fails, the file waits for its lease to run out and the try counts. |
+| `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). A file whose worker died on its last try, or whose last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker deletes them; with ingestion off in every process, they stay. |
+| `vector_store_ingestion_job_timeout_sec` | The longest one try at a file may run (default 1800 seconds, 60 to 86400). A try that runs over is stopped and retried later. |
+| `vector_store_ingestion_max_file_bytes`, `vector_store_ingestion_max_chunks_per_file` | The largest file ingestion reads (default 64 MiB, at most 1 GiB) and the most chunks one file may make (default 20000, at most 200000); a file over either fails as `invalid_file`. |
+| `vector_store_ingestion_embedding_batch` | How many chunks are embedded in one call (default 64, at most 2048), each call one usage row. A batch the model refuses as too long is sent again in parts, each its own call. Otari does not know each provider's cap on inputs per call, so keep this at or below the lowest cap among the models your stores use (Cohere's is 96). |
 | `mcp_catalog_sync` | Whether Otari copies the MCP Registry into the catalog: `off`, `manual` (the default, loaded from **Browse catalog**), or `scheduled`. `off` suits a deployment with no outbound access. |
 | `mcp_catalog_sync_interval_hours` | Hours between syncs when `mcp_catalog_sync` is `scheduled`, from 1 to 720. Defaults to 24. |
 | `organization_oidc_enabled` | Offer organizations their own OIDC sign-in connection: the **Single sign-on** page and its routes. Defaults to `true`; startup setting. `false` removes both, so no organization can configure a connection or sign in through one. Stored connections are kept. See [Single sign-on](sso.md). |
@@ -161,7 +165,7 @@ the corresponding startup value after the database is available.
 | `streaming_first_chunk_hold_ms` | How long the gateway holds a streaming response's status line for the provider's first chunk, so a provider failure before any output gets its own HTTP status, and falls over in a routing policy, rather than ending a `200` in an error event. A slower provider still streams. Defaults to 15000; `0` commits the response as soon as the stream opens. See [Error codes](api-reference.md#error-codes). |
 | `idempotency_retention_sec` | How long a completion sent with an `Idempotency-Key` is kept for a retry to replay. Defaults to a day; `0` ignores the header. Needs `OTARI_SECRET_KEY`, which encrypts the stored response. See [Retrying safely](api-reference.md#retrying-safely). |
 | `inference_max_request_bytes` | The largest request body the Messages, Chat Completions, Responses and Playground chat routes accept, in bytes. A larger one is refused with `413` before it is parsed or sent to a provider. Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by `files_max_bytes` instead. |
-| `provider_request_timeout_seconds` | How long a non-streaming provider call may take, in seconds. Defaults to 600. Connecting stays capped at 5 seconds for providers whose SDK separates the two (Anthropic, OpenAI and OpenAI-compatible, Groq, Cerebras, Together); Bedrock, Gemini, Vertex AI, Mistral and Cohere apply the value as a whole. Without it, Anthropic's SDK refuses a non-streaming request with a large `max_tokens`. Providers with no per-request timeout, and a provider whose `client_args` sets its own `timeout`, keep their client's timeout. |
+| `provider_request_timeout_seconds` | How long a non-streaming provider call may take, in seconds. Defaults to 600. It also bounds each embedding call made to ingest a file into a vector store, whichever the provider, its SDK's retries included. Connecting stays capped at 5 seconds for providers whose SDK separates the two (Anthropic, OpenAI and OpenAI-compatible, Groq, Cerebras, Together); Bedrock, Gemini, Vertex AI, Mistral and Cohere apply the value as a whole. Without it, Anthropic's SDK refuses a non-streaming request with a large `max_tokens`. Providers with no per-request timeout, and a provider whose `client_args` sets its own `timeout`, keep their client's timeout. |
 | `tinfoil_max_output_tokens` | The most a request through the [Tinfoil relay](private-inference-with-tinfoil.md) may generate, which the enclave enforces and Otari holds budget for. Defaults to 16384. A client may ask for less with `X-Tinfoil-Max-Output-Tokens`. |
 | `tinfoil_max_request_bytes` | The largest encrypted request body the Tinfoil relay accepts, in bytes. Defaults to 8 MiB. Otari holds a token of budget per byte, so this also bounds one request's hold. |
 | `tinfoil_connect_timeout_seconds` | How long the Tinfoil relay waits to connect to an enclave. Defaults to 30: Tinfoil can take over 10 seconds to accept a connection. |
@@ -540,8 +544,10 @@ These settings govern how [budgets](budgets.md) are enforced:
 | --- | --- |
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
-| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit, where the catalog does not know the model's own output limit (a request on a model it knows holds that limit). Defaults to 1024. |
+| `budget_estimate_stored_context_tokens` | The input tokens a hold assumes for the stored conversation a Responses turn continues (`previous_response_id`, `conversation` or a stored `prompt`), where the catalog does not know the model's context window. Defaults to 128000. |
 | `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
+| `stream_abandoned_usage_wait_seconds` | How long Otari keeps reading a reasoning model's stream after its client leaves, so the request is billed the usage the provider reports last, hidden reasoning included; a model models.dev does not describe counts as a reasoning model. Stopping such a stream therefore bills the whole answer the provider reports. Nothing read is sent anywhere. When the usage does not arrive in time, `estimate` and `fail` bill the request's hold, its prompt and whole output limit, rather than a measured answer. A model that does not reason is closed at once. Defaults to 60, at most 600, and never past the request's hold: the wait ends 30 seconds (a quarter of a shorter `budget_reservation_ttl_sec`) before the hold expires, counting the time the request has already run, so a request that leaves 840 seconds into a 900-second hold is read on for about 30 seconds; `0` does not read on, so `estimate` and `fail` settle at the hold at once. See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves). |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
 `rate_limit_store`, so with Redis they hold across replicas; see
@@ -1069,6 +1075,40 @@ request's country alone. A refusal names the request's country and never one
 of the account's, nor which country the list left out; the usage row's detail, a
 dropped candidate's operator detail and the log say which.
 
+### IP consent
+
+`ip_consent_providers` lists provider types that serve a person only once they
+have agreed that the deployment stores their IP address:
+
+```yaml
+ip_consent_providers: [openai]
+```
+
+As an environment variable, the list is JSON:
+`OTARI_IP_CONSENT_PROVIDERS='["openai"]'`. Empty, the default, holds no
+provider to it and offers no checkbox.
+
+Each person agrees through an optional checkbox at signup or on the account
+page, and can withdraw it there. Only that checkbox stores an address; see
+[Sign-in](sign-in.md) for what it stores. The access log and the gateway's own
+log lines leave the caller's address out. The agreement is each person's own:
+
+- A key or dashboard session that bills to a person's account, whoever issued
+  it, is held to that person's agreement: the listed providers are closed to it
+  until they agree. Other members of the same organization are not affected.
+- The master key, a service key, and a key that bills to a user with no account,
+  such as a name an operator chose, are not held to it.
+- A call on work a provider already accepted, such as a batch's status, results
+  or cancellation, is not held to it, so withdrawing does not strand that work.
+
+A closed provider is treated the way an unlisted country is: a routing policy
+or catalog id skips its candidates, and a plain model, pass-through call or
+new batch is refused with a `403` and the `ip_consent_required` code. A policy
+left with no usable candidate is refused the same way when agreeing would open
+one of them. The list
+keys on who serves the call, as `provider_supported_countries` does, so it
+covers every instance and hosted provider of that type.
+
 ## Pricing
 
 Pricing keys use `provider:model` or `instance:model`:
@@ -1567,8 +1607,8 @@ Such a model is charged its price for each successful call, streamed or not:
 
 - Token counts are recorded and count toward a token budget, but are not
   priced.
-- A failed call (including a stream that errors or is abandoned) costs
-  nothing.
+- A failed call (including a stream that errors) costs nothing. A stream the
+  client abandons costs the flat amount, since the provider was answering it.
 - The budget reservation holds the flat amount, not a token estimate.
 - An answer that completes without usage, streamed or not, is charged the
   flat amount, so `stream_missing_usage_policy` does not apply.
@@ -1847,12 +1887,14 @@ laptop.
 
 ## Mail
 
-Mail is optional. An invitation that is not emailed returns its accept link, and an invitee new
-to the deployment chooses a password on the page it opens, so members can join
-a deployment with no transport configured. Without mail, signup, email verification, and password
-reset are unavailable. A member who forgot their password gets back in through a password link an
-operator creates from the dashboard's Accounts page and shares with them, or by signing in with a
-provider where one is configured.
+Mail is optional, and what a deployment loses without it depends on how its people sign in. A
+password signup proves the address it claims by a message reaching that mailbox, so with no
+transport password signup, email verification and password reset are all unavailable. A trusted
+sign-in provider proves the address itself, so where one is configured an invited address, or any
+address at all where signup is open, still reaches an account. With neither mail nor a provider,
+the operator the first boot provisions is the only way in. A member who forgot their password gets
+back in through a password link an operator creates from the dashboard's Accounts page and shares
+with them, or by signing in with a provider where one is configured.
 
 SMTP needs the deployment's public URL, a host, and a sender:
 
@@ -1915,25 +1957,21 @@ An invitation link expires after `invitation_expiry_hours` (default `168`, seven
 days). What an inviter and an invitee see is in
 [Invitations](members.md#invitations).
 
-Invitation email is limited over any 24 hours, because it carries text an
-organization chose (its name, the inviter's name) from the deployment's own
-sender, and on a deployment where anyone can create an organization that would
-otherwise make it an open relay. Both limits are counted in `rate_limit_store`,
-so with Redis they hold across replicas, and `null` turns one off:
+Inviting is limited over any 24 hours, because an invitation sends email
+carrying text an organization chose (its name, the inviter's name) from the
+deployment's own sender, and on a deployment where anyone can create an
+organization that would otherwise make it an open relay. The limit is counted in `rate_limit_store`, so
+with Redis it holds across replicas, and `null` turns it off. Under the default `memory` store, and
+while a configured Redis is unreachable, each process counts its own, so a deployment of several
+replicas admits the limit once per replica:
 
 | Setting | Limits | Default |
 | --- | --- | --- |
-| `invitation_mail_limit_per_organization` | Invitation emails one organization sends | 250 |
-| `invitation_mail_limit_per_address` | Invitation emails one address receives, from every organization together | 5 |
+| `invitation_per_address_everywhere_per_day` | Invitations one address may be sent in 24 hours, from every organization together | 5 |
 
-An invitation over a limit is still created, and its link is returned to share
-by hand, as when mail is off: the link costs the deployment nothing, and
-refusing would stop a legitimate admin partway through a bulk invite.
-
-An invitation link can set its invitee's first password, which is what lets
-somebody in on a deployment with no mail and no provider sign-in: the link is
-shared by hand. Without one, a new address waits for an operator's password
-link.
+A request over the limit is refused and no invitation is created, so neither one
+organization re-inviting an address nor several organizations together can flood
+it.
 
 ## Signup
 

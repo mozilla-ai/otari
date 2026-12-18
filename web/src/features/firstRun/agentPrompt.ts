@@ -51,7 +51,7 @@ export function buildAgentPrompt({
 }
 
 /** Installs the `otari` CLI; `otari setup` follows it on the same line. */
-export const CLI_INSTALL = "brew install mozilla-ai/tap/otari"
+const CLI_INSTALL = "brew install mozilla-ai/tap/otari"
 
 /** The one line that installs the CLI and connects this machine to this deployment and region. */
 export function buildCliSetupCommand(baseUrl: string): string {

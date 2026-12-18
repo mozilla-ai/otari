@@ -6,7 +6,6 @@ unchanged on the SQLite file each test stands up. Mail is recorded rather than
 delivered, so an emailed link is read from the message the deployment sent.
 """
 
-import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,12 +17,14 @@ from httpx2 import Response
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
-from _roster_support import SeededMember, seed_member_for_the_operator
+from _roster_support import SeededMember, invited_identity_for_the_operator, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
 from gateway.models.tenancy import OrganizationMemberRole, User
-from gateway.services.password_service import hash_password_async
+from gateway.repositories.tenancy.user_repository import UserRepository
+from gateway.services.password_service import hash_password_async, verify_absent_password_async
+from gateway.services.tenancy import user_service
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_SLUG,
@@ -32,8 +33,6 @@ from gateway.services.tenancy.provisioning_service import (
 
 MASTER_KEY = "sk-test-master"
 PASSWORD = "a-real-password"  # pragma: allowlist secret
-
-_TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 
 def _config(
@@ -287,17 +286,26 @@ def test_signup_on_a_verified_password_account_mails_its_owner_a_notice(
         assert "token=" not in recorded_mail.last.message.text
 
 
-def test_signup_writes_nothing_when_the_address_is_verified_after_its_check(
+def test_signup_writes_nothing_when_a_provider_verifies_the_address_before_the_lock(
     tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def verify_then_hash(password: str) -> str:
+    """A provider sign-in committing before signup locks the identity still leaves the address unclaimed.
+
+    Signup provisions tenancy for the claim in a block that commits, which releases any lock it
+    held, and locks the identity after that. Two rules refuse the claim that follows, the
+    claimability rule read under the lock and the condition on the write itself, so what this proves
+    is the outcome rather than either rule.
+    """
+    provision = OrganizationService.provision_tenancy_for_claim
+
+    async def provision_then_verify(self: OrganizationService, identity: User, **kwargs: Any) -> bool:
+        settled = await provision(self, identity, **kwargs)
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
-        return await hash_password_async(password)
+        return settled
 
     with _client(tmp_path) as client:
         _seed_member(client, tmp_path, email="ada@example.com")
-        # Signup hashes the password between its check and its write.
-        monkeypatch.setattr("gateway.services.tenancy.user_service.hash_password_async", verify_then_hash)
+        monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_verify)
 
         response = _signup(client, email="ada@example.com")
 
@@ -372,21 +380,26 @@ def test_closed_signup_creates_no_identity_for_an_unknown_address(tmp_path: Path
         assert _identity_count(tmp_path) == before
 
 
-def _invite(client: TestClient, *, email: str) -> dict[str, object]:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _invited_identity(client: TestClient, tmp_path: Path, *, email: str) -> str:
+    """Leave an unclaimed identity an invitation wants, and return the invitation's id."""
+    return invited_identity_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'signup-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
-    return response.json()  # type: ignore[no-any-return]
+
+
+def _cancel(client: TestClient, invitation_id: str) -> None:
+    """Cancel an invitation as the operator."""
+    response = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
+    )
+    assert response.status_code == 204, response.text
 
 
 def _lapse_invitations(tmp_path: Path) -> None:
     """Put every invitation's deadline in the past without anyone presenting its token, as an unopened link."""
     engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
     with engine.begin() as connection:
-        connection.execute(text("UPDATE invitation SET expires_at = '2000-01-01 00:00:00'"))
+        connection.execute(text("UPDATE organization_invitation SET expires_at = '2000-01-01 00:00:00'"))
     engine.dispose()
 
 
@@ -394,7 +407,7 @@ def test_closed_signup_claims_an_identity_with_a_pending_invitation(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
 
@@ -403,13 +416,13 @@ def test_closed_signup_claims_an_identity_with_a_pending_invitation(
         )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "lapsed", "removed"])
-def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
+@pytest.mark.parametrize("ending", ["canceled", "lapsed", "removed"])
+def test_closed_signup_refuses_an_identity_no_organization_still_wants(
     tmp_path: Path, recorded_mail: RecordingTransport, ending: str
 ) -> None:
-    """Inviting an address creates its identity, and ending the membership leaves the identity behind.
+    """Ending a membership or an invitation leaves the identity behind, wanted by nobody.
 
-    Claiming it would let somebody an admin revoked or removed sign in to a
+    Claiming it would let somebody an admin canceled or removed sign in to a
     deployment that keeps signup closed, and from there create an organization.
     """
     headers = {"Otari-Key": MASTER_KEY}
@@ -421,12 +434,9 @@ def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
             )
             assert removed.status_code == 200, removed.text
         else:
-            invitation = _invite(client, email="eve@example.com")
-            if ending == "revoked":
-                revoked = client.delete(
-                    f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}", headers=headers
-                )
-                assert revoked.status_code == 200, revoked.text
+            invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
+            if ending == "canceled":
+                _cancel(client, invitation_id)
             else:
                 _lapse_invitations(tmp_path)
 
@@ -743,21 +753,13 @@ def _organization_ids(tmp_path: Path, *, email: str) -> tuple[str | None, str | 
     )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "removed"])
 def test_open_signup_gives_an_identity_nobody_still_wants_an_organization_of_its_own(
-    tmp_path: Path, recorded_mail: RecordingTransport, ending: str
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """What a new address gets, rather than an account pointed at an organization that let it go."""
     with _client(tmp_path, open_signup=True) as client:
-        if ending == "revoked":
-            invitation = _invite(client, email="ada@example.com")
-            client.delete(
-                f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-                headers={"Otari-Key": MASTER_KEY},
-            )
-        else:
-            seeded = _seed_member(client, tmp_path, email="ada@example.com")
-            _remove(client, str(seeded.organization_member_id))
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        _remove(client, str(seeded.organization_member_id))
         inviting_organization = _master_key_organization_id(client)
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
@@ -781,11 +783,7 @@ def test_open_signup_gives_an_identity_nobody_still_wants_its_own_organization_t
 ) -> None:
     """The third way to claim an address follows the same rule as the signup form and a provider."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
         inviting_organization = _master_key_organization_id(client)
         requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         assert requested.status_code == 200, requested.text
@@ -819,11 +817,7 @@ def test_a_reset_claim_whose_link_expires_while_its_organization_is_founded_is_r
 
     monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_expire)
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
         _, reset_mail = recorded_mail.sent_during(
             lambda: client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         )
@@ -843,7 +837,7 @@ def test_open_signup_leaves_a_pending_invitee_where_the_invitation_is(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
         before = _organization_ids(tmp_path, email="ada@example.com")
 
         _captured_verification_link(recorded_mail, client, email="ada@example.com")
@@ -906,15 +900,10 @@ def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verif
 ) -> None:
     """Signup claimed the address while the invitation waited; verifying it is when nobody wants it any more."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
+        invitation_id = _invited_identity(client, tmp_path, email="ada@example.com")
         inviting_organization = _master_key_organization_id(client)
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
-        assert _organization_ids(tmp_path, email="ada@example.com")[0] == inviting_organization
-        revoked = client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
-        assert revoked.status_code == 200, revoked.text
+        _cancel(client, invitation_id)
 
         verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert verified.status_code == 200, verified.text
@@ -930,19 +919,14 @@ def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verif
 def test_open_signup_gives_a_removed_unproved_member_its_own_organization_when_a_reset_proves_the_address(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
-    """A password chosen from an invitation link does not prove the address; the reset is what claims it."""
-    with _client(tmp_path, open_signup=True, mail_ready=False) as client:
-        # A deployment that cannot deliver hands the link back for the inviter to pass on.
-        invitation = _invite(client, email="ada@example.com")
-        accept_link = str(invitation["accept_link"])
-        match = _TOKEN_IN_LINK.search(accept_link)
-        assert match, accept_link
-        accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": match.group(1), "password": PASSWORD})
-        assert accepted.status_code == 200, accepted.text
-        inviting_organization = _master_key_organization_id(client)
-        _remove(client, str(invitation["organization_member_id"]))
-
+    """A password chosen at signup does not prove the address; the reset is what claims it."""
     with _client(tmp_path, open_signup=True) as client:
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
+        assert signed_up.status_code == 200, signed_up.text
+        inviting_organization = _master_key_organization_id(client)
+        _remove(client, str(seeded.organization_member_id))
+
         token = _reset_token(client, recorded_mail, email="ada@example.com")
         confirmed = client.post(
             f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": "another-password"}
@@ -1028,15 +1012,19 @@ def test_removal_clears_the_active_organization_and_the_next_read_chooses(
         assert context.json()["organization"]["id"] == created.json()["id"]
 
 
-def _signup_origin(tmp_path: Path, *, email: str) -> tuple[str | None, str | None]:
-    """The address and country the account's signup recorded."""
+def _ip_consent(tmp_path: Path, *, email: str) -> tuple[bool, str | None, str | None, str | None, str | None]:
+    """Whether the account holds IP consent, the address and country it records, and the signup columns."""
     engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
     with engine.begin() as connection:
         row = connection.execute(
-            text('SELECT signup_ip, signup_country FROM "user" WHERE email = :email'), {"email": email}
+            text(
+                "SELECT ip_consented_at, consent_ip, consent_country, signup_ip, signup_country "
+                'FROM "user" WHERE email = :email'
+            ),
+            {"email": email},
         ).one()
     engine.dispose()
-    return row.signup_ip, row.signup_country
+    return row.ip_consented_at is not None, row.consent_ip, row.consent_country, row.signup_ip, row.signup_country
 
 
 def _client_at(tmp_path: Path, host: str) -> TestClient:
@@ -1045,7 +1033,21 @@ def _client_at(tmp_path: Path, host: str) -> TestClient:
     return TestClient(app, client=(host, 50000))
 
 
-def test_signup_records_the_address_and_country_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+def test_signup_with_ip_consent_records_the_address_and_country(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            headers={"CF-IPCountry": "de"},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, "203.0.113.7", "DE", None, None)
+
+
+def test_signup_without_ip_consent_stores_no_address(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client_at(tmp_path, "203.0.113.7") as client:
         response = client.post(
             f"{API_ROOT}/auth/signup",
@@ -1054,21 +1056,124 @@ def test_signup_records_the_address_and_country_it_came_from(tmp_path: Path, rec
         )
         assert response.status_code == 200, response.text
 
-    assert _signup_origin(tmp_path, email="ada@example.com") == ("203.0.113.7", "DE")
+    assert _ip_consent(tmp_path, email="ada@example.com") == (False, None, None, None, None)
 
 
-def test_signup_records_no_origin_it_cannot_read(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+def test_signup_with_ip_consent_records_no_origin_it_cannot_read(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
     """No country source, and a client the server names by something other than an IP address."""
     with _client(tmp_path, open_signup=True) as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+        )
+        assert response.status_code == 200, response.text
 
-    assert _signup_origin(tmp_path, email="ada@example.com") == (None, None)
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, None, None, None, None)
 
 
-def test_a_repeated_signup_keeps_the_first_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
-    with _client_at(tmp_path, "203.0.113.7") as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
-    with _client_at(tmp_path, "198.51.100.9") as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
+def test_a_refused_repeat_signup_keeps_the_first_consent(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    for host in ("203.0.113.7", "198.51.100.9"):
+        with _client_at(tmp_path, host) as client:
+            client.post(
+                f"{API_ROOT}/auth/signup",
+                json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            )
 
-    assert _signup_origin(tmp_path, email="ada@example.com")[0] == "203.0.113.7"
+    assert _ip_consent(tmp_path, email="ada@example.com")[1] == "203.0.113.7"
+
+
+def test_signup_hashes_the_password_before_it_takes_the_identity_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claiming an identity must not hash a password while holding the identity's row lock.
+
+    The KDF is slow by design, and on SQLite that row lock is the engine's one write lock, so
+    hashing under it holds every other writer in the deployment off for the length of a hash and
+    a waiter can exhaust the driver's busy timeout. The hash is therefore taken before the
+    transaction that locks the row, as ``set_password`` and ``verify_email`` already do.
+    """
+    events: list[str] = []
+    take_the_lock = UserRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        events.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: UserRepository, user_id: uuid.UUID) -> None:
+        events.append("lock")
+        await take_the_lock(self, user_id)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(UserRepository, "lock", record_the_lock)
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        claimed = _signup(client, email="ada@example.com", full_name="Ada Lovelace")
+
+    assert claimed.status_code == 200, claimed.text
+    assert "hash" in events, f"the claim did not hash a password: {events}"
+    assert "lock" in events, f"the claim did not lock the identity: {events}"
+    assert events.index("hash") < events.index("lock"), (
+        f"the password was hashed while the identity's lock was held: {events}"
+    )
+
+
+def test_a_refused_signup_pays_for_exactly_one_password_hash(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal costs one KDF, the same as a claim, so wall-clock time does not reveal the answer.
+
+    Moving the claim's hash above the transaction put it on the refusal path too, so the refusal
+    stopped paying a second time. One either way is the property; two would make a refusal the
+    slower answer and a refusal nobody can time is the point.
+    """
+    paid: list[str] = []
+
+    async def record_the_hash(password: str) -> str:
+        paid.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_dummy(password: str) -> bool:
+        paid.append("absent")
+        return await verify_absent_password_async(password)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_dummy)
+
+    with _client(tmp_path) as client:
+        refused = _signup(client, email="nobody@example.com")
+
+    assert refused.status_code == 200
+    assert recorded_mail.sent == []
+    assert len(paid) == 1, f"a refusal must cost one KDF, the same as a claim: {paid}"
+
+
+def test_a_lapsed_verification_link_is_refused_without_proving_the_password(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proving the password is the slow step, so a link that cannot succeed must not pay for one.
+
+    The proof sits above the identity's lock because on SQLite that lock is the engine's one
+    write lock, and holding it across the proof would hold every other writer off. Above the
+    lock it is also above the refusals the row alone decides, so this holds the expiry check to
+    its place in front of the proof.
+    """
+
+    async def refuse_to_prove(_password: str, _hashed: str) -> bool:
+        raise AssertionError("a lapsed link is refused before the password is proved")
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE \"user\" SET email_verification_token_expires_at = '2000-01-01 00:00:00'"))
+        engine.dispose()
+
+        monkeypatch.setattr(user_service, "verify_password_async", refuse_to_prove)
+        refused = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
+
+    assert refused.status_code == 400, refused.text

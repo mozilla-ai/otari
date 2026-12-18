@@ -1,8 +1,3 @@
-"""The web provider client: one per app, built and closed by the lifespan (decision 55).
-
-Every route that calls a web provider takes the app's client through ``get_web_provider_client``.
-"""
-
 import asyncio
 from collections.abc import Iterator
 from pathlib import Path
@@ -38,7 +33,6 @@ def _clean_process_globals() -> Iterator[None]:
 
 
 def _app(tmp_path: Path) -> tuple[FastAPI, list[httpx.AsyncClient]]:
-    """An app with a route that records the client each request gets."""
     app = create_app(GatewayConfig(database_url=f"sqlite:///{tmp_path / 'client.db'}", master_key="sk-test-master"))
     served: list[httpx.AsyncClient] = []
 
@@ -60,7 +54,6 @@ def test_the_lifespan_builds_one_client_that_every_request_gets_and_closes_it(tm
     first, second = served
     assert first is second is built
     assert built.is_closed
-    # Removed as well as closed, so a route served after shutdown fails plainly.
     assert not hasattr(app.state, "web_provider_client")
 
 
@@ -71,7 +64,6 @@ def test_an_app_whose_lifespan_is_not_running_has_no_client() -> None:
 
 
 def test_the_tool_ports_read_the_client_without_depending_on_it(tmp_path: Path) -> None:
-    """Every completion route takes the tool ports, so one that runs no web tool must not need the client."""
     app, _ = _app(tmp_path)
     with TestClient(app):
         assert (
@@ -82,7 +74,6 @@ def test_the_tool_ports_read_the_client_without_depending_on_it(tmp_path: Path) 
 
 
 def _through(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[dict[str, Any]]:
-    """Build the client with ``handler`` as its transport, recording what it was built with."""
     built: list[dict[str, Any]] = []
     real = httpx.AsyncClient
 
@@ -114,7 +105,6 @@ async def test_a_cookie_a_provider_sets_never_rides_on_the_next_call(monkeypatch
 
 @pytest.mark.asyncio
 async def test_the_client_caps_no_connections_and_keeps_20_idle(monkeypatch: pytest.MonkeyPatch) -> None:
-    """httpx's default of 100 would queue a burst of calls into pool timeouts."""
     built = _through(monkeypatch, lambda _request: httpx.Response(200))
     await build_web_provider_client().aclose()
     (kwargs,) = built
@@ -133,7 +123,6 @@ async def test_a_tenants_endpoint_is_dialed_as_an_owned_endpoint_and_others_on_t
 
 @pytest.mark.asyncio
 async def test_the_owned_endpoint_client_keeps_no_cookie() -> None:
-    """It serves every tenant's endpoints, so it keeps no cookie, as the shared client does not."""
     client = owned_endpoint_http_client()
     request = httpx.Request("GET", "https://provider.example/search")
     client.cookies.extract_cookies(httpx.Response(200, headers={"set-cookie": "session=tenant-a"}, request=request))
@@ -143,7 +132,6 @@ async def test_the_owned_endpoint_client_keeps_no_cookie() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("api_base", ["https://10.0.0.7/v1", "https://169.254.169.254/v1"])
 async def test_a_fetch_on_a_tenants_internal_endpoint_is_refused_at_the_call(api_base: str) -> None:
-    """A key stored before its endpoint was checked, or a name re-pointed since, still reaches no internal address."""
     sent: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

@@ -1,28 +1,5 @@
-"""What a span was about, sealed at rest under a data key from :class:`ContentKeyPort`.
-
-The one place that knows how content is sealed. A sealed value reads::
-
-    otc1.<wrapper>.<wrapped data key>.<nonce + AES-256-GCM ciphertext>
-
-each part url-safe base64. The data key is made for the session, which the
-key source binds (KMS as encryption context), and the ciphertext is
-authenticated with the workspace, the trace and the span as associated data.
-So a value copied onto another span, another session or another workspace
-opens as nothing.
-
-A value without the ``otc1.`` prefix is a bare ``OTARI_SECRET_KEY`` Fernet token,
-the form content was stored in before; it opens as it always did. Its payload
-names only its workspace and its span, so that form is bound to those two and
-not to its session.
-
-Each session has data keys of its own, made for its workspace and itself (KMS
-binds both as encryption context), so a key that leaked would open one session.
-Data keys are cached, so a busy session costs its key source one call every
-few minutes rather than one a span: one write key per session, reused for
-``_KEY_MAX_AGE_S`` or ``_WRITE_KEY_MAX_USES`` seals, and an LRU of opened
-keys, each held for ``_KEY_MAX_AGE_S``. After the key source fails for lack of reach or permission, it is not
-asked again for ``_PAUSE_AFTER_FAILURE_S``: content is dropped, or reads back
-empty, rather than every batch waiting on a source that is down.
+"""A value without the otc1. prefix is a bare OTARI_SECRET_KEY Fernet token, bound only to its
+workspace and span, not its session.
 """
 
 import asyncio
@@ -54,13 +31,11 @@ _KEY_MAX_AGE_S = 300.0
 _WRITE_KEY_MAX_USES = 10_000
 _KEY_CACHE_SIZE = 4_096
 _PAUSE_AFTER_FAILURE_S = 30.0
-# Well inside the trace writer's batch time limit, so a slow key source leaves
-# the batch time to store its spans without their content.
+# Well inside the trace writer's batch time limit, so a slow key source leaves time to store spans
+# without their content.
 _KEY_SOURCE_BUDGET_S = 1.5
-# New data keys one workspace may ask the key source for: a burst, then a steady rate.
-# One export can name a thousand sessions, each needing a key of its own, and the key
-# source's quota is shared by every workspace; past this a workspace's new sessions are
-# stored without content rather than throttling everyone else's capture.
+# The key source's quota is shared by every workspace; past this burst a workspace's new sessions
+# are stored without content.
 _NEW_KEYS_BURST = 64.0
 _NEW_KEYS_PER_S = 1.0
 # The session the startup check makes a data key for, which no export can name.
@@ -82,14 +57,11 @@ UNOPENED = Counter(
 )
 
 
-# A session: the workspace it is in and its trace id. Each has data keys of its own.
 Session = tuple[uuid.UUID, str]
 
 
 @dataclass(frozen=True)
 class SealItem:
-    """One span's content, and the row it is sealed for."""
-
     content: Mapping[str, str]
     workspace_id: uuid.UUID
     trace_id: str
@@ -104,18 +76,8 @@ class _WriteKey:
 
 
 class SpanContent:
-    """Seals and opens span content under the data keys ``keys`` makes and opens.
-
-    One per process, so its caches serve every request and the trace writer.
-    A batch fetches the keys it lacks all at once and waits for them at most
-    ``_KEY_SOURCE_BUDGET_S`` in all, so a slow source costs a batch its content
-    and never the batch, however many workspaces it spans. Writing and reading
-    pause apart, and reading pauses per wrapper: a read that fails does not stop
-    capture, nor a write reads, nor one wrapper's outage the rows of another.
-    Expired keys are
-    dropped on every call and by a timer of their own, so an idle process holds
-    none past its age; dropping a reference cannot make Python overwrite the
-    bytes, which stay in memory until reused.
+    """Dropping a reference cannot make Python overwrite the bytes, which stay in memory until
+    reused.
     """
 
     def __init__(self, keys: ContentKeyPort | None) -> None:
@@ -125,17 +87,14 @@ class SpanContent:
         self._write_paused_until = 0.0
         self._read_paused_until: dict[str, float] = {}
         self._sweep: asyncio.TimerHandle | None = None
-        # Per workspace: new keys it may still ask for, and when that was last topped up.
         self._new_key_allowance: dict[uuid.UUID, tuple[float, float]] = {}
         self._check_failure: ContentKeyError | None = None
 
     @classmethod
     def disabled(cls) -> "SpanContent":
-        """One that seals nothing and opens only legacy values, for work that never reads content."""
         return cls(None)
 
     def clear(self) -> None:
-        """Drop every cached key, as the process stops."""
         self._write_keys.clear()
         self._open_keys.clear()
         self._new_key_allowance.clear()
@@ -144,23 +103,15 @@ class SpanContent:
             self._sweep = None
 
     def close(self) -> None:
-        """Drop every cached key and release the key source, as the process stops."""
         self.clear()
         if self._keys is not None:
             self._keys.close()
 
     @property
     def sealing(self) -> bool:
-        """Whether a key source to seal new content with is configured, and has made a key since any failed check."""
         return self._keys is not None and self._keys.wrapper is not None and self._check_failure is None
 
     async def check(self) -> ContentKeyError | None:
-        """Make a data key and open it again, for a session no export names; why that failed, or None.
-
-        Run at startup, so a key the deployment cannot use is reported then rather
-        than only as content that is quietly not kept. Until a key is next made,
-        :attr:`sealing` answers no.
-        """
         self._check_failure = await self._try_keys()
         return self._check_failure
 
@@ -181,17 +132,10 @@ class SpanContent:
     async def seal(
         self, content: Mapping[str, str], *, workspace_id: uuid.UUID, trace_id: str, span_id: str
     ) -> str | None:
-        """The span's content sealed for its row; None when there is none, or it could not be sealed."""
         [sealed] = await self.seal_many([SealItem(content, workspace_id, trace_id, span_id)])
         return sealed
 
     async def seal_many(self, items: Sequence[SealItem]) -> list[str | None]:
-        """Each item's content sealed for its row, in order; None where there is none or it could not be sealed.
-
-        Each session has data keys of its own. The keys the batch lacks are fetched
-        together, under one deadline for the batch; an item whose session's key is
-        not in hand by then is not sealed.
-        """
         keys = self._keys
         if keys is None or keys.wrapper is None:
             return [None] * len(items)
@@ -222,11 +166,6 @@ class SpanContent:
     async def _write_keys_for(
         self, keys: ContentKeyPort, sessions: Sequence[Session]
     ) -> tuple[dict[Session, DataKey], str, set[Session]]:
-        """A write key for each session that has one cached or gets one in time.
-
-        Also why the others went without, and which went without because their
-        workspace had asked for its share of new keys.
-        """
         held: dict[Session, DataKey] = {}
         missing: list[Session] = []
         for session in sessions:
@@ -273,7 +212,6 @@ class SpanContent:
         return held, "unavailable", limited
 
     def _allow_new_key(self, workspace_id: uuid.UUID) -> bool:
-        """Take one of the workspace's new keys, if it has one left."""
         now = monotonic()
         level, at = self._new_key_allowance.get(workspace_id, (_NEW_KEYS_BURST, now))
         level = min(_NEW_KEYS_BURST, level + (now - at) * _NEW_KEYS_PER_S)
@@ -299,12 +237,8 @@ class SpanContent:
         span_id: str,
         keys_opened: dict[tuple[str, bytes, Session], bytes] | None = None,
     ) -> dict[str, str]:
-        """The content sealed for this row; empty when none was, or it cannot be opened.
-
-        ``keys_opened``, where given, stands in for the shared cache: the keys this
-        one reading opened, so each is asked of the key source afresh, once, and is
-        kept by nobody after. Break-glass reads this way, so every opening is a call
-        the key source records.
+        """keys_opened asks the key source afresh for each key and keeps none, so every break-glass
+        opening is a call the key source records.
         """
         if not sealed:
             return {}
@@ -346,7 +280,6 @@ class SpanContent:
         session: Session,
         keys_opened: dict[tuple[str, bytes, Session], bytes] | None = None,
     ) -> bytes | None:
-        """The opened key; None when it is not cached and the source is paused."""
         if self._keys is None:
             raise ContentKeyError("unavailable", "no content key is configured")
         cache_key = (wrapper, wrapped, session)
@@ -373,13 +306,11 @@ class SpanContent:
         return data_key
 
     def _prune(self) -> None:
-        """Drop every key past its age, written or opened."""
         now = monotonic()
         for session in [key for key, held in self._write_keys.items() if now - held.made_at >= _KEY_MAX_AGE_S]:
             del self._write_keys[session]
         for cache_key in [k for k, (_, at) in self._open_keys.items() if now - at >= _KEY_MAX_AGE_S]:
             del self._open_keys[cache_key]
-        # A workspace whose allowance has refilled is as good as one never seen.
         refilled = [
             workspace_id
             for workspace_id, (level, at) in self._new_key_allowance.items()
@@ -389,7 +320,6 @@ class SpanContent:
             del self._new_key_allowance[workspace_id]
 
     def _schedule_sweep(self) -> None:
-        """Wake when the oldest held key reaches its age, so none outlives it by more than a sweep's delay."""
         if self._sweep is not None:
             return
         made = [held.made_at for held in self._write_keys.values()] + [at for _, at in self._open_keys.values()]
@@ -413,18 +343,14 @@ class SpanContent:
         return monotonic() < self._read_paused_until.get(wrapper, 0.0)
 
     def _write_failed(self, exc: ContentKeyError) -> None:
-        """Stop asking the wrapper new keys are made with, which would fail every span the same way."""
         if exc.reason == "rejected":
             return
         self._write_paused_until = monotonic() + _PAUSE_AFTER_FAILURE_S
         _log_failure("sealed", exc)
 
     def _read_failed(self, exc: ContentKeyError, wrapper: str) -> None:
-        """Stop asking the one wrapper that failed.
-
-        Per wrapper, because a deployment opens rows of every wrapper it has
-        configured and one of them being down says nothing about the others.
-        Apart from writing, because one bad read must not stop capture.
+        """Per wrapper, because one wrapper being down says nothing about others; apart from
+        writing, because one bad read must not stop capture.
         """
         if exc.reason == "rejected":
             return
@@ -448,7 +374,6 @@ def _collect(task: "asyncio.Future[Any]") -> None:
 
 
 async def _within_budget[T](call: Awaitable[T]) -> T:
-    """A key source's answer, or ``unavailable`` once it has taken longer than a batch can spare."""
     try:
         return await asyncio.wait_for(call, timeout=_KEY_SOURCE_BUDGET_S)
     except TimeoutError:
@@ -456,7 +381,6 @@ async def _within_budget[T](call: Awaitable[T]) -> T:
 
 
 def _context(workspace_id: uuid.UUID, trace_id: str) -> dict[str, str]:
-    """What a data key is bound to: KMS opens it for this session of this workspace and no other."""
     return {"otari:purpose": _PURPOSE, "otari:workspace": str(workspace_id), "otari:session": trace_id}
 
 
@@ -487,10 +411,8 @@ def _allowed(content: object) -> dict[str, str]:
 
 
 def _open_legacy(sealed: str, *, workspace_id: uuid.UUID, span_id: str) -> dict[str, str]:
-    """A bare Fernet token, as content was sealed before data keys, naming its row in the payload.
-
-    NOTE: the payload names the workspace and the span and not the session, so this
-    form is bound to those two alone. It takes no session argument for that reason.
+    """The payload names the workspace and the span, not the session, so this form is bound to those
+    two alone.
     """
     try:
         payload = json.loads(decrypt_secret(sealed))

@@ -19,12 +19,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from any_vector import Eq, ProviderError
+from any_vector import In, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
+from gateway.models.vector_stores import VectorStore
 from gateway.services.secret_box import generate_secret_key
 
 from .conftest import ALL_KEY_SCOPES, MODEL_NAME
@@ -181,7 +182,7 @@ def test_a_streamed_request_searches_after_its_headers_are_sent(
     assert len(_usage_rows(test_db)) == 1
 
 
-def test_the_declared_filter_reaches_the_database_and_the_models_arguments_do_not(
+def test_the_declared_filter_picks_the_files_and_the_models_arguments_do_not(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -190,7 +191,7 @@ def test_the_declared_filter_reaches_the_database_and_the_models_arguments_do_no
     store: str,
     test_db: Session,
 ) -> None:
-    people, _ = _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)], attributes={"team": "people"})
+    people, generation = _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)], attributes={"team": "people"})
     _add_file(test_db, fake_db, store, [Chunk("Sales targets.", 0.9)], attributes={"team": "sales"})
     other = _new_store(client, api_key_header, "other")
     _add_file(test_db, fake_db, other, [Chunk("Another store's secret.", 0.99)])
@@ -209,8 +210,9 @@ def test_the_declared_filter_reaches_the_database_and_the_models_arguments_do_no
     assert _SENTENCE in text and people in text
     assert "Sales targets." not in text
     assert "Another store's secret." not in text
+    # Search matches the filter on Otari's records, so the database is asked for the people file's chunks alone.
     assert [search_filter for _kind, _limit, search_filter in fake_db.state.searches] == [
-        Eq(key="team", value="people")
+        In(key="ingestion_id", values=[str(generation)])
     ]
 
 
@@ -422,12 +424,16 @@ def _service_key(client: TestClient, master_key_header: dict[str, str], *, budge
 def test_the_embedding_is_billed_to_the_requests_end_user_under_their_budget(
     client: TestClient,
     master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
     embeddings: Embeddings,
     store: str,
     test_db: Session,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    # The service key belongs to another user, so it reaches the store once it is shared.
+    shared = client.post(f"{_STORES}/{store}", json={"visibility": "workspace"}, headers=api_key_header)
+    assert shared.status_code == 200, shared.text
     # The chat model is unpriced, so the request itself fits the end user's budget; the embedding does not.
     priced = client.post(
         f"{API_ROOT}/pricing",
@@ -498,6 +504,11 @@ def test_each_embedding_model_is_embedded_once_and_a_failing_store_leaves_the_ot
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
     _add_file(test_db, fake_db, same, [Chunk("Book travel two weeks ahead.", 0.8)])
     _add_file(test_db, fake_db, large, [Chunk("From the large store.", 0.8)])
+    # The helper pins a store to the small model, as ingestion would have; this one was made with the large.
+    large_row = test_db.get(VectorStore, large)
+    assert large_row is not None
+    large_row.embedding_target = "openai:text-embedding-3-large"
+    test_db.commit()
     failing = f"otari_{large}_v1"
     ranked = SearchFakeDatabase._ranked
 

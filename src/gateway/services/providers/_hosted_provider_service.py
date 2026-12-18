@@ -1,19 +1,5 @@
-"""The providers this deployment serves hosted inference on, and the models it offers on them.
-
-Encrypted upstream credentials, each under a name requests address, serving a
-request that brings no credential of its own and names no configured instance.
-The operator surface administers the rows; the runtime path reads one back to
-serve a request. Both go through this service, so the "never return the key"
-rule has one home.
-
-The providers are the stored rows merged with the ``hosted_providers:`` block
-(``_hosted_sources``), a row winning over an entry of the same name. An
-entry is never written or encrypted, so the API can read one but not change it;
-its models are administered as a stored provider's are.
-
-No transaction is open across an upstream dial or across the dataset walk that
-resolves community defaults: every use case reads in one block, dials, then
-writes in another.
+"""No transaction is open across an upstream dial or the dataset walk: every use case reads in one
+block, dials, then writes in another.
 """
 
 import dataclasses
@@ -153,13 +139,6 @@ OrganizationExists = Callable[[uuid.UUID], Awaitable[bool]]
 
 @dataclass(frozen=True)
 class ConfiguredProviderImports:
-    """What one start did with the ``providers:`` entries of config.yml.
-
-    ``imported`` were copied onto hosted providers now; ``already`` were copied
-    by an earlier start, so config.yml no longer serves them; ``kept`` maps
-    each entry config.yml still serves to why a hosted provider cannot hold it.
-    """
-
     imported: list[str]
     already: list[str]
     kept: dict[str, str]
@@ -167,20 +146,11 @@ class ConfiguredProviderImports:
 
 @dataclass(frozen=True)
 class HostedConfigAudit:
-    """What boot reports about the ``hosted_providers:`` block.
-
-    ``shadowed`` names the entries a stored row of the same name wins
-    over; ``unknown_restrictions`` maps an entry to the organization its
-    restriction names and the deployment does not hold.
-    """
-
     shadowed: list[str]
     unknown_restrictions: dict[str, uuid.UUID]
 
 
 class HostedProviderService:
-    """Configure the deployment's hosted providers, and resolve one to serve a request."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -198,17 +168,6 @@ class HostedProviderService:
         metadata_overrides: ModelMetadataOverrideService,
         serving: HostedServingBuilder,
     ) -> None:
-        """Bind the unit of work and the collaborators this service composes.
-
-        ``sources`` is the merged view of the stored rows and the configured
-        entries, read over ``providers``. Rates are read and written through
-        ``pricing``, the pricing domain's service on the same unit of work.
-        ``live_byo_pairs`` answers which
-        organizations hold a live key for each of the given providers, and
-        ``organization_exists`` whether the deployment holds an organization a
-        restriction names; callables, because the rows they read are another
-        domain's. ``serving`` builds the resolver a request's candidates share.
-        """
         self.metadata_overrides = metadata_overrides
         self.uow = uow
         self.config = config
@@ -242,10 +201,6 @@ class HostedProviderService:
         )
 
     async def list_providers(self, *, skip: int = 0, limit: int = 100) -> HostedProvidersPublic:
-        """One page of hosted providers by name, enabled or not, stored and configured alike.
-
-        Merged in memory: an operator configures them by hand, so there are few.
-        """
         async with self.uow:
             sources = await self.sources.all()
             shown = sources[skip : skip + limit]
@@ -261,23 +216,8 @@ class HostedProviderService:
     async def create_provider(
         self, request: HostedProviderCreateRequest, *, switch_on_listed: bool = False
     ) -> HostedProviderPublic:
-        """Configure a provider, offering everything it lists on the new key.
-
-        A name the configuration already defines may be created too, and the
-        row then wins over the entry. A provider that will not list yields a
-        provider with no models rather than a failed create: the credential may
-        still be right for dispatch. ``switch_on_listed`` switches on every
-        model it lists whether or not something prices it, for a provider that
-        already served them elsewhere.
-
-        Raises:
-            HostedProviderUnknownProviderError: ``provider`` names no any-llm implementation.
-            HostedProviderInvalidNameError: ``name`` cannot name a hosted provider.
-            HostedProviderApiKeyMissingError: no key, for a provider that needs one at its default endpoint.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or its port cannot be parsed.
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
-            HostedProviderUnknownOrganizationError: the restriction names no organization here.
-            HostedProviderAlreadyExistsError: a hosted provider of that name is already configured.
+        """A provider that will not list yields one with no models rather than a failed create,
+        since the credential may still be right for dispatch.
         """
         implementation = normalize_provider(request.provider)
         name = normalize_name(request.name, implementation)
@@ -332,7 +272,6 @@ class HostedProviderService:
             )
         remember_hosted_name(name, implementation)
         remember_hosted_zero_data_retention(name, row.zero_data_retention)
-        # Where the provider keeps data, for a workspace that accepts only some locations.
         try:
             await refresh_hosted_name_index(self.uow, self.config)
         except Exception:
@@ -342,26 +281,8 @@ class HostedProviderService:
         return public
 
     async def update_provider(self, provider: str, request: HostedProviderUpdateRequest) -> HostedProviderPublic:
-        """Rotate the key, repoint the base, change the extras, or toggle a provider.
-
-        A field left unset is left alone. An empty ``api_base`` clears the
-        endpoint back to the provider's default. ``api_key`` null removes the
-        key, where the provider can be served without one. ``client_args``
-        omitted is left alone, null clears, and an entry echoed back as the
-        mask keeps the stored value. The restriction reads the same way:
-        omitted keeps it, null lifts it, and so do the supported countries and
-        the two policy links.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedProviderReadOnlyError: the provider is defined in configuration.
-            HostedProviderUnknownOrganizationError: the restriction names no organization here.
-            HostedProviderUnsafeApiBaseError: ``api_base`` is refused by the SSRF gate, or its port cannot be parsed.
-            HostedProviderApiBaseMaskedError: ``api_base`` carries the mask but is not the stored one echoed back.
-            HostedProviderKeyRequiredError: the base moves to another origin and no key came with it.
-            HostedProviderApiKeyMissingError: the change leaves no key on a provider that needs one.
-            HostedProviderClientArgsUnreadableError: a masked entry has nothing stored to keep.
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
+        """``client_args`` omitted is left alone, null clears, and an entry echoed back as the mask
+        keeps the stored value.
         """
         api_base = normalize_api_base(request.api_base)
         if request.api_base is not None:
@@ -384,8 +305,8 @@ class HostedProviderService:
                     and row.encrypted_api_key is not None
                     and not removes_key
                 ):
-                    # The stored key would otherwise be sent to an endpoint the
-                    # operator chose without ever having to know the key.
+                    # Otherwise the stored key would be sent to an operator-chosen endpoint without
+                    # the operator having to know it.
                     raise HostedProviderKeyRequiredError
                 row.api_base = api_base
             if encrypted is not None and request.api_key is not None:
@@ -433,36 +354,18 @@ class HostedProviderService:
         return public
 
     async def add_region(self, provider: str, request: HostedProviderRegionCreateRequest) -> HostedProviderPublic:
-        """Add a region the provider serves from, and answer the provider as it now is.
-
-        Raises:
-            The errors :meth:`HostedProviderRegions.add` names.
-        """
         return await self._public_by_name(await self.region_changes.add(provider, request))
 
     async def update_region(
         self, provider: str, slug: str, request: HostedProviderRegionUpdateRequest
     ) -> HostedProviderPublic:
-        """Change one region of the provider, and answer the provider as it now is.
-
-        Raises:
-            The errors :meth:`HostedProviderRegions.update` names.
-        """
         return await self._public_by_name(await self.region_changes.update(provider, slug, request))
 
     async def remove_region(self, provider: str, slug: str) -> HostedProviderPublic:
-        """Remove one region of the provider, and answer the provider as it now is.
-
-        Raises:
-            The errors :meth:`HostedProviderRegions.remove` names.
-        """
         return await self._public_by_name(await self.region_changes.remove(provider, slug))
 
     async def _taken(self, name: str) -> bool:
-        """Whether a hosted provider or a ``providers:`` instance goes by exactly ``name``.
-
-        Either would answer a selector of that name ahead of a region.
-        """
+        """Either would answer a selector of that name ahead of a region."""
         return name in self.config.providers or await self.sources.get(name) is not None
 
     async def _public_by_name(self, name: str) -> HostedProviderPublic:
@@ -470,15 +373,6 @@ class HostedProviderService:
             return self._public(await self._provider_or_raise(name))
 
     async def delete_provider(self, provider: str) -> None:
-        """Remove a provider, the roster offered on it and the model details set for it. Pricing history stays.
-
-        A row that shadows a configuration entry takes neither with it: the
-        entry serves again, on the same models.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedProviderReadOnlyError: the provider is defined in configuration.
-        """
         async with self.uow:
             row, source = await self._stored_or_raise(provider)
             name = row.name
@@ -491,8 +385,7 @@ class HostedProviderService:
             self.metadata_overrides.forget_provider(name)
         forget_hosted_name(name)
         remember_hosted_zero_data_retention(name, False)
-        # Its regions' names and every declared location go with it. The delete
-        # is committed, so a failed refresh is left to the periodic one.
+        # The delete is committed, so a failed refresh is left to the periodic one.
         try:
             await refresh_hosted_name_index(self.uow, self.config)
         except Exception:
@@ -500,7 +393,6 @@ class HostedProviderService:
                 "Hosted provider name refresh after a delete failed; the next refresh will retry", exc_info=True
             )
         if source.shadows_config:
-            # The configuration entry of the same name serves again, as its own implementation.
             entry = self.sources.entries()[name]
             remember_hosted_name(name, entry.provider)
             remember_hosted_zero_data_retention(name, entry.zero_data_retention)
@@ -518,18 +410,8 @@ class HostedProviderService:
         vendor: str | None = None,
         delisted: bool | None = None,
     ) -> HostedModelsPublic:
-        """One page of a provider's offered models, of one kind or of every kind, each priced as it currently serves.
-
-        ``search`` keeps the models whose name or vendor contains it, case-insensitively, ``enabled`` the models
-        served (true) or withheld (false), a model of a vendor switched off counting as withheld, and ``vendor``
-        the models of one vendor. ``delisted`` keeps the models the provider no longer lists (true) or still
-        lists (false). All four narrow the kind counts too; the vendor counts cover the whole provider.
-
-        Every row is read, because neither the kind nor the vendor is stored and each count covers the whole
-        provider.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
+        """Every row is read because neither the kind nor the vendor is stored, and each count
+        covers the whole provider.
         """
         async with self.uow:
             source = await self._provider_or_raise(provider)
@@ -576,15 +458,8 @@ class HostedProviderService:
         )
 
     async def set_vendor(self, provider: str, request: HostedVendorUpdateRequest) -> HostedVendorPublic:
-        """Switch a vendor on or off on one provider, leaving each of its models' own switch as it is.
-
-        Switching on needs no offered model by the vendor, so a switch stored under a vendor name
-        no model goes by any more (models.dev renamed it, or its models were removed) can still be
-        cleared.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedVendorNotFoundError: switching off a vendor the provider offers no model by.
+        """Switching on needs no offered model by the vendor, so a switch stored under a vendor name
+        no model goes by can still be cleared.
         """
         async with self.uow:
             source = await self._provider_or_raise(provider)
@@ -619,16 +494,6 @@ class HostedProviderService:
     async def switch_vendor_models(
         self, provider: str, request: HostedVendorModelsSwitchRequest
     ) -> HostedVendorModelsSwitchPublic:
-        """Set the switch of every model of one vendor, as an operator's choice, in one transaction.
-
-        Switching on serves only a model that has a rate and that its provider has neither refused
-        nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
-        withholds only the models served without a rate. The vendor's own switch is left as it is.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedVendorNotFoundError: the provider offers no model by that vendor.
-        """
         async with self.uow:
             source = await self._provider_or_raise(provider)
             rows = await self.models.list_all_for_provider(source.name)
@@ -637,16 +502,15 @@ class HostedProviderService:
         if not members:
             raise HostedVendorNotFoundError(source.name, request.vendor)
         known = {row.model for row in members}
-        # The default rung does not move with a deleted price, so it is read here, outside the
-        # block; the stored prices are read inside it, with the rows.
+        # The default rung does not move with a deleted price, so it is read outside the block;
+        # stored prices are read inside it.
         fallback = await self.offers.fallback_priced(source.name, known, implementation=source.implementation)
         targets: list[HostedProviderModel] = []
         skipped_unpriced = 0
         skipped_unavailable = 0
         skipped_delisted = 0
         async with self.uow:
-            # Read again, so a switch flipped since the read above is not overwritten. A model
-            # offered in between was not priced above, so it is left for the next press.
+            # Read again so a switch flipped since the first read is not overwritten.
             stored = await self.offers.stored_priced(source.name, known)
             for row in await self.models.list_all_for_provider(source.name, lock=True):
                 if row.model not in known:
@@ -677,18 +541,6 @@ class HostedProviderService:
         )
 
     async def reset_prices(self, provider: str, request: HostedPriceResetRequest) -> HostedPriceResetPublic:
-        """Put models an operator priced back on the default rate, or say what that would change.
-
-        The default rate is models.dev's, or for another Otari the one its own listing names,
-        read by dialing it here, and never an estimate. A model the default does not price, or
-        any model of an Otari whose listing cannot be read, keeps its price and is named as
-        skipped. A rate the configuration stored, and a tiered rate a default would flatten, are
-        left alone. A reset writes a new version, so requests already billed keep their cost,
-        and every later refresh keeps the rate current.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-        """
         async with self.uow:
             source = await self._provider_or_raise(provider)
             rows = await self.models.list_all_for_provider(source.name)
@@ -706,8 +558,7 @@ class HostedProviderService:
             if (wanted is None or row.model in wanted)
             and (request.vendor is None or vendors[row.model] == request.vendor)
         ]
-        # Never the models.dev estimate for another Otari: it is not what that Otari charges,
-        # so a model its listing does not price, or a listing that could not be read, keeps its price.
+        # Never the models.dev estimate for another Otari: it is not what that Otari charges.
         paired, skipped = await self.offers.custom_against_defaults(
             source.name, scoped, implementation=source.implementation, listed_only=is_otari
         )
@@ -733,11 +584,6 @@ class HostedProviderService:
     async def _differing_defaults(
         self, source: HostedSource, rows: Sequence[HostedProviderModel]
     ) -> dict[str, HostedModelRates]:
-        """The default rate of each operator-priced model the default rung prices differently, keyed by model.
-
-        None for another Otari: its default is the price its listing names, which only a dial
-        reads, and a list is no place to dial. Its price sync dials, and answers there.
-        """
         if source.implementation == OTARI_IMPLEMENTATION:
             return {}
         paired, _ = await self.offers.custom_against_defaults(
@@ -750,15 +596,8 @@ class HostedProviderService:
         }
 
     async def add_model(self, provider: str, request: HostedModelCreateRequest) -> HostedModelPublic:
-        """Offer a model on a provider, at the rate given or at the seeded default.
-
-        Membership and rate land in one transaction, so a model offered at a
-        rate cannot be served at another.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedModelNameRequiredError: the name is blank once trimmed.
-            HostedModelAlreadyOfferedError: the model is already offered there.
+        """Membership and rate land in one transaction, so a model offered at a rate cannot be
+        served at another.
         """
         name = request.model.strip()
         if not name:
@@ -794,15 +633,6 @@ class HostedProviderService:
     async def update_model(
         self, provider: str, model_id: uuid.UUID, request: HostedModelUpdateRequest
     ) -> HostedModelPublic:
-        """Reprice one offered model, toggle whether it is served, or both.
-
-        A rate given for a model held off for want of one serves it, unless
-        the same request switches it off.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedModelNotFoundError: no such model on that provider.
-        """
         async with self.uow:
             source = await self._provider_or_raise(provider)
             provider = source.name
@@ -825,12 +655,8 @@ class HostedProviderService:
         )
 
     async def serve_models_defaults_price(self) -> dict[str, list[str]]:
-        """Serve every offered model held off for want of a rate that the default rates now price.
-
-        For default pricing switched on after a provider was added: its models
-        were held then, and nothing else lifts the hold short of a catalog
-        update. Seeds each such model's default rate, as an offer made now
-        would. Returns the models switched on, keyed by provider.
+        """Nothing else lifts the hold on models held when the provider was added short of a catalog
+        update.
         """
         async with self.uow:
             held = {
@@ -850,43 +676,25 @@ class HostedProviderService:
         return served
 
     async def switch_off_models(self, models: Mapping[str, Collection[str]]) -> int:
-        """Stop serving each named model under its provider, keyed by provider name. Prices and rows stay.
-
-        A provider or model that does not exist, or is already off, is passed
-        over. Returns how many models were switched off.
-        """
         async with self.uow:
             return sum(
                 [await self.offers.switch_off_by_operator(provider, names) for provider, names in models.items()]
             )
 
     async def switch_off_unavailable(self, provider: str, model: str) -> bool:
-        """Stop serving ``model`` under ``provider``, which the provider refused to serve on the deployment's key.
-
-        Returns whether this call switched it off, so the operators are told once
-        however many requests met the refusal. An operator switches it back on.
+        """Returns whether this call switched it off, so operators are told once however many
+        requests met the refusal.
         """
         async with self.uow:
             return await self.offers.switch_off_unavailable(provider, model)
 
     async def remove_model(self, provider: str, model_id: uuid.UUID) -> None:
-        """Stop offering a model. Its pricing history stays.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedModelNotFoundError: no such model on that provider.
-        """
         async with self.uow:
             provider = (await self._provider_or_raise(provider)).name
             model = await self._model_or_raise(provider, model_id)
             await self.models.delete_row(model)
 
     async def remove_delisted(self, provider: str, request: HostedDelistedRemoveRequest) -> HostedDelistedRemovePublic:
-        """Stop offering every model flagged as delisted, of one vendor or of all. Pricing history stays.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-        """
         async with self.uow:
             source = await self._provider_or_raise(provider)
             # Locked, so a refresh cannot list a model again between the read and the delete.
@@ -904,17 +712,8 @@ class HostedProviderService:
         return HostedDelistedRemovePublic(removed=removed)
 
     async def refresh_models(self, provider: str) -> HostedModelsRefreshPublic:
-        """Ask the provider again, offer what is newly listed, and move seeded rates.
-
-        Additive: a model the provider no longer lists stays offered, and is
-        flagged as delisted, then switched off once enough listings in a row
-        lack it. A provider that serves unlisted models, a
-        listing configuration declared and an empty one flag nothing, because
-        a model missing from any of those may still be served.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-            HostedModelAlreadyOfferedError: another refresh offered a model first.
+        """Additive: a model no longer listed stays offered and is flagged delisted; unlisted-
+        serving, declared and empty listings flag nothing.
         """
         async with self.uow:
             source = await self._provider_or_raise(provider)
@@ -941,9 +740,8 @@ class HostedProviderService:
 
         async with self.uow:
             current = await self._provider_or_raise(provider)
-            # A provider replaced, pointed at another connection or set to
-            # serve unlisted models during the dial is not held to a listing
-            # that is no longer its own.
+            # A provider replaced, repointed or set to serve unlisted models during the dial is not
+            # held to a listing that is no longer its own.
             counts = (
                 current.identity == dialed
                 and current.credential(quiet=True) == credential
@@ -961,11 +759,6 @@ class HostedProviderService:
         )
 
     async def available_models(self, provider: str) -> HostedAvailableModelsPublic:
-        """What the provider lists on its credential, without storing anything.
-
-        Raises:
-            HostedProviderNotFoundError: no such provider.
-        """
         async with self.uow:
             source = await self._provider_or_raise(provider)
             provider = source.name
@@ -982,19 +775,7 @@ class HostedProviderService:
         )
 
     async def test_credentials(self, request: HostedProviderTestRequest) -> HostedProviderTestPublic:
-        """Ask a provider what it lists on credentials that are not stored, or only partly.
-
-        With ``name`` naming a stored provider, a field left out falls back to
-        the stored one, an endpoint and extras echoed back masked keep the
-        stored values, and the stored key is never sent to an origin the caller
-        chose without typing the key again.
-
-        Raises:
-            HostedProviderUnknownProviderError: ``provider`` names no any-llm implementation.
-            HostedProviderApiBaseMaskedError: ``api_base`` carries the mask but is not the stored one echoed back.
-            HostedProviderKeyRequiredError: the stored key would be sent to another origin.
-            HostedProviderClientArgsUnreadableError: a masked entry has nothing stored to keep.
-        """
+        """The stored key is never sent to an origin the caller chose without typing the key again."""
         implementation = normalize_provider(request.provider)
         api_key = request.api_key
         api_base = normalize_api_base(request.api_base)
@@ -1032,14 +813,8 @@ class HostedProviderService:
         )
 
     async def reencrypt(self) -> HostedProvidersReencryptPublic:
-        """Encrypt every stored key and set of extras again under the primary ``OTARI_SECRET_KEY``.
-
-        A provider no configured key reads is left as it is and counted, to be
-        re-entered; one edited while this ran is skipped, because its writer
-        already encrypted it under the primary key.
-
-        Raises:
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
+        """A provider no configured key reads is left and counted; one edited while this ran is
+        skipped, as its writer already used the primary key.
         """
         reencrypted_count = unreadable = skipped = 0
         async with self.uow:
@@ -1075,19 +850,8 @@ class HostedProviderService:
     async def migrate_deployment_providers(
         self, *, apply: bool, reviewed: Mapping[str, datetime | None] | None = None
     ) -> DeploymentProviderMigrationPublic:
-        """Move the deployment providers stored through the dashboard onto hosted providers, or preview it.
-
-        Each becomes a hosted provider of the same name, every model it lists
-        offered and switched on, priced or not, as the deployment provider
-        served them. The deployment provider is removed once the hosted one
-        offers a model, so a provider that will not list keeps serving as it
-        did until the operator adds its models. One that cannot move (a name a
-        hosted provider already holds, a key no configured key reads) is
-        reported and left where it is; so is one edited while this ran.
-
-        ``reviewed`` binds an apply to the preview the caller reviewed, by
-        instance and the version it was shown at: a row it does not name, or
-        one changed since, is reported and left where it is.
+        """The deployment provider is removed only once the hosted one offers a model, so a provider
+        that will not list keeps serving as before.
         """
         async with self.uow:
             hosted_names = {row.name for row in await self.providers.list_all()}
@@ -1113,11 +877,8 @@ class HostedProviderService:
         return DeploymentProviderMigrationPublic(rows=[plan.row for plan in plans])
 
     async def import_configured_providers(self, entries: Mapping[str, Mapping[str, Any]]) -> ConfiguredProviderImports:
-        """Copy the ``providers:`` entries of config.yml onto hosted providers of their names, once each.
-
-        An entry copied by an earlier start is not copied again, so removing
-        its hosted provider sticks. Each is asked for its models, which are
-        switched on, and one that lists none is not copied.
+        """An entry copied by an earlier start is not copied again, so removing its hosted provider
+        sticks.
         """
         async with self.uow:
             done = await self.providers.imported_configured_names()
@@ -1143,8 +904,8 @@ class HostedProviderService:
                 continue
             async with self.uow:
                 if not await self.models.names_for_provider(name):
-                    # It would serve none of what the entry served, so the
-                    # entry keeps serving, and the next start asks again.
+                    # A provider holding none of what the entry served would serve nothing, so the
+                    # entry keeps serving and the next start asks again.
                     row = await self.providers.get_by_name(name)
                     if row is not None:
                         await self.providers.delete_row(row)
@@ -1160,11 +921,6 @@ class HostedProviderService:
         return imports
 
     async def discard_deployment_provider(self, instance: str) -> None:
-        """Remove a deployment provider the move did not take, which serves nothing.
-
-        Raises:
-            DeploymentProviderNotFoundError: no such deployment provider.
-        """
         async with self.uow:
             row = await self.providers.get_deployment_provider(instance)
             if row is None:
@@ -1172,7 +928,6 @@ class HostedProviderService:
             await self.providers.delete_deployment_provider(row)
 
     async def _move(self, plan: PlannedMove) -> bool:
-        """Create the hosted provider a plan names and remove its source; returns whether the source went."""
         if plan.create is None or plan.name is None:
             return False
         row = plan.row
@@ -1203,49 +958,28 @@ class HostedProviderService:
         return True
 
     async def refresh_catalog(self, *, apply: bool, remove: bool = True) -> HostedCatalogRefreshPublic:
-        """Sweep the deployment price list against the roster, or preview the sweep.
-
-        ``remove=False`` refreshes every provider's models and removes nothing.
-
-        Raises:
-            HostedCatalogEmptyError: no provider offers a model, and no orphaned roster is left.
-        """
         return await self.sweep.run(apply=apply, remove=remove)
 
     async def serveable_models(self, *, organization_id: uuid.UUID | None) -> dict[str, frozenset[str]]:
-        """Each provider serveable to ``organization_id``, with the models switched on under it.
-
-        ``None`` is the deployment's own view, which sees every provider.
-        """
         return await self.runtime.serveable_models(organization_id=organization_id)
 
     async def zero_data_retention_names(self, *, organization_id: uuid.UUID | None) -> frozenset[str]:
-        """The enabled providers serveable to ``organization_id`` that declare zero data retention.
-
-        ``None`` is the deployment's own view, which sees every provider.
-        """
         async with self.uow:
             return await self.sources.zero_data_retention_names(organization_id)
 
     async def data_locations(
         self, *, organization_id: uuid.UUID | None, workspace_id: uuid.UUID | None = None
     ) -> HostedDataLocations:
-        """Where each enabled provider serveable to ``organization_id`` keeps request data, and each of its regions.
-
-        ``None`` is the deployment's own view, which sees every provider. A
-        location is None where the connection declares none. For a
-        ``workspace_id`` that accepts only some locations, only those are kept,
-        as dispatch serves a request billed to it from no other.
+        """A workspace that accepts only some locations keeps only those, as dispatch serves a
+        request billed to it from no other.
         """
         async with self.uow:
             found = await self.sources.data_locations(organization_id)
         return found.within(workspace_allowed_data_locations(workspace_id))
 
     async def profiles(self) -> dict[str, HostedProviderProfile]:
-        """Every hosted provider's implementation, terms of service and privacy policy, by name.
-
-        Whoever reads this decides which providers a caller may be shown; a
-        profile is public once its provider is.
+        """A profile is public once its provider is; whoever reads this decides which providers a
+        caller may be shown.
         """
         async with self.uow:
             return {
@@ -1258,26 +992,13 @@ class HostedProviderService:
     async def resolve(
         self, name: str, model: str | None = None, *, organization_id: uuid.UUID | None
     ) -> ResolvedHostedProvider | None:
-        """A usable credential for the hosted provider ``name`` on behalf of ``organization_id``, or None.
-
-        For a provider with regions, its first enabled one, or the one ``name`` pins.
-        """
         regions = await self.runtime.resolve(name, model, organization_id=organization_id)
         return regions[0] if regions else None
 
     def serving(self) -> HostedServing:
-        """One request's resolver, reading the hosted providers once, however many candidates it is asked about."""
         return self.runtime.serving()
 
     async def discovery_dials(self) -> dict[str, DiscoveryDial]:
-        """Each provider switched on, with the dial that lists its models on its credential.
-
-        The deployment's view, for model discovery and provider health: a
-        provider restricted to one organization is here too, and so is one
-        defined in configuration. One whose ciphertext no configured key reads
-        is here with a dial that reports that rather than calling out, because
-        an operator checking health is the reader who has to learn it.
-        """
         async with self.uow:
             serving = [
                 (source.name, source.implementation, source.credential(quiet=True), source.declared_models)
@@ -1294,12 +1015,10 @@ class HostedProviderService:
         return dials
 
     async def names_limited_to_countries(self) -> list[str]:
-        """The enabled hosted providers that serve only some countries, by name."""
         async with self.uow:
             return await self.sources.names_limited_to_countries()
 
     async def audit_config(self) -> HostedConfigAudit:
-        """What boot reports about the ``hosted_providers:`` block: shadowed entries and unknown restrictions."""
         async with self.uow:
             sources = await self.sources.all()
             unknown: dict[str, uuid.UUID] = {}
@@ -1315,23 +1034,18 @@ class HostedProviderService:
     async def _dial(
         self, name: str, implementation: str, credential: ResolvedHostedProvider, declared: tuple[str, ...] = ()
     ) -> ProviderDiscovery:
-        """List the provider's models, falling back to ``declared`` where it has no listing to ask.
-
-        Only a provider without a model-listing endpoint falls back, as a
-        configured instance does. Any other failure, a bad key or an
-        unreachable upstream, is reported as it came, so health still says so.
-        The answer is reported under ``name``.
+        """Only a provider without a model-listing endpoint falls back; any other failure is
+        reported as it came, so health still says so.
         """
         discovery = await test_provider_credentials(
             implementation,
             api_key=credential.api_key,
             api_base=credential.api_base,
             client_args=credential.client_args,
-            # A hosted provider is the deployment's own declaration.
             declared=True,
             timeout=self.config.model_discovery_timeout_seconds,
-            # What this call puts on the wire, so an upstream echoing its own
-            # refusal cannot send the key or a header value back in the text.
+            # What this call puts on the wire, so an upstream echoing its own refusal cannot send
+            # the key or a header value back in the text.
             sent_values=listing_sent_values(credential.api_key, credential.client_args),
         )
         if declared and discovery.discovery_unsupported:
@@ -1344,9 +1058,6 @@ class HostedProviderService:
 
     @staticmethod
     async def _validate_api_base(api_base: str | None) -> None:
-        """Refuse an ``api_base`` the SSRF gate rejects, or one whose port will not parse; a no-op in the
-        default allow-all state. An address urlsplit cannot read at all is left to the API, which shows it as
-        None rather than whole."""
         if not api_base:
             return
         try:
@@ -1412,7 +1123,6 @@ class HostedProviderService:
         return source
 
     async def _stored_or_raise(self, provider: str) -> tuple[HostedProvider, HostedSource]:
-        """The provider's row, which this API may change, refusing a provider defined in configuration."""
         source = await self._provider_or_raise(provider)
         if source.row is None:
             raise HostedProviderReadOnlyError(source.name)
@@ -1432,10 +1142,8 @@ def _vendor_facets(
     served: Callable[[HostedProviderModel], bool],
     defaults: Mapping[str, HostedModelRates],
 ) -> list[HostedVendorPublic]:
-    """Each vendor among ``rows`` with its switch and counts, by name, ``Other`` last.
-
-    A vendor switched off that no model goes by any more is listed with no models, so its
-    switch can still be seen and cleared.
+    """A vendor switched off that no model goes by any more is listed with no models, so its switch
+    can still be seen and cleared.
     """
     grouped: dict[str, list[HostedProviderModel]] = {vendor: [] for vendor in disabled}
     for row in rows:
@@ -1460,7 +1168,6 @@ def _model_summaries(
     states: Sequence[tuple[str, str, bool, str | None]],
     disabled: Mapping[str, set[str]],
 ) -> dict[str, HostedProviderModelSummary]:
-    """How many models each provider offers and serves, for the provider list."""
     implementations = {source.name: source.implementation for source in sources}
     totals = dict.fromkeys(implementations, 0)
     serving = dict.fromkeys(implementations, 0)
@@ -1488,11 +1195,8 @@ async def _undecryptable(provider: str) -> ProviderDiscovery:
 
 
 def _kinds(source: HostedSource, models: Sequence[str]) -> dict[str, ModelType | None]:
-    """What kind each model ``source`` offers is, by models.dev.
-
-    Another Otari names a model ``vendor/model``, which models.dev knows under
-    the vendor, so that is where its kind is read. The kind its own listing
-    gives does not reach here: the client the listing is read with drops it.
+    """Another Otari names a model ``vendor/model``, which models.dev knows under the vendor; the
+    kind its own listing gives is dropped by the client.
     """
     catalog = cached_models_dev_catalog()
     if source.implementation != OTARI_IMPLEMENTATION:
@@ -1505,7 +1209,7 @@ def _kinds(source: HostedSource, models: Sequence[str]) -> dict[str, ModelType |
 
 
 def _same_version(shown: datetime | None, stored: datetime | None) -> bool:
-    """Whether a reviewed version is the stored one, a naive time read as UTC as SQLite stores it."""
+    """A naive time is read as UTC, as SQLite stores it."""
     if shown is None or stored is None:
         return shown is stored
     return _as_utc(shown) == _as_utc(stored)

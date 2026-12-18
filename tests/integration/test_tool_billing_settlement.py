@@ -56,6 +56,7 @@ from .conftest import (
 
 # Reuse the fail-closed client from the require_pricing suite: the tool gate has the
 # same posture and there is no reason to stand up a second one.
+from .test_request_traces import _wait_for_spans
 from .test_require_pricing import strict_pricing_client as strict_pricing_client  # noqa: PLC0414
 
 # $0.01 per call, in the per-million-requests convention ``flat_request_cost`` uses.
@@ -534,7 +535,47 @@ async def test_a_search_with_no_hits_is_billed_at_the_rate(
         "cost": pytest.approx(_SEARCH_UNIT_COST),
         # A search on an instance runs on the deployment's account.
         "deployment_paid": True,
+        "rate_priced": True,
+        "per": "search",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_trace_read_shows_an_otari_search_its_backends_settled_rate(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    model_pricing: dict[str, Any],
+    fake_search_pricing: dict[str, Any],
+    db_session_factory: Callable[[], Session],
+    serve_search_on_fake: Callable[..., None],
+) -> None:
+    serve_search_on_fake({"hits": []})
+    responses = [_completion(tool_call=True), _completion(tool_call=False)]
+    with patch("gateway.services.mcp_loop.acompletion", new=AsyncMock(side_effect=responses)):
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": MODEL_NAME,
+                "messages": [{"role": "user", "content": "what is otari"}],
+                "tools": [{"type": "otari_web_search"}],
+            },
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 3)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    [search] = [span for span in read.json()["spans"] if span["tool_type"] == "otari_web_search"]
+    assert search["search_charge"] == {
+        "amount": pytest.approx(_SEARCH_UNIT_COST),
+        "label": f"fake:{FAKE_SEARCH}",
+        "basis": "settled_rate",
+    }
+    assert search["cost"] is None
 
 
 def _serve_search_on_the_legacy_provider_pair(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig) -> None:
@@ -607,6 +648,8 @@ async def test_a_search_on_the_legacy_provider_pair_is_metered_priced_and_spent(
         "unit_rate": pytest.approx(_SEARCH_UNIT_COST),
         "cost": pytest.approx(_SEARCH_UNIT_COST),
         "deployment_paid": True,
+        "rate_priced": True,
+        "per": "search",
     }
     assert _spend(db_session_factory, user_id) - before == pytest.approx(float(row.cost or 0), rel=1e-6)
 
@@ -821,6 +864,7 @@ async def test_pages_whose_fetcher_reports_no_cost_are_billed_at_the_fetch_insta
         "unit_rate": pytest.approx(_SEARCH_UNIT_COST),
         "cost": pytest.approx(2 * _SEARCH_UNIT_COST),
         "deployment_paid": True,
+        "rate_priced": True,
     }
     assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["web_fetch"] == {
         "billed": 2,
@@ -914,6 +958,8 @@ async def test_a_reported_zero_settles_at_zero_beside_an_unreported_call_at_the_
             "unit_rate": 0.0,
             "cost": 0.0,
             "deployment_paid": True,
+            "rate_priced": False,
+            "per": "search",
         },
         {
             "meter": "web_search_calls",
@@ -923,6 +969,8 @@ async def test_a_reported_zero_settles_at_zero_beside_an_unreported_call_at_the_
             "cost": _SEARCH_UNIT_COST,
             # Recorded with no payer, so read off its label.
             "deployment_paid": False,
+            "rate_priced": True,
+            "per": "search",
         },
     ]
     meter = (row.billing_meters or {})[TOOL_METER_NAMESPACE]["web_search"]
@@ -1446,6 +1494,8 @@ async def test_searches_the_provider_ran_are_billed_at_its_list_price(async_db: 
         "cost": 0.02,
         # The model call was not deployment-paid, so neither were its provider's searches.
         "deployment_paid": False,
+        "rate_priced": True,
+        "per": "search",
     }
     assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["web_search"]["billed"] == 2
     assert row.cost is not None
@@ -1648,3 +1698,185 @@ async def test_a_call_with_no_provider_search_adds_no_tool_line(async_db: AsyncS
 
     assert TOOL_METER_NAMESPACE not in (row.billing_meters or {})
     assert not any(entry.get("label") == "anthropic:web_search" for entry in row.pricing_breakdown or [])
+
+
+@pytest.mark.asyncio
+async def test_the_search_charge_flags_on_a_line_change_no_amount(async_db: AsyncSession) -> None:
+    """The ``rate_priced`` and ``per`` keys trace nodes read are for display: every amount settles as without them.
+
+    The pinned values are what settlement wrote before the keys existed. One request holds each kind of line the
+    keys describe: a label two rates priced, a reported cost, a fetch, and a provider that bills once per request.
+    """
+    for model_key, rate in (("a:x", 10_000.0), ("b:x", 30_000.0), ("otari:web_fetch", 5_000.0)):
+        async_db.add(ModelPricing(model_key=model_key, input_price_per_million=rate, output_price_per_million=0.0))
+    async_db.add(
+        ModelPricing(model_key="gemini:web_search", input_price_per_million=35_000.0, output_price_per_million=0.0)
+    )
+    await async_db.commit()
+    tally = ToolUsageTally()
+    tally.record_result("web_search", "results", label="exa:exa-search", rate_keys=("a:x",))
+    tally.record_result("web_search", "results", label="exa:exa-search", rate_keys=("b:x",))
+    tally.record_result("web_search", "results", label="org:tavily", rate_keys=("a:x",), cost=Decimal("0.004"))
+    tally.record_success("web_fetch", rate_keys=("otari:web_fetch",))
+    writer = _Writer()
+
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="gemini-2.5-flash",
+        provider="gemini",
+        provider_type="gemini",
+        endpoint="/v1/chat/completions",
+        usage_override=_searched_usage(3),
+        tool_tally=tally,
+    )
+
+    [row] = writer.logs
+    amounts = [
+        {key: value for key, value in line.items() if key not in ("rate_priced", "per")}
+        for line in row.pricing_breakdown or []
+    ]
+    assert amounts == [
+        {
+            "meter": "web_fetch_calls",
+            "label": "otari:web_fetch",
+            "units": 1,
+            "unit_rate": pytest.approx(0.005),
+            "cost": pytest.approx(0.005),
+            "deployment_paid": False,
+        },
+        {
+            "meter": "web_search_calls",
+            "label": "exa:exa-search",
+            "units": 2,
+            "unit_rate": pytest.approx(0.02),
+            "cost": pytest.approx(0.04),
+            "deployment_paid": True,
+        },
+        {
+            "meter": "web_search_calls",
+            "label": "gemini:web_search",
+            "units": 1,
+            "unit_rate": pytest.approx(0.035),
+            "cost": pytest.approx(0.035),
+            "deployment_paid": False,
+        },
+        {
+            "meter": "web_search_calls",
+            "label": "org:tavily",
+            "units": 1,
+            "unit_rate": pytest.approx(0.004),
+            "cost": pytest.approx(0.004),
+            "deployment_paid": False,
+        },
+    ]
+    assert row.billing_meters == {
+        TOOL_METER_NAMESPACE: {
+            "web_fetch": {"billed": 1, "errors": 0, "unit_rate": pytest.approx(0.005)},
+            "web_search": {"billed": 4, "errors": 0, "unit_rate": pytest.approx(0.079 / 4)},
+        }
+    }
+    assert row.tool_cost == Decimal("0.084")
+    assert row.cost == Decimal("0.084")
+    assert row.deployment_paid_cost == Decimal("0.04")
+
+
+async def _settle_provider_code(async_db: AsyncSession, provider: str, sessions: int) -> UsageLog:
+    writer = _Writer()
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5" if provider == "anthropic" else "gpt-5",
+        provider=provider,
+        provider_type=provider,
+        endpoint="/v1/messages" if provider == "anthropic" else "/v1/responses",
+        usage_override=GatewayUsage(
+            prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=sessions
+        ),
+    )
+    [row] = writer.logs
+    return row
+
+
+def _code_line(row: UsageLog, provider: str) -> dict[str, Any]:
+    [line] = [entry for entry in row.pricing_breakdown or [] if entry.get("label") == f"{provider}:code_execution"]
+    return line
+
+
+@pytest.mark.asyncio
+async def test_code_openai_ran_is_billed_per_session_at_its_minimum_charge(async_db: AsyncSession) -> None:
+    """$0.03 per 20-minute 1 GB session, billed by the minute at its 5-minute minimum."""
+    configure_default_pricing(True)
+    unit_rate = 0.03 * 5 / 20
+
+    row = await _settle_provider_code(async_db, "openai", 2)
+
+    line = _code_line(row, "openai")
+    assert line["meter"] == "code_execution_calls"
+    assert (line["units"], line["per"], line["estimate"]) == (2, "session", True)
+    assert line["unit_rate"] == pytest.approx(unit_rate)
+    assert line["cost"] == pytest.approx(2 * unit_rate)
+    assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["code_execution"]["billed"] == 2
+    assert row.tool_cost == Decimal(str(round(2 * unit_rate, 6)))
+
+
+@pytest.mark.asyncio
+async def test_code_anthropic_ran_is_counted_but_not_priced_by_default(
+    async_db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Anthropic's first 1,550 container hours a month are free, which Otari cannot see, so no list price applies."""
+    configure_default_pricing(True)
+
+    with caplog.at_level("WARNING"):
+        row = await _settle_provider_code(async_db, "anthropic", 2)
+
+    line = _code_line(row, "anthropic")
+    assert (line["units"], line["cost"], line["per"], line["estimate"]) == (2, 0.0, "session", True)
+    assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["code_execution"]["billed"] == 2
+    assert row.tool_cost == Decimal(0)
+    assert "anthropic:code_execution" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_operator_rate_prices_anthropic_code_sessions(async_db: AsyncSession) -> None:
+    configure_default_pricing(True)
+    async_db.add(
+        ModelPricing(
+            model_key="anthropic:code_execution", input_price_per_million=5_000.0, output_price_per_million=0.0
+        )
+    )
+    await async_db.commit()
+
+    row = await _settle_provider_code(async_db, "anthropic", 2)
+
+    line = _code_line(row, "anthropic")
+    assert line["unit_rate"] == pytest.approx(0.005)
+    assert line["cost"] == pytest.approx(0.01)
+    assert row.tool_cost == Decimal("0.01")
+
+
+@pytest.mark.asyncio
+async def test_code_anthropic_ran_beside_its_newer_web_tools_is_not_billed(async_db: AsyncSession) -> None:
+    """Anthropic charges no code execution in a request that carries web_search_20260209 or web_fetch_20260209."""
+    configure_default_pricing(True)
+    tally = ToolUsageTally()
+    tally.provider_code_execution_free = True
+    writer = _Writer()
+
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5",
+        provider="anthropic",
+        provider_type="anthropic",
+        endpoint="/v1/messages",
+        usage_override=GatewayUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=1),
+        tool_tally=tally,
+    )
+
+    [row] = writer.logs
+    assert not [entry for entry in row.pricing_breakdown or [] if entry.get("label") == "anthropic:code_execution"]
+    assert not row.tool_cost

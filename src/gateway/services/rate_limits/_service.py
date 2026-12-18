@@ -1,5 +1,3 @@
-"""The rate-limit rules an operator manages from the dashboard."""
-
 from pydantic import ValidationError
 
 from gateway.core.config import GatewayConfig, RateLimitRule
@@ -26,19 +24,12 @@ def _public(row: StoredRateLimitRule) -> RateLimitRulePublic:
 
 
 class RateLimitService:
-    """Lists every rule in effect, and adds, changes and removes the stored ones.
-
-    A write is applied to this worker's rule set as soon as it commits; the
-    refresher brings the other workers and replicas level.
-    """
-
     def __init__(self, uow: UnitOfWork, rules: RateLimitRuleRepository, config: GatewayConfig) -> None:
         self._uow = uow
         self._rules = rules
         self._config = config
 
     async def list_rules(self) -> RateLimitRulesPublic:
-        """Every rule in effect: config-file rules first, then stored ones."""
         from_config = config_file_rules(self._config)
         taken = {rule.name for rule in from_config}
         async with self._uow:
@@ -55,7 +46,6 @@ class RateLimitService:
         )
 
     async def create_rule(self, request: RateLimitRuleCreate) -> RateLimitRulePublic:
-        """Store a new rule and start enforcing it."""
         self._refuse_config_rule(request.name)
         async with self._uow:
             try:
@@ -67,7 +57,7 @@ class RateLimitService:
         return public
 
     async def update_rule(self, name: str, request: RateLimitRuleUpdate) -> RateLimitRulePublic:
-        """Change a stored rule. Its counts carry over, because they are kept under its name."""
+        """Its counts carry over, because they are kept under its name."""
         self._refuse_config_rule(name)
         async with self._uow:
             row = await self._rules.get(name)
@@ -93,7 +83,6 @@ class RateLimitService:
         return public
 
     async def delete_rule(self, name: str) -> None:
-        """Remove a stored rule and stop enforcing it."""
         async with self._uow:
             row = await self._rules.get(name)
             if row is None:

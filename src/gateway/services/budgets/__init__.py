@@ -1,5 +1,3 @@
-"""The budgets domain caps spend with ceilings, reservations, reset periods and per-member policies."""
-
 from gateway.services.budgets._end_users import check_path_external_id
 from gateway.services.budgets._ledger import run_reservation_sweeper
 from gateway.services.budgets._member_policies import BudgetMembershipListener

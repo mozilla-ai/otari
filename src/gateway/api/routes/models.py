@@ -1,5 +1,3 @@
-"""OpenAI-compatible models listing endpoint with auto-discovery."""
-
 import uuid
 from typing import TYPE_CHECKING, Annotated
 
@@ -9,9 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
+    ModelProviderPortDep,
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
-    RequestSessionModelProviderPortDep,
     get_config,
     get_db,
     get_session_identity,
@@ -60,7 +58,7 @@ from gateway.services.model_discovery_service import (
     discovery_would_dial,
     get_model_cache,
 )
-from gateway.services.pricing_service import latest_price_version
+from gateway.services.pricing_service import normalize_effective_at, price_in_effect, pricing_key_forms
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.selector_index_service import answered_by_listing, models_by_identity
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
@@ -68,12 +66,8 @@ from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 if TYPE_CHECKING:
     pass
 
-# Two routers under one prefix, one per authorization rule, so that adding a
-# route defaults to refusing a caller who is not a deployment operator and
-# opening one up to any catalog reader has to be spelled by the router it is
-# declared on. The catalog reads name ``verify_catalog_reader`` a second time as
-# a parameter because they use what it resolves; ``Depends`` caching means it
-# still runs once per request.
+# Catalog reads sit on a separate router so adding a route defaults to operator-only; Depends
+# caching runs verify_catalog_reader once.
 operator_router = APIRouter(
     tags=["models"],
     dependencies=[Depends(require_deployment_operator)],
@@ -201,7 +195,7 @@ async def list_models(
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organizations: OrganizationServiceDep,
     provider: Annotated[
@@ -263,8 +257,6 @@ async def _listing(
     provider: str | None = None,
     workspace_id: uuid.UUID | None = None,
 ) -> list[ModelObject]:
-    # Alias targets are kept so a model's row is chosen among the offerings a
-    # request by its catalog id tries; ``models_by_identity`` still hides them.
     catalog = await build_merged_catalog(
         db,
         config,
@@ -292,12 +284,8 @@ async def _listing(
     )
 
 
-# Served before GET /models/{model_id:path}, which FastAPI would otherwise match
-# first and hand "discoverable" to as a model id. The two are now on different
-# routers, so what keeps this true is the order ``api/main.py`` mounts them in,
-# not the order they are declared in here. The corollary is that a provider model
-# literally named "discoverable" is unreachable via GET /api/v1/models/discoverable;
-# that is accepted, and such a model is still listed by GET /api/v1/models.
+# Must be mounted before GET /models/{model_id:path}, which would match first; a model literally
+# named discoverable is unreachable there.
 @operator_router.get("/models/discoverable")
 async def list_discoverable_models(
     request: Request,
@@ -353,7 +341,6 @@ async def list_discoverable_models(
     return DiscoverableModelsResponse(providers=sorted(providers, key=lambda p: p.provider))
 
 
-# Ahead of GET /models/{model_id:path} for the same reason as /models/discoverable.
 @operator_router.get("/models/metadata")
 async def list_model_metadata(
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -385,7 +372,7 @@ async def get_model(
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organizations: OrganizationServiceDep,
 ) -> ModelObject:
@@ -414,11 +401,7 @@ async def _caller_scope(
     session_identity: TenancyUser | None,
     model_provider: ModelProviderPort,
 ) -> tuple[CatalogScope, dict[str, str]]:
-    """The caller's catalog scope and the aliases it reads."""
     api_key, _is_master_key = auth
-    # Same scoping as the listing, the workspace layer included: the caller's own
-    # aliases, plus their workspace's and the configured ones. A master-key caller
-    # has neither, so it reads the configured layer and the default workspace's.
     scope = await catalog_scope(db, config, auth=auth, session_identity=session_identity, model_provider=model_provider)
     aliases = catalog_aliases(
         config,
@@ -432,24 +415,16 @@ async def _caller_scope(
 async def _find_model(
     db: AsyncSession, config: GatewayConfig, model_id: str, scope: CatalogScope, aliases: dict[str, str]
 ) -> ModelObject:
-    """The model ``model_id`` names, priced from the deployment's list."""
-    # Model access control: a denied model returns 404, indistinguishable from a
-    # missing one, so this endpoint cannot be used to probe which models exist
-    # behind an allow-list. Uses the same matcher/canonical key as the listing and
-    # inference. Master key bypasses.
+    # A denied model returns 404, indistinguishable from a missing one, so this endpoint cannot
+    # probe an allow-list.
     key_allowlist = scope.allowlist
     if key_allowlist is not None:
         target = aliases.get(model_id, model_id)
         if not is_model_allowed(key_allowlist, normalize_pricing_key(config, target)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
-    # A hosted model the deployment no longer advertises is withheld as the
-    # listing withholds it; an alias is a display name, not a hosted model.
     if model_id not in aliases and withheld_as_unadvertised(config, scope, normalize_pricing_key(config, model_id)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
 
-    # An alias resolves to its own entry, with pricing read from the resolved
-    # target so the underlying provider/model stays hidden. Only the target's own
-    # rows are loaded rather than the whole pricing table.
     alias_target = aliases.get(model_id)
     if alias_target is not None:
         pricing_map = await get_pricing_map(db, model_keys=pricing_key_candidates(config, alias_target))
@@ -462,21 +437,15 @@ async def _find_model(
             organization_id=scope.organization_id,
         )
 
-    # Check the pricing table first.
-    pricing = await latest_price_version(db, model_id)
+    # The key forms settlement tries, in its order, so the rate shown is the one billed.
+    forms = pricing_key_forms(model_id)
+    pricing = await price_in_effect(db, forms, normalize_effective_at(None))
+    if pricing is None:
+        scheduled = await get_pricing_map(db, model_keys=forms)
+        pricing = next((scheduled[form] for form in forms if form in scheduled), None)
 
-    # Check the discovery cache for this model. Parse provider from model_id
-    # ("provider:model_name") for a targeted lookup instead of scanning all
-    # cached providers.
-    #
-    # Read stale-tolerantly, matching the listing above, because nothing on the
-    # request path renews ``cached_at`` any more: the refresher sleeps its
-    # interval *after* each round finishes, so an entry stored at T is already
-    # expired when the next round starts and stays expired until that round's
-    # dials complete. A TTL-bounded peek here would 404 a model that GET
-    # /api/v1/models is listing in the same instant, for any provider model with no
-    # pricing row and no models.dev fallback. This endpoint never dials, so
-    # serving the last known answer is the only way to agree with the listing.
+    # Read stale-tolerantly like the listing: the refresher sleeps after each round, so a TTL-bound
+    # peek would 404 models the listing shows.
     discovered_model = None
     discovered_provider = None
     if config.model_discovery and ":" in model_id:
@@ -495,11 +464,8 @@ async def _find_model(
                     break
 
     if not pricing and not discovered_model:
-        # Neither priced nor discoverable, yet the gateway may still serve this
-        # model and bill it at the models.dev default: request-time lookup
-        # consults the same fallback. Reporting 404 for a model that is being
-        # charged for is the lie phase 3 of the listing exists to avoid, so
-        # answer with the effective rate when there is one.
+        # A model with no price or discovery may still be served and billed at the models.dev
+        # default, so answer with that rate rather than 404.
         fallback = ModelObject(id=model_id, created=0, owned_by=owner_from_key(model_id))
         apply_default_pricing(fallback)
         if fallback.pricing is not None:
@@ -514,7 +480,6 @@ async def _find_model(
             detail=f"Model '{model_id}' not found",
         )
 
-    # Build the response, merging both sources.
     if discovered_model:
         assert discovered_provider is not None
         model_key = f"{discovered_provider}:{discovered_model.id}"
@@ -529,8 +494,7 @@ async def _find_model(
         apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
         return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
 
-    # Pricing-only model (no discovery data).
     assert pricing is not None
-    obj = model_from_pricing(pricing)
+    obj = model_from_pricing(pricing).model_copy(update={"id": model_id, "owned_by": owner_from_key(model_id)})
     apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
     return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)

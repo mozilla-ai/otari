@@ -4,6 +4,7 @@ import { DataTable } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { isManagementRole } from "@/features/organization/roles"
 import type { PersonRow } from "@/features/people/people"
 import { type SpendWindow, sessionsSearchFor } from "@/features/spend/period"
 import { columns } from "@/features/traces/sessionColumns"
@@ -31,7 +32,7 @@ export function PersonSessions({
   window: SpendWindow
 }) {
   const navigate = useNavigate()
-  const { selected, memberships, select } = useSelectedWorkspace()
+  const { selected, workspaces, select } = useSelectedWorkspace()
   const traces = useTraces(
     {
       workspaceId: "",
@@ -53,24 +54,34 @@ export function PersonSessions({
   )
   const search = { ...sessionsSearchFor(window), user_id: userId }
 
-  // Sessions lists one workspace: open it on one of theirs the caller is in,
+  // Sessions lists one workspace: open it on one of theirs the caller can open,
   // keeping the current one when it is.
-  const isMine = (workspaceId: string) =>
-    memberships.some((one) => one.workspace_id === workspaceId)
+  const canOpen = (workspaceId: string) =>
+    workspaces.some((one) => one.workspace_id === workspaceId)
   const showWorkspace = (workspaceId: string | undefined) => {
     if (workspaceId && workspaceId !== selected?.workspace_id) {
-      if (isMine(workspaceId)) select(workspaceId)
-    }
-  }
-  const theirs = (person.member.workspaces ?? []).map(
-    (place) => place.workspace_id,
-  )
-  const onOpenAll = () => {
-    if (!selected || !theirs.includes(selected.workspace_id)) {
-      showWorkspace(theirs.find(isMine))
+      if (canOpen(workspaceId)) select(workspaceId)
     }
   }
   const rows = traces.data?.items ?? []
+  const addedTo = (person.member.workspaces ?? []).map(
+    (place) => place.workspace_id,
+  )
+  // An organization owner or admin is in every workspace, so theirs are the
+  // ones they ran something in, then the ones they were added to unless every
+  // session is in `rows`.
+  const theirs =
+    person.member.status === "active" && isManagementRole(person.member.role)
+      ? [
+          ...rows.map((trace) => trace.workspace_id),
+          ...(traces.data?.has_more === false ? [] : addedTo),
+        ]
+      : addedTo
+  const onOpenAll = () => {
+    if (!selected || !theirs.includes(selected.workspace_id)) {
+      showWorkspace(theirs.find(canOpen))
+    }
+  }
 
   return (
     <Band

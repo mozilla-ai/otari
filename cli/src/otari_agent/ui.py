@@ -1,8 +1,5 @@
-"""Terminal styling in Otari's colors.
-
-Values are the dashboard's dark-theme roles (`web/design/colors.md`): terminals are mostly dark, and these still
-read on a light one. Secondary text uses the terminal's own dim instead of a fixed grey, so it follows its theme.
-Click strips the codes when the stream is not a terminal; `NO_COLOR` turns them off everywhere.
+"""Secondary text uses the terminal's own dim so it follows its theme; Click strips codes off a non-
+terminal and `NO_COLOR` disables them.
 """
 
 from __future__ import annotations

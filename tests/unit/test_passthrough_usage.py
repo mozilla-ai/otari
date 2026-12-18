@@ -1,5 +1,3 @@
-"""What each pass-through endpoint reads off its provider result as billable."""
-
 from decimal import Decimal
 
 import pytest

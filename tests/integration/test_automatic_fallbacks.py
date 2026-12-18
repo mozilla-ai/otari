@@ -20,6 +20,7 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.usage import UsageLog
+from gateway.models.users import User as BillingUser
 from gateway.repositories.api_keys import api_key_repository
 from gateway.services import catalog as selectors
 from gateway.services import selector_index_service
@@ -250,10 +251,23 @@ def test_an_owner_reads_their_organizations_fallbacks_in_its_own_order(
     assert gemini["pinned_keys"] == []
 
 
-def test_a_member_reads_only_the_workspaces_they_belong_to(fallbacks_client: TestClient, world: _World) -> None:
+def test_a_member_reads_only_their_own_traffic_and_pinned_keys(
+    fallbacks_client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    assert _read(fallbacks_client, world, "alpha_member") == {}
+    with db_session_factory() as session:
+        member = session.query(User).filter_by(email="member@alpha.test").one()
+        session.add(BillingUser(user_id=str(member.id)))
+        session.flush()
+        row = _row(world.workspaces["alpha_one"], _BEDROCK, sent=None, key="key-zed")
+        row.user_id = str(member.id)
+        session.add(row)
+        session.commit()
+
     models = _read(fallbacks_client, world, "alpha_member")
     assert list(models) == [_CLAUDE]
-    assert _GEMINI not in models
+    assert models[_CLAUDE]["requests"] == 1
+    assert [(row["key_name"], row["requests"]) for row in models[_CLAUDE]["pinned_keys"]] == [("Zed", 1)]
 
 
 def test_another_organization_sees_its_own_traffic_and_order(fallbacks_client: TestClient, world: _World) -> None:

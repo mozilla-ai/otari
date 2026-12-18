@@ -630,7 +630,7 @@ async def test_a_tool_choice_naming_a_used_up_search_is_dropped(monkeypatch: pyt
         ),
         (
             {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "web_search"}]},
-            None,
+            "none",
         ),
         (
             {"type": "tool", "name": "web_search", "disable_parallel_tool_use": True},
@@ -734,6 +734,36 @@ async def test_loop_accumulates_cached_tokens_across_iterations(monkeypatch: pyt
     assert out.usage is not None
     assert out.usage.prompt_tokens_details is not None
     assert out.usage.prompt_tokens_details.cached_tokens == 10
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_the_hidden_rounds_usage_when_the_final_round_reports_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unreported = _completion(finish="stop", content="done").model_copy(update={"usage": None})
+    responses = iter(
+        [
+            _completion(
+                finish="tool_calls", tool_calls=[("c1", "fetch_url", "{}")], prompt=10, completion_tokens=2, cached=4
+            ),
+            unreported,
+        ]
+    )
+
+    async def fake_acompletion(**kwargs: Any) -> ChatCompletion:
+        return next(responses)
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+
+    out = await mcp_tool_loop(
+        completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}]},
+        pool=_FakePool(tool_names=["fetch_url"]),
+        max_iterations=5,
+    )
+    assert out.usage is not None
+    assert (out.usage.prompt_tokens, out.usage.completion_tokens, out.usage.total_tokens) == (10, 2, 12)
+    assert out.usage.prompt_tokens_details is not None
+    assert out.usage.prompt_tokens_details.cached_tokens == 4
 
 
 @pytest.mark.asyncio

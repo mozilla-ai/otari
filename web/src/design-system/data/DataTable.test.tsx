@@ -229,9 +229,6 @@ describe("DataTable", () => {
   })
 
   it("drills in on a click that wobbled a pixel and selected a character", () => {
-    // A hand that drifts across a character boundary between press and release
-    // selects that character. That is still a click; treating the selection as
-    // a highlight is what made one click in several do nothing (#2072).
     const onRowAction = vi.fn()
     render(<DataTable {...base({ onRowAction })} />)
 
@@ -604,7 +601,7 @@ describe("DataTable", () => {
     expect(screen.getByTestId("count")).toHaveTextContent("1")
   })
 
-  describe("opening a row from the keyboard (#2073)", () => {
+  describe("opening a row from the keyboard", () => {
     function SelectableHarness({
       onRowAction,
       initial = [],

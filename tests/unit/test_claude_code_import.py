@@ -464,6 +464,13 @@ def test_model_ids_are_folded_into_the_endpoint_grammar(raw: str | None, expecte
         ("gpt-5-mini", "openai"),
         ("gemini-2-5-pro", "google"),
         ("kimi-k2", "moonshot"),
+        ("deepseek-v4-flash", "deepseek"),
+        ("glm-4.7", "zai"),
+        ("grok-4.6", "xai"),
+        ("qwen3-next-80b-a3b-thinking", "alibaba"),
+        ("mistral-large-latest", "mistral"),
+        ("gpt-oss-120b", "unknown"),
+        ("llama-3.1-70b", "unknown"),
         ("something-local", "unknown"),
     ],
 )
@@ -1740,3 +1747,26 @@ def test_help_points_routed_sessions_at_the_filters() -> None:
     assert "--before" in result.output
     assert "--exclude-project" in result.output
     assert "twice" in result.output
+
+
+def test_malformed_2xx_response_reports_clean_cli_error(tmp_path: Path, fake_httpx: type[_FakeClient]) -> None:
+    _write_transcript(tmp_path, "-Users-alice-Projects-otari", "session-a", [_assistant_line("msg_01")])
+
+    class _BadJsonResponse:
+        status_code = 200
+        text = "<html>not json</html>"
+
+        def json(self) -> Any:
+            raise json.JSONDecodeError("Expecting value", self.text, 0)
+
+    fake_httpx.response = _BadJsonResponse()  # type: ignore[assignment]
+
+    result = CliRunner().invoke(
+        cli,
+        ["import", "claude-code", "--projects-dir", str(tmp_path), "--api-key", "gw-test"],
+    )
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "unreadable response (200)" in result.output
+    assert "1 rejected" in result.output

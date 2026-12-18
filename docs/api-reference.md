@@ -13,11 +13,6 @@ parameters, and schemas.
 | otari.ai, an account in the European Union | `https://eu.api.otari.ai/api` |
 | Your own gateway | `https://<your-otari-host>/api`, or `http://localhost:8000/api` on your own machine |
 
-The dashboard reaches the API at `https://otari.ai/api` as well, but programs
-use the hosts above: the CDN in front of the dashboard's host ends a response
-it has waited about 30 seconds for with an HTML `504` and no `Otari-Request-ID`,
-while the gateway finishes the request and bills it.
-
 Every endpoint lives under the base URL, at `/v1/...`: an OpenAI-style request
 goes to `<base URL>/v1/chat/completions`, an Anthropic-style one to
 `<base URL>/v1/messages`. SDKs append their own paths, so each takes the base
@@ -69,6 +64,11 @@ operations, a separately scoped endpoint serves it to the caller's own
 organization: `/api/v1/organizations/me/usage` for usage, and
 `/api/v1/organizations/me/keys` for a member's own API keys.
 
+The organization usage log, count, summary and series follow the
+[visibility rules for requests](review-usage-and-requests.md#requests).
+The server applies them before filtering or grouping rows. The same rules
+apply to receipts and subagent savings.
+
 An API key reaches the routes its [scopes](api-keys.md#scopes) name, and is
 refused the others with `403` naming the scope it lacks (the MCP routes answer
 with a fixed `forbidden` error that names none):
@@ -106,8 +106,8 @@ Otari implements three completion surfaces:
 - `POST /api/v1/messages` and `/api/v1/messages/count_tokens`, Anthropic Messages
 - `POST /api/v1/responses`, OpenAI Responses
 
-Otari also serves embeddings, images, audio, files, batches, videos,
-moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
+Otari also serves embeddings, images, audio, files, [vector stores](vector-stores.md),
+batches, videos, moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
 `GET /api/v1/models` and the OpenAPI document for the deployment you are calling.
 
 ### Embedding input type
@@ -217,7 +217,9 @@ A completion (Chat Completions, Messages, Responses) also carries
 `usage.tool_cost_usd` beside them, in the same format: the part of `cost_usd`
 that is per-call tool charges. That is every gateway-run tool call
 (`otari_web_search`, `otari_web_fetch`, `otari_code_execution`, MCP tools) plus
-the searches the model's own provider ran and billed per search, so
+the searches the model's own provider ran and billed per search, and the
+priced container sessions it ran code in
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)), so
 `cost_usd` less `tool_cost_usd` is what the model's tokens cost. It is
 `"0.000000"` when no tool was charged (a tool with no price is not charged), and
 left out when looking up the tools' prices failed during settlement, since the
@@ -398,6 +400,17 @@ key:
 GET /api/v1/usage/summary?group_by_tag=purpose&dimensions=none
 ```
 
+### Usage summaries
+
+Set `include_series=false` on any usage summary to skip the time-series query.
+The response keeps its totals and requested breakdowns and returns `series: []`.
+By default, summaries include the time series.
+
+For a cost comparison, `GET /api/v1/organizations/me/usage/cost` returns just
+`{"cost": 12.34}` for the requests you can see. It accepts `start_date`,
+`end_date`, `workspace_id`, and repeated `user_id` filters, with the same window
+bounds as the organization summary.
+
 ### The `user` field
 
 OpenAI's `user` field is a free-form end-user identifier, and OpenAI examples
@@ -434,12 +447,28 @@ To tag a request with a free-form end-user ID, put it in `metadata`
   same whether or not the request held a budget, so an unbudgeted user is
   billed too. A model priced per request is charged its flat rate whatever the
   answer reports.
-- A stream the client abandoned before the provider reported any usage, and
-  that ran no gateway tools, writes no usage row under the `fail` and
-  `allow_free` policies. Under `estimate` (the default of
-  `stream_missing_usage_policy`) it writes an `incomplete` row billed on an
-  estimate from the request and the output streamed so far (text, tool-call
-  arguments and reasoning): tokens only, with no per-request charge.
+- A stream the client abandoned on a reasoning model, or on a model models.dev
+  does not describe, is read on after the client leaves, for up to
+  `stream_abandoned_usage_wait_seconds`, and billed the usage the provider
+  reports, reasoning it never streamed included, so stopping it costs the whole
+  answer. Without that usage in time, it is billed its hold (its prompt and
+  whole output limit) under `estimate` and `fail`, or what the provider
+  reported where that costs more, in an `incomplete` row that records only the
+  tokens the provider reported. A
+  request with a gateway tool loop is not read on and is billed the same hold
+  under the same policies, or the rounds the provider answered where they
+  cost more than the hold.
+  See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves).
+- A stream the client abandoned on a model that does not reason, without a
+  gateway tool loop, is closed at once. Without reported usage, and on a model priced per token, it writes no
+  usage row under the `fail` and `allow_free` policies. Under `estimate` (the
+  default of `stream_missing_usage_policy`) it writes an `incomplete` row
+  billed on an estimate from the request and the output streamed so far (text,
+  tool-call arguments and reasoning).
+- A model priced per request is charged its flat rate for a stream the client
+  abandoned, whatever the policy and whatever usage was reported: the
+  provider was answering the request when the client left. A stream that
+  failed, including one the provider cut, is not charged it.
 - A stream the provider cut after it started answering, with no usage
   reported or only the input tokens (an Anthropic stream), is billed the same
   way under `estimate`: the reported input tokens, or an estimate of the
@@ -552,7 +581,7 @@ What a retry costs depends on how the first attempt ended:
 |---|---|---|
 | Refused by the provider or the gateway (a 429, a 529, any other error) | No: its budget hold is refunded, unless its gateway tool loop had rounds the provider answered (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Can be sent as it is. |
 | A stream that failed | The tokens the provider reported before it ended, plus the gateway tool loop rounds the provider answered; under `estimate`, a stream the provider cut may be topped up to an estimate of what it streamed (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
-| A stream the client disconnected from | The tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed) (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
+| A stream the client disconnected from | On a reasoning or undescribed model, the usage the provider reported after the client left, or without it its hold under `estimate` and `fail`; with a gateway tool loop, its hold under `estimate` and `fail`, or the rounds the provider answered where they cost more; otherwise the tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
 | A non-streaming request that succeeded while its response was lost (a dropped connection, a client timeout) | Yes | Calls the provider again and is billed again, unless both carry the same `Idempotency-Key`. |
 
 #### `Idempotency-Key`
@@ -568,7 +597,7 @@ provider or billing again.
 | Aspect | Behavior |
 |---|---|
 | Scope | A key belongs to the API key that sent it (or, for the master key, to the billed user), so two callers never see each other's responses. |
-| Same request | The same body, and the same `Otari-Code-Execution`, `Otari-Web-Search`, `Otari-Web-Fetch`, `Otari-Router`, `Otari-Conversation-Id`, `Otari-Tags` and `anthropic-beta` headers, since those change what the request does. Key order and whitespace in the JSON body do not count as a difference. |
+| Same request | Send the same body and the same `Otari-Code-Execution`, `Otari-Web-Search`, `Otari-Web-Fetch`, `Otari-Router`, `Otari-Conversation-Id`, `Otari-End-User-Budget`, `Otari-Tags` and `anthropic-beta` headers. For Responses, also preserve `Otari-Omit-Reasoning-Effort`. Chat Completions and Messages ignore that header. JSON key order and whitespace do not matter. |
 | Different request, same key | `422`. |
 | Original still running | `409` with `Retry-After`, at once, as the IETF `Idempotency-Key` draft and Stripe's API answer, for as long as the original runs (a slow model writing a long answer can take minutes), unless its claim lapses, as the list below says. |
 | Original failed | The next retry runs in its place. Only a successful response is kept. |
@@ -1350,8 +1379,25 @@ read: `{"type": "error", "error": {"type": "rate_limit_error", "message": "..."}
 A body that fails validation there is a 400 `invalid_request_error`, as
 Anthropic answers it, whose message names each failing field.
 
-A field the table lists as "in the body" sits beside `code` in either shape,
-at the top level of the body.
+The OpenAI-compatible inference routes (`/api/v1/chat/completions`,
+`/api/v1/responses`, `/api/v1/embeddings`, `/api/v1/images/generations`,
+`/api/v1/images/edits`, `/api/v1/audio/transcriptions`, `/api/v1/audio/speech`
+and `/api/v1/moderations`) add the `error` object OpenAI's SDKs read, since they
+show callers only `error.message`: `{"detail": "...", "code": "insufficient_funds", "error": {"message": "...", "type": "invalid_request_error", "detail": "...", "code": "insufficient_funds"}}`.
+The same goes for a request to the retired `/v1` root, whose 404 names the
+`/api/v1` path to use. This holds for an error raised as an HTTP exception,
+before a stream starts. A body that fails validation, an error from the tenancy
+layer and an unhandled 500 keep their own shapes. `error.message` is the
+`detail` text, and `error.type` is `invalid_request_error` for any other client
+error (400, 402, 409, 413, 422 and the rest), `authentication_error` (401),
+`permission_error` (403), `not_found_error` (404), `rate_limit_error` (429) or
+`api_error` (5xx). `error` repeats `detail`, `code` and each field the body
+carries beside them, such as `billing_url` or `end_user`, because OpenAI's
+Python SDK hands callers that inner object as the exception's `body`. The
+top-level fields, the headers and the `Otari-Request-ID` are unchanged.
+
+A field the table lists as "in the body" sits beside `code` at the top level of
+the body in every shape, and is also repeated inside `error` on the routes above.
 
 | `Otari-Error-Code` | Status | Meaning | Also sent |
 |---|---|---|---|
@@ -1360,6 +1406,7 @@ at the top level of the body.
 | `user_mismatch` | 403 | A key's request named another user than the key's own in `user` (`metadata.user_id` on Messages), and the key's [mismatched `user` field](api-keys.md#mismatched-user-fields) choice rejects that. Set the key's `reject_user_mismatch` to `false` to accept the value and bill the key's own user. On chat completions, Responses, Messages, file uploads and direct tool calls, a [service key](end-users.md) bills each end user it names instead, and chat completions and Responses take a free-form ID in `metadata`. The message names the ways the route offers | |
 | `web_access_disabled` | 403 | The workspace turned web access off, refusing a web search or web fetch. The message says where an owner or admin of the workspace allows it: Tools > Web search in the dashboard | |
 | `request_mcp_servers_disallowed` | 400 | The request named an MCP server by URL (`mcp_servers`, or a provider MCP tool), and the workspace's `request_mcp_servers_allowed` is off. Register the server and name it in `mcp_server_ids`, or have a workspace admin turn the switch on; see [Servers named in a request](mcp.md#servers-named-in-a-request) | |
+| `stored_state_on_managed_credential` | 400 | A Responses request named stored provider state (`previous_response_id`, `conversation` or an `item_reference` input item) on a model served by a provider account the gateway manages. Funding is not the cause, so adding funds does not help: send the previous turns in `input`, or use a model served by your own provider key | |
 | `user_not_found` | 404 | The billed user does not exist | |
 | `rate_limited` | 429 | A gateway rate limit is full | `Otari-Rate-Limit-Rule` for a `rate_limits` rule, or `organization_concurrency` for an organization's concurrency limit; `Retry-After` when waiting helps |
 | `upstream_rate_limited` | 429 | The provider rate limited the gateway | `Retry-After` when the provider sent one |
@@ -1369,6 +1416,7 @@ at the top level of the body.
 | `model_not_serving` | 403 | The organization offers the model on a provider key, with its serving switch off | |
 | `model_not_found` | 404 | A provider key of the organization serves the provider, and none offers the model; or no credential serves the provider and neither the caller's catalog nor models.dev knows the model (a misspelled catalog id), when `detail` names up to two of the nearest catalog ids | |
 | `country_not_supported` | 403 | `provider_supported_countries` closes the model's provider to the country the request comes from, or the country is unknown. See [Supported countries](configuration.md#supported-countries) | |
+| `ip_consent_required` | 403 | `ip_consent_providers` lists the model's provider, and the person the key or session bills to has not agreed that the deployment stores their IP address. See [IP consent](configuration.md#ip-consent) | |
 | `context_length_exceeded` | 400 | The prompt is too long for the model | |
 | `request_too_large` | 413 | The provider refused the request for its size, such as a prompt over a tokens-per-minute limit | |
 | `unsupported_content` | 400 | The provider refused content the request carries because the model does not accept it, such as an image sent to a text-only model. Sent only when Otari recognizes the provider's wording for that refusal; a refusal worded otherwise stays a `400` carrying the provider's message and no code. `detail` names the model where it can. A routing policy moves on to its next candidate first, and answers with this code when every candidate gave a refusal Otari recognizes | |

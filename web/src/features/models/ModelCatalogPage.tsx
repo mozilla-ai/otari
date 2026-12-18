@@ -74,19 +74,8 @@ import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDebounced } from "@/shared/hooks/useDebounced"
 
-// The catalog, grouped by model: a rail of filters on the left, and on the
-// right a search, a sort, and one card per model. A card is a link to the model's own page, `/models/<id>`,
-// where its offerings are compared. Below `lg` the rail folds behind a
-// "Filters" button.
-//
-// Read-only for every caller. A price is set on Providers, which the model
-// page's links reach with the selector in hand, so the catalog cannot be used
-// to reprice anything by accident (otari-ai#2095, #2096).
-//
-// `ModelCatalogView` is the page with its navigation handed in; `ModelCatalogPage`
-// binds it to the router. The split lets the same page render ahead of a
-// session as the public catalog (`PublicCatalogPage`), where there is no
-// router to link through and no organization to ask about.
+// `ModelCatalogView` also renders before a session as `PublicCatalogPage`, with
+// no router or organization, so it takes its navigation as props.
 
 function SearchInput({
   value,

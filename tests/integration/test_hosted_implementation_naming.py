@@ -112,7 +112,7 @@ from gateway.container import Container
 from gateway.ports.billing_port import BillingPort
 
 
-class FundedForever:
+class FundedForever(BillingPort):
     def __init__(self, session):
         del session
 

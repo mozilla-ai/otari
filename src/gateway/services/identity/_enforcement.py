@@ -1,5 +1,3 @@
-"""Whether an account already holds the link that an organization's own SSO enforcement admits."""
-
 import uuid
 
 from gateway.models.identity import (
@@ -21,10 +19,6 @@ async def has_link_to_organization(
     connections: OIDCConnectionRepository,
     links: OAuthIdentityLinkRepository,
 ) -> bool:
-    """Whether ``user_id`` already holds a sign-in link to ``organization``'s own connection.
-
-    False where the organization has no connection, as well as where the account holds no link.
-    """
     connection = await connections.get_for_organization(organization.id)
     if connection is None:
         return False
@@ -40,14 +34,8 @@ async def has_route_without(
     offered_providers: frozenset[str],
     repositories: IdentityRepositories,
 ) -> bool:
-    """Whether ``user`` can still sign in with ``provider`` unavailable.
-
-    A password and a passkey need no provider at all. A link is a way in only while the provider it
-    names is still one somebody can sign in through, which is asked of the deployment for a built-in
-    provider and of the stored connections for an organization's own.
-
-    NOTE: ``passkey_rp_id`` is the relying party this deployment serves, and ``None`` where it
-    serves none, because a passkey registered under another is one no authenticator will offer.
+    """passkey_rp_id is the relying party this deployment serves, or None; a passkey registered
+    under another is one no authenticator will offer.
     """
     if user.hashed_password is not None:
         return True
@@ -71,11 +59,6 @@ async def sso_enforcement_refuses_every_membership(
     connections: OIDCConnectionRepository,
     links: OAuthIdentityLinkRepository,
 ) -> bool:
-    """Whether every organization ``user`` actively belongs to refuses them a way in outside its own connection.
-
-    False where the account belongs to no organization, so an account outside every organization is
-    refused nothing.
-    """
     memberships = await organizations.members.get_by_user(user.id, active_only=True)
     if not memberships:
         return False

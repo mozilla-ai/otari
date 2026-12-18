@@ -1,5 +1,3 @@
-"""The pure rules behind hosted provider regions: names, locations, the region a request takes, its price key."""
-
 import uuid
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -82,7 +80,6 @@ def test_a_region_slug_a_selector_could_not_pin(slug: str) -> None:
 
 
 def test_a_configured_name_holding_the_region_separator_still_loads() -> None:
-    """Configured before regions existed, it keeps loading; a stored provider is refused it at create."""
     assert hosted_provider_name_problem("token@hub", "openai") is None
 
 
@@ -120,7 +117,6 @@ def test_a_region_of_a_provider_whose_name_holds_the_separator_falls_back_to_tha
 
 @pytest.mark.usefixtures("_hosted_regions")
 def test_an_instance_that_is_no_hosted_region_keeps_its_own_price_key() -> None:
-    """``team@eu`` from config.yml is an instance of its own, not a region of ``team``."""
     assert pricing_key_forms("team@eu:gpt-4o") == ["team@eu:gpt-4o", "team@eu/gpt-4o"]
 
 
@@ -168,7 +164,6 @@ def test_a_workspace_listing_no_locations_keeps_every_region() -> None:
 
 
 def test_a_region_name_is_known_by_its_provider_and_a_provider_name_never_is(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A provider named before regions with the separator in it stays a provider of its own."""
     monkeypatch.setattr(index, "_region_parents", {"tokenhub@sg": "tokenhub"})
     monkeypatch.setattr(index, "_providers", frozenset({"tokenhub", "team", "team@eu"}))
 
@@ -179,7 +174,6 @@ def test_a_region_name_is_known_by_its_provider_and_a_provider_name_never_is(mon
 
 
 def test_a_usage_row_takes_the_location_the_serving_credential_declared(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A declaration changed after the request chose its credential does not reach the row."""
     monkeypatch.setattr(index, "_locations", {"tokenhub@sg": ("DE",)})
     monkeypatch.setattr(index, "_served_locations", ContextVar("served", default=None))
 

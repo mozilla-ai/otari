@@ -1,21 +1,5 @@
-"""Derive request schemas from any-llm's typed ``*Params`` models.
-
-The gateway forwards declared request fields to any-llm's ``acompletion`` /
-``aresponses`` / ``amessages`` / ... calls. Hand-maintaining each request schema
-let it drift from the param surface any-llm actually accepts, silently dropping
-params before the provider call (this is how ``reasoning_effort`` and nine other
-chat params ended up being ignored, mozilla-ai/otari#150, #152).
-
-Deriving the request schema's field set from the matching any-llm ``*Params``
-model removes that drift structurally: a derived schema cannot omit a param
-any-llm understands, and a new any-llm param is picked up automatically.
-
-Usage: build a base with :func:`derive_request_base`, then subclass it to layer
-on gateway-internal fields (``mcp_servers``, ``guardrails``, ...), tighten a
-field (a validator, ``min_length``), or replace an any-llm annotation that is
-unwieldy for a JSON request body (e.g. the Responses ``input`` union, or
-``response_format``'s ``type`` member). A subclass field redefinition fully
-overrides the derived one, so the OpenAPI schema reflects the override.
+"""A derived schema cannot omit a param any-llm understands, which hand-maintained schemas did,
+silently dropping params before the provider call.
 """
 
 from typing import Any
@@ -24,14 +8,10 @@ from pydantic import BaseModel, Field, create_model
 
 from gateway.core.provider_params import SENSITIVE_PARAM_FIELDS
 
-# any-llm names a couple of params differently from the public wire field the
-# gateway exposes; ``CompletionParams`` / ``ImageGenerationParams`` /
-# ``AudioSpeechParams`` call the model ``model_id`` while the gateway (and the
-# any-llm public functions) take ``model``.
+# any-llm's CompletionParams, ImageGenerationParams and AudioSpeechParams call the model
+# ``model_id`` while the gateway takes ``model``.
 PARAM_FIELD_RENAMES: dict[str, str] = {"model_id": "model"}
 
-# Shared definition for the optional ``session_label`` body field on the chat,
-# messages, and responses request schemas. Capped at 255.
 SESSION_LABEL_MAX_LENGTH = 255
 SESSION_LABEL_DESC = (
     "Optional caller-supplied label for a run, experiment or conversation, which "
@@ -46,19 +26,6 @@ def derive_request_base(
     base_name: str | None = None,
     rename: dict[str, str] | None = None,
 ) -> Any:
-    """Build a Pydantic base model mirroring ``params_model``'s fields.
-
-    Each any-llm param becomes a field with the same annotation and default
-    (required params stay required, ``default_factory`` is preserved), renamed
-    via ``rename`` (defaults to :data:`PARAM_FIELD_RENAMES`). Fields in
-    :data:`SENSITIVE_PARAM_FIELDS` are never derived. Subclass the result to add
-    gateway-internal fields or override unwieldy annotations.
-
-    The return type is annotated ``Any`` so the result can be used as a base
-    class: it is a dynamically-built model, so a static checker cannot otherwise
-    treat the variable as a type. Subclasses remain ordinary, statically-known
-    classes usable as FastAPI request-body annotations.
-    """
     rename = PARAM_FIELD_RENAMES if rename is None else rename
     fields: dict[str, Any] = {}
     for field_name, field_info in params_model.model_fields.items():

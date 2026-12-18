@@ -21,15 +21,9 @@ import {
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
-// Which of the two key surfaces this caller may act on.
-//
-// `/keys` is deployment-wide and refuses anyone who does not operate the
-// deployment; `/organizations/me/keys` serves the caller's own keys, in
-// workspaces they belong to (otari-ai#1941). Both answer identical shapes, so
-// the key hooks below differ only in the prefix they ask. Same construction as
-// `useUsageScope` above, for the same reasons: the organization context is what
-// the shell already reads, an errored context takes the wider surface, and the
-// base is part of every query key it feeds.
+// `/keys` is operator-only; `/organizations/me/keys` serves the caller's own
+// keys in the same shape. The base is in every query key so cached rows never
+// cross surfaces, and an errored context takes the wider one.
 export function useKeysScope(): {
   base: string
   isReady: boolean

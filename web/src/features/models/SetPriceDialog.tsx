@@ -5,6 +5,7 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import { isValidModelKey } from "@/features/models/modelKey"
 import {
@@ -18,7 +19,6 @@ import {
   unitOutputRateLabel,
   unitRateLabel,
 } from "@/features/models/pricingUnit"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 
 // Per-1M rates an operator enters to price a model. Input and output are
 // required; the cache rates are optional (blank folds those tokens into the

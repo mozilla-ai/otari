@@ -62,6 +62,9 @@ async function renderFailing(
     selected?: "ws-platform" | "ws-data"
     /** Who is asking; an owner unless said. */
     role?: "owner" | "member"
+    /** Their role in both workspaces; the same unless said. */
+    workspaceRole?: "admin"
+    dataRole?: "admin"
   } = {},
 ) {
   if (!answers.noWorkspace) {
@@ -91,12 +94,16 @@ async function renderFailing(
                   {
                     workspace_id: "ws-platform",
                     name: "Platform",
-                    role: answers.role ?? "owner",
+                    role: answers.workspaceRole ?? answers.role ?? "owner",
                   },
                   {
                     workspace_id: "ws-data",
                     name: "Data",
-                    role: answers.role ?? "owner",
+                    role:
+                      answers.dataRole ??
+                      answers.workspaceRole ??
+                      answers.role ??
+                      "owner",
                   },
                 ],
           }),
@@ -110,6 +117,18 @@ async function renderFailing(
         })
       case "/organizations/me/traces/count":
         return Response.json({ count: (answers.sessions ?? []).length })
+      case "/organizations/me/traces/count/by-user": {
+        const counts = new Map<string, number>()
+        for (const session of (answers.sessions ?? []) as {
+          user_id?: string | null
+        }[]) {
+          if (session.user_id)
+            counts.set(session.user_id, (counts.get(session.user_id) ?? 0) + 1)
+        }
+        return Response.json({
+          items: [...counts].map(([user_id, count]) => ({ user_id, count })),
+        })
+      }
       case "/workspaces":
         return paged(answers.workspaces ?? [])
       case "/organizations/me/keys":
@@ -157,7 +176,7 @@ describe("People, when a read fails", () => {
     window.localStorage.clear()
   })
 
-  for (const failing of ["/organizations/me/keys", "/workspaces"]) {
+  for (const failing of ["/organizations/me/keys"]) {
     it(`says ${failing} could not be read`, async () => {
       await renderFailing(<PeoplePage />, "/people", failing)
       expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -205,6 +224,18 @@ describe("A person's page, when a read fails", () => {
     expect(screen.queryByRole("button", { name: "Set spend limit" })).toBeNull()
     // Nothing read says no limit applies.
     expect(screen.queryByText("No spend limit applies to Wei.")).toBeNull()
+  })
+
+  it("shows a roster it could not read rather than waiting on it", async () => {
+    const failing = "/organizations/me/members"
+    await renderFailing(
+      <PersonPage personId="om-wei" />,
+      "/people/om-wei",
+      failing,
+    )
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Refused ${failing}`,
+    )
   })
 
   it("offers a limit to set once every read has answered", async () => {
@@ -282,7 +313,7 @@ describe("People, when one read fails", () => {
     await renderFailing(
       <PeoplePage />,
       "/people",
-      "/organizations/me/traces/count",
+      "/organizations/me/traces/count/by-user",
       [WEI],
       answers,
     )
@@ -319,6 +350,7 @@ describe("People, in a workspace", () => {
     /\/usage\/summary\?.*status_code=403/,
     /\/traces\?/,
     /\/traces\/count\?/,
+    /\/traces\/count\/by-user\?/,
   ]
 
   /** The figure reads among everything asked, by the pattern that names each. */
@@ -332,6 +364,112 @@ describe("People, in a workspace", () => {
     const reads = figureReads(seen)
     expect(reads.length).toBeGreaterThanOrEqual(4)
     for (const url of reads) expect(url).toContain("workspace_id=ws-platform")
+  })
+
+  const ADA = organizationMember({
+    organization_member_id: "om-ada",
+    user_id: "login-ada",
+    attribution_user_id: "user-ada",
+    full_name: "Ada Lovelace",
+    role: "admin",
+    workspaces: [],
+  })
+  const usedBy = (key: string, figures: object) => ({
+    key,
+    label: key,
+    cost: 0,
+    requests: 0,
+    tokens: 0,
+    is_other: false,
+    ...figures,
+  })
+  const ADAS = {
+    usageGroups: [usedBy("user-ada", { cost: 12.5, requests: 7, tokens: 90 })],
+    refusalGroups: [usedBy("user-ada", { requests: 3 })],
+    sessions: [
+      traceSummary({ trace_id: "s-1", user_id: "user-ada" }),
+      traceSummary({ trace_id: "s-2", user_id: "user-ada" }),
+    ],
+  }
+
+  it.each([
+    ["an organization owner", {}],
+    ["a workspace admin", { role: "member", workspaceRole: "admin" }],
+  ] as const)(
+    "gives an organization admin added to no workspace their own figures, to %s",
+    async (_case, caller) => {
+      await renderFailing(<PeoplePage />, "/people", undefined, [WEI, ADA], {
+        ...ADAS,
+        ...caller,
+      })
+      const table = await screen.findByRole("grid", { name: "People" })
+      const row = await within(table).findByRole("row", {
+        name: /Ada Lovelace/,
+      })
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent)
+      const cells = [...row.children].map((cell) => cell.textContent)
+      const under = (header: string) => cells[headers.indexOf(header)]
+      expect(under("Spent this month")).toContain("$12.50")
+      expect(under("Sessions")).toBe("2")
+      expect(under("Refusals")).toBe("3")
+    },
+  )
+
+  it("keeps a coworker’s usage private in a workspace the reader does not manage", async () => {
+    await renderFailing(<PeoplePage />, "/people", undefined, [ADA], {
+      ...ADAS,
+      role: "member",
+      dataRole: "admin",
+    })
+    const row = await screen.findByRole("row", { name: /Ada Lovelace/ })
+    expect(within(row).getByText("Private")).toBeVisible()
+    expect(within(row).queryByText("$12.50")).toBeNull()
+  })
+
+  it("shows historical spend with no counted requests after a teammate leaves the managed workspace", async () => {
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [{ ...ADA, role: "member", workspaces: WEI.workspaces }],
+      {
+        usageGroups: [usedBy("user-ada", { cost: 12.5 })],
+        role: "member",
+        dataRole: "admin",
+      },
+    )
+    expect(
+      await screen.findByText("Usage includes only the workspaces you manage."),
+    ).toBeVisible()
+    expect(screen.getByText("$12.50")).toBeVisible()
+  })
+
+  it("reads an organization admin's page for them alone, added to no workspace", async () => {
+    const seen: string[] = []
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [WEI, ADA],
+      { ...ADAS, seen },
+    )
+    await screen.findByRole("heading", { name: "Ada Lovelace" })
+    expect(
+      (await screen.findByText("Spent this month")).closest("div"),
+    ).toHaveTextContent("$12.50")
+    const [sessions] = await screen.findAllByText("Sessions this month")
+    expect(sessions.closest("div")).toHaveTextContent("2")
+    expect(
+      screen.getByText("Refused requests").closest("div"),
+    ).toHaveTextContent("3")
+    const reads = figureReads(seen)
+    expect(reads.length).toBeGreaterThan(0)
+    for (const url of reads) {
+      expect(url).toContain("user_id=user-ada")
+      expect(url).not.toContain("workspace_id")
+    }
   })
 
   it("reads a person's page across workspaces, whatever the rail selects", async () => {
@@ -352,6 +490,13 @@ describe("People, in a workspace", () => {
     expect(seen.some((url) => /\/traces\?/.test(url))).toBe(true)
     expect(seen.some((url) => /dimensions=model/.test(url))).toBe(true)
     for (const url of seen) expect(url).not.toContain("workspace_id")
+    // Only that person's rows: the organization's would be read to show one.
+    const usage = seen.filter((url) => /\/usage\/summary\?/.test(url))
+    expect(usage.length).toBeGreaterThan(0)
+    for (const url of usage) {
+      const query = new URLSearchParams(url.split("?")[1])
+      expect(query.getAll("user_id")).toEqual(["user-wei"])
+    }
   })
 
   it("asks for no sessions where the deployment records none", async () => {
@@ -405,16 +550,17 @@ describe("People, in a workspace", () => {
     expect(lists[0]).toContain("limit=10")
   })
 
-  it("reads the whole organization when no workspace is selected", async () => {
-    const seen: string[] = []
+  it("lists nobody when no workspace is selected, and says why", async () => {
     await renderFailing(<PeoplePage />, "/people", undefined, [WEI], {
-      seen,
       noWorkspace: true,
     })
-    await screen.findByRole("row", { name: /Wei Zhang/ })
-    const reads = figureReads(seen)
-    expect(reads.length).toBeGreaterThanOrEqual(4)
-    for (const url of reads) expect(url).not.toContain("workspace_id")
+    expect(
+      await screen.findByRole("heading", { name: "No workspace selected" }),
+    ).toBeVisible()
+    expect(
+      screen.getByText(/^There is no workspace to open here\./),
+    ).toBeVisible()
+    expect(screen.queryByRole("row", { name: /Wei Zhang/ })).toBeNull()
   })
 })
 
@@ -422,6 +568,21 @@ describe("A person's page, read by a member", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     window.localStorage.clear()
+  })
+
+  it("keeps a teammate’s models and sessions off their profile", async () => {
+    await renderFailing(
+      <PersonPage personId="om-wei" />,
+      "/people/om-wei",
+      undefined,
+      [WEI],
+      { role: "member" },
+    )
+    expect(
+      await screen.findByText(/only see another person’s usage/),
+    ).toBeVisible()
+    expect(screen.queryByText("Models this month")).toBeNull()
+    expect(screen.queryByRole("link", { name: "All sessions" })).toBeNull()
   })
 
   it("names the roster's amount the workspace's limit for each person, not the person's", async () => {
@@ -442,7 +603,9 @@ describe("A person's page, read by a member", () => {
       { role: "member" },
     )
     expect(
-      await screen.findByText("Each workspace’s limit for each person."),
+      await screen.findByText(
+        "Each workspace’s limit for each person added to it.",
+      ),
     ).toBeVisible()
     expect(screen.getByText("$40.00")).toBeVisible()
     expect(

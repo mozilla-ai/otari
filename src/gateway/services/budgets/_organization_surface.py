@@ -1,17 +1,3 @@
-"""An organization's own spend budgets and the ceilings that enforce them.
-
-A budget is the figure and the period it is spent over, owned by the organization named on it.
-A ceiling names a budget and caps one identity inside the organization at that figure.
-Three rules hold across every use case here.
-The caller's organization comes from their identity, never from the request.
-Only a management role may read or write, because a cap says what colleagues may spend.
-The one exception is a caller reading the ceilings on themselves, which binds them whatever their role.
-Every scope must resolve into the caller's organization and every budget must be owned by it,
-and both refusals are 404, so another tenant's row cannot be told from one that was never created.
-A budget with no organization belongs to the deployment: nothing here lists, offers or repoints one,
-and a ceiling that names one is still listed, with ``manageable`` false, because it caps this organization's spend.
-"""
-
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -53,23 +39,19 @@ _MAX_LIST_LIMIT = 1000
 
 
 def _require_single_period_source(duration: int | None, alignment: str | None) -> None:
-    """Refuse a budget that resets on a duration and on a calendar boundary at once."""
     if duration is not None and alignment is not None:
         raise TenancyValidationError("A budget resets on budget_duration_sec or on reset_alignment, not both")
 
 
 def _current_window(budget: Budget) -> tuple[datetime | None, datetime | None]:
-    """Return the window a ceiling on this budget occupies now.
-
-    An aligned budget opens on the current calendar boundary, so the first period is a partial one.
+    """An aligned budget opens on the current calendar boundary, so the first period is a partial
+    one.
     """
     window = period_window(datetime.now(UTC), duration=budget.budget_duration_sec, alignment=budget.reset_alignment)
     return window if window is not None else (None, None)
 
 
 class _OrganizationSurface:
-    """The organization's budget and ceiling use cases, each run inside the caller's Unit of Work block."""
-
     def __init__(
         self,
         repositories: BudgetRepositories,
@@ -81,7 +63,6 @@ class _OrganizationSurface:
         self._organizations = organizations
 
     async def _get_managed_organization(self, user: User) -> Organization:
-        """Return the caller's organization once they are proven to manage its spend."""
         organization = await self._organizations.get_active_organization_for_user(user)
         await self._organizations.require_active_organization_management_access(user=user, organization=organization)
         return organization
@@ -91,22 +72,15 @@ class _OrganizationSurface:
             raise OrganizationScopedBudgetAlreadyExistsError(request.scope_type)
 
     async def _require_own_budget(self, *, organization: Organization, budget_id: str) -> Budget:
-        """Return a budget this organization owns, or refuse it as not found."""
         budget = await self._repositories.budgets.get_by_id_and_organization(budget_id, organization.id)
         if budget is None:
             raise OrganizationBudgetNotFoundError(budget_id)
         return budget
 
     async def _require_own_ceiling(self, *, organization: Organization, ceiling_id: str) -> ScopedBudget:
-        """Return a ceiling whose scope sits in this organization, or refuse it as not found.
-
-        Ownership is resolved through the scope, not the budget,
-        so a ceiling on a deployment budget is still this organization's.
-        """
         ceiling = await self._repositories.ceilings.get(ceiling_id)
         if ceiling is None:
             raise OrganizationScopedBudgetNotFoundError(ceiling_id)
-        # A stored scope type this build does not know resolves to no owner, which refuses rather than leaks.
         if ceiling.scope_type not in SCOPE_TYPES:
             raise OrganizationScopedBudgetNotFoundError(ceiling_id)
         owner = await self._scopes.get_organization_id_for(ceiling.scope_type, ceiling.scope_id)
@@ -121,7 +95,6 @@ class _OrganizationSurface:
         scope_type: str,
         scope_id: str,
     ) -> None:
-        """Refuse a scope that resolves to nothing or into another organization, with one not-found answer for both."""
         if scope_type not in SCOPE_TYPES:
             raise TenancyValidationError(f"Unknown scope type: {scope_type}")
         owner = await self._scopes.get_organization_id_for(scope_type, scope_id)
@@ -164,7 +137,6 @@ class _OrganizationSurface:
             scope_id=request.scope_id,
         )
         budget = await self._require_own_budget(organization=organization, budget_id=request.budget_id)
-        # The pre-check names the clash, and the unique index closes the race it leaves with the same 409.
         await self._require_no_existing_ceiling(request)
         period_start, period_end = _current_window(budget)
         try:
@@ -186,21 +158,12 @@ class _OrganizationSurface:
     async def delete_budget(
         self, *, user: User, budget_id: str, keys_defaulting_to: Callable[[str], Awaitable[list[str]]]
     ) -> None:
-        """Delete a budget of the organization's, refusing while anything names it.
-
-        Ceilings and member policies are counted so the refusal can say which, and so is a service key that starts
-        its end users on it (``keys_defaulting_to`` names those), which only the budget's owner gets to hear.
-        A gateway user's assignment is counted but not named, because the admin cannot act on gateway users,
-        and without the count the ORM would null the assignment out silently.
-        The budget's reset history goes with it, as it does on the deployment's delete.
-        """
         organization = await self._get_managed_organization(user)
         budget = await self._require_own_budget(organization=organization, budget_id=budget_id)
         ceilings = await self._repositories.ceilings.count_for_budget(budget.budget_id)
         defaults = await self._repositories.member_policies.count_for_budget(budget.budget_id)
         if ceilings or defaults:
             raise OrganizationBudgetInUseError(budget.budget_id, ceilings=ceilings, defaults=defaults)
-        # Before the delete, whose ``SET NULL`` would clear the default this looks for.
         if keys := await keys_defaulting_to(budget.budget_id):
             raise OrganizationBudgetIsEndUserDefaultError(keys)
         if await self._repositories.budgets.count_users_for_budget(budget.budget_id):
@@ -212,7 +175,6 @@ class _OrganizationSurface:
             raise OrganizationBudgetHeldElsewhereError(budget_id) from None
 
     async def delete_ceiling(self, *, user: User, ceiling_id: str) -> None:
-        """Remove a ceiling. A reservation still held against it settles into nothing."""
         organization = await self._get_managed_organization(user)
         ceiling = await self._require_own_ceiling(organization=organization, ceiling_id=ceiling_id)
         await self._repositories.ceilings.remove(ceiling)
@@ -250,12 +212,6 @@ class _OrganizationSurface:
         )
 
     async def list_own_ceilings(self, *, user: User) -> OwnSpendCeilingsPublic:
-        """Return the ceilings on the caller's own memberships in their active organization.
-
-        These are the person scopes enforcement resolves for the caller: their organization membership and
-        their membership of the workspace a request bills to. Workspace, organization and key ceilings are
-        left out, because their counters are everyone's spend.
-        """
         organization = await self._organizations.get_active_organization_for_user(user)
         organization_member_id, workspace_member_ids = await self._organizations.get_own_membership_ids(
             user=user, organization=organization
@@ -281,12 +237,6 @@ class _OrganizationSurface:
         budget_id: str,
         request: OrganizationBudgetUpdate,
     ) -> OrganizationBudgetPublic:
-        """Change a budget of the organization's, retiming every ceiling naming it when its cadence changes.
-
-        Retiming is keyed on the cadence, so a rename or a new figure does not restart a window part-way through.
-        The counters are not zeroed: spend already recorded stays,
-        and a hold taken before the change is released against the same counter.
-        """
         organization = await self._get_managed_organization(user)
         budget = await self._require_own_budget(organization=organization, budget_id=budget_id)
         cadence_before = cadence_of(budget.budget_duration_sec, budget.reset_alignment)
@@ -317,12 +267,6 @@ class _OrganizationSurface:
         ceiling_id: str,
         request: OrganizationScopedBudgetUpdate,
     ) -> OrganizationScopedBudgetPublic:
-        """Relabel a ceiling, or point it at a budget the organization owns.
-
-        Repointing restarts the window from now and keeps the spend already recorded.
-        A ceiling naming a deployment budget may be moved onto one of the organization's own,
-        which is how it becomes manageable.
-        """
         organization = await self._get_managed_organization(user)
         ceiling = await self._require_own_ceiling(organization=organization, ceiling_id=ceiling_id)
         budget = await self._repositories.budgets.get(ceiling.budget_id)

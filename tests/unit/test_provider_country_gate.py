@@ -1,5 +1,3 @@
-"""Which providers a request's country may reach: ``provider_supported_countries``."""
-
 import json
 from pathlib import Path
 from typing import Any
@@ -68,7 +66,6 @@ def test_kosovo_is_a_country_code() -> None:
 
 
 def test_a_list_with_no_configured_country_source_needs_a_stored_file() -> None:
-    # The config loads: whether a file is stored is checked at startup, where the database is reachable.
     assert _config(client_country_header=None).country_gate_needs_stored_database()
 
 
@@ -175,7 +172,6 @@ def test_the_operator_detail_names_the_half_that_decided(gate: CountryGate, clos
     ],
 )
 def test_the_refusal_reads_the_same_whichever_country_decided(gate: CountryGate) -> None:
-    # The caller's own country is named; neither the account's nor which half refused is.
     assert gate.refusal_detail("openai:gpt-5-mini") == (
         "Model 'openai:gpt-5-mini' is not available to requests from country 'US'."
     )
@@ -288,7 +284,6 @@ def test_a_hosted_providers_own_list_also_excludes_the_accounts_countries(
 
 
 def _put_off(account_country: str | None) -> tuple[CountryGate, AsyncMock]:
-    """A gate from ``US`` whose account's country is read only when a list asks for it."""
     known = frozenset({account_country} if account_country is not None else ())
     lookup = AsyncMock(return_value=CountryGate("US", account_countries=known))
     return CountryGate("US", account_lookup=lookup), lookup

@@ -983,9 +983,32 @@ describe("KeysPage", () => {
       )
       // The row leaves the Active list, and focus goes to the filter that
       // says which keys the list holds.
-      await waitFor(() => expect(screen.queryByText("ci-bot")).toBeNull())
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("grid")).queryByText("ci-bot"),
+        ).toBeNull(),
+      )
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: /Active/ }),
+      )
+      expect(await screen.findByText("Key disabled")).toBeInTheDocument()
+    })
+
+    it("undoes a disable from its toast", async () => {
+      const fetchMock = mockApi({
+        keys: [ownedKey({ id: "key-1", key_name: "ci-bot" })],
+      })
+      const user = userEvent.setup()
+      await renderPage()
+
+      await choose(user, await rowOf("ci-bot"), "Disable")
+      expect(await screen.findByText("Key disabled")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Undo" }))
+
+      await waitFor(() =>
+        expect(
+          calls(fetchMock, "PATCH", "/keys/key-1").map((call) => bodyOf(call)),
+        ).toEqual([{ is_active: false }, { is_active: true }]),
       )
     })
 
@@ -1088,7 +1111,9 @@ describe("KeysPage", () => {
     await waitFor(() =>
       expect(calls(fetchMock, "DELETE", "/keys/key-1")).toHaveLength(1),
     )
-    await waitFor(() => expect(screen.queryByText("legacy")).toBeNull())
+    await waitFor(() =>
+      expect(within(screen.getByRole("grid")).queryByText("legacy")).toBeNull(),
+    )
     // Its row is gone, so focus goes to the filter over the list.
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: /Every state/ }),

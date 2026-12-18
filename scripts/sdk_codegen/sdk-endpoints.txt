@@ -196,6 +196,9 @@ POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
+GET /api/v1/organizations/me/receipts               # dashboard-only
+GET /api/v1/organizations/me/receipts/detail        # dashboard-only
+PUT /api/v1/organizations/me/receipts/budget        # dashboard-only
 PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)
 # Providers catalog
@@ -229,6 +232,7 @@ GET /api/v1/models/metadata                         # not yet wrapped
 # Agent traces (the dashboard's trace explorer reads these)
 GET /api/v1/traces                                  # not yet wrapped
 GET /api/v1/traces/count                            # not yet wrapped
+GET /api/v1/traces/count/by-user                    # dashboard-only
 GET /api/v1/traces/series                           # not yet wrapped
 GET /api/v1/traces/requests/{request_id}            # not yet wrapped
 GET /api/v1/traces/{trace_id}                       # not yet wrapped
@@ -236,6 +240,7 @@ POST /api/v1/traces/{trace_id}/break-glass          # dashboard-only
 GET /api/v1/traces/audit/break-glass                # dashboard-only
 GET /api/v1/organizations/me/traces                 # not yet wrapped
 GET /api/v1/organizations/me/traces/count           # not yet wrapped
+GET /api/v1/organizations/me/traces/count/by-user   # dashboard-only
 GET /api/v1/organizations/me/traces/series          # not yet wrapped
 GET /api/v1/organizations/me/traces/requests/{request_id}  # not yet wrapped
 GET /api/v1/organizations/me/traces/{trace_id}      # not yet wrapped
@@ -295,6 +300,7 @@ PUT /api/v1/auth/password                           # dashboard-only
 GET /api/v1/auth/profile                            # dashboard-only
 PATCH /api/v1/auth/profile                          # dashboard-only
 PUT /api/v1/auth/profile/avatar                     # dashboard-only
+PUT /api/v1/auth/profile/ip-consent                 # dashboard-only
 # Deleting the signed-in account: the account page's Danger Zone. It confirms with
 # the person's own address and password, which no SDK caller holds.
 DELETE /api/v1/auth/account                         # dashboard-only
@@ -364,6 +370,10 @@ DELETE /api/v1/agent-telemetry                      # not yet wrapped
 # Agent Gates' Hook Server: a hook-protocol endpoint for agent tooling, not an SDK surface
 POST /api/v1/hooks/check                            # not yet wrapped
 POST /api/v1/hooks/guardrails                       # not yet wrapped
+# Receipts: `otari hook` reports the branch a session works in; a hook-protocol endpoint, not an SDK surface
+POST /api/v1/agent-tasks                            # not yet wrapped
+GET /api/v1/agent-tasks/budget                      # not yet wrapped
+PUT /api/v1/agent-tasks/budget                      # not yet wrapped
 # Routing policies
 GET /api/v1/routing/policies                        # not yet wrapped
 POST /api/v1/routing/policies                       # not yet wrapped
@@ -471,6 +481,7 @@ DELETE /api/v1/organizations/me/pricing/{pricing_id}            # dashboard-only
 # are: it is scoped by the caller's dashboard session, and an SDK caller holds an
 # API key, which names a workspace rather than a person with memberships.
 GET /api/v1/organizations/me/usage                              # dashboard-only
+GET /api/v1/organizations/me/usage/cost                         # dashboard-only
 GET /api/v1/organizations/me/usage/count                        # dashboard-only
 GET /api/v1/organizations/me/usage/summary                      # dashboard-only
 GET /api/v1/organizations/me/usage/series                       # dashboard-only
@@ -536,20 +547,18 @@ POST /api/v1/organizations/me/sso/test                           # dashboard-onl
 DELETE /api/v1/organizations/me/sso                              # dashboard-only
 GET /api/v1/organizations/me/sso/preflight                       # dashboard-only
 PUT /api/v1/organizations/me/sso/enforcement                     # dashboard-only
+GET /api/v1/organizations/me/member-invitations                 # dashboard-only
 POST /api/v1/organizations/me/member-invitations                # dashboard-only
 POST /api/v1/organizations/me/member-invitations/bulk           # dashboard-only
 DELETE /api/v1/organizations/me/member-invitations/{invitation_id} # dashboard-only
-POST /api/v1/organizations/me/member-invitations/{invitation_id}/reissue # dashboard-only
-# The invitee's side of the same flow, and dashboard-only for the same reason
-# the admin's side above is: it acts as a signed-in person deciding about their
-# own membership, not as a key-holder calling the gateway.
-GET /api/v1/organizations/me/pending-memberships                # dashboard-only
-POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/accept # dashboard-only
-POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/decline # dashboard-only
-# The invitation accept flow is reached by a browser following an emailed
-# link, not by an SDK caller acting as a key-holder inside a workspace.
+POST /api/v1/organizations/me/member-invitations/{invitation_id}/resend # dashboard-only
+# Answering an invitation link is done by a browser following a link sent to the
+# invitee, not by an SDK caller acting as a key-holder inside a workspace. Only
+# accepting takes a session, and it acts as a person deciding about their own
+# membership rather than as a key-holder.
 POST /api/v1/invitations/validate                               # accept-flow, not an SDK surface
 POST /api/v1/invitations/accept                                 # accept-flow, not an SDK surface
+POST /api/v1/invitations/decline                                # accept-flow, not an SDK surface
 GET /api/v1/workspaces/{workspace_id}/member-budget-policies                 # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/member-budget-policies                # dashboard-only
 PATCH /api/v1/workspaces/{workspace_id}/member-budget-policies/{default_id}  # dashboard-only
@@ -636,6 +645,11 @@ PUT /api/v1/workspaces/{workspace_id}/vector-database                         # 
 PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores                           # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}      # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
+GET /api/v1/forgotten-vector-stores                                          # dashboard-only
 # Workspace-scoped MCP servers (otari#658): a master-key operator surface for
 # registering the endpoints a workspace's requests may reach, alongside the
 # tenancy admin rows above. An SDK caller does not manage these; it names them

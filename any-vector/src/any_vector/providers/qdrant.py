@@ -1,7 +1,9 @@
 """Qdrant, over its REST API, which is the same on Qdrant Cloud and a self-hosted server.
 
 The key travels in the ``api-key`` header. Every write waits for the server to
-apply it (``wait=true``), so the next call reads it on a single node. On a
+apply it (``wait=true``), so the next call reads it on a single node, and an
+answer that does not say ``completed`` (``acknowledged``, or ``wait_timeout``
+when the server stopped waiting) raises ``WriteNotConfirmedError``. On a
 cluster that replicates a collection, Qdrant reads one replica by default and
 ``wait`` names no replica count, so a read right after a write can reach a
 replica that has not applied it yet; setting the collection's
@@ -19,7 +21,16 @@ so a filter on metadata key ``k`` reads ``metadata.k``.
 
 **Scores.** Cosine and dot are similarities, higher is better, and come back as
 Qdrant sends them. Euclidean comes back from Qdrant as a distance, lower is
-better, and is returned as ``1 / (1 + distance)``.
+better, and is returned as ``1 / (1 + distance)``. Which one a collection
+uses is read and kept for ``DISTANCE_LIFETIME`` seconds, and checked against
+every answer: Qdrant orders a distance lowest first and never below zero, a
+similarity highest first, so an answer that disagrees with the kept distance
+makes the adapter read it again. What that check cannot see is a collection
+dropped and created again under the same name with the other kind of distance
+by another client, answering a search with one hit or with equal scores: that
+hit's score can be converted as the old distance would be, but only until the
+kept distance expires, ``probe`` runs, or this client describes or creates the
+collection.
 
 **Keyword and hybrid search** need Qdrant v1.20 or later, which scores a
 full-text payload index with BM25: the client sends plain text, the server
@@ -28,7 +39,8 @@ declares neither capability below v1.20. ``create_collection`` builds that
 index on ``text`` when the server can score it, and repairs one that does not
 score, such as one made by another tool or before the server was upgraded:
 Qdrant replaces an index in place when it is put again with another schema. It
-does not rebuild an index made for another ``keyword_language``; that raises
+does not rebuild an index made for another ``keyword_language``, scored or not;
+that raises
 ``KeywordIndexError``, so a stemming choice is never changed by a caller that
 forgot it. A keyword or hybrid search on a collection without a scoring index
 raises ``KeywordIndexError`` too, not a bare ``bad_request``. Hybrid search
@@ -37,12 +49,20 @@ Query API, v1.10).
 
 A failure is an HTTP status with ``{"status": {"error": "..."}}``. The message
 can quote a collection name or a request, so only a vector dimension error is
-read from it, for its two numbers; the rest becomes a tag by status.
+read from it, for its two numbers; the rest becomes a tag by status. A 404 is
+a missing collection only when it is Qdrant's own answer naming the collection
+the request was for (v1.19 and v1.20 answer a points request on a missing one
+with ``Not found: Collection `<name>` doesn't exist!``, and dropping one with
+200 ``false``). Any other 404, such as a reverse proxy's or a route the server
+does not have, is ``invalid_response``, so a caller never takes a request
+that did not reach the collection for proof that the collection is gone.
 
 API: https://api.qdrant.tech/api-reference.
 """
 
+import math
 import re
+import time
 import uuid
 from typing import Any
 
@@ -53,9 +73,11 @@ from any_vector._api import AnyVector
 from any_vector._errors import (
     AuthenticationError,
     DimensionMismatchError,
+    DistanceMismatchError,
     KeywordIndexError,
     NotFoundError,
     ProviderError,
+    WriteNotConfirmedError,
 )
 from any_vector._types import (
     And,
@@ -80,9 +102,17 @@ KEYWORD_SINCE = (1, 20)
 
 TEXT_FIELD = "text"
 UPSERT_BATCH = 256
+# What Qdrant validates a collection's vector size against.
+MAX_DIMENSION = 65_536
 # How many candidates each side of a hybrid search contributes to the fusion, per hit asked for.
 PREFETCH_FACTOR = 4
 PREFETCH_MIN = 20
+
+DISTANCE_LIFETIME = 30.0
+"""Seconds a collection's distance is kept before the next search reads it again."""
+
+# Read through the module so a test can move time forward.
+_clock = time.monotonic
 
 # A fixed namespace, so the same id maps to the same point from every client.
 ID_NAMESPACE = uuid.UUID("6f3d1c5e-7a1b-5b8e-9c2d-4e0f1a2b3c4d")
@@ -91,9 +121,14 @@ _DISTANCES = {Distance.COSINE: "Cosine", Distance.DOT: "Dot", Distance.EUCLIDEAN
 _FROM_QDRANT = {value: key for key, value in _DISTANCES.items()}
 _VERSION = re.compile(r"(\d+)\.(\d+)")
 _DIMENSION = re.compile(r"expected dim: (\d+), got (\d+)")
+# Qdrant's own answer for a collection that does not exist, and the collection a request path is about.
+_MISSING_COLLECTION = re.compile(r"Not found: Collection `(.+)` doesn't exist!")
+_COLLECTION_PATH = re.compile(r"/collections/([^/]+)")
 # What Qdrant 1.20 answers a text query on a field with no text index, or with one that does not score.
 _NO_KEYWORD_INDEX = re.compile(r"needs a text index|does not score")
 _LANGUAGE = re.compile(r"[a-z]{1,32}")
+# What a write answers with ``wait=true`` besides ``completed``; any other answer is reported as unrecognized.
+_UNCONFIRMED = frozenset({"acknowledged", "wait_timeout"})
 
 
 def point_id(id: str) -> str:
@@ -134,12 +169,14 @@ class QdrantProvider(AnyVector):
         requires_api_key=False,
         tier="production",
         capabilities=frozenset(Capability),
+        max_dimension=MAX_DIMENSION,
+        upsert_batch=UPSERT_BATCH,
     )
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        # Each collection's distance, read once, to turn a Euclidean distance into a score.
-        self._distances: dict[str, Distance] = {}
+        # Each collection's distance and when it was read, to turn a Euclidean distance into a score.
+        self._distances: dict[str, tuple[Distance, float]] = {}
 
     # Plumbing.
 
@@ -156,12 +193,21 @@ class QdrantProvider(AnyVector):
         )
         body = _json(response)
         if response.status_code >= 400:
-            raise _error(response, body)
-        if not isinstance(body, dict):
+            target = _COLLECTION_PATH.match(path)
+            raise _error(response, body, collection=None if target is None else target.group(1))
+        if not isinstance(body, dict) or "result" not in body:
             raise ProviderError(NAME, response.status_code, "invalid_response")
-        return body.get("result")
+        return body["result"]
+
+    async def _write(self, method: str, path: str, *, json: Any) -> None:
+        """Send a write that waits for the server, and raise unless the server says it applied it."""
+        result = await self._call(method, path, json=json, params={"wait": "true"})
+        state = result.get("status") if isinstance(result, dict) else None
+        if state != "completed":
+            raise WriteNotConfirmedError(NAME, state if isinstance(state, str) and state in _UNCONFIRMED else None)
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
+        self._distances.clear()
         response = await self._http.request("GET", f"{self._api_base}/", headers=self._headers())
         body = _json(response)
         if response.status_code >= 400:
@@ -203,23 +249,36 @@ class QdrantProvider(AnyVector):
                     raise exc from None
             info = await self._collection_info(name)
         found_dimension, found_distance, schema = info
-        if (found_dimension, found_distance) != (dimension, distance):
+        if found_dimension != dimension:
             raise DimensionMismatchError(NAME, None, expected=found_dimension, actual=dimension)
+        if found_distance != distance:
+            raise DistanceMismatchError(NAME, expected=found_distance.value, actual=distance.value)
         if Capability.KEYWORD_SEARCH in await self.capabilities():
             await self._ensure_keyword_index(name, schema.get(TEXT_FIELD), keyword_language)
-        for key in indexed_keys:
+        await self._index_missing(name, schema, indexed_keys)
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
+
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
+        # In strict mode Qdrant refuses a filter on a field with no index, a delete's included.
+        _, _, schema = await self._collection_info(name)
+        await self._index_missing(name, schema, keys)
+
+    async def _index_missing(self, name: str, schema: dict[str, Any], keys: list[str]) -> None:
+        for key in keys:
             if f"metadata.{key}" not in schema:
                 await self._create_index(name, f"metadata.{key}", "keyword")
-        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
 
     async def _ensure_keyword_index(self, collection: str, index: Any, language: str | None) -> None:
         """Build the BM25 index on ``text``, or repair one that does not score; refuse one for another language."""
         params = index.get("params") if isinstance(index, dict) else None
-        if isinstance(params, dict) and params.get("type") == "text" and params.get("scoring"):
-            found = _index_language(params)
-            if found != language:
+        if isinstance(params, dict) and params.get("type") == "text":
+            found, scored = _index_language(params), bool(params.get("scoring"))
+            # An index that does not score is rebuilt anyway, so it may gain a language; it never loses or
+            # changes the one it has.
+            if found != language and (scored or found is not None):
                 raise KeywordIndexError(NAME, None, "keyword_language_mismatch", found=found, asked=language)
-            return
+            if scored:
+                return
         await self._create_index(collection, TEXT_FIELD, _text_index(language))
         # A server that does not know BM25 scoring accepts the option and drops it, so check what it kept.
         _, _, schema = await self._collection_info(collection)
@@ -230,7 +289,7 @@ class QdrantProvider(AnyVector):
 
     async def _create_index(self, collection: str, field: str, schema: Any) -> None:
         body = {"field_name": field, "field_schema": schema}
-        await self._call("PUT", f"/collections/{collection}/index", json=body, params={"wait": "true"})
+        await self._write("PUT", f"/collections/{collection}/index", json=body)
 
     async def _collection_info(self, name: str) -> tuple[int, Distance, dict[str, Any]]:
         """The collection's dimension, distance and payload index schema."""
@@ -243,7 +302,7 @@ class QdrantProvider(AnyVector):
             raise ProviderError(NAME, 200, "unsupported_collection") from None
         if not isinstance(size, int):
             raise ProviderError(NAME, 200, "unsupported_collection")
-        self._distances[name] = distance
+        self._distances[name] = (distance, _clock())
         schema = result.get("payload_schema")
         return size, distance, schema if isinstance(schema, dict) else {}
 
@@ -257,7 +316,10 @@ class QdrantProvider(AnyVector):
             result = await self._call("DELETE", f"/collections/{name}")
         except NotFoundError:
             return False
-        return result is True
+        # Only a boolean says whether it dropped one; anything else cannot be read as "did not exist".
+        if not isinstance(result, bool):
+            raise ProviderError(NAME, 200, "invalid_response")
+        return result
 
     # Records.
 
@@ -271,9 +333,7 @@ class QdrantProvider(AnyVector):
                 }
                 for point in points[start : start + UPSERT_BATCH]
             ]
-            await self._call(
-                "PUT", f"/collections/{collection}/points", json={"points": batch}, params={"wait": "true"}
-            )
+            await self._write("PUT", f"/collections/{collection}/points", json={"points": batch})
 
     async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
         body = {"ids": [point_id(id) for id in ids], "with_payload": True, "with_vector": True}
@@ -289,11 +349,11 @@ class QdrantProvider(AnyVector):
 
     async def _delete(self, collection: str, ids: list[str]) -> None:
         body = {"points": [point_id(id) for id in ids]}
-        await self._call("POST", f"/collections/{collection}/points/delete", json=body, params={"wait": "true"})
+        await self._write("POST", f"/collections/{collection}/points/delete", json=body)
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
         body = {"filter": to_qdrant_filter(filter)}
-        await self._call("POST", f"/collections/{collection}/points/delete", json=body, params={"wait": "true"})
+        await self._write("POST", f"/collections/{collection}/points/delete", json=body)
 
     async def _count(self, collection: str, filter: Filter | None) -> int:
         body: dict[str, Any] = {"exact": True}
@@ -322,9 +382,16 @@ class QdrantProvider(AnyVector):
 
     async def _search(self, collection: str, vector: list[float], limit: int, filter: Filter | None) -> list[Hit]:
         hits = await self._query(collection, {"query": vector, "limit": limit}, filter)
-        if hits and collection not in self._distances:
-            await self._collection_info(collection)
-        if self._distances.get(collection) is Distance.EUCLIDEAN:
+        if not hits:
+            return hits
+        scores = [hit.score for hit in hits]
+        kept = self._distances.get(collection)
+        distance = kept[0] if kept and _clock() - kept[1] < DISTANCE_LIFETIME else None
+        if distance is None or not _ordered_as(distance, scores):
+            _, distance, _ = await self._collection_info(collection)
+            if not _ordered_as(distance, scores):
+                raise ProviderError(NAME, 200, "unexpected_response")
+        if distance is Distance.EUCLIDEAN:
             hits = [hit.model_copy(update={"score": 1.0 / (1.0 + hit.score)}) for hit in hits]
         return hits
 
@@ -352,6 +419,14 @@ class _KeywordQueryRefused(ProviderError):
     """A 400 for a text query on a field with no scoring text index; ``_query`` raises ``KeywordIndexError`` for it."""
 
 
+def _ordered_as(distance: Distance, scores: list[float]) -> bool:
+    """Whether Qdrant could have answered these scores, in this order, for a collection with this distance."""
+    pairs = list(zip(scores, scores[1:], strict=False))
+    if distance is Distance.EUCLIDEAN:
+        return all(score >= 0 for score in scores) and all(a <= b for a, b in pairs)
+    return all(a >= b for a, b in pairs)
+
+
 def _index_language(params: dict[str, Any]) -> str | None:
     """The stemming language a text index was built with, ``None`` when it stems nothing."""
     stemmer = params.get("stemmer")
@@ -375,15 +450,19 @@ def _json(response: httpx.Response) -> Any:
         return None
 
 
-def _error(response: httpx.Response, body: Any) -> ProviderError:
+def _error(response: httpx.Response, body: Any, *, collection: str | None = None) -> ProviderError:
+    """The error a failed answer signals. ``collection`` is the one the request was about, if any."""
     status = response.status_code
     if status in (401, 403):
         return AuthenticationError(NAME, status)
-    if status == 404:
-        return NotFoundError(NAME, status)
     message = None
     if isinstance(body, dict) and isinstance(body.get("status"), dict):
         message = body["status"].get("error")
+    if status == 404:
+        missing = _MISSING_COLLECTION.fullmatch(message) if isinstance(message, str) else None
+        if collection is not None and missing is not None and missing.group(1) == collection:
+            return NotFoundError(NAME, status)
+        return ProviderError(NAME, status, "invalid_response")
     if isinstance(message, str) and (match := _DIMENSION.search(message)):
         return DimensionMismatchError(NAME, status, expected=int(match.group(1)), actual=int(match.group(2)))
     if status == 400 and isinstance(message, str) and _NO_KEYWORD_INDEX.search(message):
@@ -413,7 +492,14 @@ def _hit(point: Any) -> Hit:
     score = point.get("score")
     if not isinstance(score, int | float) or isinstance(score, bool):
         raise ProviderError(NAME, 200, "unexpected_response")
-    return _model(Hit, id=id, score=float(score), text=text, metadata=metadata)
+    try:
+        score = float(score)
+    except OverflowError:
+        # An integer too large for a float.
+        raise ProviderError(NAME, 200, "unexpected_response") from None
+    if not math.isfinite(score):
+        raise ProviderError(NAME, 200, "unexpected_response")
+    return _model(Hit, id=id, score=score, text=text, metadata=metadata)
 
 
 def _model[M: (Hit, Record)](model: type[M], **fields: Any) -> M:

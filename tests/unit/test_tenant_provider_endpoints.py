@@ -1,5 +1,3 @@
-"""An organization's provider key reaches its ``api_base`` only through the pinned, public-only client."""
-
 import ipaddress
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -29,7 +27,6 @@ WORKSPACE_ID = uuid.uuid4()
 
 
 def _sdk_clients(llm: AnyLLM) -> list[httpx.AsyncClient | httpx2.AsyncClient]:
-    """The HTTP clients behind every SDK client a provider instance holds."""
     return [
         inner
         for value in vars(llm).values()
@@ -38,7 +35,6 @@ def _sdk_clients(llm: AnyLLM) -> list[httpx.AsyncClient | httpx2.AsyncClient]:
 
 
 def _sdk_default_headers(llm: AnyLLM) -> list[dict[str, str]]:
-    """What every SDK client a provider instance holds adds to each request it makes."""
     return [
         dict(headers)
         for value in vars(llm).values()
@@ -69,15 +65,12 @@ async def test_every_sdk_client_of_a_pinnable_provider_uses_the_pinned_client(
 
 @pytest.mark.asyncio
 async def test_a_download_an_endpoint_redirects_is_refused_rather_than_followed() -> None:
-    """The redirect is what reaches an address no check was run against, so the read fails instead."""
     followed: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
         followed.append(str(request.url))
         return httpx.Response(302, headers={"location": "http://169.254.170.2/v2/metadata"})
 
-    # follow_redirects=False is what the pinned client sets; the mock transport
-    # stands in for the endpoint so no address is dialed.
     pinned = httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=False)
     session = AnyLlmProviderFiles().open_session(
         provider=LLMProvider.OPENAI,
@@ -167,7 +160,6 @@ async def test_the_pinned_client_refuses_an_address_a_name_moved_to(monkeypatch:
 
 
 def _row(provider: str, *, client_args: dict[str, Any] | None = None, **fields: Any) -> OrgProviderKey:
-    """A stored key, with its client extras sealed as the database holds them."""
     return OrgProviderKey(
         organization_id=uuid.uuid4(),
         provider=provider,
@@ -285,11 +277,10 @@ async def test_an_endpoint_credential_is_sent_as_a_default_header_and_never_to_t
 async def test_every_pinnable_provider_sends_a_gateway_built_default_header(
     provider: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The header reaches the request, and never the client every organization on this provider shares.
-
-    An SDK that dropped the keyword would send the request to the tenant's
-    proxy with no credential, and one that set it on the injected client would
-    put one organization's credential on a pool keyed by address alone.
+    """The header reaches the request and never the client every organization on this provider
+    shares. An SDK that dropped the keyword would send the request with no credential, and one
+    that set it on the injected client would put one organization's credential on a pool keyed by
+    address alone.
     """
     # The Foundry client reads this when no resource is passed, then refuses it beside a base URL.
     monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)

@@ -9,16 +9,10 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import type { SetupFailure } from "@/features/onboarding/setupFailureCopy"
 import { useCliSetupAvailable } from "@/shared/api/oauthApps"
 import { routeHref } from "@/shared/helpers/appLocation"
-import { SNIPPET_MODEL_PLACEHOLDER } from "@/shared/helpers/requestSnippets"
 import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion"
 import { buildCliSetupCommand, buildCliSetupPrompt } from "./agentPrompt"
 import { CommandPanel } from "./CommandPanel"
-import {
-  CODING_TOOLS,
-  KEY_FROM_ENVIRONMENT,
-  pickCodingModels,
-} from "./codingToolSetup"
-import { pickFirstModel } from "./firstModel"
+import { CODING_TOOLS, KEY_FROM_ENVIRONMENT } from "./codingToolSetup"
 import { KeyLine } from "./KeyLine"
 import { ListeningHelp, ListeningLine } from "./ListeningLine"
 import { STILL_LISTENING_SECONDS, useElapsedSeconds } from "./listening"
@@ -81,7 +75,7 @@ function CliSetup({
     <>
       <StepHead
         title="Connect your coding tool to Otari"
-        sentence="Run one command. You sign in and approve a key in your browser, and Claude Code, Codex and OpenCode are set up."
+        sentence="Approve a key in your browser and choose Claude Code, Codex, OpenCode, Pi or Hermes. Otari refreshes your coding models at launch. Use otari models to add others."
       />
       <div className="flex w-full flex-col items-stretch gap-4 pt-6 text-left md:w-[40rem]">
         <CommandPanel
@@ -156,6 +150,8 @@ function CliSetup({
 export function AgentSetupStep({
   baseUrl,
   models,
+  catalogStatus,
+  retryCatalog,
   commandKey,
   copiedAt,
   failure,
@@ -170,6 +166,8 @@ export function AgentSetupStep({
 }: {
   baseUrl: string
   models: readonly ModelObject[]
+  catalogStatus: "pending" | "error" | "success"
+  retryCatalog: () => void
   commandKey: CommandKey
   /** When a block was last copied, which starts the wait. */
   copiedAt: number | undefined
@@ -194,15 +192,6 @@ export function AgentSetupStep({
   const prefersReducedMotion = usePrefersReducedMotion()
   const status = useRef<HTMLDivElement>(null)
   const hasScrolled = useRef(false)
-
-  const coding = pickCodingModels(models)
-  const offered: [string, ...string[]] =
-    coding.length > 0
-      ? (coding as [string, ...string[]])
-      : [pickFirstModel(models)?.id ?? SNIPPET_MODEL_PLACEHOLDER]
-  const names = Object.fromEntries(
-    models.map((model) => [model.id, model.name ?? model.id]),
-  )
 
   const tool = CODING_TOOLS.find(({ id }) => id === tab)
   const mintedKey = commandKey.kind === "minted" ? commandKey.key : undefined
@@ -350,8 +339,9 @@ export function AgentSetupStep({
               baseUrl={baseUrl}
               shownKey={shownKey}
               copyKey={copyKey}
-              models={offered}
-              names={names}
+              catalog={models}
+              catalogStatus={catalogStatus}
+              retryCatalog={retryCatalog}
               tab={tab}
               onTabChange={setTab}
               labelClassName="text-caption"

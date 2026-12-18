@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from gateway.api.routes._file_search_tool import _SharedEmbeddings
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
 from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
@@ -21,6 +24,7 @@ from gateway.services.tools._native import Dialect, NativeCall
 from gateway.services.tools._registry import native_rendering
 from gateway.services.tools._use_budget import ToolUseBudget
 from gateway.services.tools._web_call_cap import WebToolCallCap
+from gateway.services.vector_stores import EmbeddedQuery, QueryEmbeddingUsage
 from gateway.services.vector_stores._search import MAX_QUERY_CHARS
 
 _QUERY = "secret quarterly numbers"
@@ -117,6 +121,7 @@ class _Port:
     error: Exception | None = None
     failing: dict[str, str] = field(default_factory=dict)
     asked: list[tuple[str, str]] = field(default_factory=list)
+    incomplete: frozenset[str] = frozenset()
 
     async def admit(self, store_ids: Any, options: FileSearchOptions) -> None:
         return None
@@ -131,7 +136,9 @@ class _Port:
         return [
             FileSearchResult(hits=[], store_id=store_id, failure_tag=self.failing[store_id])
             if store_id in self.failing
-            else FileSearchResult(hits=self.hits.get(store_id, []), store_id=store_id)
+            else FileSearchResult(
+                hits=self.hits.get(store_id, []), store_id=store_id, incomplete=store_id in self.incomplete
+            )
             for store_id in store_ids
         ]
 
@@ -304,20 +311,24 @@ async def test_a_failed_call_is_a_failed_item() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("hits", "failing", "status"),
+    ("hits", "failing", "incomplete", "status"),
     [
-        ({"vs_a": [_hit("a1")]}, {}, "completed"),
-        ({}, {}, "completed"),
-        ({"vs_a": [_hit("a1")]}, {"vs_b": "database_unavailable"}, "incomplete"),
+        ({"vs_a": [_hit("a1")]}, {}, frozenset(), "completed"),
+        ({}, {}, frozenset(), "completed"),
+        ({"vs_a": [_hit("a1")]}, {"vs_b": "database_unavailable"}, frozenset(), "incomplete"),
         # The store that answered found nothing: still not a full search.
-        ({}, {"vs_b": "database_unavailable"}, "incomplete"),
-        ({}, {"vs_a": "timeout", "vs_b": "timeout"}, "failed"),
+        ({}, {"vs_b": "database_unavailable"}, frozenset(), "incomplete"),
+        ({}, {"vs_a": "timeout", "vs_b": "timeout"}, frozenset(), "failed"),
+        # A store whose search says more may match, as the search route's page would.
+        ({"vs_a": [_hit("a1")]}, {}, frozenset({"vs_b"}), "incomplete"),
+        # Only a store that answered can say so.
+        ({"vs_a": [_hit("a1")]}, {"vs_b": "timeout"}, frozenset({"vs_b"}), "incomplete"),
     ],
 )
 async def test_the_items_status_says_whether_every_store_was_searched(
-    hits: dict[str, list[FileSearchHit]], failing: dict[str, str], status: str
+    hits: dict[str, list[FileSearchHit]], failing: dict[str, str], incomplete: frozenset[str], status: str
 ) -> None:
-    backend = _backend(_Port(hits=hits, failing=failing))
+    backend = _backend(_Port(hits=hits, failing=failing, incomplete=incomplete))
     await backend.call_tool("otari_file_search", {"query": "q"})
 
     (item,) = RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
@@ -411,3 +422,81 @@ def test_the_call_limit_is_its_own_setting() -> None:
 def test_a_call_limit_below_one_is_refused() -> None:
     with pytest.raises(ValidationError, match="file_search_max_calls"):
         GatewayConfig(file_search_max_calls=0)
+
+
+@dataclass
+class _Embedder:
+    """The search's embedder behind the tool's sharing: counts what reaches it, and fails as told."""
+
+    refusal: Exception | None = None
+    sent: list[str] = field(default_factory=list)
+
+    async def admit(self) -> None:
+        return None
+
+    async def resolves(self, target: str) -> bool:
+        return True
+
+    async def embed_query(
+        self, target: str, text: str, *, dimensions: int | None, before_sending: Callable[[], Awaitable[None]]
+    ) -> EmbeddedQuery:
+        if self.refusal is not None:
+            raise self.refusal
+        await before_sending()
+        self.sent.append(target)
+        return EmbeddedQuery(vector=[1.0], usage=QueryEmbeddingUsage(model=target, prompt_tokens=1, cost_usd=None))
+
+
+class _Opened:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.count = 0
+
+    async def __call__(self) -> None:
+        self.count += 1
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.mark.asyncio
+async def test_stores_sharing_a_model_share_one_embedding_and_each_opens_its_own_database() -> None:
+    inner = _Embedder()
+    shared = _SharedEmbeddings(inner)
+    first, second, other = _Opened(), _Opened(), _Opened()
+
+    await shared.embed_query("m:small", "q", dimensions=None, before_sending=first)
+    await shared.embed_query("m:small", "q", dimensions=None, before_sending=second)
+    await shared.embed_query("m:small", "q", dimensions=256, before_sending=other)
+
+    assert inner.sent == ["m:small", "m:small"]
+    assert (first.count, second.count, other.count) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_embedding_is_refused_alike_without_asking_again() -> None:
+    inner = _Embedder(refusal=RuntimeError("over budget"))
+    shared = _SharedEmbeddings(inner)
+
+    with pytest.raises(RuntimeError) as first:
+        await shared.embed_query("m:small", "q", dimensions=None, before_sending=_Opened())
+    inner.refusal = None
+    with pytest.raises(RuntimeError) as again:
+        await shared.embed_query("m:small", "q", dimensions=None, before_sending=_Opened())
+
+    assert again.value is first.value
+    assert inner.sent == []
+
+
+@pytest.mark.asyncio
+async def test_one_stores_database_failing_is_not_kept_for_the_next_store() -> None:
+    inner = _Embedder()
+    shared = _SharedEmbeddings(inner)
+    down = _Opened(VectorDatabaseUnavailableError("unreachable"))
+
+    with pytest.raises(VectorDatabaseUnavailableError):
+        await shared.embed_query("m:small", "q", dimensions=None, before_sending=down)
+    up = _Opened()
+    await shared.embed_query("m:small", "q", dimensions=None, before_sending=up)
+
+    assert inner.sent == ["m:small"]
+    assert up.count == 1

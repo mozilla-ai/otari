@@ -46,11 +46,13 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     risk: "Can queue spend that runs after the key is revoked",
   },
   "vector-stores:read": {
-    label: "List vector stores and their files",
+    label:
+      "List and search vector stores and their files (searching also needs files:read and inference:run)",
     group: "vectorStores",
   },
   "vector-stores:write": {
-    label: "Create and delete vector stores, attach and remove files",
+    label:
+      "Create and delete vector stores, attach and remove files (attaching also needs files:read)",
     group: "vectorStores",
     risk: "Can delete documents from the workspace's vector database",
   },

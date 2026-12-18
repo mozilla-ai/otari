@@ -25,6 +25,7 @@ import type {
   OrganizationDomain,
   OrganizationGuardrail,
   OrganizationGuardrailDefinition,
+  OrganizationInvitation,
   OrganizationMember,
   OrganizationPricingOverride,
   OrganizationSpendCeiling,
@@ -35,12 +36,15 @@ import type {
   OrgProviderKey,
   OrgProviderModel,
   OwnSpendCeiling,
-  PendingOrganizationInvitation,
   PricingResponse,
+  Receipt,
+  ReceiptDetail,
+  ReceiptSession,
   SavingsAmounts,
   ScopedBudget,
   SubagentSavings,
   SubagentSavingsTotals,
+  TaskBudget,
   UpdateCheckStatus,
   UsageTotals,
   User,
@@ -209,6 +213,8 @@ export function bootstrap(
     // the OAuth tests name the providers they need rather than every other test
     // clearing a list it does not care about.
     oauth_providers: [],
+    // Empty, the setting default: the IP consent tests name the providers.
+    ip_consent_providers: [],
     mail: "none",
     feedback_enabled: true,
     // Off, so a page test sends no connect read: the connect tests turn it on.
@@ -263,11 +269,21 @@ export function organizationContext(
     role: "owner",
     status: "active",
     organization: organization(),
-    // Empty by default: a context is about the organization, and a test that is
-    // about the workspace switcher names the memberships it needs. The server
-    // omits the field entirely for a caller in no workspace, which is why the
-    // shell treats absent and empty the same way.
+    // Empty by default: a test that needs the caller added to a workspace names
+    // it.
     workspace_memberships: [],
+    // What the server answers for anyone added to every workspace there is, at
+    // least an admin in each if they manage the organization. A test about an
+    // owner or admin who was not added names `workspaces`.
+    workspaces: (overrides.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      role:
+        ["owner", "admin"].includes(overrides.role ?? "owner") &&
+        one.role !== "owner"
+          ? "admin"
+          : one.role,
+      inherited: false,
+    })),
     // True by default because the fixture models a fresh deployment whose
     // one identity is both its operator and its organization's owner, which is
     // what most tests here are about. A test about a tenant who is *not* an
@@ -300,23 +316,22 @@ export function callerOrganizationMembership(
 }
 
 /**
- * One invitation waiting on the caller, as their own inbox lists it.
+ * One invitation this organization has sent and nobody has answered.
  *
- * A second organization by default, because that is the case the inbox exists
- * for: an identity already active somewhere, invited elsewhere.
+ * Offered by default, because a refusal is the case a test says out loud.
  */
-export function pendingOrganizationInvitation(
-  overrides: Partial<PendingOrganizationInvitation> = {},
-): PendingOrganizationInvitation {
+export function organizationInvitation(
+  overrides: Partial<OrganizationInvitation> = {},
+): OrganizationInvitation {
   return {
-    organization_member_id: "44444444-4444-4444-4444-444444444444",
-    invitation_id: "55555555-5555-5555-5555-555555555555",
-    organization_id: "99999999-9999-9999-9999-999999999999",
-    organization_name: "Research",
+    id: "55555555-5555-5555-5555-555555555555",
     email: "invitee@example.com",
     role: "member",
-    expires_at: "2026-01-08T00:00:00Z",
+    state: "pending",
     created_at: "2026-01-01T00:00:00Z",
+    expires_at: "2026-01-08T00:00:00Z",
+    resend: { available_at: null, refusal: null },
+    workspaces: [],
     ...overrides,
   }
 }
@@ -1315,5 +1330,68 @@ export function subagentSavings(
       },
     ],
     ...rest,
+  }
+}
+
+/** One branch's receipt: $4.20 over two sessions on `feat/receipts` of `acme/api`. */
+export function receipt(overrides: Partial<Receipt> = {}): Receipt {
+  return {
+    repo: "acme/api",
+    branch: "feat/receipts",
+    cost: 4.2,
+    requests: 30,
+    sessions: 2,
+    tokens: 12_000,
+    first_activity: "2026-12-10T09:00:00+00:00",
+    last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** The signed-in person's budget for a branch: $5 set by them, $1.50 spent. */
+export function taskBudget(overrides: Partial<TaskBudget> = {}): TaskBudget {
+  return {
+    spent_usd: 1.5,
+    limit_usd: 5,
+    source: "set",
+    suggested_usd: null,
+    history_tasks: 0,
+    ...overrides,
+  }
+}
+
+/** One session under a receipt. */
+export function receiptSession(
+  overrides: Partial<ReceiptSession> = {},
+): ReceiptSession {
+  return {
+    trace_id: "trace-1",
+    user_id: "u-wei",
+    user_alias: "wei@example.com",
+    cost: 3,
+    requests: 20,
+    tokens: 9_000,
+    first_activity: "2026-12-12T16:00:00+00:00",
+    last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** A branch's cost by model and by session, as the detail read answers it. */
+export function receiptDetail(
+  overrides: Partial<ReceiptDetail> = {},
+): ReceiptDetail {
+  return {
+    repo: "acme/api",
+    branch: "feat/receipts",
+    cost: 4.2,
+    requests: 30,
+    tokens: 12_000,
+    by_model: [
+      { model: "claude-opus-5", cost: 3.5, requests: 10, tokens: 8_000 },
+      { model: "claude-haiku-5", cost: 0.7, requests: 20, tokens: 4_000 },
+    ],
+    sessions: [receiptSession()],
+    ...overrides,
   }
 }

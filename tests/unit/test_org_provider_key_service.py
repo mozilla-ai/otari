@@ -1,9 +1,3 @@
-"""Unit tests for organization-scoped provider key resolution and caching.
-
-Pure precedence logic and the cache accessors are tested with in-memory
-fixtures, no database.
-"""
-
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -50,11 +44,6 @@ def _override(key: OrgProviderKey, *, is_default: bool = False, disabled: bool =
     )
 
 
-# --------------------------------------------------------------------------- #
-# resolve_active_key: the three-tier precedence, no database involved
-# --------------------------------------------------------------------------- #
-
-
 def test_resolve_active_key_returns_none_for_no_candidates() -> None:
     assert resolve_active_key([]) is None
 
@@ -62,7 +51,6 @@ def test_resolve_active_key_returns_none_for_no_candidates() -> None:
 def test_resolve_active_key_falls_back_to_earliest_created_with_no_default_or_pin() -> None:
     older = _key(name="a", created_at=datetime(2026, 1, 1, tzinfo=UTC))
     newer = _key(name="b", created_at=datetime(2026, 1, 2, tzinfo=UTC))
-    # Ordered oldest-first, as the repository queries it (see the docstring).
     assert resolve_active_key([(older, None), (newer, None)]) is older
 
 
@@ -90,11 +78,6 @@ def test_resolve_active_key_returns_none_when_every_candidate_is_disabled() -> N
     assert resolve_active_key([(key, _override(key, disabled=True))]) is None
 
 
-# --------------------------------------------------------------------------- #
-# The overlay cache
-# --------------------------------------------------------------------------- #
-
-
 @pytest.fixture(autouse=True)
 def _clean_cache() -> Iterator[None]:
     reset_org_provider_cache()
@@ -120,11 +103,6 @@ def test_reset_clears_the_cache() -> None:
 
     reset_org_provider_cache()
     assert cached_org_provider_kwargs(WORKSPACE_ID, "openai") is None
-
-
-# --------------------------------------------------------------------------- #
-# _row_to_entry: decrypt-or-skip
-# --------------------------------------------------------------------------- #
 
 
 def test_row_to_entry_decrypts_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,18 +144,11 @@ def test_row_to_entry_raises_when_key_cannot_be_decrypted(monkeypatch: pytest.Mo
         store._row_to_entry(key)
 
 
-# --------------------------------------------------------------------------- #
-# from_row: client_args never round-trips a credential-shaped field
-# --------------------------------------------------------------------------- #
-
-
 def test_from_row_redacts_credential_shaped_client_arg_keys() -> None:
-    """Bedrock's classic IAM shape genuinely needs `aws_access_key_id` /
-    `aws_secret_access_key` inside `client_args` (see
-    any-llm never forwards `api_key` into its boto3 client), so the field cannot be rejected
-    outright; it still must never come back over the API, the same treatment
-    `encrypted_api_key` itself already gets. A non-matching field (`region_name`)
-    passes through unchanged."""
+    """Bedrock's classic IAM shape needs `aws_access_key_id` / `aws_secret_access_key` inside
+    `client_args`, so the fields cannot be rejected outright; they must still never come back
+    over the API. A non-matching field (`region_name`) passes through unchanged.
+    """
     client_args = {
         "region_name": "us-east-1",
         "aws_access_key_id": "AKIAABCDEFGHIJKLMNOP",

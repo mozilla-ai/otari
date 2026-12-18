@@ -62,11 +62,10 @@ export const MEMBERSHIP_ROLE_OPTIONS = MEMBERSHIP_ROLES.map((role) => ({
 export const MEMBERSHIP_ROLE_DESCRIPTIONS: Readonly<
   Record<MembershipRole, string>
 > = {
-  member:
-    "Creates their own API keys. Sees their workspace’s sessions and spend.",
-  viewer: "Sees their workspace’s sessions and spend. Cannot create API keys.",
+  member: "Creates their own API keys. Sees their own sessions and spend.",
+  viewer: "Sees their own sessions and spend. Cannot create API keys.",
   admin:
-    "Sees every workspace and manages people, limits, providers and billing.",
+    "A member of every workspace. Manages people, limits, providers and billing.",
   owner: "Everything an admin can do, and can make other people owners.",
 }
 
@@ -89,7 +88,7 @@ export function grantableRoleOptions(callerRole: string | undefined): readonly {
   label: string
   description: string
 }[] {
-  if (callerRole !== "owner" && callerRole !== "admin") return []
+  if (!isManagementRole(callerRole)) return []
   return GRANT_ORDER.filter(
     (role) => callerRole === "owner" || role !== "owner",
   ).map((role) => ({
@@ -107,9 +106,39 @@ export function isManagementRole(role: string | undefined): boolean {
   return role !== undefined && MANAGEMENT_ROLES.includes(role)
 }
 
+/**
+ * Whether giving someone holding `from` the role `to` raises them to managing
+ * the organization, or from admin to owner: the changes that reach every
+ * workspace, so a picker asks before making them.
+ */
+export function isPromotionToManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  const rank = (role: string) =>
+    (MEMBERSHIP_ROLES as readonly string[]).indexOf(role)
+  return isManagementRole(to) && rank(to) < rank(from)
+}
+
+/**
+ * Whether giving someone holding `from` the role `to` takes away managing the
+ * organization, and with it every workspace they were not added to by name.
+ */
+export function isDemotionFromManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  return isManagementRole(from) && !isManagementRole(to)
+}
+
+const NAMES = new Intl.ListFormat("en-US", { type: "conjunction" })
+
+/** "Design, Research, and Sales". */
+export const listNames = (names: readonly string[]) => NAMES.format(names)
+
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
-  return context !== undefined && MANAGEMENT_ROLES.includes(context.role)
+  return context !== undefined && isManagementRole(context.role)
 }
 
 /**
@@ -124,10 +153,7 @@ export function canManageWorkspace(
   context: OrganizationContext | undefined,
   workspaceRole: string | undefined,
 ): boolean {
-  return (
-    canManage(context) ||
-    (workspaceRole !== undefined && MANAGEMENT_ROLES.includes(workspaceRole))
-  )
+  return canManage(context) || isManagementRole(workspaceRole)
 }
 
 /** Whether the caller owns their organization, which is what deleting it takes. */

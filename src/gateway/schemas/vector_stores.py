@@ -1,27 +1,49 @@
 """Request and response models of the vector-stores domain.
 
 The store and file shapes are OpenAI's, so a stock OpenAI client reads them,
-with two additions on a store: ``embedding_model`` and ``embedding_dimension``,
-which say what the store is pinned to. The connection shapes are Otari's own,
-and never carry the database's key.
+with three additions on a store: ``embedding_model`` and ``embedding_dimension``,
+which say what the store is pinned to, and ``visibility``, which says who in its
+workspace reaches it. The connection and management shapes are Otari's own, and
+never carry the database's key.
 """
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile
+from gateway.models.vector_stores import (
+    ForgottenVectorStore,
+    VectorDatabaseConnection,
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreVisibility,
+)
 
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
 _MAX_KEY_LENGTH = 64
-_MAX_VALUE_LENGTH = 512
+_MAX_VALUE_LENGTH = MAX_ATTRIBUTE_VALUE_CHARS = 512
 
 # The chunking a file gets when its request asks for ``auto`` or names none: about 400 tokens, 15% overlap.
 DEFAULT_MAX_CHUNK_SIZE_TOKENS = 400
 DEFAULT_CHUNK_OVERLAP_TOKENS = 60
+
+
+_HALF_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -49,8 +71,43 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
     return values
 
 
-Metadata = dict[str, Annotated[str, Field(max_length=_MAX_VALUE_LENGTH)]]
-Attributes = dict[str, StrictStr | StrictInt | StrictFloat | StrictBool]
+def _storable[T](value: T) -> T:
+    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. It stores half a
+    # surrogate pair in JSON and then fails every read inside that JSON. The messages are fixed and never quote the
+    # value, which may be a key.
+    if isinstance(value, str):
+        if "\x00" in value:
+            msg = "must not contain a NUL character"
+            raise ValueError(msg)
+        if _HALF_SURROGATE.search(value):
+            msg = "must not contain half of a surrogate pair"
+            raise ValueError(msg)
+    return value
+
+
+# Every string a request of this domain stores or looks up: a name, a key, a model, an address, an id, and the
+# keys and values of metadata and attributes.
+Text = Annotated[str, AfterValidator(_storable)]
+_StrictText = Annotated[StrictStr, AfterValidator(_storable)]
+
+Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
+
+# An empty key is no key: sent as "", it is neither encrypted nor counted for the https rule.
+DatabaseKey = Annotated[Text | None, BeforeValidator(lambda value: None if value == "" else value)]
+# Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
+Attributes = dict[Text, _StrictText | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
+
+
+def _encodable[T](value: T) -> T | str:
+    return _HALF_SURROGATE.sub("\ufffd", value) if isinstance(value, str) else value
+
+
+# Text an answer carries from a row or a database that may predate ``_storable``: half a surrogate pair has no UTF-8
+# form, so encoding it would fail the whole answer.
+ShownText = Annotated[str, BeforeValidator(_encodable)]
+ShownAttributes = dict[
+    ShownText, Annotated[StrictStr, BeforeValidator(_encodable)] | StrictInt | StrictFloat | StrictBool
+]
 
 
 class ExpiresAfter(BaseModel):
@@ -96,15 +153,23 @@ def resolved_chunking(strategy: AutoChunkingStrategy | StaticChunkingStrategy | 
     ).model_dump()
 
 
+Visibility = Literal["private", "workspace"]
+
+_VISIBILITY_DESCRIPTION = (
+    "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key "
+    "of the workspace that holds the vector store scopes. Only the store's creator may change it."
+)
+
+
 class VectorStoreCreateRequest(BaseModel):
     """OpenAI's create request, plus the embedding model the store is pinned to."""
 
-    name: str | None = Field(default=None, max_length=512)
-    file_ids: list[str] | None = Field(default=None, max_length=100)
+    name: Text | None = Field(default=None, max_length=512)
+    file_ids: list[Text] | None = Field(default=None, max_length=100)
     expires_after: ExpiresAfter | None = None
     chunking_strategy: ChunkingStrategyRequest | None = None
     metadata: Metadata | None = None
-    embedding_model: str | None = Field(
+    embedding_model: Text | None = Field(
         default=None,
         min_length=1,
         max_length=255,
@@ -122,6 +187,7 @@ class VectorStoreCreateRequest(BaseModel):
             "otherwise the first ingested file sets it."
         ),
     )
+    visibility: Visibility = Field(default="private", description=f"{_VISIBILITY_DESCRIPTION} Defaults to private.")
 
     @model_validator(mode="after")
     def _bounded_metadata(self) -> Self:
@@ -130,11 +196,12 @@ class VectorStoreCreateRequest(BaseModel):
 
 
 class VectorStoreUpdateRequest(BaseModel):
-    """OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused."""
+    """OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused."""
 
-    name: str | None = Field(default=None, max_length=512)
+    name: Text | None = Field(default=None, max_length=512)
     expires_after: ExpiresAfter | None = None
     metadata: Metadata | None = None
+    visibility: Visibility | None = Field(default=None, description=_VISIBILITY_DESCRIPTION)
     embedding_model: str | None = None
     embedding_dimension: int | None = None
 
@@ -165,9 +232,10 @@ class VectorStoreObject(BaseModel):
     expires_after: ExpiresAfter | None
     expires_at: int | None
     last_active_at: int | None
-    metadata: dict[str, str]
+    metadata: dict[ShownText, ShownText]
     embedding_model: str
     embedding_dimension: int | None
+    visibility: Visibility
 
     @classmethod
     def of(cls, row: VectorStore, *, counts: FileCounts, usage_bytes: int, now: datetime) -> Self:
@@ -193,7 +261,12 @@ class VectorStoreObject(BaseModel):
             metadata=dict(row.metadata_ or {}),
             embedding_model=row.embedding_model,
             embedding_dimension=row.embedding_dimension,
+            visibility=_visibility(row),
         )
+
+
+def _visibility(row: VectorStore | ForgottenVectorStore) -> Visibility:
+    return "private" if row.visibility == VectorStoreVisibility.PRIVATE else "workspace"
 
 
 class VectorStoreList(BaseModel):
@@ -211,7 +284,7 @@ class VectorStoreDeleted(BaseModel):
 
 
 class VectorStoreFileCreateRequest(BaseModel):
-    file_id: str = Field(min_length=1, max_length=255)
+    file_id: Text = Field(min_length=1, max_length=255)
     attributes: Attributes | None = None
     chunking_strategy: ChunkingStrategyRequest | None = None
 
@@ -248,7 +321,7 @@ class VectorStoreFileObject(BaseModel):
     status: Literal["in_progress", "completed", "failed", "cancelled"]
     last_error: LastError | None
     chunking_strategy: StaticChunkingStrategy
-    attributes: Attributes | None
+    attributes: ShownAttributes | None
 
     @classmethod
     def of(cls, row: VectorStoreFile) -> Self:
@@ -290,14 +363,14 @@ class VectorDatabaseConnectionWrite(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = Field(min_length=1, max_length=64, description="The any-vector provider, such as qdrant.")
-    api_base: str = Field(
+    provider: Text = Field(min_length=1, max_length=64, description="The any-vector provider, such as qdrant.")
+    api_base: Text = Field(
         min_length=1,
         max_length=1024,
         description="The database's URL. It must reach public addresses only.",
     )
-    api_key: str | None = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    api_key: DatabaseKey = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
+    default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 
@@ -310,10 +383,10 @@ class VectorDatabaseConnectionUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str | None = Field(default=None, min_length=1, max_length=64)
-    api_base: str | None = Field(default=None, min_length=1, max_length=1024)
-    api_key: str | None = Field(default=None, max_length=4096)
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    provider: Text | None = Field(default=None, min_length=1, max_length=64)
+    api_base: Text | None = Field(default=None, min_length=1, max_length=1024)
+    api_key: DatabaseKey = Field(default=None, max_length=4096)
+    default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 
@@ -349,7 +422,8 @@ class VectorDatabaseConnectionPublic(BaseModel):
             provider=row.provider,
             api_base=row.api_base,
             has_api_key=row.encrypted_api_key is not None,
-            last4=row.last4,
+            # Only beside a key that is still stored, so a suffix never outlives the key it came from.
+            last4=row.last4 if row.encrypted_api_key is not None else None,
             default_embedding_model=row.default_embedding_model,
             default_embedding_dimension=row.default_embedding_dimension,
             last_probe=ConnectionProbe(
@@ -363,9 +437,100 @@ class VectorDatabaseConnectionPublic(BaseModel):
         )
 
 
+class ForgottenVectorStorePublic(BaseModel):
+    """What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+
+    ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
+    deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
+    is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;
+    ``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private
+    store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
+    """
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    vector_store_id: str
+    vector_store_name: str | None
+    visibility: Visibility
+    created_by: str | None
+    connection_id: uuid.UUID | None
+    provider: str
+    api_base: str | None
+    collection_names: list[str]
+    forgotten_by: str
+    forgotten_at: datetime
+
+    @classmethod
+    def of(cls, row: ForgottenVectorStore, *, names_creator: bool) -> Self:
+        return cls(
+            id=row.id,
+            workspace_id=row.workspace_id,
+            vector_store_id=row.vector_store_id,
+            vector_store_name=row.vector_store_name,
+            visibility=_visibility(row),
+            created_by=row.created_by if names_creator else None,
+            connection_id=row.connection_id,
+            provider=row.provider,
+            api_base=row.api_base,
+            collection_names=list(row.collection_names),
+            forgotten_by=row.forgotten_by,
+            forgotten_at=_as_utc(row.forgotten_at),
+        )
+
+
+class ForgottenVectorStoreList(BaseModel):
+    """One page of records, in the shape the vector store lists use: ids are the records' own."""
+
+    data: list[ForgottenVectorStorePublic]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+
+class ManagedVectorStore(BaseModel):
+    """What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
+
+    ``name`` is null for a private store: its creator chose the name, and a
+    manager needs the id, size and creator to decide on a delete, not what the
+    store is about. ``created_by`` is the user whose key created it, null for a store made
+    before that was recorded or whose creator's account was deleted.
+    """
+
+    id: str
+    name: str | None
+    visibility: Visibility
+    created_by: str | None
+    created_at: int
+    usage_bytes: int
+    file_count: int
+
+    @classmethod
+    def of(cls, row: VectorStore, *, file_count: int, usage_bytes: int) -> Self:
+        return cls(
+            id=row.id,
+            name=row.name if row.visibility == VectorStoreVisibility.WORKSPACE.value else None,
+            visibility=_visibility(row),
+            created_by=row.created_by,
+            created_at=epoch_seconds(row.created_at),
+            usage_bytes=usage_bytes,
+            file_count=file_count,
+        )
+
+
+class ManagedVectorStoreList(BaseModel):
+    """One page of a workspace's stores as its managers see them, in the vector store lists' shape."""
+
+    object: Literal["list"] = "list"
+    data: list[ManagedVectorStore]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+
 # Search, in OpenAI's shapes. ``search_mode`` on the request and the page is Otari's own.
 
-ComparisonValue = StrictStr | StrictBool | StrictInt | StrictFloat | list[StrictStr | StrictInt | StrictFloat]
+_FilterNumber = StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+ComparisonValue = _StrictText | StrictBool | _FilterNumber | list[_StrictText | _FilterNumber]
 
 
 class ComparisonFilter(BaseModel):
@@ -373,7 +538,7 @@ class ComparisonFilter(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    key: str = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
+    key: Text = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
     type: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"] = Field(
         default="eq", description="Only eq and in are supported; the others are refused with 400."
     )
@@ -406,35 +571,37 @@ class VectorStoreSearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str | list[str] = Field(
+    query: Text | list[Text] = Field(
         description="The text to search for, at most 8000 characters. A list may hold one string only."
     )
     max_num_results: int = Field(default=10, ge=1, le=50)
-    filters: SearchFilter | None = Field(default=None, description="A filter on the attributes of the files.")
+    filters: SearchFilter | None = Field(
+        default=None, description="A filter on the files' attributes, as they are now."
+    )
     ranking_options: RankingOptions | None = None
     rewrite_query: bool = Field(default=False, description="Not supported: true is refused with 400.")
     search_mode: Literal["auto", "hybrid", "vector"] = Field(
         default="auto",
         description=(
-            "Otari's own. auto runs hybrid search where the database supports it and no score_threshold is set, "
-            "and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the "
-            "database cannot run it or a score_threshold is set."
+            "Otari's own. auto runs hybrid search where the database supports it and no positive score_threshold "
+            "is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 "
+            "where the database cannot run it or a positive score_threshold is set."
         ),
     )
 
 
 class VectorStoreSearchContent(BaseModel):
     type: Literal["text"] = "text"
-    text: str
+    text: ShownText
 
 
 class VectorStoreSearchResult(BaseModel):
     """One matching chunk. A file with several matching chunks appears once per chunk."""
 
     file_id: str
-    filename: str
+    filename: ShownText
     score: float = Field(description="Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.")
-    attributes: Attributes | None
+    attributes: ShownAttributes | None
     content: list[VectorStoreSearchContent]
 
 
@@ -446,4 +613,14 @@ class VectorStoreSearchResultsPage(BaseModel):
     next_page: str | None = None
     search_mode: Literal["hybrid", "vector"] | None = Field(
         description="Otari's own: the search that ran, or null where none ran because the store had nothing to search."
+    )
+    incomplete: bool = Field(
+        default=False,
+        description=(
+            "Otari's own: true when more chunks may match than are returned, because the search reached the 200 "
+            "chunks it looks at before finding max_num_results, a file the filter still selects was ingested again "
+            "while it ran (except in a store past the file limits, where the files are not named to the database), "
+            "or checking the hits reached its one-second limit before max_num_results were found while the "
+            "database could have had more."
+        ),
     )

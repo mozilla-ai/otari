@@ -115,11 +115,8 @@ export function AuthPasswordField({
    */
   canReveal?: boolean
   /**
-   * Why the password cannot be used yet, taking the description's line rather
-   * than one of its own. The card these forms sit in is what the animated
-   * background measures its bar grid from, so a message that changes the
-   * card's height moves the whole field behind it (otari-ai#2146). Give this
-   * to a field that carries a description, or it takes a line after all.
+   * Replaces the description, because a height change moves the animated
+   * background. Pass only to a field that has a description.
    */
   errorMessage?: string
 }) {

@@ -1,95 +1,70 @@
-"""OpenAI's search filters translated onto any-vector's filter model.
+"""Which of OpenAI's search filters Otari serves, checked before a search reads or charges anything.
 
-any-vector serves ``eq``, ``in_``, ``and_`` and ``or_``. OpenAI's ``ne``, ``gt``,
-``gte``, ``lt``, ``lte`` and ``nin`` have no faithful translation there (a
-negation or a range would need operators the library does not have), so they
-are refused with a message naming the operator and where it sits, never
-approximated. Floats are refused as ``eq`` and ``in`` values, as any-vector
-refuses them, since equality on a float is not reliable.
-
-A key is a file attribute as ingestion stored it on each chunk: the attribute's
-own name, with its value's type kept, so ``{"key": "year", "value": 2026}``
-matches a file whose ``year`` attribute is the integer 2026 and not the string
-``"2026"``.
+``eq`` and ``in``, joined by ``and`` and ``or``, are matched against the
+attributes Otari records for each file (``attributes_match`` in the
+repositories). OpenAI's ``ne``, ``gt``, ``gte``, ``lt``, ``lte`` and ``nin`` are
+refused with a message naming the operator and where it sits.
 """
 
-from collections.abc import Callable
-
-from any_vector import Filter, and_, eq, in_, or_
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
-from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
+from gateway.schemas.vector_stores import MAX_ATTRIBUTE_VALUE_CHARS, ComparisonFilter, CompoundFilter, SearchFilter
 
-# How deep compound filters may nest, and how many comparisons one filter may hold.
-MAX_FILTER_DEPTH = 8
+# How many ``and`` and ``or`` may sit one inside another, how many comparisons one filter may hold, and the most
+# values one ``in`` takes.
+MAX_FILTER_DEPTH = 7
 MAX_FILTER_COMPARISONS = 64
-# The most values one ``in`` takes. Each is a term the database matches, and a filter is sent with every
-# over-fetch round; 100 covers picking files or teams by hand while keeping a request's filter small.
 MAX_IN_VALUES = 100
+# Every whole number below this is exact as a float. From it on, SQLite rounds where PostgreSQL does not, so the two
+# would match different files.
+_NUMBER_BOUND = 2**53
+# Nearer to 0 than this, SQLite reads some numbers as their neighbor, so two different numbers would match each other.
+# A JSON number too small for a float has already been read as 0, and matches 0 on both databases.
+_NUMBER_FLOOR = 1e-50
 
-_UNSUPPORTED = frozenset({"ne", "gt", "gte", "lt", "lte", "nin"})
 
-
-class _Budget:
-    def __init__(self) -> None:
-        self.comparisons = 0
-
-
-def translate_filter(search_filter: SearchFilter) -> Filter:
-    """The any-vector filter that selects what ``search_filter`` does.
+def check_filter(search_filter: SearchFilter) -> None:
+    """Refuse a filter search does not serve.
 
     Raises:
-        VectorStoreSearchRefusedError: an operator, value or shape any-vector cannot express, naming it.
+        VectorStoreSearchRefusedError: an operator, a value or a size that is not served, naming it.
     """
-    return _translate(search_filter, path="filters", depth=1, budget=_Budget())
-
-
-def _translate(node: SearchFilter, *, path: str, depth: int, budget: _Budget) -> Filter:
-    if depth > MAX_FILTER_DEPTH:
-        raise VectorStoreSearchRefusedError(f"{path}: filters nest at most {MAX_FILTER_DEPTH} levels deep")
-    if isinstance(node, CompoundFilter):
-        clauses = [
-            _translate(child, path=f"{path}.filters[{index}]", depth=depth + 1, budget=budget)
-            for index, child in enumerate(node.filters)
-        ]
-        return and_(*clauses) if node.type == "and" else or_(*clauses)
-    return _comparison(node, path=path, budget=budget)
-
-
-def _comparison(node: ComparisonFilter, *, path: str, budget: _Budget) -> Filter:
-    budget.comparisons += 1
-    if budget.comparisons > MAX_FILTER_COMPARISONS:
+    comparisons = _check(search_filter, path="filters", depth=1)
+    if comparisons > MAX_FILTER_COMPARISONS:
         raise VectorStoreSearchRefusedError(f"a filter holds at most {MAX_FILTER_COMPARISONS} comparisons")
-    if node.type in _UNSUPPORTED:
+
+
+def _check(node: SearchFilter, *, path: str, depth: int) -> int:
+    """Check ``node`` and return how many comparisons it holds."""
+    if isinstance(node, CompoundFilter):
+        if depth > MAX_FILTER_DEPTH:
+            raise VectorStoreSearchRefusedError(f"{path}: 'and' and 'or' nest at most {MAX_FILTER_DEPTH} levels deep")
+        return sum(
+            _check(child, path=f"{path}.filters[{index}]", depth=depth + 1) for index, child in enumerate(node.filters)
+        )
+    _check_comparison(node, path)
+    return 1
+
+
+def _check_comparison(node: ComparisonFilter, path: str) -> None:
+    if node.type == "eq":
+        if isinstance(node.value, list):
+            raise VectorStoreSearchRefusedError(f"{path}: 'eq' takes one value; use 'in' for a list")
+    elif node.type == "in":
+        if not isinstance(node.value, list) or not node.value:
+            raise VectorStoreSearchRefusedError(f"{path}: 'in' takes a list of at least one value")
+        if len(node.value) > MAX_IN_VALUES:
+            raise VectorStoreSearchRefusedError(f"{path}: 'in' takes at most {MAX_IN_VALUES} values")
+    else:
         raise VectorStoreSearchRefusedError(
             f"{path}: the filter operator {node.type!r} is not supported; supported operators are eq and in, "
             "joined by and or or"
         )
-    value = node.value
-    if node.type == "eq":
-        if isinstance(value, list):
-            raise VectorStoreSearchRefusedError(f"{path}: 'eq' takes one value; use 'in' for a list")
-        if isinstance(value, float):
-            raise VectorStoreSearchRefusedError(f"{path}: 'eq' cannot compare a decimal number")
-        return _built(lambda: eq(node.key, value), node.key, path)
-    if not isinstance(value, list) or not value:
-        raise VectorStoreSearchRefusedError(f"{path}: 'in' takes a list of at least one value")
-    if len(value) > MAX_IN_VALUES:
-        raise VectorStoreSearchRefusedError(f"{path}: 'in' takes at most {MAX_IN_VALUES} values")
-    if any(isinstance(item, float) for item in value):
-        raise VectorStoreSearchRefusedError(f"{path}: 'in' cannot compare decimal numbers")
-    strings = all(isinstance(item, str) for item in value)
-    integers = all(isinstance(item, int) and not isinstance(item, bool) for item in value)
-    if not (strings or integers):
-        raise VectorStoreSearchRefusedError(f"{path}: 'in' takes all strings or all integers")
-    return _built(lambda: in_(node.key, value), node.key, path)  # type: ignore[arg-type]
-
-
-def _built(build: Callable[[], Filter], key: str, path: str) -> Filter:
-    """Build the clause, turning any-vector's refusal of the key into a 400 that names it."""
-    try:
-        return build()
-    except ValueError:
+    values = node.value if isinstance(node.value, list) else [node.value]
+    if any(isinstance(value, str) and len(value) > MAX_ATTRIBUTE_VALUE_CHARS for value in values):
         raise VectorStoreSearchRefusedError(
-            f"{path}: {key!r} is not a key search can filter on: a file attribute name is a letter or underscore, "
-            "then letters, digits or underscores"
-        ) from None
+            f"{path}: a string is at most {MAX_ATTRIBUTE_VALUE_CHARS} characters, as no attribute holds a longer one"
+        )
+    if any(isinstance(value, int | float) and abs(value) >= _NUMBER_BOUND for value in values):
+        raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^53 either side of 0")
+    if any(isinstance(value, float) and 0 < abs(value) < _NUMBER_FLOOR for value in values):
+        raise VectorStoreSearchRefusedError(f"{path}: a number other than 0 must be at least 1e-50 either side of 0")

@@ -19,7 +19,9 @@ import uuid
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
@@ -27,14 +29,18 @@ from sqlalchemy.orm import Session
 
 from any_vector import AnyVector, Point
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
-from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
+from gateway.api.deps import build_vector_store_ingestion
+from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT
 from gateway.models.vector_stores import VectorStoreFile, VectorStoreJob
-from gateway.services.vector_stores import VectorStoreSearch
+from gateway.services.vector_stores import VectorStoreSearch, _search
 from gateway.services.vector_stores._search import MAX_FETCH
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
 _API_KEY = os.environ.get("ANY_VECTOR_QDRANT_API_KEY") or None
+if _URL and _API_KEY and urlsplit(_URL).scheme != "https" and urlsplit(_URL).hostname not in ("localhost", "127.0.0.1"):
+    raise pytest.UsageError("ANY_VECTOR_QDRANT_API_KEY is only sent over https or to this machine")
+_ATTRIBUTES = {"team": "facilities", "year": 2026, "floor": "second", "open": True, "rating": 4.5}
 
 pytestmark = pytest.mark.skipif(not _URL, reason="set ANY_VECTOR_QDRANT_URL to run against a live Qdrant")
 
@@ -69,7 +75,7 @@ async def _embed(**kwargs: Any) -> CreateEmbeddingResponse:
 
 def _keep_failed_chunks(test_db: Session, portal: Any, store_id: str, count: int) -> None:
     """A failed file whose ingestion left ``count`` chunks in the collection, each matching the query closely."""
-    file_id, job_id = "file-failed-live", uuid.uuid4()
+    file_id, generation = "file-failed-live", uuid.uuid4()
     test_db.add(
         VectorStoreFile(
             vector_store_id=store_id,
@@ -79,15 +85,15 @@ def _keep_failed_chunks(test_db: Session, portal: Any, store_id: str, count: int
         )
     )
     test_db.flush()
-    test_db.add(VectorStoreJob(id=job_id, vector_store_id=store_id, file_id=file_id, status="failed"))
+    test_db.add(VectorStoreJob(generation=generation, vector_store_id=store_id, file_id=file_id, status="failed"))
     test_db.commit()
     texts = [f"Who feeds the gulls at the lighthouse, draft {n}?" for n in range(count)]
     points = [
         Point(
-            id=f"{file_id}/{job_id}/{n}",
+            id=f"{file_id}/{generation}/{n}",
             vector=_vector(text),
             text=text,
-            metadata={"file_id": file_id, "ingestion_id": str(job_id), "chunk_index": n},
+            metadata={"file_id": file_id, "ingestion_id": str(generation), "chunk_index": n},
         )
         for n, text in enumerate(texts)
     ]
@@ -133,7 +139,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
             f"{API_ROOT}/vector_stores/{store_id}/files",
             json={
                 "file_id": file_id,
-                "attributes": {"team": "facilities", "year": 2026},
+                "attributes": _ATTRIBUTES,
                 "chunking_strategy": {
                     "type": "static",
                     "static": {"max_chunk_size_tokens": 100, "chunk_overlap_tokens": 0},
@@ -143,7 +149,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
         )
         assert attached.status_code == 200, attached.text
 
-        worker = build_vector_store_ingestion(app, app.state.config)
+        worker = build_vector_store_ingestion(app, app.state.config, GatewayEmbedder(app, app.state.config))
         portal = client.portal
         assert portal is not None
         with patch("gateway.api.routes.embeddings.aembedding", new=_embed):
@@ -168,7 +174,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
                 assert _KNOWN in top["content"][0]["text"], page
                 assert top["file_id"] == file_id
                 assert top["filename"] == "handbook.txt"
-                assert top["attributes"] == {"team": "facilities", "year": 2026}
+                assert top["attributes"] == _ATTRIBUTES
                 assert 0 < top["score"] <= 1
 
             # Filters on the attributes ingestion stored match the real payload, with the value's type kept.
@@ -185,17 +191,40 @@ def test_an_ingested_file_is_found_by_the_search_route(
             assert search(filters={"type": "eq", "key": "year", "value": "2026"})["data"] == []
             assert search(filters={"type": "eq", "key": "team", "value": "sales"})["data"] == []
 
-            # A failed file's kept chunks outrank the good one on both sides of the fusion. With one result
-            # asked, the first rounds (2, then 8) find only those, and the last round (200) reaches the good one.
+            # In strict mode Qdrant refuses a filter on a key the collection does not index, and it indexes no
+            # attribute, so these would fail were an attribute ever sent to it.
+            strict = httpx.patch(
+                f"{_URL}/collections/otari_{store_id}_v1",
+                json={"strict_mode_config": {"enabled": True, "unindexed_filtering_retrieve": False}},
+                headers={"api-key": _API_KEY} if _API_KEY else {},
+            )
+            assert strict.status_code == 200, strict.text
+            for mode in ("hybrid", "vector"):
+                for key in ("floor", "year", "open", "rating"):
+                    found = search(search_mode=mode, filters={"type": "eq", "key": key, "value": _ATTRIBUTES[key]})
+                    assert found["data"], (key, found)
+                assert search(search_mode=mode, filters={"type": "eq", "key": "unknown", "value": 1})["data"] == []
+            schema = httpx.get(
+                f"{_URL}/collections/otari_{store_id}_v1", headers={"api-key": _API_KEY} if _API_KEY else {}
+            ).json()["result"]["payload_schema"]
+            assert not {"metadata.floor", "metadata.year", "metadata.open", "metadata.rating"} & set(schema), schema
+
+            # A failed file's kept chunks outrank the good one on both sides of the fusion. Filtered on the live
+            # generations the first round (2) finds the good one. Unfiltered, as for a store with too many to name,
+            # the first rounds (2, then 8) find only the failed file's, and the last round (200) reaches it.
             _keep_failed_chunks(test_db, portal, store_id, 30)
             limits: list[int] = []
             ask = VectorStoreSearch._ask
 
             async def counted(*args: Any) -> Any:
-                limits.append(args[5])
+                limits.append(args[6])
                 return await ask(*args)
 
             monkeypatch.setattr(VectorStoreSearch, "_ask", staticmethod(counted))
+            assert [r["file_id"] for r in search(search_mode="hybrid", max_num_results=1)["data"]] == [file_id]
+            assert limits == [2]
+            limits.clear()
+            monkeypatch.setattr(_search, "MAX_GENERATIONS", 0)
             page = search(search_mode="hybrid", max_num_results=1)
             assert limits == [2, 8, MAX_FETCH]
             assert page["search_mode"] == "hybrid"

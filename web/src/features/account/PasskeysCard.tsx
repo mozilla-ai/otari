@@ -7,6 +7,7 @@ import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeletePasskey,
@@ -14,7 +15,6 @@ import {
   useRegisterPasskey,
   useRenamePasskey,
 } from "@/shared/api/auth"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 import { formatDateTime } from "@/shared/helpers/format"
 import {
   MAX_PASSKEY_NAME_LENGTH,
@@ -127,13 +127,8 @@ function PasskeyRow({
  *   broke.
  */
 export function PasskeysCard() {
-  // Two independent conditions, and the card says something different for each.
-  // `passkeys_ready` is the deployment's (it has a relying-party ID at all),
-  // read off the bootstrap rather than discovered from a 503, which is the same
-  // rule otari#648 settled for mail-dependent surfaces. Deliberately not
-  // `sign_in_methods.includes("passkey")`: that one is narrower and also
-  // requires a passkey to already exist, so gating on it would hide this card
-  // from the person about to register the first one.
+  // Not `sign_in_methods.includes("passkey")`: that also requires an existing
+  // passkey, so it would hide this card from whoever registers the first one.
   const { passkeys_ready } = useDeployment()
   const canUsePasskeys = supportsPasskeys()
   const passkeys = usePasskeys()

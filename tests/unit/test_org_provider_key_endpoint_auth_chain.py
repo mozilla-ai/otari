@@ -1,16 +1,8 @@
-"""The endpoint credential revision's Alembic chain, exercised on SQLite.
-
-The OSS base ships SQLite by default, and this revision adds a CHECK
-constraint to an existing table, which SQLite has no ``ALTER TABLE ... ADD
-CONSTRAINT`` for. Alembic's batch mode rebuilds the table instead, and a
-rebuild is what can lose an index or a constraint. ``org_provider_keys``
-carries two *partial* unique indexes, so the revision passes ``copy_from`` and
-the rebuild takes the table from that declaration rather than from reflection.
-
-Every integration run migrates PostgreSQL and nothing migrates SQLite, so this
-is the only coverage of that path. Driven against a real file database rather
-than in-memory because the rebuild is what is under test. Modeled on
-``test_scoped_budget_alignment_chain.py``.
+"""SQLite has no ``ALTER TABLE ... ADD CONSTRAINT``, so Alembic batch mode rebuilds the table, and a
+rebuild loses ``org_provider_keys``'s two partial unique indexes unless ``copy_from`` carries
+them.
+Integration runs migrate only PostgreSQL, so this is the only coverage of that path; it uses a
+real file database because the rebuild is under test.
 """
 
 from collections.abc import Iterator
@@ -70,7 +62,6 @@ def _alembic_config(database_url: str) -> Config:
 
 @pytest.fixture
 def sqlite_at_head(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
-    """A SQLite database migrated to the endpoint credential revision."""
     database_url = f"sqlite:///{tmp_path / 'endpoint_auth.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, _ENDPOINT_AUTH_REVISION)
@@ -82,7 +73,6 @@ def sqlite_at_head(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
 
 
 def _normalized(sql: str) -> str:
-    """``sql`` with every run of whitespace collapsed, so two renderings compare."""
     return " ".join(sql.split())
 
 
@@ -102,8 +92,6 @@ def test_upgrade_adds_the_five_columns_and_the_check(sqlite_at_head: tuple[Confi
 
 
 def test_the_partial_unique_indexes_survive_the_batch_rebuild(sqlite_at_head: tuple[Config, Engine]) -> None:
-    """A rebuild that dropped a WHERE clause would widen both uniqueness rules,
-    which then refuse a second key the organization is allowed to hold."""
     _, engine = sqlite_at_head
     assert _INDEXES <= {index["name"] for index in inspect(engine).get_indexes("org_provider_keys")}
 
@@ -118,8 +106,6 @@ def test_the_partial_unique_indexes_survive_the_batch_rebuild(sqlite_at_head: tu
 
 
 def test_both_legal_states_are_storable(sqlite_at_head: tuple[Config, Engine]) -> None:
-    """No credential, and a whole one. Existing rows are the first, so the
-    CHECK must not have made them unwritable."""
     _, engine = sqlite_at_head
 
     _insert(engine, "none")
@@ -134,7 +120,6 @@ def test_both_legal_states_are_storable(sqlite_at_head: tuple[Config, Engine]) -
 def test_the_check_rejects_a_row_holding_only_one_of_the_five(
     sqlite_at_head: tuple[Config, Engine], column: str
 ) -> None:
-    """One column alone declares a credential with nothing behind it."""
     _, engine = sqlite_at_head
     with pytest.raises(IntegrityError):
         _insert(engine, column, **{column: _WHOLE[column]})
@@ -142,7 +127,6 @@ def test_the_check_rejects_a_row_holding_only_one_of_the_five(
 
 @pytest.mark.parametrize("column", _COLUMNS)
 def test_the_check_rejects_a_row_missing_one_of_the_five(sqlite_at_head: tuple[Config, Engine], column: str) -> None:
-    """Four columns set is the shape a partial write leaves behind."""
     _, engine = sqlite_at_head
     partial = {name: value for name, value in _WHOLE.items() if name != column}
     with pytest.raises(IntegrityError):

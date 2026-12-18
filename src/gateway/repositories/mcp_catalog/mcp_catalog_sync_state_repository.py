@@ -1,5 +1,3 @@
-"""Data access for the one MCP catalog sync state row. Flushes, never commits."""
-
 from datetime import datetime
 from typing import Never
 
@@ -15,17 +13,12 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class McpCatalogSyncStateRepository(BaseRepository[McpCatalogSyncState, Never, Never]):
-    """Repository for the ``mcp_catalog_sync_state`` row."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, McpCatalogSyncState)
 
     async def get_or_create(self) -> McpCatalogSyncState:
-        """The state row, created with its defaults the first time it is read.
-
-        Every replica's poll and a page load can find no row at once. The insert
-        skips a row that is already there, so the one that loses the race inserts
-        nothing and reads the winner's.
+        """The insert skips a row that is already there, so the replica that loses the race reads
+        the winner's.
         """
         row = await self.db.get(McpCatalogSyncState, SYNC_STATE_ROW_ID, populate_existing=True)
         if row is not None:
@@ -42,12 +35,8 @@ class McpCatalogSyncStateRepository(BaseRepository[McpCatalogSyncState, Never, N
         return row
 
     async def claim(self, now: datetime, *, scheduled: bool, stale_before: datetime, next_sync_at: datetime) -> bool:
-        """Mark a sync as running if one is due and none is, answering whether this caller now owns it.
-
-        Due means asked for, or scheduled and past ``next_sync_at``. A running row whose
-        heartbeat is older than ``stale_before`` was left by a replica that died, and is
-        taken over. One statement, so of two replicas polling at once only one sees its
-        update match the row.
+        """A running row whose heartbeat is older than stale_before was left by a dead replica and
+        is taken over.
         """
         abandoned = and_(McpCatalogSyncState.running.is_(True), McpCatalogSyncState.heartbeat_at < stale_before)
         on_schedule = (
@@ -68,10 +57,8 @@ class McpCatalogSyncStateRepository(BaseRepository[McpCatalogSyncState, Never, N
         return result.scalar_one_or_none() is not None
 
     async def request(self, *, finished_at: datetime | None, stale_before: datetime) -> bool:
-        """Ask for a sync if none is running or asked for and none ended since the caller read ``finished_at``.
-
-        Answers whether the row matched. One statement, so a claim or a finish between the caller's read
-        and this write leaves the row alone rather than queueing a second crawl.
+        """One statement, so a claim or finish between the caller's read and this write leaves the
+        row alone rather than queueing a second crawl.
         """
         not_running = or_(
             McpCatalogSyncState.running.is_(False),
@@ -93,9 +80,8 @@ class McpCatalogSyncStateRepository(BaseRepository[McpCatalogSyncState, Never, N
         return result.scalar_one_or_none() is not None
 
     async def hold(self, beat: datetime, now: datetime) -> bool:
-        """Move a running sync's heartbeat from ``beat`` to ``now``, answering whether the caller still owns it.
-
-        False once another replica has claimed the sync, which replaces the heartbeat the caller last wrote.
+        """False once another replica has claimed the sync, which replaces the heartbeat the caller
+        last wrote.
         """
         result = await self.db.execute(
             update(McpCatalogSyncState)

@@ -1,24 +1,5 @@
-"""What one workspace may do with the hosted providers its organization may use.
-
-Whether an organization may use a hosted provider at all is the hosted port's
-decision, and it keys on the organization alone. A workspace row can only take
-away from that answer: switch the provider off for the workspace, or narrow it
-to a list of models. It never grants. No row is full inheritance.
-
-A workspace may also require zero data retention of every provider serving it
-(``WorkspaceProviderPolicy``). A hosted provider its operator did not declare
-is then refused here, and an organization key or a configured instance where
-the organization key's own gate runs (``services/model_access``). It may list
-the data locations it accepts too, and a hosted provider region declared
-somewhere else, or nowhere, then never serves it.
-
-The rule is applied on the gateway side of the port, in
-:func:`~gateway.services.providers.hosted_credential_for` and in the catalog,
-so the port's contract is unchanged. Dispatch is synchronous about it and holds
-no session, so the rows are held in a process-wide cache refreshed on a TTL and
-right after a write, the arrangement ``_provider_endpoint_cache`` uses: a write
-reaches its own worker at once and every other worker within
-``WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS``.
+"""A workspace row can only take away from the hosted port's answer, never grant; no row is full
+inheritance.
 """
 
 import asyncio
@@ -56,48 +37,31 @@ WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS = 30.0
 
 @dataclass(frozen=True)
 class WorkspaceHostedRule:
-    """One stored departure: the provider switched off, or narrowed to ``models``."""
-
     enabled: bool
     models: frozenset[str] | None
 
 
-class WorkspaceHostedAccessDeniedError(HostedAccessDeniedError):
-    """The workspace switched the hosted provider off, or does not allow the model on it."""
+class WorkspaceHostedAccessDeniedError(HostedAccessDeniedError): ...
 
 
-# workspace_id -> hosted provider name -> rule
 _rules: dict[uuid.UUID, dict[str, WorkspaceHostedRule]] = {}
-# The workspaces that require zero data retention of every provider serving them.
 _zero_retention_workspaces: frozenset[uuid.UUID] = frozenset()
-# The workspaces that accept only some data locations, with those locations.
 _allowed_locations: dict[uuid.UUID, frozenset[str]] = {}
-# Refreshes started, and the number of the newest one applied.
 _refresh_count = 0
 _applied_refresh = 0
 
 
 def workspace_requires_zero_data_retention(workspace_id: uuid.UUID | None) -> bool:
-    """Whether the workspace refuses every provider not declared zero data retention."""
     return workspace_id is not None and workspace_id in _zero_retention_workspaces
 
 
 def workspace_allowed_data_locations(workspace_id: uuid.UUID | None) -> frozenset[str] | None:
-    """The data locations the workspace accepts from a hosted provider, or None for any."""
     return None if workspace_id is None else _allowed_locations.get(workspace_id)
 
 
 def narrow_to_workspace_locations(
     credential: HostedCredential, allowed: frozenset[str] | None, workspace_id: uuid.UUID | None, provider: str
 ) -> HostedCredential:
-    """``credential`` and its alternates kept to the regions whose data location is in ``allowed``.
-
-    ``allowed`` is the workspace's list as read before the credential was
-    resolved (:func:`workspace_allowed_data_locations`), None for any location.
-
-    Raises:
-        WorkspaceHostedAccessDeniedError: no region of the provider keeps data where the workspace accepts.
-    """
     if allowed is None:
         return credential
     kept = [
@@ -111,20 +75,12 @@ def narrow_to_workspace_locations(
 
 
 def cached_workspace_hosted_rule(workspace_id: uuid.UUID, provider: str) -> WorkspaceHostedRule | None:
-    """The rule this worker last loaded for the workspace and provider, or ``None`` when it inherits."""
     return _rules.get(workspace_id, {}).get(provider)
 
 
 def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: str, model: str | None) -> None:
-    """Refuse a hosted dispatch the workspace's own rule forbids.
-
-    ``model`` is ``None`` for a call that names no model, which only the
-    provider's switch can refuse.
-
-    Raises:
-        WorkspaceHostedAccessDeniedError: the workspace switched the provider
-            off, narrowed it to models that leave ``model`` out, or requires
-            zero data retention the provider is not declared to keep.
+    """``model`` is None for a call that names no model, which only the provider's switch can
+    refuse.
     """
     if workspace_id is None:
         return
@@ -149,7 +105,6 @@ def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: st
 
 
 def workspace_may_use_hosted(workspace_id: uuid.UUID, provider: str, model: str | None) -> bool:
-    """Whether :func:`ensure_workspace_may_use_hosted` lets the dispatch through, for a reader that lists."""
     try:
         ensure_workspace_may_use_hosted(workspace_id, provider, model)
     except WorkspaceHostedAccessDeniedError:
@@ -158,14 +113,6 @@ def workspace_may_use_hosted(workspace_id: uuid.UUID, provider: str, model: str 
 
 
 def narrow_hosted_models(hosted: HostedModels, workspace_id: uuid.UUID | None) -> HostedModels:
-    """``hosted`` as one workspace may use it, for a catalog that answers for that workspace.
-
-    A provider the workspace switched off is dropped, and so is one not
-    declared zero data retention where the workspace requires it, and one with
-    no region keeping data where the workspace accepts. A narrowed
-    provider keeps the models both lists name; where the deployment advertises
-    no roster, the workspace's list is the roster.
-    """
     if workspace_id is None:
         return hosted
     if workspace_requires_zero_data_retention(workspace_id):
@@ -198,11 +145,8 @@ def _rule_of(row: WorkspaceHostedProviderAccess) -> WorkspaceHostedRule:
 
 
 async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
-    """Reload every row and policy, and swap the cache in one step.
-
-    Numbered before the read, so a refresh whose read began earlier never
-    replaces what a later one already applied: a write refreshes after it
-    commits, and the periodic refresher must not undo that with an older read.
+    """Numbered before the read, so a refresh whose read began earlier never replaces what a later
+    one applied.
     """
     global _rules, _zero_retention_workspaces, _allowed_locations, _refresh_count, _applied_refresh  # noqa: PLW0603
 
@@ -226,7 +170,6 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
 
 
 def reset_workspace_hosted_access_cache() -> None:
-    """Drop the cache so the next load starts clean (startup and tests)."""
     global _rules, _zero_retention_workspaces, _allowed_locations, _applied_refresh  # noqa: PLW0603
 
     _rules, _zero_retention_workspaces, _allowed_locations, _applied_refresh = {}, frozenset(), {}, 0
@@ -238,7 +181,6 @@ async def _refresh_on_a_session_of_its_own() -> None:
 
 
 async def load_workspace_hosted_access_at_startup() -> None:
-    """Prime the cache before the first request. A failure is logged, not raised."""
     reset_workspace_hosted_access_cache()
     try:
         await _refresh_on_a_session_of_its_own()
@@ -249,7 +191,6 @@ async def load_workspace_hosted_access_at_startup() -> None:
 async def run_workspace_hosted_access_refresher(
     interval: float = WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS,
 ) -> None:
-    """Reload the cache forever, so another worker's writes arrive. Every error is retried next tick."""
     while True:
         await asyncio.sleep(interval)
         try:
@@ -261,7 +202,6 @@ async def run_workspace_hosted_access_refresher(
 
 
 def _validated_models(models: list[str] | None, served: frozenset[str] | None) -> list[str] | None:
-    """The list to store: trimmed and deduplicated, and only models the provider serves."""
     if models is None:
         return None
     cleaned = list(dict.fromkeys(name.strip() for name in models if name.strip()))
@@ -277,13 +217,6 @@ def _validated_models(models: list[str] | None, served: frozenset[str] | None) -
 
 
 class WorkspaceHostedAccessService:
-    """Read and change which hosted providers, and which of their models, one workspace may use.
-
-    Reading takes membership of the workspace; changing takes an owner or admin
-    of the workspace or of its organization, the rule the workspace's own
-    provider key overrides follow.
-    """
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -295,13 +228,6 @@ class WorkspaceHostedAccessService:
         byo_providers: Callable[[uuid.UUID], Awaitable[frozenset[str]]],
         refresh_cache: Callable[[], Awaitable[None]],
     ) -> None:
-        """Bind the unit of work and the lookups this service needs from other domains.
-
-        ``hosted_models`` answers what the hosted port lets an organization use.
-        ``byo_providers`` names the providers a workspace calls on its
-        organization's own key, where the hosted row is never consulted.
-        ``refresh_cache`` reloads the dispatch-path copy after a write commits.
-        """
         self.uow = uow
         self.rules = rules
         self.policies = policies
@@ -311,7 +237,6 @@ class WorkspaceHostedAccessService:
         self.refresh_cache = refresh_cache
 
     async def list_for_workspace(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceHostedProvidersPublic:
-        """Every hosted provider the workspace's organization may use, with this workspace's rule on it."""
         workspace = await self.access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         hosted = await self.hosted_models(workspace.organization_id)
         own_key = await self.byo_providers(workspace.id)
@@ -332,10 +257,8 @@ class WorkspaceHostedAccessService:
         provider: str,
         request: WorkspaceHostedProviderAccessRequest,
     ) -> WorkspaceHostedProviderPublic:
-        """Store the workspace's rule for one hosted provider, replacing any it had.
-
-        The inherited state (on, every model) is stored as no row, so sending it
-        is the same as a reset.
+        """The inherited state (on, every model) is stored as no row, so sending it is the same as a
+        reset.
         """
         workspace = await self.access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self.access.require_workspace_management_access(user=user, workspace=workspace)
@@ -357,7 +280,6 @@ class WorkspaceHostedAccessService:
         return _public(provider, hosted[provider], row, served_by_own_key=provider in own_key)
 
     async def get_policy(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceProviderPolicyPublic:
-        """What the workspace requires of every provider serving it. Any member may read it."""
         workspace = await self.access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         async with self.uow:
             policy = await self.policies.get_for(workspace.id)
@@ -369,7 +291,6 @@ class WorkspaceHostedAccessService:
     async def set_policy(
         self, *, user: User, workspace_id: uuid.UUID, request: WorkspaceProviderPolicyRequest
     ) -> WorkspaceProviderPolicyPublic:
-        """Store what the workspace requires of every provider serving it."""
         workspace = await self.access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self.access.require_workspace_management_access(user=user, workspace=workspace)
         async with self.uow:
@@ -388,7 +309,7 @@ class WorkspaceHostedAccessService:
     async def reset_access(
         self, *, user: User, workspace_id: uuid.UUID, provider: str
     ) -> WorkspaceHostedProviderPublic:
-        """Drop the workspace's rule for one hosted provider, so it inherits the provider whole. Idempotent."""
+        """Idempotent."""
         return await self.set_access(
             user=user,
             workspace_id=workspace_id,

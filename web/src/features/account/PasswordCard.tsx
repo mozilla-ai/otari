@@ -14,43 +14,10 @@ import {
 } from "./passwordForm"
 
 /**
- * The password this identity signs in to the dashboard with: set it for the
- * first time, or change it.
- *
- * One endpoint (`PUT /v1/auth/password`), and which reading of the form applies
- * is read off the *caller*, not off the deployment. That is the correction:
- * `sign_in_methods` describes the gateway, and the question here is what the
- * person signed in right now holds, which the caller on the membership context
- * answers.
- *
- * - **Claiming.** First boot leaves the operator identity with no address and
- *   no password, and the master key as the dashboard login. Setting the
- *   operator's password is the single act that retires master-key sign-in on
- *   this deployment (mozilla-ai/otari-ai#1716). An operator adopted from an
- *   existing tenancy already has an address, so only a password is asked for.
- * - **Setting a first password.** Somebody who signs in with a passkey holds no
- *   password, and neither does a roster entry nobody has claimed. They have an
- *   address already, so only a new password is asked for. Keying this off the
- *   deployment is what used to strand them: a claimed deployment showed
- *   everybody the change form, which asks for a current password they could
- *   never supply and offered no other way through.
- * - **No password to set.** The gateway refuses a first password to an account a
- *   provider signs in. The card says so and draws no form, because a control
- *   that answers 409 is worse than no control.
- * - **Changing.** From then on the server requires the current password from a
- *   cookie-authenticated caller.
- *
- * The form is a dialog rather than three fields sitting open on the page. It is
- * a credential change reached by deliberate act, it is the one thing on this
- * page that is not safe to half-fill and wander away from, and the card can then
- * say in a line what the account currently signs in with.
- *
- * A successful call moves two things this component does not own. The address
- * and the new `has_password` are seated back onto the membership context by
- * `useSetPassword`, so this card re-reads its own shape rather than keeping a
- * mode of its own; and a claim reports itself through `useRetireMasterKeySignIn`,
- * because the bootstrap is a context read once per load and no invalidation
- * reaches it.
+ * The form follows the caller, not `sign_in_methods`, which describes the
+ * gateway. The gateway refuses (409) a first password for a provider account.
+ * A claim goes through `useRetireMasterKeySignIn`: no invalidation reaches the
+ * bootstrap.
  */
 export function PasswordCard() {
   const context = useOrganizationContext()

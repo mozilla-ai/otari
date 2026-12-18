@@ -1,8 +1,5 @@
-"""`otari limit`: read or change the spending limit of the key this machine's tools use.
-
-Lowering a limit, or setting one where there is none, is something the key may do for itself, so it
-takes effect at once. Raising it is not: a key that could raise its own limit would not be limited, so
-that goes through the same browser approval `otari setup` uses and ends with a new key in the Keychain.
+"""Lowering or setting a limit is allowed for the key itself; raising needs browser approval, since
+a key that could raise its own limit is not limited.
 """
 
 from __future__ import annotations
@@ -17,47 +14,60 @@ import click
 import httpx
 
 from otari_agent import ui
-from otari_agent.setup import (
+from otari_agent._approval import (
+    APPROVAL_TIMEOUT_SEC,
+    approve_key,
+    busy_error,
+    claim_waiter,
+    detaches,
+    expiration_given,
+    finish_waiter,
+    record_pending,
+    record_result,
+    release_waiter_lock,
+    require_cli_app,
+    revoke_key,
+    state_lock,
+    waiter_lock,
+)
+from otari_agent._common import (
     API_ROOT,
     DEFAULT_EXPIRATION,
+    EXIT_DENIED,
+    EXIT_FAILED,
+    EXIT_REFUSED,
+    EXIT_TIMEOUT,
+    EXIT_UNREACHABLE,
     EXPIRATIONS,
+    KEY_REFRESH_NOTICE,
+    NEXT_SETUP,
+    NEXT_STATUS,
     KeyStore,
     SetupError,
-    _approve,
-    _auth,
-    _expiry_for,
-    _require_cli_app,
-    _resolve_url,
-    _revoke,
-    _usd,
+    auth_headers,
     claude_router_key,
-    update_manifest,
+    expiry_for,
+    failure_payload,
+    format_usd,
+    own_cap,
+    resolve_url,
+    rotate_key,
 )
 
-EXIT_FAILED = 1
-EXIT_DENIED = 3
-EXIT_TIMEOUT = 4
-EXIT_UNREACHABLE = 5
-EXIT_REFUSED = 8
-# What a failure says to run next: the command that resolves it.
-NEXT_SETUP = "otari setup"
-NEXT_STATUS = "otari status"
-NEEDS_APPROVAL_CODE = "key_limit_needs_approval"
-# The key's limit is a budget others share. It answers 409, never 403, which `_NO_ROUTE` would send to the browser.
+# The limit is a budget others share; it answers 409, never 403, which `_NO_ROUTE` would send to the
+# browser.
 SHARED_CODE = "key_limit_shared"
 SHARED_MESSAGE = (
     "This key's spending limit is a budget it shares with other keys or members, so only an admin can change it "
     "in the dashboard. Nothing was changed."
 )
-# A gateway from before the limit route, or a key without the usage:write scope, asks in the browser instead.
+# A gateway from before the limit route, or a key without the usage:write scope, asks in the browser
+# instead.
 _NO_ROUTE = (httpx.codes.FORBIDDEN, httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED)
 _EPSILON = Decimal("0.0000005")
 
 
 def _pending_note() -> str:
-    """The last paragraph of a detached raise's link, in place of setup's."""
-    from otari_agent.setup import APPROVAL_TIMEOUT_SEC  # noqa: PLC0415 - the window is setup's to set
-
     minutes = APPROVAL_TIMEOUT_SEC // 60
     return (
         "Approve this in the browser. The new limit applies once you approve; run "
@@ -66,8 +76,6 @@ def _pending_note() -> str:
 
 
 class _Unreachable(SetupError):
-    """The gateway did not answer, so the address or the connection is what to check."""
-
     def __init__(self, base: str, detail: str | None = None) -> None:
         super().__init__(
             detail or f"Could not reach Otari at {base}. Check the address and your connection.", reason="unreachable"
@@ -76,37 +84,31 @@ class _Unreachable(SetupError):
 
 @dataclass(frozen=True)
 class Cap:
-    """The key's own spending limit and what it leaves, in USD."""
-
     limit: Decimal
     remaining: Decimal
 
     @property
     def line(self) -> str:
-        return f"{_usd(float(self.remaining))} of {_usd(float(self.limit))} left on this key"
+        return f"{format_usd(float(self.remaining))} of {format_usd(float(self.limit))} left on this key"
 
 
 @dataclass(frozen=True)
 class KeyCheck:
-    """Whether the gateway accepts the key, whether it let the key read its own cap, and that cap."""
-
     works: bool
     readable: bool = False
     cap: Cap | None = None
 
 
 def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
-    """Ask the gateway about the key and its own cap.
-
-    A 403 is a key without the usage:read scope: it works but cannot say what its cap is. Only a 401 says the key
-    is bad; any other answer is the gateway's trouble, which a new key would not fix.
+    """A 403 is a key without usage:read (it works, its cap is unknown); only a 401 says the key is
+    bad.
     """
     try:
-        response = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
+        response = client.get(f"{base}{API_ROOT}/key/budget", headers=auth_headers(key))
     except httpx.HTTPError:
         raise _Unreachable(base) from None
     if response.status_code == httpx.codes.OK:
-        return KeyCheck(works=True, readable=True, cap=_own_cap(response.json()))
+        return KeyCheck(works=True, readable=True, cap=_cap_from_budget(response.json()))
     if response.status_code == httpx.codes.FORBIDDEN:
         return KeyCheck(works=True)
     if response.status_code == httpx.codes.UNAUTHORIZED:
@@ -114,11 +116,9 @@ def _read_cap(client: httpx.Client, base: str, key: str) -> KeyCheck:
     raise _Unreachable(base, f"Otari at {base} answered HTTP {response.status_code}. Try again in a moment.")
 
 
-def _own_cap(body: Any) -> Cap | None:
-    for limit in body.get("limits", []) if isinstance(body, dict) else []:
-        if limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:
-            return Cap(Decimal(str(limit["limit_usd"])), Decimal(str(limit["remaining_usd"])))
-    return None
+def _cap_from_budget(body: Any) -> Cap | None:
+    raw = own_cap(body)
+    return None if raw is None else Cap(Decimal(str(raw["limit_usd"])), Decimal(str(raw["remaining_usd"])))
 
 
 def _amount(text: str) -> Decimal:
@@ -186,7 +186,7 @@ def limit(
         wanted = None if usd is None else _amount(usd)
     except click.BadParameter as error:
         if as_json:
-            click.echo(json.dumps(_failure("failed", error.format_message(), "otari limit --help")))
+            click.echo(json.dumps(failure_payload("failed", error.format_message(), "otari limit --help")))
         raise
 
     def say(text: str = "") -> None:
@@ -194,36 +194,29 @@ def limit(
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
 
-    # This process is the background child: it holds the liveness lock and records how it ended.
     waiter = wait and not sys.stdout.isatty()
     if waiter:
-        from otari_agent.setup import _busy, _waiter_lock  # noqa: PLC0415 - only the background child holds it
-
         try:
-            _waiter_lock()
+            waiter_lock()
         except BlockingIOError:
-            busy = _busy()
-            failure = _failure("failed", busy.format_message(), str(busy.next))
+            busy = busy_error()
+            failure = failure_payload("failed", busy.format_message(), str(busy.next))
             click.echo(json.dumps(failure) if as_json else failure["message"], err=not as_json)
             raise click.exceptions.Exit(EXIT_FAILED) from None
 
     def finish(code: int, result: dict[str, Any], message: str | None = None) -> None:
-        from otari_agent.setup import _record_result  # noqa: PLC0415 - only a finished change records
-
         if waiter:
-            from otari_agent.setup import _finish_waiter, _release_waiter_lock  # noqa: PLC0415 - background child
-
-            _release_waiter_lock()
-            _finish_waiter(
+            release_waiter_lock()
+            finish_waiter(
                 ok=code == 0,
                 reason=None if code == 0 else str(result.get("reason") or "failed"),
-                message=message or str(result.get("message") or "The limit was changed."),
+                message=(message or str(result.get("message") or "The limit was changed."))
+                + (f" {KEY_REFRESH_NOTICE}" if result.get("action") == "raised" else ""),
                 next=None if code == 0 else str(result.get("next") or NEXT_SETUP),
                 op="limit",
             )
         elif code == 0 and result.get("action") in _CHANGES:
-            # A change made here replaces whatever a background run last reported.
-            _record_result(ok=True, reason=None, message=message or "The limit was changed.", op="limit")
+            record_result(ok=True, reason=None, message=message or "The limit was changed.", op="limit")
         if as_json:
             click.echo(json.dumps(result))
         elif message:
@@ -232,11 +225,11 @@ def limit(
             raise click.exceptions.Exit(code)
 
     def fail(code: int, reason: str, lead: str, next_command: str) -> None:
-        failure = _failure(reason, lead, next_command)
+        failure = failure_payload(reason, lead, next_command)
         finish(code, failure, failure["message"])
 
     try:
-        base = _resolve_url(url)
+        base = resolve_url(url)
     except SetupError:
         fail(EXIT_FAILED, "not_set_up", "Not set up.", NEXT_SETUP)
         return
@@ -263,7 +256,7 @@ def limit(
                 finish(
                     0,
                     _result("unchanged", current, current),
-                    f"The limit is already {_usd(float(wanted))}. {current.line}.",
+                    f"The limit is already {format_usd(float(wanted))}. {current.line}.",
                 )
                 return
             raising = current is not None and wanted > current.limit
@@ -273,16 +266,17 @@ def limit(
                     action = "set" if current is None else "lowered"
                     verb = "set to" if current is None else "lowered to"
                     if applied is None:
-                        # The change was saved, but this deployment lists no limit for the key: it does not enforce one.
+                        # The change was saved, but this deployment lists no limit for the key: it
+                        # does not enforce one.
                         unenforced = {**_result(action, None, current), "limit_usd": float(wanted), "enforced": False}
-                        finish(
-                            0,
-                            unenforced,
-                            f"Limit {verb} {_usd(float(wanted))}, but this Otari does not enforce spending limits "
-                            "on this key.",
+                        msg = (
+                            f"Limit {verb} {format_usd(float(wanted))}, but this Otari does not enforce "
+                            "spending limits on this key."
                         )
+                        finish(0, unenforced, msg)
                         return
-                    finish(0, _result(action, applied, current), f"Limit {verb} {_usd(float(wanted))}. {applied.line}.")
+                    msg = f"Limit {verb} {format_usd(float(wanted))}. {applied.line}."
+                    finish(0, _result(action, applied, current), msg)
                     return
                 say("This key cannot change its own limit, so this needs your approval in the browser.")
             else:
@@ -290,9 +284,7 @@ def limit(
                     "Raising the limit creates a new key with the new limit and revokes this one. "
                     "Approve it in the browser."
                 )
-            from otari_agent.setup import _detaches  # noqa: PLC0415 - only an approval can detach
-
-            if _detaches(wait=wait, no_wait=no_wait):
+            if detaches(wait=wait, no_wait=no_wait):
                 try:
                     _start_raise_waiter(
                         base=base,
@@ -307,13 +299,10 @@ def limit(
                 return
             say()
             try:
-                issuer = _require_cli_app(client, base)
-                from otari_agent.setup import _record_pending  # noqa: PLC0415 - only an approval writes a link
-
-                # Only the background child records a pending approval: a foreground raise leaves no link behind.
-                record_link = _record_pending("limit", base, _figure(wanted)) if waiter else None
+                issuer = require_cli_app(client, base)
+                record_link = record_pending("limit", base, _figure(wanted)) if waiter else None
                 issued: dict[str, Any] = {}
-                new_key, _scopes, manage_url = _approve(
+                new_key, _scopes, manage_url = approve_key(
                     client,
                     base,
                     issuer=issuer,
@@ -328,12 +317,10 @@ def limit(
                 code, reason, lead = _approval_outcome(error)
                 fail(code, reason, lead, _again(wanted))
                 return
-            store.save(new_key)
-            update_manifest(
-                expires_at=_expiry_for(expiration, issued), **({"manage_url": manage_url} if manage_url else {})
-            )
+            with state_lock():
+                rotate_key(store, key, new_key, expires_at=expiry_for(expiration, issued), manage_url=manage_url)
             claude_router_key(new_key)
-            revoked = _revoke(client, base, key)
+            revoked = revoke_key(client, base, key)
             # The raise is done by now: a balance that cannot be read must not turn it into a failure.
             try:
                 after: KeyCheck | None = _read_cap(client, base, new_key)
@@ -343,33 +330,32 @@ def limit(
             say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
             say("  The key it replaced was revoked." if revoked else "  Revoke the old key in the dashboard.")
             say(
-                f"  The new key starts with the full {_usd(float(wanted))}: what the old one spent does not carry over."
+                f"  The new key starts with the full {format_usd(float(wanted))}: "
+                "what the old one spent does not carry over."
             )
+            say(KEY_REFRESH_NOTICE)
             outcome = _result("raised", applied, current)
             outcome.update({"old_key_revoked": revoked, "manage_url": manage_url or None})
             if after is None:
                 outcome.update({"limit_usd": float(wanted), "balance_known": False})
-                finish(0, outcome, f"Limit is now {_usd(float(wanted))}. The current balance could not be read.")
+                finish(0, outcome, f"Limit is now {format_usd(float(wanted))}. The current balance could not be read.")
             elif applied is None:
                 finish(0, outcome, "The new key has no spending limit.")
             else:
-                finish(0, outcome, f"Limit is now {_usd(float(applied.limit))}. {applied.line}.")
+                finish(0, outcome, f"Limit is now {format_usd(float(applied.limit))}. {applied.line}.")
     except _Unreachable as error:
         fail(EXIT_UNREACHABLE, "unreachable", error.format_message(), NEXT_STATUS)
     except SetupError as error:
-        # A refused PUT or a Keychain that would not store the new key: still one object on stdout.
         again = error.next or (_again(wanted) if wanted is not None else NEXT_SETUP)
         fail(_failed_code(error.reason), error.reason, error.format_message(), again)
     except httpx.HTTPError:
         fail(EXIT_UNREACHABLE, "unreachable", _Unreachable(base).format_message(), NEXT_STATUS)
 
 
-# The actions that change the limit, as opposed to showing it.
 _CHANGES = frozenset({"set", "lowered", "raised"})
 
 
 def _approval_outcome(error: SetupError) -> tuple[int, str, str]:
-    """The exit code, reason and message for an approval that ended without a key."""
     if error.reason == "denied":
         return EXIT_DENIED, "denied", error.format_message()
     if error.reason == "timeout":
@@ -378,7 +364,6 @@ def _approval_outcome(error: SetupError) -> tuple[int, str, str]:
 
 
 def _failed_code(reason: str) -> int:
-    """The exit code for a background raise that ended badly, by the reason it recorded."""
     codes = {
         "denied": EXIT_DENIED,
         "timeout": EXIT_TIMEOUT,
@@ -390,22 +375,18 @@ def _failed_code(reason: str) -> int:
 
 
 def _again(amount: Decimal) -> str:
-    """The exact command that tries the change again."""
     return f"otari limit {_figure(amount)}"
 
 
 def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: bool, as_json: bool, say: Any) -> None:
-    """Hand the approval to a background `limit --wait`, print its link, and return before it can block."""
-    from otari_agent.setup import _claim_waiter, _expiration_given  # noqa: PLC0415 - only a detached raise needs these
-
     argv = [sys.executable, "-m", "otari_agent.cli", "limit", amount, "--wait", "--url", base]
-    if _expiration_given():
+    if expiration_given():
         argv += ["--expiration", expiration]
     if no_browser:
         argv.append("--no-browser")
     if as_json:
         argv.append("--json")
-    _claim_waiter(
+    claim_waiter(
         op="limit",
         base=base,
         amount=amount,
@@ -418,13 +399,9 @@ def _start_raise_waiter(*, base: str, amount: str, expiration: str, no_browser: 
 
 
 def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> tuple[bool, Cap | None]:
-    """Ask the gateway to lower or set the key's own limit.
-
-    Returns whether the change was applied, and the cap the gateway then lists, which is None when it enforces none.
-    """
     try:
         response = client.put(
-            f"{base}{API_ROOT}/key/budget/limit", json={"limit_usd": float(wanted)}, headers=_auth(key)
+            f"{base}{API_ROOT}/key/budget/limit", json={"limit_usd": float(wanted)}, headers=auth_headers(key)
         )
     except httpx.HTTPError:
         raise _Unreachable(base) from None
@@ -434,7 +411,7 @@ def _lower(client: httpx.Client, base: str, key: str, wanted: Decimal) -> tuple[
         raise SetupError(_error_detail(response) or SHARED_MESSAGE, reason="limit_shared", next=NEXT_STATUS)
     if response.status_code != httpx.codes.OK:
         raise SetupError(f"Otari did not change the limit (HTTP {response.status_code}). Nothing was changed.")
-    return True, _own_cap(response.json())
+    return True, _cap_from_budget(response.json())
 
 
 def _error_body(response: httpx.Response) -> dict[str, Any]:
@@ -453,12 +430,6 @@ def _error_code(response: httpx.Response) -> str | None:
 def _error_detail(response: httpx.Response) -> str | None:
     detail = _error_body(response).get("detail")
     return detail if isinstance(detail, str) and detail else None
-
-
-def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:
-    """The one object a failure prints; its message ends with the command that resolves it."""
-    message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
-    return {"ok": False, "reason": reason, "message": message, "next": next_command}
 
 
 def _result(action: str, now: Cap | None, before: Cap | None) -> dict[str, Any]:

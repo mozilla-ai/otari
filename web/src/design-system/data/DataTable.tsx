@@ -802,22 +802,9 @@ function DataTableGrid<Row extends object>({
     [onRowAction],
   )
 
-  // Where rows have a drill-in action, this component owns activation on data
-  // cells instead of react-aria's row press, for three reasons:
-  //
-  //   1. Its toggle selection behavior stops activating rows once the selection
-  //      is non-empty (useSelectableItem's hasPrimaryAction requires an empty
-  //      selection manager): a click extends the selection instead, and Enter
-  //      does nothing at all. Here the checkbox owns selection and a row keeps
-  //      opening its drill-in by click or Enter (the Gmail convention).
-  //   2. The press toggles selection on pointer *down*, and the re-render that
-  //      causes lands mid-drag and discards a nascent text selection, so no id in
-  //      a row could be highlighted by hand (issue #478).
-  //   3. Taking the whole sequence keeps the action firing exactly once:
-  //      react-aria never sees a press to fire it a second time.
-  //
-  // Tables with no row action keep react-aria's press as-is; there, only a
-  // CopyableValue (which stops the press on itself) is drag-selectable.
+  // Where rows have a drill-in action, this owns activation on data cells instead
+  // of react-aria's row press: that press stops activating rows once anything is
+  // selected, and its pointer-down re-render discards a drag's text selection.
   const pressOrigin = useRef<{ x: number; y: number } | undefined>(undefined)
 
   const startPress = (event: ReactPointerEvent | ReactMouseEvent) => {

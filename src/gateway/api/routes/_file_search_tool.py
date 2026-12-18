@@ -1,36 +1,32 @@
 """The Responses route's file search: the vector stores of the calling key's workspace, searched as that key.
 
 ``RouteFileSearch`` is the ``FileSearchSource`` the route hands the pipeline.
-Its port looks every declared store up in the key's workspace through the
-vector store service, so a store of another workspace answers exactly as one
-that does not exist, and searches through ``VectorStoreSearch``.
+Its port looks every declared store up through the vector store service as
+the key reaches it, so a store of another workspace, or another member's
+private store, answers exactly as one that does not exist, and searches
+through ``VectorStoreSearch``.
 
 Each search runs on a session of its own: a streamed response outlives the
-request's session. The query is embedded by ``run_passthrough`` as the key's
-own embeddings call on the incoming request, as the search route does, so the
-key's rate limit, model allowlist, country rules and budgets apply, the
-embedding is reserved and settled, and it is written as one usage row under
-the embeddings label. No response headers are set: a stream has sent them.
+request's session. The query is embedded by the search route's own
+``PassthroughQueryEmbedder``, as a side call of the model request: the key's
+model allowlist, country rules and budgets apply, the embedding is reserved and
+settled, and it is written as one usage row in the request's group under the
+tool's label. The rate limit was counted when the request arrived, and no
+response headers are set: a stream has sent them.
 """
 
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from pydantic import TypeAdapter, ValidationError
 
-from gateway.api.deps import PortSessionDep, build_budget_service, get_unit_of_work
+from gateway.api.deps import build_budget_service, get_unit_of_work
 from gateway.api.deps.vector_stores import get_vector_store_search
 from gateway.api.key_scopes import may_read_files
-from gateway.api.routes._passthrough import run_passthrough
-from gateway.api.routes.embeddings import (
-    call_embedding_provider,
-    embedding_estimate,
-    refuse_non_embedding,
-)
+from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.database import create_session
 from gateway.core.error_codes import BUDGET_EXCEEDED, error_code_of
 from gateway.exceptions import TenancyError
@@ -42,43 +38,41 @@ from gateway.exceptions.vector_stores_exceptions import (
     QueryEmbeddingEmptyError,
     VectorDatabaseTimeoutError,
     VectorDatabaseUnavailableError,
+    VectorStoreBeingRemovedError,
     VectorStoreIndexMismatchError,
+    VectorStoreModelUnavailableError,
     VectorStoreNotFoundError,
     VectorStoresDisabledError,
     VectorStoreSearchRefusedError,
 )
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT
-from gateway.schemas.vector_stores import SearchFilter
-from gateway.services.inference import EMBEDDINGS_BILLING
+from gateway.schemas.vector_stores import SearchFilter, ShownAttributes, ShownText
 from gateway.services.tools import AdmittedFileSearch, FileSearchFailedError, FileSearchHit, FileSearchResult
-from gateway.services.vector_stores import (
-    EmbeddedQuery,
-    QueryEmbeddingUsage,
-    SearchOptions,
-    StoreCaller,
-    VectorStoreSearch,
-)
+from gateway.services.vector_stores import EmbeddedQuery, SearchOptions, StoreCaller, VectorStoreSearch
 from gateway.types.key_scope import KeyScope
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from fastapi import Request
 
     from gateway.core.config import GatewayConfig
     from gateway.models.api_keys import APIKey
-    from gateway.services.budgets import BudgetService
     from gateway.services.log_writer import LogWriter
     from gateway.services.tools import FileSearchOptions
-    from gateway.services.vector_stores import VectorDatabaseOpener, VectorStoreService
+    from gateway.services.vector_stores import QueryEmbedder, StoreSearchHit, VectorDatabaseOpener, VectorStoreService
 
 # The ``include`` value that asks for each file search call's results, which no provider is sent.
 FILE_SEARCH_RESULTS_INCLUDE = "file_search_call.results"
 _FILTER = TypeAdapter(SearchFilter)
+_SHOWN_TEXT = TypeAdapter(ShownText)
+_SHOWN_ATTRIBUTES = TypeAdapter(ShownAttributes | None)
 
 # What the model is told went wrong, by the search's own error. Order matters: a timeout is an unavailable database.
 _FAILURE_TAGS: tuple[tuple[type[Exception], str], ...] = (
     (VectorStoreNotFoundError, "store_not_found"),
+    (VectorStoreBeingRemovedError, "store_being_removed"),
+    (VectorStoreModelUnavailableError, "embedding_model_unavailable"),
     (InferenceRequiredError, "inference_not_allowed"),
     (FileReadingRequiredError, "files_read_not_allowed"),
     (QueryEmbeddingEmptyError, "embedding_failed"),
@@ -133,85 +127,70 @@ def _search_options(options: FileSearchOptions) -> SearchOptions:
 def _caller(api_key: APIKey) -> StoreCaller:
     return StoreCaller(
         workspace_id=api_key.workspace_id,
-        user_id=api_key.user_id or "",
+        user_id=api_key.user_id,
         may_read_files=may_read_files(api_key),
         api_key_id=api_key.id,
         may_run_inference=KeyScope.INFERENCE_RUN in api_key.scopes,
     )
 
 
-class _ToolQueryEmbedder:
-    """Embeds a file search call's query as the calling key's own embeddings request, on the call's session.
+class _SharedEmbeddings:
+    """One file search call's embedder: stores that share a model share its one embedding and its one charge.
 
-    One embedder serves one call, and embeds its query once per embedding model: stores that
-    share a model share the one embedding and its one charge. A refusal is kept too, so a
-    store after it is refused alike rather than asked and charged again.
+    A refusal is kept too, so a store after it is refused alike rather than asked
+    and charged again. What ``before_sending`` raises is one store's own failure
+    (opening its database), so it is never kept for another.
     """
 
-    def __init__(
-        self,
-        *,
-        raw_request: Request,
-        api_key: APIKey,
-        db: PortSessionDep,
-        config: GatewayConfig,
-        log_writer: LogWriter,
-        budgets: BudgetService,
-        user: str | None,
-        request_id: str | None,
-    ) -> None:
-        self._raw_request = raw_request
-        self._api_key = api_key
-        self._user = user
-        self._request_id = request_id
-        self._db = db
-        self._config = config
-        self._log_writer = log_writer
-        self._budgets = budgets
-        self._answers: dict[tuple[str, str], EmbeddedQuery | Exception] = {}
+    def __init__(self, embedder: QueryEmbedder) -> None:
+        self._embedder = embedder
+        self._answers: dict[tuple[str, str, int | None], EmbeddedQuery | Exception] = {}
 
-    async def embed_query(self, model: str, text: str) -> EmbeddedQuery:
-        key = (model, text)
-        if key not in self._answers:
-            try:
-                self._answers[key] = await self._embed(model, text)
-            except Exception as exc:
-                self._answers[key] = exc
-                raise
-        answer = self._answers[key]
+    async def admit(self) -> None:
+        await self._embedder.admit()
+
+    async def resolves(self, target: str) -> bool:
+        return await self._embedder.resolves(target)
+
+    async def embed_query(
+        self, target: str, text: str, *, dimensions: int | None, before_sending: Callable[[], Awaitable[None]]
+    ) -> EmbeddedQuery:
+        key = (target, text, dimensions)
+        answer = self._answers.get(key)
         if isinstance(answer, Exception):
             raise answer
+        if answer is not None:
+            await before_sending()
+            return answer
+        own: list[BaseException] = []
+
+        async def prepare() -> None:
+            try:
+                await before_sending()
+            except BaseException as exc:
+                own.append(exc)
+                raise
+
+        try:
+            answer = await self._embedder.embed_query(target, text, dimensions=dimensions, before_sending=prepare)
+        except Exception as exc:
+            if exc not in own:
+                self._answers[key] = exc
+            raise
+        self._answers[key] = answer
         return answer
 
-    async def _embed(self, model: str, text: str) -> EmbeddedQuery:
-        inputs = [text]
-        outcome = await run_passthrough(
-            endpoint=FILE_SEARCH_EMBEDDING_ENDPOINT,
-            raw_request=self._raw_request,
-            response=None,
-            auth_result=(self._api_key, False),
-            db=self._db,
-            config=self._config,
-            log_writer=self._log_writer,
-            model=model,
-            user=self._user,
-            budgets=self._budgets,
-            call_provider=partial(call_embedding_provider, selector=model, inputs=inputs),
-            refuse_model=partial(refuse_non_embedding, model),
-            estimate=embedding_estimate(inputs),
-            enforce_require_pricing=True,
-            billing=EMBEDDINGS_BILLING,
-            within_request=self._request_id,
-        )
-        data = sorted(outcome.result.data, key=lambda item: item.index)
-        usage = outcome.result.usage
-        # An answer with no vector was still billed; the search refuses an empty vector as embedding_failed.
-        return EmbeddedQuery(
-            vector=list(data[0].embedding) if data else [],
-            usage=QueryEmbeddingUsage(
-                model=model, prompt_tokens=usage.prompt_tokens if usage is not None else 0, cost_usd=outcome.cost
-            ),
-        )
+
+def _shown_hit(hit: StoreSearchHit) -> FileSearchHit:
+    """``hit`` as JSON can carry it: text read from a row or a database may hold half a surrogate pair."""
+    return FileSearchHit(
+        file_id=hit.file_id,
+        filename=_SHOWN_TEXT.validate_python(hit.filename),
+        score=hit.score,
+        text=_SHOWN_TEXT.validate_python(hit.text),
+        attributes=_SHOWN_ATTRIBUTES.validate_python(hit.attributes),
+        chunk_index=hit.chunk_index,
+    )
 
 
 class _KeyFileSearch:
@@ -226,7 +205,7 @@ class _KeyFileSearch:
         # A deployment that serves no files holds no vector stores, so every id is someone else's.
         if not self._source.config.files_api_enabled:
             return frozenset()
-        return await self._source.stores.owned_store_ids(self._caller, store_ids)
+        return await self._source.stores.reachable_store_ids(self._caller, store_ids)
 
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
         if not self._source.config.files_api_enabled:
@@ -236,7 +215,7 @@ class _KeyFileSearch:
             VectorStoreSearch.check_options(_search_options(options))
         except VectorStoreSearchRefusedError as exc:
             raise FileSearchDeclarationError(str(exc)) from None
-        owned = await self._source.stores.owned_store_ids(self._caller, store_ids)
+        owned = await self._source.stores.reachable_store_ids(self._caller, store_ids)
         for store_id in store_ids:
             if store_id not in owned:
                 raise FileSearchStoreNotFoundError(store_id)
@@ -247,15 +226,19 @@ class _KeyFileSearch:
         try:
             async with create_session() as db:
                 search = get_vector_store_search(get_unit_of_work(db), source.config, source.databases)
-                embedder = _ToolQueryEmbedder(
-                    raw_request=source.raw_request,
-                    api_key=self._api_key,
-                    db=db,
-                    config=source.config,
-                    log_writer=source.log_writer,
-                    budgets=build_budget_service(db),
-                    user=source.user,
-                    request_id=source.request_id,
+                embedder = _SharedEmbeddings(
+                    PassthroughQueryEmbedder(
+                        raw_request=source.raw_request,
+                        response=None,
+                        api_key=self._api_key,
+                        db=db,
+                        config=source.config,
+                        log_writer=source.log_writer,
+                        budgets=build_budget_service(db),
+                        endpoint=FILE_SEARCH_EMBEDDING_ENDPOINT,
+                        user=source.user,
+                        within_request=source.request_id,
+                    )
                 )
                 results: list[FileSearchResult] = []
                 try:
@@ -277,7 +260,7 @@ class _KeyFileSearch:
         return results
 
     async def _search_one(
-        self, search: VectorStoreSearch, embedder: _ToolQueryEmbedder, store_id: str, query: str, options: SearchOptions
+        self, search: VectorStoreSearch, embedder: _SharedEmbeddings, store_id: str, query: str, options: SearchOptions
     ) -> FileSearchResult:
         try:
             result = await search.search(self._caller, store_id, query, options, embedder)
@@ -285,18 +268,9 @@ class _KeyFileSearch:
             # An embedding made before the failure was settled and written by the embeddings call itself;
             # VectorStoreSearch.charged_usage(exc) reports that same charge, so nothing more is recorded here.
             return FileSearchResult(hits=[], store_id=store_id, failure_tag=_failure_tag(exc))
-        hits = [
-            FileSearchHit(
-                file_id=hit.file_id,
-                filename=hit.filename,
-                score=hit.score,
-                text=hit.text,
-                attributes=hit.attributes,
-                chunk_index=hit.chunk_index,
-            )
-            for hit in result.hits
-        ]
-        return FileSearchResult(hits=hits, store_id=store_id)
+        return FileSearchResult(
+            hits=[_shown_hit(hit) for hit in result.hits], store_id=store_id, incomplete=result.incomplete
+        )
 
 
 class RouteFileSearch:

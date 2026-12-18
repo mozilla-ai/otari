@@ -1,11 +1,3 @@
-"""Content-free coding-agent telemetry mapping, ingestion, and delta arithmetic.
-
-Where the records go is not decided here: ``TelemetryStoragePort`` owns that,
-and this module maps an OTLP payload into records, applies the gates that are
-the caller's rather than the store's, and holds the read-time arithmetic every
-adapter shares.
-"""
-
 import hashlib
 from datetime import UTC, datetime
 from math import isfinite
@@ -19,19 +11,14 @@ from gateway.repositories.users_repository import get_active_user
 
 _MAX_NUMBER = 1_000_000_000
 _EVENTS = {"tool_result", "tool_decision", "user_prompt", "api_error"}
-# The outcome counters a coding agent reports on the metrics signal that Otari has
-# no other source for. Each becomes a content-free, non-billable metric row.
 METRIC_LINES_OF_CODE = "claude_code.lines_of_code.count"
 METRIC_COMMITS = "claude_code.commit.count"
 METRIC_PULL_REQUESTS = "claude_code.pull_request.count"
 METRIC_ACTIVE_TIME = "claude_code.active_time.total"
 _METRICS = frozenset({METRIC_LINES_OF_CODE, METRIC_COMMITS, METRIC_PULL_REQUESTS, METRIC_ACTIVE_TIME})
 
-# Metrics that duplicate a signal Otari already holds. Named rather than left to
-# the generic unknown-name path so the intent is legible: token/cost usage is
-# already billed from the api_request usage event (recording it here would double
-# count spend), and code_edit_tool.decision is the same accept/reject signal the
-# tool_decision behavioral event already carries.
+# Token and cost usage is already billed from the api_request event, so recording it here would
+# double count spend.
 _SKIPPED_METRICS = frozenset(
     {"claude_code.token.usage", "claude_code.cost.usage", "claude_code.code_edit_tool.decision"}
 )
@@ -66,11 +53,8 @@ def _bounded_int(value: Any) -> int | None:
 
 
 def _bounded_bool(value: Any) -> bool | None:
-    """Read a boolean attribute that may arrive as a real bool or as a string.
-
-    Claude Code emits ``success`` on ``tool_result`` as the string ``"true"`` /
-    ``"false"``, not an OTLP boolValue, so a strict isinstance check would null out
-    the outcome field on every tool result.
+    """Claude Code emits ``success`` on ``tool_result`` as the string "true" or "false", not an OTLP
+    boolValue.
     """
     if isinstance(value, bool):
         return value
@@ -93,7 +77,6 @@ def _session(attrs: dict[str, Any]) -> str | None:
 
 
 def event_dedup_key(record: TelemetryRecord, user_id: str | None = None) -> str:
-    """Return the documented natural idempotency key for a behavioral event."""
     return _hash(
         record.name,
         user_id or "",
@@ -118,7 +101,6 @@ def map_behavioral_event(
     source: str,
     user_id: str | None,
 ) -> TelemetryRecord | None:
-    """Map a known behavioral event, retaining only its typed allow-list fields."""
     if name not in _EVENTS:
         return None
     tool_name = _identifier(attrs.get("tool_name") or attrs.get("tool.name"))
@@ -153,24 +135,15 @@ def map_behavioral_event(
 
 
 def metric_series_key(name: str, attrs: dict[str, Any]) -> str:
-    """Return the OTLP series identity for a metric point.
-
-    The metric name plus its full attribute set, sorted so the hash does not
-    depend on attribute order. Deliberately carries no ``user_id``: this is pure
-    OTLP identity, and the read-time per-series diff groups on it. A dimensioned
-    metric (``lines_of_code.count`` split by ``type=added``/``removed``) is
-    therefore two series, never one.
+    """The key carries no ``user_id``: it is pure OTLP identity, and a dimensioned metric
+    (``type=added``/``removed``) is two series.
     """
     return _hash(name, sorted((str(key), str(value)) for key, value in attrs.items()))
 
 
 def metric_dedup_key(record: TelemetryRecord, user_id: str | None = None) -> str:
-    """Return the natural idempotency key for one metric data point.
-
-    The metric-point sibling of ``event_dedup_key``, and folds ``user_id`` in for
-    the same reason: the uniqueness constraint is ``(source, dedup_key)`` across
-    the whole table, so two users reporting an identical series at the same
-    instant would otherwise collide and one point would read as the other's replay.
+    """``user_id`` is folded in because uniqueness is ``(source, dedup_key)`` table-wide, so two
+    users' identical series would otherwise collide.
     """
     return _hash(
         record.series_key or "",
@@ -191,14 +164,8 @@ def map_metric_point(
     source: str,
     user_id: str | None,
 ) -> TelemetryRecord | None:
-    """Map one OTLP metric data point onto a metric row, or None to skip it.
-
-    Only the four outcome counters are recorded. Everything else is skipped: the
-    metrics that duplicate an already-captured signal by name, and any other
-    metric generically, so a newer agent version emitting names this does not know
-    never breaks reception. The point is kept as reported (no delta conversion at
-    ingest) and content-free: its attributes are folded into ``series_key``, not
-    stored.
+    """Unknown metric names are skipped so a newer agent version never breaks reception; points are
+    kept as reported, with no delta conversion.
     """
     if name in _SKIPPED_METRICS or name not in _METRICS:
         return None
@@ -223,27 +190,8 @@ def map_metric_point(
 def series_point_increments(
     points: list[tuple[datetime, float]], temporality: str, *, series_start: datetime | None = None
 ) -> list[tuple[datetime, float]]:
-    """Each point's own contribution to its series generation, in time order.
-
-    The caller splits by generation first: pass the points of a single
-    ``(series_key, series_start)`` pair. A counter reset arrives as a new
-    ``series_start``, so diffing across one here would subtract the pre-reset
-    total and report a negative increment.
-
-    A ``delta`` series' points are already increments. A ``cumulative`` series
-    carries running totals, so the growth between two readings is attributed to
-    the later one, which is what makes a re-reported total add nothing and lets a
-    caller bucket the increments by time.
-
-    Pass ``series_start`` when the generation is known to begin inside the read
-    window, which the caller establishes by comparing the stored ``series_start``
-    against the window start. A cumulative counter is zero at its series start, so
-    the first reading is growth in full: without that baseline the first reading of
-    every generation is dropped, and since an OTel counter emits no point at all
-    until its first measurement, that silently loses the work it recorded (a
-    session whose only export carries one commit reads as zero commits). When the
-    generation began before the window there is no known baseline, so leave it
-    unset and the first in-window reading stays a level rather than an increment.
+    """A cumulative counter is zero at its series start, so pass ``series_start`` when the
+    generation began in the window, or the first reading is lost.
     """
     if not points:
         return []
@@ -261,7 +209,6 @@ def series_point_increments(
 def compute_series_increment(
     points: list[tuple[datetime, float]], temporality: str, *, series_start: datetime | None = None
 ) -> float:
-    """How much one series generation grew across the points given, in total."""
     return float(
         sum(increment for _, increment in series_point_increments(points, temporality, series_start=series_start))
     )
@@ -275,13 +222,8 @@ async def ingest(
     storage: TelemetryStoragePort,
     admitted_at: datetime,
 ) -> IngestResult:
-    """Gate an export on its attribution, then hand it to telemetry storage.
-
-    The active-user check stays here rather than behind the port: a
-    soft-deleted user's exporter can still hold a live key, and whether that
-    export may be kept at all is a question about this deployment's users, not
-    about where telemetry is stored. It is the same gate the usage path
-    applies. Storage owns everything after it, idempotency included.
+    """The active-user check stays here: a soft-deleted user's exporter can still hold a live key,
+    and the usage path applies the same gate.
     """
     records = list(records)
     if not records:

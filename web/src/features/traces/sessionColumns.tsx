@@ -84,6 +84,7 @@ function SessionUser({ userId }: { userId: string }) {
 export function columns(
   peekId: string,
   withMarks: boolean,
+  showUser = true,
 ): DataTableColumn<TraceListItem>[] {
   return [
     {
@@ -124,12 +125,20 @@ export function columns(
       header: "Model",
       cell: (session) => <SessionModels models={session.models} />,
     },
-    {
-      id: "user",
-      header: "User",
-      cell: (session) =>
-        session.user_id ? <SessionUser userId={session.user_id} /> : EMPTY,
-    },
+    ...(showUser
+      ? [
+          {
+            id: "user",
+            header: "User",
+            cell: (session: TraceListItem) =>
+              session.user_id ? (
+                <SessionUser userId={session.user_id} />
+              ) : (
+                EMPTY
+              ),
+          },
+        ]
+      : []),
     {
       id: "levels",
       allowsSorting: true,

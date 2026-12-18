@@ -196,11 +196,13 @@ def _call(arguments: dict[str, Any], call_id: str = "c0") -> ResponseFunctionToo
     )
 
 
-def _store(test_db: Session, workspace_id: Any) -> str:
+def _store(test_db: Session, workspace_id: Any, *, created_by: str | None = None, visibility: str = "private") -> str:
     store = VectorStore(
         workspace_id=workspace_id,
         collection_name=f"otari_vs_test_{uuid.uuid4().hex[:8]}",
         embedding_model="openai:text-embedding-3-small",
+        created_by=created_by,
+        visibility=visibility,
     )
     test_db.add(store)
     test_db.commit()
@@ -211,7 +213,16 @@ def _store(test_db: Session, workspace_id: Any) -> str:
 def store_id(api_key_obj: dict[str, Any], test_db: Session) -> str:
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
-    return _store(test_db, key.workspace_id)
+    return _store(test_db, key.workspace_id, created_by=key.user_id)
+
+
+def _colleagues_store(test_db: Session, api_key_obj: dict[str, Any], visibility: str) -> str:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    colleague = User(user_id=f"colleague-{uuid.uuid4().hex[:8]}")
+    test_db.add(colleague)
+    test_db.commit()
+    return _store(test_db, key.workspace_id, created_by=colleague.user_id, visibility=visibility)
 
 
 @pytest.fixture
@@ -398,6 +409,45 @@ def test_a_store_of_another_workspace_is_refused_before_the_model_runs(
     assert response.status_code == 404, response.text
     assert foreign_store_id in response.text
     assert not sent and not fake.asked
+
+
+def test_a_colleagues_private_store_is_as_absent_as_an_unknown_one(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session, store_id: str
+) -> None:
+    private = _colleagues_store(test_db, api_key_obj, "private")
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
+        gateways = client.post(
+            f"{API_ROOT}/responses",
+            json=_body(store_id, private, tool_type="otari_file_search"),
+            headers=api_key_header,
+        )
+        unknown = client.post(
+            f"{API_ROOT}/responses",
+            json=_body(store_id, "vs_nothing", tool_type="otari_file_search"),
+            headers=api_key_header,
+        )
+        openais = client.post(f"{API_ROOT}/responses", json=_body(store_id, private), headers=api_key_header)
+
+    assert gateways.status_code == unknown.status_code == 404, gateways.text
+    assert gateways.json()["detail"] == unknown.json()["detail"].replace("vs_nothing", private)
+    # Not this key's store, beside one that is: a declaration searching OpenAI's stores and Otari's.
+    assert openais.status_code == 400, openais.text
+    assert "mixes" in openais.text
+    assert not sent and not fake.asked
+
+
+def test_a_colleagues_store_shared_with_the_workspace_is_searched(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session
+) -> None:
+    shared = _colleagues_store(test_db, api_key_obj, "workspace")
+    with (
+        _searching(_FakeSearch(hits={shared: [_hit()]})) as fake,
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(shared), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert [asked_store for asked_store, _, _ in fake.asked] == [shared]
 
 
 def test_an_unknown_store_is_refused_like_a_foreign_one(client: TestClient, api_key_header: dict[str, str]) -> None:
@@ -831,7 +881,10 @@ def test_a_store_failing_partway_leaves_the_others_passages(
 ) -> None:
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
-    good, bad = _store(test_db, key.workspace_id), _store(test_db, key.workspace_id)
+    good, bad = (
+        _store(test_db, key.workspace_id, created_by=key.user_id),
+        _store(test_db, key.workspace_id, created_by=key.user_id),
+    )
     fake = _FakeSearch(hits={good: [_hit()]}, failing={bad: "database_timeout"})
     with _searching(fake), _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
         response = client.post(
@@ -873,7 +926,10 @@ def test_a_stream_finishes_a_partly_failed_search_as_incomplete(
 ) -> None:
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
-    good, bad = _store(test_db, key.workspace_id), _store(test_db, key.workspace_id)
+    good, bad = (
+        _store(test_db, key.workspace_id, created_by=key.user_id),
+        _store(test_db, key.workspace_id, created_by=key.user_id),
+    )
     fake = _FakeSearch(hits={good: [_hit()]}, failing={bad: "database_timeout"})
     with _searching(fake), _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]):
         response = client.post(f"{API_ROOT}/responses", json=_body(good, bad, stream=True), headers=api_key_header)
@@ -1101,7 +1157,7 @@ def test_a_key_that_may_not_read_stores_never_has_ids_looked_up(
 ) -> None:
     headers = _key_without(client, master_key_header, "vector-stores:read")
     with (
-        patch.object(VectorStoreService, "owned_store_ids", side_effect=AssertionError("looked up")),
+        patch.object(VectorStoreService, "reachable_store_ids", side_effect=AssertionError("looked up")),
         _passed_through() as sent,
     ):
         response = client.post(f"{API_ROOT}/responses", json=_openai_body(store_id), headers=headers)
@@ -1115,8 +1171,8 @@ def test_ids_are_looked_up_in_one_query(
 ) -> None:
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
-    ids = [_store(test_db, key.workspace_id) for _ in range(3)]
-    owned = VectorStoreService.owned_store_ids
+    ids = [_store(test_db, key.workspace_id, created_by=key.user_id) for _ in range(3)]
+    owned = VectorStoreService.reachable_store_ids
     calls: list[Any] = []
 
     async def counted(self: Any, caller: Any, store_ids: Any) -> frozenset[str]:
@@ -1124,7 +1180,7 @@ def test_ids_are_looked_up_in_one_query(
         return await owned(self, caller, store_ids)
 
     with (
-        patch.object(VectorStoreService, "owned_store_ids", new=counted),
+        patch.object(VectorStoreService, "reachable_store_ids", new=counted),
         patch.object(VectorStoreService, "get_store", side_effect=AssertionError("one store at a time")),
         _searching(_FakeSearch()),
         _scripted([_response([])]),
@@ -1141,7 +1197,7 @@ def test_an_id_that_could_name_no_store_is_refused_and_never_queried(
     client: TestClient, api_key_header: dict[str, str], store_id: str, bad: str
 ) -> None:
     with (
-        patch.object(VectorStoreService, "owned_store_ids", side_effect=AssertionError("queried")),
+        patch.object(VectorStoreService, "reachable_store_ids", side_effect=AssertionError("queried")),
         _scripted([]) as sent,
     ):
         response = client.post(
@@ -1201,7 +1257,7 @@ def test_an_admission_refusal_gives_the_hold_back(
 ) -> None:
     headers = _budgeted_key(client, master_key_header, "fs-refused")
     key = test_db.execute(select(APIKey).where(APIKey.user_id == "fs-refused")).scalar_one()
-    body, status = _refusals(_store(test_db, key.workspace_id), foreign_store_id)[case]
+    body, status = _refusals(_store(test_db, key.workspace_id, created_by=key.user_id), foreign_store_id)[case]
     with _searching(_FakeSearch()), _scripted([]) as sent:
         response = client.post(f"{API_ROOT}/responses", json=body, headers=headers)
 
@@ -1248,7 +1304,7 @@ def test_a_call_past_its_deadline_keeps_what_the_stores_already_searched_found(
 ) -> None:
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
-    quick, stalled, never = (_store(test_db, key.workspace_id) for _ in range(3))
+    quick, stalled, never = (_store(test_db, key.workspace_id, created_by=key.user_id) for _ in range(3))
     monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.5)  # type: ignore[attr-defined]
     reached: list[str] = []
 
@@ -1317,7 +1373,11 @@ def test_a_scope_refused_inside_admission_gives_the_hold_back(
     headers = _budgeted_key(client, master_key_header, "fs-no-files", scopes=scopes)
     key = test_db.execute(select(APIKey).where(APIKey.user_id == "fs-no-files")).scalar_one()
     with _searching(_FakeSearch()), _scripted([]) as sent:
-        response = client.post(f"{API_ROOT}/responses", json=_body(_store(test_db, key.workspace_id)), headers=headers)
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json=_body(_store(test_db, key.workspace_id, created_by=key.user_id)),
+            headers=headers,
+        )
 
     assert response.status_code == 403, response.text
     assert "'files:read'" in response.text

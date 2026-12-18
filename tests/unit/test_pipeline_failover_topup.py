@@ -102,6 +102,7 @@ def _ctx(
         config=GatewayConfig(require_pricing=require_pricing),
         workspace_id=None,
         tool_hold=tool_hold,
+        stored_state_refusal=None,
     )
 
 
@@ -485,7 +486,7 @@ async def test_a_candidate_is_looked_up_under_the_implementation_that_serves_it(
     head = EstimateInputs(prompt_chars=400, max_output_tokens=1_000_000, default_output_tokens=100)
 
     with patch.object(model_catalog_service, "_fallback", return_value=parse_catalog(doc)):
-        inputs = pipeline._with_candidate_output_limit(
+        inputs = pipeline._with_candidate_limits(
             head, GatewayConfig(), instance, "gpt-4", None, LLMProvider.OPENAI.value
         )
 

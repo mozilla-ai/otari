@@ -36,10 +36,9 @@ this adapter's.
 
 from typing import Any
 
-import httpx
-
 from any_fetch._api import AnyFetch
 from any_fetch._errors import ProviderError, safe_tag
+from any_fetch._response import read_json_object
 from any_fetch._types import FetchedPage, ProviderMetadata
 
 
@@ -68,7 +67,7 @@ class DeepSeekProvider(AnyFetch):
         response = await self._http.request(
             "POST", endpoint, json={"url": url}, headers={"Authorization": f"Bearer {self._api_key or ''}"}
         )
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         title, text = body.get("title"), body.get("content")
         if not isinstance(title, str) or not isinstance(text, str):
             raise ProviderError(DeepSeekProvider.METADATA.name, response.status_code, "unexpected_response")
@@ -84,16 +83,7 @@ class DeepSeekProvider(AnyFetch):
         )
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object DeepSeek answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        error = body.get("error") if isinstance(body, dict) else None
-        tag = (safe_tag(error.get("type")) or safe_tag(error.get("code"))) if isinstance(error, dict) else None
-        raise ProviderError(DeepSeekProvider.METADATA.name, response.status_code, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(DeepSeekProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """DeepSeek's ``error.type``, else its ``error.code``."""
+    error = body.get("error")
+    return (safe_tag(error.get("type")) or safe_tag(error.get("code"))) if isinstance(error, dict) else None

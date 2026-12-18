@@ -31,6 +31,7 @@ on:
     branches: [ main ]
     paths:
       - 'Dockerfile'
+      - 'scripts/preload_ci_images.sh'
       - '.dockerignore'
       - 'web/**'
       - 'pyproject.toml'
@@ -62,8 +63,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-buildx-action pulls the driver image again even when it is cached locally.
+      - name: Preload BuildKit
+        id: buildkit
+        run: |
+          image=$(./scripts/preload_ci_images.sh moby/buildkit:buildx-stable-1)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       # Reads the cache the publish workflow's test build writes on main, and
       # deliberately does not write one back: a fork PR has no write access to
@@ -83,7 +96,9 @@ jobs:
       # confirms "/" serves the built dashboard rather than the tutorial
       # fallback, which is what a bundle that never reached the image looks like.
       - name: Run container liveness check
-        run: ./scripts/docker_liveness_check.sh otari-pr:${{ github.sha }}
+        run: |
+          ./scripts/preload_ci_images.sh library/postgres:16-alpine
+          ./scripts/docker_liveness_check.sh otari-pr:${{ github.sha }}
 
       # The README's quickstart, run as written with only the image swapped: no
       # pepper, no master key, no config file. The two checks around it set the

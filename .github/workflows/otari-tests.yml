@@ -21,10 +21,6 @@ on:
       - '.github/workflows/otari-release.yml'
       # A unit test runs the dashboard workflow's lockfile check.
       - '.github/workflows/otari-dashboard.yml'
-      # A unit test maps every frontend-standards heading to the review rung
-      # that carries it, so a drift between the two has to fail here.
-      - '.github/skills/frontend-standards/**'
-      - '.github/instructions/frontend-standards.instructions.md'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
       - 'pyproject.toml'
@@ -50,10 +46,6 @@ on:
       - '.github/workflows/otari-release.yml'
       # A unit test runs the dashboard workflow's lockfile check.
       - '.github/workflows/otari-dashboard.yml'
-      # A unit test maps every frontend-standards heading to the review rung
-      # that carries it, so a drift between the two has to fail here.
-      - '.github/skills/frontend-standards/**'
-      - '.github/instructions/frontend-standards.instructions.md'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
       - 'pyproject.toml'
@@ -112,7 +104,7 @@ jobs:
     name: test-integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
     environment: integration-tests
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +126,9 @@ jobs:
     - name: Install dependencies
       run: |
          uv sync --dev --frozen
+
+    - name: Preload integration test images
+      run: ./scripts/preload_ci_images.sh library/postgres:17 library/redis:7 testcontainers/ryuk:0.8.1 chrislusf/seaweedfs:4.47
 
     - name: Run Otari integration tests
       env:

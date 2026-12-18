@@ -1,22 +1,3 @@
-"""The caller's organization's guardrails.
-
-Thin composition over `gateway.services.tenancy.organization_guardrail_service`:
-resolve the caller's identity, call the service, return its typed result. The
-role gate and the scope rules live there, and the domain errors it raises carry
-their own statuses (see `gateway.exceptions.guardrails_exceptions`), so nothing
-here catches them.
-
-Scoped to ``/me`` for the reason `routes/organization_pricing.py` and
-`routes/organizations.py` are: a deployment with no overlay has exactly one
-organization and the caller's identity already points at it, so a request cannot
-name one. Multi-organization administration is the overlay's to contribute.
-
-These entries sit *above* ``/api/v1/tool-settings``, which stays the deployment's own
-guardrail configuration. ``guardrails_url`` there is still what a guardrail
-without an endpoint of its own is sent to, and an organization with no entries
-changes nothing about how a request is checked.
-"""
-
 import uuid
 from typing import Annotated, cast
 
@@ -42,26 +23,16 @@ from gateway.services.tenancy.organization_guardrail_service import (
 )
 from gateway.services.tool_settings_service import GUARDRAILS_URL, effective_value
 
-# Master key on the router, as every management router declares it.
-# The role gate is a separate question answered in the service: the credential
-# says a request is the operator's, the membership says whether that identity may
-# change what every workspace of the organization is checked against.
 router = APIRouter(
     prefix="/organizations/me/guardrails",
     tags=["organization-guardrails"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# One name over both guardrail routers, the definitions next door included,
-# because one dashboard page shows both: a definition is what a check is and a
-# mandate is where it runs, and an admin fills them in together.
-# ``org_provider_keys`` declares one surface over two routers for the same
-# reason.
 SURFACE = Surface("organization_guardrails")
 
 
 def _guardrails_url(config: GatewayConfig) -> str | None:
-    """The deployment's guardrails service, where a mandate with no ``url`` of its own is sent."""
     return cast("str | None", effective_value(config, GUARDRAILS_URL))
 
 

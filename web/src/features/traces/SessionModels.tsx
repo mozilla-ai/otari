@@ -73,43 +73,49 @@ function ModelList({ models }: { models: readonly SessionModel[] }) {
 
 /**
  * The models a session used: each maker's mark, the main model first and on
- * top, then the main model's name and a count of the others. Hovering or
- * focusing the cell lists every model; the cell also reads them all out.
+ * top, then the main model's name and a count of the others. For multiple
+ * models, hovering or focusing the cell lists them all.
  */
 export function SessionModels({ models }: { models: readonly SessionModel[] }) {
   const [main] = models
   if (!main) return <span className="text-subtle">—</span>
   const makers = sessionMakers(models)
-  return (
-    <Tooltip content={<ModelList models={models} />} delay={0}>
-      <span className="group/models flex max-w-64 min-w-0 items-center gap-2">
-        {/* Reversed in the DOM and laid out right to left, so the first maker
-            sits leftmost and, painted last, on top. */}
-        <span aria-hidden className="flex shrink-0 flex-row-reverse">
-          {[...makers].reverse().map((maker) => (
-            <MakerTile
-              key={maker.key}
-              label={maker.label}
-              maker={maker.maker}
-            />
-          ))}
-        </span>
+  const hasOtherModels = models.length > 1
+  const cell = (
+    <span className="group/models inline-flex max-w-64 min-w-0 items-center gap-2">
+      {/* Reversed in the DOM and laid out right to left, so the first maker
+          sits leftmost and, painted last, on top. */}
+      <span aria-hidden className="flex shrink-0 flex-row-reverse">
+        {[...makers].reverse().map((maker) => (
+          <MakerTile key={maker.key} label={maker.label} maker={maker.maker} />
+        ))}
+      </span>
+      <span
+        aria-hidden
+        className={
+          hasOtherModels
+            ? "truncate text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
+            : "truncate text-body"
+        }
+      >
+        {main.name}
+      </span>
+      {hasOtherModels ? (
         <span
           aria-hidden
-          className="truncate text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"
+          className="shrink-0 text-mono-caption whitespace-nowrap text-subtle group-hover/models:text-foreground"
         >
-          {main.name}
+          +{models.length - 1}
         </span>
-        {models.length > 1 ? (
-          <span
-            aria-hidden
-            className="shrink-0 text-mono-caption whitespace-nowrap text-subtle group-hover/models:text-foreground"
-          >
-            +{models.length - 1}
-          </span>
-        ) : null}
-        <span className="sr-only">{modelsReadout(models)}</span>
-      </span>
+      ) : null}
+      <span className="sr-only">{modelsReadout(models)}</span>
+    </span>
+  )
+  return hasOtherModels ? (
+    <Tooltip content={<ModelList models={models} />} delay={0}>
+      {cell}
     </Tooltip>
+  ) : (
+    cell
   )
 }

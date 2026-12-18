@@ -1,85 +1,3 @@
-"""The tools the gateway runs itself when a model calls them.
-
-``BUILTIN_TOOLS`` lists every such tool, and ``BuiltinTool`` is the shape of one entry.
-``native_rendering`` answers how one tool's calls are announced in a given wire dialect,
-``decide_candidate_tools`` which of a request's built-in tools Otari runs on each candidate it may be sent to,
-``provider_tools`` the same for one provider before any request exists, for a caller that leaves the choice
-to the deployment,
-and ``ToolUseBudget`` is the per-request cap on each tool's gateway-run calls.
-``Tool`` names the ``tools[].type`` values the gateway runs itself.
-``FileSearchAdmission`` admits a request's file search into ``AdmittedFileSearch``, whose ``FileSearchBackend``
-searches through the ``FileSearchPort`` a route's ``FileSearchSource`` gives it (``FileSearchOptions`` in,
-``FileSearchResult`` of ``FileSearchHit`` out, ``FileSearchFailedError`` for a search that did not run), and
-``ResponsesFileSearchRendering`` announces its calls as ``file_search_call`` items.
-``read_web_declarations``, ``extract_web_tools`` and ``admit_web_access`` admit a request's managed web tools,
-the last into ``AdmittedWebTools``,
-``declare_code_execution`` its code execution, ``admit_mcp_servers`` its MCP servers,
-``McpGrantMembershipListener`` removes a member's MCP grants and connections as they leave a workspace,
-``WorkspaceMcpServerUrls`` says where a workspace's stored MCP servers are, ``McpWorkspaceServers`` reads the
-ones a workspace reaches, its organization's included, as ``McpServerInWorkspace``,
-``McpServerFold`` weighs and folds workspaces' copies of a server into their organization's,
-``OrganizationMcpServerWorkspaceService`` shows an organization's server across its workspaces and sets the
-organization's limit in one,
-``McpConnectionService`` runs a user's own sign-in to a per-user MCP server and ends a connection,
-``McpServerLogoService`` reads each stored server's logo and sets or removes an admin's own,
-``McpServerRequestService`` takes a member's request for a catalog server and records a manager's answer, within
-``MAX_PENDING_REQUESTS_PER_MEMBER`` and ``MAX_REQUESTS_PER_MEMBER_PER_DAY``,
-``WorkspaceMcpServerHealth`` is what the gateway last learned by talking to a stored server, ``server_health`` reads
-one from a check, and ``mcp_server_contacts`` (a ``McpServerContacts``) records one from real request traffic,
-``McpToolListings`` keeps each stored server's raw tool listing for a short while so discovery need not reconnect,
-``McpUserTokens`` reads the token such a user's calls carry, and ``StoredMcpOAuthClient`` is the client they sign in
-through, read off a server with ``stored_oauth_client``; ``require_per_user_support`` refuses the mode on a deployment
-that cannot run it, and ``DASHBOARD_CALLBACK_ROUTE`` is where a dashboard finishes a sign-in;
-``sign_in_link`` mints the link a conversation shows a user to start their sign-in, which names a
-``SignInLinkTarget``, and ``McpSignInBackend`` gives a
-request's tool loop one stand-in tool per server ``McpSignInNeeded`` names, whose result carries that link,
-``refuse_shadowed_builtin_tools`` refuses connected MCP servers whose tool names shadow a declared built-in,
-and ``apply_web_access_policy`` narrows its web access to what its workspace permits, refusing it with
-``web_access_disabled_refusal`` where the workspace turned web access off.
-``with_typed_code_execution_tool`` reads Gemini's own code-execution declaration as the bare keyword, and
-``provider_attempt_kwargs`` gives it back to each attempt that goes to Gemini.
-``web_search_max_results_baseline`` is how many search results a request gets when it names none.
-``tools_to_price`` and ``configured_tools_to_price`` say which pricing rows ``require_pricing`` checks for a
-request's gateway-run tools, and for the deployment's at startup, and ``unpriced_tool_detail`` what its refusal says;
-``unfunded_tool_detail`` is the refusal of tools the organization's funds cannot pay for.
-``unfunded_tools`` says which of them a workspace's organization cannot pay for when the deployment's account runs them.
-``deployment_tool_rate_keys`` names the own price row of each of the deployment's search and fetch tools.
-``search_provider_catalog`` lists the providers a search or fetch tool may name.
-``check_tool_entry``, ``check_tool_write``, ``check_kind_unchanged``, ``check_tool_name_is_free`` and
-``default_to_pin`` hold a write through ``/api/v1/search-tools`` to the instance rules, and
-``run_connection_test`` tests an instance with one search or fetch.
-``web_search_configured`` answers whether the in-loop default yields a search, and ``warn_about_tool_instances``
-logs at startup what the instance rules let load but an operator should fix.
-``warn_about_legacy_search_settings`` logs at startup what the breaking release that removes the legacy SearXNG
-settings does with each value in effect, from ``LegacySearchValues`` read before and after the stored settings.
-``resolve_search`` and ``resolve_fetch`` say which provider, key and options a web search or fetch runs with,
-``search_resolves`` and ``fetch_resolves`` whether a declared search or fetch finds anything to run on,
-``resolve_in_loop_search`` which ``InLoopSearch`` a request's searches run on through the libraries,
-and ``builtin_fetch_resolved`` answers ``builtin_fetch``'s without a config. ``WebFetchBackend`` runs the fetch
-tool on the instance ``resolve_fetch`` chose, ``build_web_fetch_backend`` builds one for a request, and
-``register_builtin_fetcher`` makes otari's own fetcher
-any-fetch's ``builtin`` provider, once, at startup. ``WebSearchBackend`` runs the search tool on an
-``InLoopSearch``, ``build_web_search_backends`` builds it and the fetch tool's beside it for a request, and
-``WebToolCallCap`` is the search and fetch calls one request may make between them.
-``DirectToolService`` runs a direct tool call, from its billed user to its settled cost, over the
-interfaces beside it (``DirectToolAccounts``, ``DirectToolLedger``, ``DirectToolGates``,
-``WorkspaceWebPolicies``), which the request's builder implements, and ``DirectToolAvailability``
-says whether one naming no tool would be admitted, without running it.
-``pick_direct_search_instance``, ``resolve_direct_search`` and ``run_direct_search`` hold the direct
-search endpoint's rules and run its call, ``unpriced_direct_search_detail`` names the row one
-``require_pricing`` cannot bill is missing, their ``_fetch`` twins do the same for the direct fetch
-endpoint, and ``SearchQuery`` with the helpers beside it map LiteLLM's
-search fields onto a provider. ``build_web_provider_client`` builds the client the web tools' providers
-are called through, one per app, and ``WebToolFailure`` is what a failed web tool call may show its caller.
-``OTARI_TOOL_CALLS_FIELD`` is where a Chat Completions response reports the gateway's tool calls, ``mcp_entry``
-is the report of one MCP call, and ``without_otari_tool_calls`` takes the field back off the messages a client sends.
-``sandbox_api_key`` is the key a hosted sandbox provider's sandboxes are leased with, stored or from the
-environment, ``store_sandbox_api_key`` and ``clear_sandbox_api_key`` change the stored one, and
-``sandbox_credential_status`` says which one is in use.
-``WEB_SEARCH_TOOL_NAME``, ``WEB_FETCH_TOOL_NAME`` and the two tool definitions name the web tools to the model,
-and ``retargeted_tool_choice`` points a forced ``tool_choice`` at the search tool a declaration was renamed to.
-"""
-
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._candidate_tools import CandidateTools, ProviderToolDeclaration, decide_candidate_tools
@@ -92,6 +10,7 @@ from gateway.services.tools._code_execution_admission import (
 )
 from gateway.services.tools._code_execution_declarations import (
     CODE_EXECUTION_HEADER,
+    anthropic_code_execution_is_free,
     code_execution_declaration_forms,
     decide_code_executor,
     declares_code_execution,
@@ -115,10 +34,10 @@ from gateway.services.tools._code_execution_policy import (
     WorkspaceCodeExecutionPolicyService,
     WorkspaceCodeExecutionPolicyUpdate,
 )
-from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX
+from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX, provider_code_containers
 from gateway.services.tools._code_execution_tool import TOOL as CODE_EXECUTION_TOOL
 from gateway.services.tools._combined_backend import CombinedToolBackend, owning_backend
-from gateway.services.tools._declarations import Tool
+from gateway.services.tools._declarations import Tool, is_caller_function_tool
 from gateway.services.tools._direct_tool_availability import DirectToolAvailability
 from gateway.services.tools._direct_tool_call import (
     DirectCaller,
@@ -236,13 +155,16 @@ from gateway.services.tools._web_admission import (
     AdmittedWebTools,
     DeclaredWebTools,
     WebClaims,
+    WebSearchDefaults,
     WorkspaceWebExecutors,
+    adjust_omitted_search_choice,
     admit_web_access,
     enrichment_for,
     extract_web_tools,
     read_web_declarations,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
+    responses_search_defaults,
     validate_web_declarations,
 )
 from gateway.services.tools._web_build import build_web_fetch_backend, build_web_search_backends
@@ -250,6 +172,7 @@ from gateway.services.tools._web_call_cap import WebToolCallCap
 from gateway.services.tools._web_declarations import (
     WEB_FETCH_HEADER,
     WEB_SEARCH_HEADER,
+    is_anthropic_web_search_tool,
     retargeted_tool_choice,
     web_search_declaration_forms,
     web_search_intercept_enabled,
@@ -383,6 +306,7 @@ __all__ = [
     "WebAccessGrant",
     "WorkspaceWebExecutors",
     "WebClaims",
+    "WebSearchDefaults",
     "WebSearchKeyService",
     "WorkspaceSearchKeys",
     "McpGrantMembershipListener",
@@ -421,9 +345,11 @@ __all__ = [
     "WorkspaceMcpServerUrls",
     "admit_mcp_servers",
     "declares_provider_mcp",
+    "adjust_omitted_search_choice",
     "admit_web_access",
     "apply_web_access_policy",
     "web_access_disabled_refusal",
+    "anthropic_code_execution_is_free",
     "code_execution_declaration_forms",
     "decide_code_executor",
     "decide_candidate_tools",
@@ -432,6 +358,8 @@ __all__ = [
     "extract_code_execution_tool",
     "extract_web_tools",
     "first_provider_code_execution_tool",
+    "is_anthropic_web_search_tool",
+    "is_caller_function_tool",
     "is_capped_call",
     "mcp_entry",
     "native_code_execution_dialect",
@@ -440,6 +368,7 @@ __all__ = [
     "provider_attempt_kwargs",
     "provider_runs_code_natively",
     "provider_tools",
+    "provider_code_containers",
     "provider_web_searches",
     "read_web_declarations",
     "read_web_fetch_max_uses",
@@ -449,6 +378,7 @@ __all__ = [
     "with_native_code_execution_tool",
     "with_provider_web_searches",
     "with_typed_code_execution_tool",
+    "responses_search_defaults",
     "validate_web_declarations",
     "web_search_declaration_forms",
     "web_search_intercept_enabled",

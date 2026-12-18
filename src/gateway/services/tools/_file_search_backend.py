@@ -103,7 +103,7 @@ class FileSearchCall:
     query: str
     hits: tuple[FileSearchHit, ...] = ()
     failure_tag: str | None = None
-    # Whether some stores failed while others answered, so ``hits`` may lack passages.
+    # Whether ``hits`` may lack passages: some stores failed while others answered, or one may hold more matches.
     partial: bool = False
 
 
@@ -213,7 +213,8 @@ class FileSearchBackend:
                 query, failed[0] if failed else INTERNAL_ERROR_TAG, f"[tool error] file search failed ({tags})"
             )
         hits = _merged(served, options.max_num_results)
-        self._last = FileSearchCall(query=query, hits=tuple(hits), partial=bool(failed))
+        short = any(result.incomplete for result in results if result.failure_tag is None)
+        self._last = FileSearchCall(query=query, hits=tuple(hits), partial=bool(failed) or short)
         note = (
             f"[note] {len(failed)} of {len(results)} vector stores could not be searched ({tags}); "
             "the passages below come from the others.\n\n"

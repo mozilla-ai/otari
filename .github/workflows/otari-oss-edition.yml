@@ -44,6 +44,7 @@ on:
       - 'alembic/**'
       - 'alembic.ini'
       - 'scripts/oss_edition_smoke.py'
+      - 'scripts/preload_ci_images.sh'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/otari-oss-edition.yml'
@@ -58,6 +59,7 @@ on:
       - 'alembic/**'
       - 'alembic.ini'
       - 'scripts/oss_edition_smoke.py'
+      - 'scripts/preload_ci_images.sh'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/otari-oss-edition.yml'
@@ -68,21 +70,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: otari
-          POSTGRES_PASSWORD: otari
-          POSTGRES_DB: otari
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U otari"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,6 +121,16 @@ jobs:
       run: uv sync --frozen --no-dev
 
     - name: Boot the OSS edition and smoke it
-      run: >-
-        uv run --frozen --no-dev python scripts/oss_edition_smoke.py
-        --database-url postgresql://otari:otari@127.0.0.1:5432/otari
+      run: |
+        ./scripts/preload_ci_images.sh library/postgres:17-alpine
+        db=$(docker run --rm -d -p 127.0.0.1::5432 \
+          -e POSTGRES_USER=otari -e POSTGRES_PASSWORD=otari -e POSTGRES_DB=otari postgres:17-alpine)
+        trap 'docker stop "$db" >/dev/null' EXIT
+        for attempt in {1..10}; do
+          if docker exec "$db" pg_isready -h 127.0.0.1 -U otari; then break; fi
+          if [[ $attempt == 10 ]]; then docker logs "$db"; exit 1; fi
+          sleep 5
+        done
+        address=$(docker port "$db" 5432/tcp)
+        uv run --frozen --no-dev python scripts/oss_edition_smoke.py \
+          --database-url "postgresql://otari:otari@$address/otari"

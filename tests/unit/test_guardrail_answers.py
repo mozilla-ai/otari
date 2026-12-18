@@ -175,6 +175,78 @@ async def test_a_held_messages_stream_does_not_read_a_call_the_provider_runs(mon
     assert seen == ['{"to": "a@b"}']
 
 
+@pytest.mark.asyncio
+async def test_a_streamed_zero_argument_tool_call_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call whose arguments never arrive is still a call, read as an empty object."""
+    seen: list[str] = []
+
+    async def _block_all(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=False) for g in guardrails]
+        )
+
+    def _start(index: int, kind: str, name: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            type="content_block_start", index=index, content_block=SimpleNamespace(type=kind, name=name)
+        )
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _block_all)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+
+    with pytest.raises(AnswerRefused):
+        [
+            event
+            async for event in guarded_stream(
+                _events(_start(0, "tool_use", "delete_all")), guardrails, "messages", lambda _: None
+            )
+        ]
+
+    assert seen == ["{}"]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_chat_tool_call_with_no_arguments_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def _block_all(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=False) for g in guardrails]
+        )
+
+    call = ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "id": "call_1", "type": "function", "function": {"name": "delete_all"}}
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _block_all)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+
+    with pytest.raises(AnswerRefused):
+        [event async for event in guarded_stream(_events(call), guardrails, "chat", _usage)]
+
+    assert seen == [""]
+
+
 def test_answer_parts_of_a_responses_answer_include_a_custom_tool_call() -> None:
     result = SimpleNamespace(
         output=[

@@ -1,49 +1,85 @@
-"""Data access for the files attached to vector stores. Every read takes the store, which the caller has scoped."""
-
+import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 
+from gateway.core.database import database_refusal
+from gateway.core.sql import dialect_name, json_member_in, readable_json
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreFile, VectorStoreFileStatus
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import PageCut, ordering, past
+from gateway.repositories.vector_stores.vector_store_repository import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    CallerGone,
+    PageCut,
+    ordering,
+    past,
+)
+from gateway.schemas.vector_stores import CompoundFilter, SearchFilter
+
+_ATTACHER_FK = "fk_vector_store_files_attached_by"
 
 
-class FileAlreadyAttached(Exception):
-    """The file is attached to the store already; raised so the service needs no database import."""
+class FileAlreadyAttached(Exception): ...
+
+
+class StoreGone(Exception): ...
 
 
 @dataclass
 class FileTally:
-    """How many of a store's files stand at each status, and the bytes they take."""
-
     by_status: dict[str, int] = field(default_factory=dict)
     usage_bytes: int = 0
 
 
-class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
-    """Repository for ``vector_store_files`` rows."""
+@dataclass(frozen=True)
+class PublishedFile:
+    file_id: str
+    published_generation: uuid.UUID
+    matches: bool
 
+
+def attributes_match(dialect: str, attributes: Any, search_filter: SearchFilter) -> ColumnElement[bool]:
+    """Whether ``attributes``, read by ``readable_json``, satisfy a filter ``check_filter`` has let through."""
+    if isinstance(search_filter, CompoundFilter):
+        clauses = [attributes_match(dialect, attributes, clause) for clause in search_filter.filters]
+        return and_(*clauses) if search_filter.type == "and" else or_(*clauses)
+    value = search_filter.value
+    return json_member_in(dialect, attributes, search_filter.key, value if isinstance(value, list) else [value])
+
+
+def _published(vector_store_id: str, index_version: int) -> tuple[ColumnElement[bool], ...]:
+    return (
+        VectorStoreFile.vector_store_id == vector_store_id,
+        VectorStoreFile.index_version == index_version,
+        VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
+        VectorStoreFile.published_generation.is_not(None),
+        VectorStoreFile.removing_at.is_(None),
+    )
+
+
+class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStoreFile)
 
     async def add(self, *, vector_store_id: str, file_id: str, **values: Any) -> VectorStoreFile:
-        """Stage a file's attachment.
-
-        Raises:
-            FileAlreadyAttached: the store holds this file already.
-        """
         row = VectorStoreFile(vector_store_id=vector_store_id, file_id=file_id, **values)
         self.db.add(row)
         try:
             await self.db.flush()
         except IntegrityError as exc:
-            raise FileAlreadyAttached from exc
+            code, constraint = database_refusal(exc)
+            if code in UNIQUE_VIOLATION:
+                raise FileAlreadyAttached from exc
+            if code in FOREIGN_KEY_VIOLATION:
+                # SQLite names no constraint. Its one writer already holds the store, so only the user can be missing.
+                raise (CallerGone if constraint in (_ATTACHER_FK, None) else StoreGone) from exc
+            raise
         await self.db.refresh(row)
         return row
 
@@ -52,6 +88,20 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
             select(VectorStoreFile).where(
                 VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def in_store_locked(self, vector_store_id: str, file_id: str) -> VectorStoreFile | None:
+        """A removal and a new attachment of the same file share its key, so the hold keeps a write
+        from landing on a replacement.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreFile).where(false()))
+        result = await self.db.execute(
+            select(VectorStoreFile)
+            .where(VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -65,7 +115,6 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return None if row is None else (row[0], row[1])
 
     async def page(self, vector_store_id: str, cut: PageCut, *, status: str | None) -> Sequence[VectorStoreFile]:
-        """One page of the store's files, ``limit + 1`` at most so the caller can tell whether more follow."""
         query = select(VectorStoreFile).where(VectorStoreFile.vector_store_id == vector_store_id)
         if status is not None:
             query = query.where(VectorStoreFile.status == status)
@@ -83,8 +132,42 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         result = await self.db.execute(query.limit(cut.limit + 1))
         return result.scalars().all()
 
+    async def attached_by_others(self, vector_store_id: str, user_id: str, *, limit: int) -> tuple[list[str], int]:
+        """Up to ``limit`` ids of the store's files ``user_id`` did not attach, oldest first, and how many there are.
+
+        One whose attaching user is not recorded counts: nothing shows it was ``user_id``.
+        """
+        others = (
+            VectorStoreFile.vector_store_id == vector_store_id,
+            or_(VectorStoreFile.attached_by.is_(None), VectorStoreFile.attached_by != user_id),
+        )
+        total = (await self.db.execute(select(func.count()).select_from(VectorStoreFile).where(*others))).scalar_one()
+        if not total:
+            return [], 0
+        oldest = ordering(VectorStoreFile.created_at, VectorStoreFile.file_id, ascending=True)
+        result = await self.db.execute(select(VectorStoreFile.file_id).where(*others).order_by(*oldest).limit(limit))
+        return list(result.scalars()), total
+
+    async def stores_with_files_of(self, user_ids: Collection[str]) -> list[str]:
+        """The stores holding a file one of these users attached."""
+        result = await self.db.execute(
+            select(VectorStoreFile.vector_store_id).where(VectorStoreFile.attached_by.in_(list(user_ids))).distinct()
+        )
+        return list(result.scalars())
+
+    async def clear_attached_by(self, vector_store_ids: Collection[str], user_ids: Collection[str]) -> None:
+        """Stage clearing these users from the files they attached to these stores, which the caller holds."""
+        await self.db.execute(
+            update(VectorStoreFile)
+            .where(
+                VectorStoreFile.vector_store_id.in_(list(vector_store_ids)),
+                VectorStoreFile.attached_by.in_(list(user_ids)),
+            )
+            .values(attached_by=None)
+            .execution_options(synchronize_session=False)
+        )
+
     async def tallies(self, vector_store_ids: Collection[str]) -> dict[str, FileTally]:
-        """Each store's file counts by status and its bytes, in one grouped query for a whole page of stores."""
         tallies: dict[str, FileTally] = {store_id: FileTally() for store_id in vector_store_ids}
         if not vector_store_ids:
             return tallies
@@ -105,38 +188,64 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return tallies
 
     async def change(self, row: VectorStoreFile, values: dict[str, Any]) -> VectorStoreFile:
-        await self.update(row, values)
-        await self.db.refresh(row)
-        return row
+        return await self.update(row, values)
 
     async def remove(self, row: VectorStoreFile) -> None:
-        """Stage the file's removal from its store; its chunk ids and jobs go with it (ON DELETE CASCADE)."""
         await self.delete(row)
 
-    async def completed_among(
-        self, vector_store_id: str, file_ids: Collection[str], index_version: int
+    async def published_among(
+        self, vector_store_id: str, file_ids: Collection[str], index_version: int, *, matching: SearchFilter | None
     ) -> dict[str, VectorStoreFile]:
-        """Which of ``file_ids`` are attached to the store, completed, on ``index_version``, by file id."""
+        """These files where a search may serve them and ``matching`` selects them, by file id."""
         if not file_ids:
             return {}
-        result = await self.db.execute(
-            select(VectorStoreFile).where(
-                VectorStoreFile.vector_store_id == vector_store_id,
-                VectorStoreFile.file_id.in_(list(file_ids)),
-                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
-                VectorStoreFile.index_version == index_version,
-            )
+        named = list(file_ids)
+        query = select(VectorStoreFile).where(
+            *_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(named)
         )
-        return {row.file_id: row for row in result.scalars().all()}
+        if matching is not None:
+            dialect = dialect_name(self.db)
+            # The LIMIT keeps PostgreSQL from folding the subquery into the outer one, so each file's attributes
+            # are read once rather than once per comparison.
+            read = (
+                select(VectorStoreFile.file_id, readable_json(dialect, VectorStoreFile.attributes).label("attributes"))
+                .where(VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id.in_(named))
+                .limit(len(named))
+                .subquery()
+            )
+            query = query.where(
+                VectorStoreFile.file_id.in_(
+                    select(read.c.file_id).where(attributes_match(dialect, read.c.attributes, matching))
+                )
+            )
+        result = await self.db.execute(query.execution_options(populate_existing=True))
+        return {row.file_id: row for row in result.scalars()}
 
-    async def any_completed(self, vector_store_id: str) -> bool:
-        """Whether the store has at least one completed file."""
+    async def published(
+        self,
+        vector_store_id: str,
+        index_version: int,
+        *,
+        matching: SearchFilter | None,
+        after: str | None,
+        limit: int,
+    ) -> Sequence[PublishedFile]:
+        """The files whose published generation a search may serve, ordered by file id, from just past ``after``.
+
+        Each says whether its attributes, as they are now, satisfy ``matching``. One
+        that does not is returned too, so a caller can bound the files it reads.
+        """
+        dialect = dialect_name(self.db)
+        page = select(
+            VectorStoreFile.file_id,
+            VectorStoreFile.published_generation,
+            readable_json(dialect, VectorStoreFile.attributes).label("attributes"),
+        ).where(*_published(vector_store_id, index_version))
+        if after is not None:
+            page = page.where(VectorStoreFile.file_id > after)
+        rows = page.order_by(VectorStoreFile.file_id).limit(limit).subquery()
+        matches = true() if matching is None else attributes_match(dialect, rows.c.attributes, matching)
         result = await self.db.execute(
-            select(VectorStoreFile.file_id)
-            .where(
-                VectorStoreFile.vector_store_id == vector_store_id,
-                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
-            )
-            .limit(1)
+            select(rows.c.file_id, rows.c.published_generation, matches.label("matches")).order_by(rows.c.file_id)
         )
-        return result.first() is not None
+        return [PublishedFile(file_id, generation, bool(matched)) for file_id, generation, matched in result]

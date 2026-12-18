@@ -1,14 +1,3 @@
-"""A user's own connections to per-user MCP servers.
-
-A stored server in ``per_user`` mode sends each caller's own token, which a
-user gets by signing in to the server. These routes start that sign-in, finish
-it, list the caller's connections and end one, and let a workspace manager see
-and end the connections of others. Thin composition over
-`gateway.services.tenancy.workspace_mcp_server_service`, which settles who may
-ask, and `gateway.services.tools`, which runs the sign-in; see
-`docs/connect-your-account-to-an-mcp-server.md`.
-"""
-
 import uuid
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
@@ -54,27 +43,24 @@ from gateway.schemas.tools import (
 from gateway.services.tenancy.workspace_mcp_server_service import WorkspaceMcpServerService
 from gateway.services.tools import McpConnectionService
 
-# Auth is declared on the router, as `routes/workspace_mcp_servers.py` does.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}",
     tags=["mcp-connections"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# Finishing a sign-in names no workspace: the state does.
 session_router = APIRouter(
     prefix="/mcp-connections",
     tags=["mcp-connections"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# Where an authorization server sends the browser back to, and where a conversation's sign-in link
-# opens. A request arriving from another site carries no credential of ours, because the session
-# cookie is SameSite=Strict; the link's own page posts from this origin, so its POST does.
+# The session cookie is SameSite=Strict, so a request from another site carries no credential; the
+# link's own page posts from this origin.
 callback_router = APIRouter(prefix="/mcp-connections", tags=["mcp-connections"])
 
-# A sign-in a link starts outside a dashboard session finishes only in the browser that pressed Continue,
-# which holds its flow's token here. The path covers the confirmation page and the callback.
+# A sign-in started by a link finishes only in the browser that pressed Continue, which holds its
+# flow token.
 _FLOWS = FlowCookies(
     prefix="otari_mcp_flow",
     path=f"{API_ROOT}{callback_router.prefix}",
@@ -203,7 +189,6 @@ async def complete_mcp_connection(
 async def _sign_in_link_page(
     service: WorkspaceMcpServerService, ticket: str, opened_by: TenancyUser | None
 ) -> tuple[Response, bool]:
-    """The page a sign-in link shows before anything starts, and whether it offers to continue."""
     try:
         preview = await service.sign_in_link_preview(ticket=ticket, opened_by=opened_by)
     except McpSignInLinkUsedError:
@@ -211,7 +196,6 @@ async def _sign_in_link_page(
     except McpConnectionFlowError:
         return conversation_page(SignInPage.LINK_EXPIRED), False
     except TenancyError as exc:
-        # The server is gone or changed mode: the person can only try later.
         logger.info("MCP sign-in link refused reason=%s", type(exc).__name__)
         return conversation_page(SignInPage.CANNOT_START), False
     if preview.other_user and preview.opened_as is not None:
@@ -236,10 +220,7 @@ async def _sign_in_link_page(
 
 
 def _posted_from_this_gateway(request: Request, config: GatewayConfig) -> bool:
-    """Whether a POST came from a page of this gateway's own origin, so no other site can press Continue.
-
-    A browser says so itself in ``Sec-Fetch-Site``; one too old to send it is held to its ``Origin``.
-    """
+    """Whether a POST came from this gateway's own origin, so no other site can press Continue."""
     fetch_site = request.headers.get("Sec-Fetch-Site")
     if fetch_site is not None:
         return fetch_site == "same-origin"
@@ -287,14 +268,12 @@ async def start_mcp_sign_in_from_link(
     try:
         started = await service.start_from_sign_in_link(ticket=ticket, opened_by=opened_by)
     except McpSignInLinkUsedError:
-        # Another tab's Continue on this link won the race.
         return conversation_page(SignInPage.LINK_USED)
     except McpConnectionFlowError:
         return conversation_page(SignInPage.LINK_EXPIRED)
     except McpSignInLinkNeedsSessionError:
         return conversation_page(SignInPage.NEEDS_SESSION)
     except TenancyError as exc:
-        # The deployment cannot run a sign-in, or the authorization server could not be reached.
         logger.info("MCP sign-in link refused reason=%s", type(exc).__name__)
         return conversation_page(SignInPage.CANNOT_START)
     if urlsplit(started.url).scheme not in ("https", "http"):
