@@ -219,13 +219,12 @@ class VectorStoreFileSearch:
     async def _one(self, store_id: str, query: str, options: SearchOptions) -> FileSearchResult:
         try:
             result = await self._search.search(self._caller, store_id, query, options, self._embedder)
+            hits = [_shown_hit(hit) for hit in result.hits]
         except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
             # An embedding made before the failure was settled and written by the embeddings call itself;
             # VectorStoreSearch.charged_usage(exc) reports that same charge, so nothing more is recorded here.
             return FileSearchResult(hits=[], store_id=store_id, failure_tag=self.failure_tag(exc))
-        return FileSearchResult(
-            hits=[_shown_hit(hit) for hit in result.hits], store_id=store_id, incomplete=result.incomplete
-        )
+        return FileSearchResult(hits=hits, store_id=store_id, incomplete=result.incomplete)
 
 
 def _search_filter(filters: Mapping[str, Any] | None) -> SearchFilter | None:
