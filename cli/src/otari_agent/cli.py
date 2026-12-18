@@ -34,6 +34,7 @@ _LAZY_COMMANDS = {
     "logout": ("otari_agent.setup", "logout"),
     "status": ("otari_agent.setup", "status"),
     "limit": ("otari_agent.limit", "limit"),
+    "files": ("otari_agent.files_cli", "files_group"),
 }
 
 # Hook checks are timed from process start only under the console script, not under a test runner.

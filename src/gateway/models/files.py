@@ -14,7 +14,7 @@ def new_file_id() -> str:
 
 class FileObject(Base):
     """``workspace_id`` is independent of ``user_id`` so a workspace-confined key never reaches
-    another workspace's files.
+    another workspace's files. ``user_id`` is unset for a file in its workspace's shared tree.
     """
 
     __tablename__ = "file_objects"
@@ -35,16 +35,49 @@ class FileObject(Base):
             postgresql_where=text("pending_since IS NOT NULL"),
             sqlite_where=text("pending_since IS NOT NULL"),
         ),
+        # One served file per path in a user's workspace. Pending and deleted
+        # rows are left out, so a rewrite can land before the old version goes.
+        Index(
+            "uq_file_objects_served_path",
+            "user_id",
+            "workspace_id",
+            "path",
+            unique=True,
+            postgresql_where=text("path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+            sqlite_where=text("path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+        ),
+        # The same for a workspace's shared tree, whose rows have no owner and
+        # so are never equal to one another under the index above.
+        Index(
+            "uq_file_objects_served_shared_path",
+            "workspace_id",
+            "path",
+            unique=True,
+            postgresql_where=text(
+                "user_id IS NULL AND path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"
+            ),
+            sqlite_where=text("user_id IS NULL AND path IS NOT NULL AND pending_since IS NULL AND deleted_at IS NULL"),
+        ),
+        # A shared file is reached only by its path.
+        CheckConstraint("user_id IS NOT NULL OR path IS NOT NULL", name="ck_file_objects_shared_has_path"),
     )
 
     id: Mapped[str] = mapped_column(primary_key=True, default=new_file_id)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
+    # None for a file in its workspace's shared tree, which every member reads and the
+    # ID-addressed Files API never reaches.
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
     # Existing rows were backfilled onto the deployment's default workspace, where a master-key
     # upload also lands.
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     filename: Mapped[str] = mapped_column()
+    # Where the file sits in its owner's tree, such as ``skills/review/SKILL.md``.
+    # None for a file addressed only by its ID.
+    path: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    # When the path was first written, carried from version to version, since
+    # a rewrite is a new row. Unset on a path's first version and on an upload.
+    path_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     mime_type: Mapped[str] = mapped_column()
     bytes: Mapped[int] = mapped_column()
     purpose: Mapped[str] = mapped_column(default="user_data")
