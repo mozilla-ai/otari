@@ -156,6 +156,7 @@ export const SURFACES = [
   "admin",
   "agent_recommenders",
   "budgets",
+  "files",
   "health_checks",
   "hosted_providers",
   "keys",
