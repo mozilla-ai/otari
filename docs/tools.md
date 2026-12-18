@@ -1630,7 +1630,7 @@ The request, the response and the errors are in the
 
 Each note applies when upgrading from the release it names to a later one.
 
-### From 0.78: a direct call on an organization key is recorded as that key's
+### From 0.79: a direct call on an organization key is recorded as that key's
 
 A direct search or fetch that names no tool, and that the workspace's
 [organization key](#organization-search-keys) serves, is answered and recorded
