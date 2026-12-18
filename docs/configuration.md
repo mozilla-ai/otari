@@ -1995,6 +1995,7 @@ settings, and the deployment's Web search page shows the web-search ones. Common
 - `web_search_allow_private_hosts`
 - `provider_allow_private_hosts`
 - `provider_endpoints_enabled` (see [Provider endpoints](provider-endpoints.md))
+- `remote_enabled` and `remote_retention_days` (see [Otari Remote](remote.md#settings))
 - `web_search_workspace_default` and `code_execution_workspace_default`
   (below)
 
