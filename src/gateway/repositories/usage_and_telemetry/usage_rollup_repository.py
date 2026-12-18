@@ -68,6 +68,11 @@ def _upsert(dialect: str, cells: Select[Any], *, replace: bool) -> Any:
 
 
 @functools.cache
+def _read_columns(dialect: str) -> tuple[str, ...]:
+    return tuple(usage_cells(dialect, keyed=False).selected_columns.keys())
+
+
+@functools.cache
 def _add_statement(dialect: str) -> Any:
     # Built once: a fresh build of this statement costs about a millisecond of CPU.
     return _upsert(dialect, usage_cells(dialect, by_ids=True), replace=False)
@@ -180,6 +185,7 @@ def _hour_start(hour: int) -> datetime:
 class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, UsageHourly)
+        self._window_cells: tuple[CellWindow, Any] | None = None
 
     async def add_rows(self, ids: Sequence[str]) -> None:
         """Add usage rows already written, by id, to their cells, in one statement so its ordered
@@ -224,8 +230,11 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
                 await self.rebuild(first, last + 1, workspace_ids=[workspace_id])
 
     def _cells(self, window: CellWindow) -> Any:
+        # Built once per window and shared by its reads: building it costs milliseconds of CPU.
+        if self._window_cells is not None and self._window_cells[0] is window:
+            return self._window_cells[1]
         dialect = dialect_name(self.db)
-        names = list(usage_cells(dialect).selected_columns.keys())
+        names = _read_columns(dialect)
         parts: list[Select[Any]] = [
             select(*(getattr(UsageHourly, name).label(name) for name in names)).where(
                 UsageHourly.hour >= window.first_hour,
@@ -237,8 +246,10 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
             if start < end:
                 edge = replace(window.filters, start_date=start, end_date=end)
                 conditions = usage_conditions(edge, window.scope, dialect)
-                parts.append(usage_cells(dialect, conditions=conditions).order_by(None))
-        return union_all(*parts).subquery("cells")
+                parts.append(usage_cells(dialect, conditions=conditions, keyed=False).order_by(None))
+        cells = union_all(*parts).subquery("cells")
+        self._window_cells = (window, cells)
+        return cells
 
     async def totals(self, window: CellWindow) -> UsageTotals:
         cells = self._cells(window)
