@@ -45,6 +45,13 @@ order=$(tool "BASE_REF=${BASE_REF:-$base}" "HEAD_REF=${HEAD_REF:-$head}" \
   "BASE_ID=$(docker image inspect -f '{{.Id}}' "$base")" "HEAD_ID=$(docker image inspect -f '{{.Id}}' "$head")" \
   -- python ab.py prepare --dir "$dir")
 image_of() { if [[ $1 == base ]]; then echo "$base"; else echo "$head"; fi; }
+# Each build's month of usage, and its hourly rollup built over it as the worker's
+# backfill would have by then, before any turn is timed.
+for variant in base head; do
+  { use "$variant" "$(image_of "$variant")" \
+    && tool -- python ab.py seed --dir "$dir" --variant "$variant" \
+    && dc exec -T otari python - <build_rollup.py; } || echo "!!! seeding $variant failed"
+done
 turn=0
 for variant in $order; do
   turn=$((turn + 1))

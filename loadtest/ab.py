@@ -3,6 +3,7 @@
 ``./run.sh BASE HEAD`` drives it, swapping the image under test between calls:
 
     uv run ab.py prepare    --dir D     # records the plan, prints the turn order
+    uv run ab.py seed       --dir D --variant base|head
     uv run ab.py turn       --dir D --variant base|head --turn N
     uv run ab.py statements --dir D --variant base|head
     uv run ab.py warm                   # one request on a fresh replica, touching no usage rows
@@ -766,7 +767,7 @@ def render(perf: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["prepare", "turn", "statements", "warm", "cold-reads", "cold"])
+    parser.add_argument("step", choices=["prepare", "seed", "turn", "statements", "warm", "cold-reads", "cold"])
     parser.add_argument("--dir", type=Path)
     parser.add_argument("--variant", choices=VARIANTS)
     parser.add_argument("--turn", type=int)
@@ -775,6 +776,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.step == "prepare":
         prepare(args.dir)
+    elif args.step == "seed":
+        _seed(args.dir, args.variant, _tenants(args.dir, args.variant)[False])
     elif args.step == "turn":
         turn(args.dir, args.variant, args.turn)
     elif args.step == "statements":
