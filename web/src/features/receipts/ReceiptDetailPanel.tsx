@@ -27,26 +27,6 @@ const money = (value: number) => (
   </span>
 )
 
-const MODEL_COLUMNS: DataTableColumn<ReceiptModel>[] = [
-  {
-    id: "model",
-    header: "Model",
-    isRowHeader: true,
-    cell: (row) => (
-      <span className="text-mono-caption text-foreground [overflow-wrap:anywhere]">
-        {row.model}
-      </span>
-    ),
-  },
-  {
-    id: "requests",
-    header: "Requests",
-    align: "end",
-    cell: (row) => formatNumber(row.requests),
-  },
-  { id: "cost", header: "Cost", align: "end", cell: (row) => money(row.cost) },
-]
-
 /** One branch's cost by model and by session, opened under its row. */
 export function ReceiptDetailPanel({
   task,
@@ -56,9 +36,48 @@ export function ReceiptDetailPanel({
   filters: ReceiptFilters
 }) {
   const detail = useReceiptDetail(task, filters)
-  const hasTraces = useSurfaces()("traces")
+  const surfaces = useSurfaces()
+  const hasTraces = surfaces("traces")
+  const hasModels = surfaces("models")
   if (detail.isPending) return <PageLoading />
   if (!detail.data) return <ErrorBanner error={detail.error} />
+
+  const modelColumns: DataTableColumn<ReceiptModel>[] = [
+    {
+      id: "model",
+      header: "Model",
+      isRowHeader: true,
+      // The name is what the agent sent, not a catalog id, so it opens the
+      // catalog searched for it rather than a model page.
+      cell: (row) =>
+        hasModels ? (
+          <Link
+            to="/models"
+            search={{ q: row.model }}
+            aria-label={`Find ${row.model} in Models`}
+            className="text-mono-caption text-link underline [overflow-wrap:anywhere] pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+          >
+            {row.model}
+          </Link>
+        ) : (
+          <span className="text-mono-caption text-foreground [overflow-wrap:anywhere]">
+            {row.model}
+          </span>
+        ),
+    },
+    {
+      id: "requests",
+      header: "Requests",
+      align: "end",
+      cell: (row) => formatNumber(row.requests),
+    },
+    {
+      id: "cost",
+      header: "Cost",
+      align: "end",
+      cell: (row) => money(row.cost),
+    },
+  ]
 
   const sessionColumns: DataTableColumn<ReceiptSession>[] = [
     {
@@ -117,7 +136,7 @@ export function ReceiptDetailPanel({
         <h3 className="text-title">By model</h3>
         <DataTable
           ariaLabel={`Cost of ${task.branch} by model`}
-          columns={MODEL_COLUMNS}
+          columns={modelColumns}
           rows={detail.data.by_model}
           getRowKey={(row) => row.model}
         />

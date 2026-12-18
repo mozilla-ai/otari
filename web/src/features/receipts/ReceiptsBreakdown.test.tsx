@@ -263,6 +263,39 @@ describe("ReceiptsBreakdown", () => {
     expect(within(bySession).queryByRole("link")).toBeNull()
   })
 
+  it("links each model to the catalog searched for its name", async () => {
+    mockApi()
+    await renderBreakdown()
+
+    await userEvent.setup().click(await screen.findByText("feat/receipts"))
+
+    const byModel = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by model",
+    })
+    const link = await within(byModel).findByRole("link", {
+      name: "Find claude-opus-5 in Models",
+    })
+    const href = new URL(link.getAttribute("href") ?? "", "http://test")
+    expect(href.pathname).toBe("/models")
+    expect(href.searchParams.get("q")).toBe("claude-opus-5")
+  })
+
+  it("shows the model's name without a link where models are not published", async () => {
+    mockApi()
+    await renderBreakdown(
+      true,
+      SURFACES.filter((surface) => surface !== "models"),
+    )
+
+    await userEvent.setup().click(await screen.findByText("feat/receipts"))
+
+    const byModel = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by model",
+    })
+    expect(await within(byModel).findByText("claude-opus-5")).toBeVisible()
+    expect(within(byModel).queryByRole("link")).toBeNull()
+  })
+
   it("reads the next page of tasks when asked, and stops offering one after the last", async () => {
     const asked = mockApi({
       nextPage: [receipt({ repo: "acme/docs", branch: "docs/receipts" })],
