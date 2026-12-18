@@ -124,6 +124,18 @@ def _exclusive(directory: Path, name: str, *, wait: bool) -> Iterator[bool]:
         yield True
 
 
+def _write_if_not_superseded(
+    directory: Path,
+    name: str,
+    body: Mapping[str, Any],
+    *,
+    read_at: float | None,
+) -> None:
+    if read_at is not None and _age(directory / name) < time.time() - read_at:
+        return
+    report._write_entry(directory, name, dict(body))  # noqa: SLF001
+
+
 def write_state(
     server: str,
     context: TaskContext,
@@ -141,8 +153,7 @@ def write_state(
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = _state_path(directory, context).name
     with _exclusive(directory, name, wait=True):
-        if read_at is None or _age(directory / name) >= time.time() - read_at:
-            report._write_entry(directory, name, dict(body))  # noqa: SLF001
+        _write_if_not_superseded(directory, name, body, read_at=read_at)
 
 
 def forget_history_budgets(home: Path | None = None) -> None:
@@ -414,7 +425,7 @@ def read_before_launch(start: Path, env: Mapping[str, str], *, home: Path | None
 def _read_for_launch(start: Path, env: Mapping[str, str], home: Path | None, get: Any) -> None:
     if not task_context.enabled(env):
         return
-    root = next((path for path in (start, *start.parents) if (path / ".git").exists()), None)
+    root = task_context.repository_root(start)
     if root is None or not task_context.has_origin(root):
         return
     context = task_context.read_context(root)
@@ -473,8 +484,7 @@ def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> boo
         try:
             with _exclusive(queue, name, wait=True):
                 # Only the CLI writes a state meanwhile: what it saved after this read began is newer than the read.
-                if _age(queue / name) >= time.time() - asked_at:
-                    report._write_entry(queue, name, state)  # noqa: SLF001
+                _write_if_not_superseded(queue, name, state, read_at=asked_at)
             path.unlink(missing_ok=True)
         except OSError:
             # A file that cannot be written or removed here must not stop the reads for the other branches.
