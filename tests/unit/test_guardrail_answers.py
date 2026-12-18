@@ -247,6 +247,22 @@ async def test_a_streamed_chat_tool_call_with_no_arguments_is_checked(monkeypatc
     assert seen == [""]
 
 
+def test_answer_parts_of_a_responses_answer_include_its_message_text() -> None:
+    result = SimpleNamespace(
+        output=[
+            SimpleNamespace(
+                type="message",
+                content=[
+                    SimpleNamespace(type="output_text", text="Sending."),
+                    SimpleNamespace(type="output_text", text=""),
+                ],
+            )
+        ]
+    )
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("responses", result)] == [("text", "Sending.", None)]
+
+
 def test_answer_parts_of_a_responses_answer_include_a_custom_tool_call() -> None:
     result = SimpleNamespace(
         output=[
@@ -259,6 +275,80 @@ def test_answer_parts_of_a_responses_answer_include_a_custom_tool_call() -> None
         ("tool_call", '{"to": "a@b"}', "send_mail"),
         ("tool_call", "DROP TABLE users", "run_sql"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "events"),
+    [
+        (
+            "messages",
+            [
+                SimpleNamespace(
+                    type="content_block_delta",
+                    index=0,
+                    delta=SimpleNamespace(type="text_delta", text="a forb"),
+                ),
+                SimpleNamespace(
+                    type="content_block_delta",
+                    index=0,
+                    delta=SimpleNamespace(type="text_delta", text="idden answer"),
+                ),
+            ],
+        ),
+        (
+            "responses",
+            [
+                SimpleNamespace(type="response.output_text.delta", item_id="msg_1", content_index=0, delta="a forb"),
+                SimpleNamespace(
+                    type="response.output_text.delta", item_id="msg_1", content_index=0, delta="idden answer"
+                ),
+            ],
+        ),
+    ],
+    ids=["messages", "responses"],
+)
+@pytest.mark.asyncio
+async def test_a_held_messages_or_responses_stream_refuses_text(
+    monkeypatch: pytest.MonkeyPatch, dialect: str, events: list[SimpleNamespace]
+) -> None:
+    seen: list[str] = []
+
+    async def _record(guardrails: list[GuardrailConfig], text: str, **kwargs: object) -> GuardrailVerdict:
+        seen.append(text)
+        return await _flag(guardrails, text, **kwargs)
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _record)
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    with pytest.raises(AnswerRefused):
+        [event async for event in guarded_stream(_events(*events), guardrails, dialect, lambda _: None)]
+
+    assert seen == ["a forbidden answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_responses_call_with_no_arguments_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def _block_all(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=False) for g in guardrails]
+        )
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _block_all)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+    added = SimpleNamespace(
+        type="response.output_item.added",
+        item=SimpleNamespace(type="function_call", id="fc_1", name="delete_all", arguments=""),
+    )
+
+    with pytest.raises(AnswerRefused):
+        [event async for event in guarded_stream(_events(added), guardrails, "responses", lambda _: None)]
+
+    assert seen == [""]
 
 
 @pytest.mark.asyncio
