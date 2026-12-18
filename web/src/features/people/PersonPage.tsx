@@ -13,6 +13,8 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import {
+  INHERITED_ACCESS,
+  isInheritedMember,
   organizationManagerLabel,
   orgRoleNote,
   workspaceRoleOf,
@@ -163,6 +165,12 @@ export function PersonPage({ personId }: { personId: string }) {
               .join(" · ")}
             {person.isInvited ? (
               <InvitationChip isExpired={person.isInvitationExpired} />
+            ) : null}
+            {selected &&
+            isInheritedMember(person.member, selected.workspace_id) ? (
+              <span className="basis-full text-caption">
+                {INHERITED_ACCESS} in {selected.name}
+              </span>
             ) : null}
             {viewerLimit ? (
               <span className="basis-full text-caption">

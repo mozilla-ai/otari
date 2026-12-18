@@ -78,7 +78,7 @@ export interface SpendRow {
   isFolded?: boolean
   /**
    * An organization owner or admin, and the workspaces they were added to by
-   * name: the limit for each person reaches them in no other.
+   * name: a default limit reaches them in no other.
    */
   manager?: { role: string; addedTo: string[] }
   /** A row for someone on the roster, rather than spend nobody there owns. */
@@ -110,6 +110,14 @@ const hasFold = (usage: readonly UsageGroupRow[]) =>
 
 const bySpend = (a: SpendRow, b: SpendRow) =>
   b.cost - a.cost || a.name.localeCompare(b.name)
+
+/** A member with one workspace's placement alone, whose limits are the ones on them there. */
+const placedIn = (member: OrganizationMember, workspaceId: string) => ({
+  ...member,
+  workspaces: (member.workspaces ?? []).filter(
+    (place) => place.workspace_id === workspaceId,
+  ),
+})
 
 /**
  * One row per active member, then one per spender the roster does not hold.
@@ -371,6 +379,7 @@ export function useSpend(
     withPrevious = true,
     includeSeries = true,
   }: {
+    /** Narrows every figure, and a person's limits, to one workspace. */
     workspaceId?: string
     /** Narrows every figure to one person: their keys, their models. */
     userId?: string
@@ -437,7 +446,10 @@ export function useSpend(
     memberList,
     (member) =>
       reads.limits === "ready"
-        ? limitsOnPerson(ceilingList, member)
+        ? limitsOnPerson(
+            ceilingList,
+            workspaceId ? placedIn(member, workspaceId) : member,
+          )
         : UNKNOWN_LIMITS,
     canSetLimits,
     { isUnread, isRosterRead: reads.roster === "ready" },

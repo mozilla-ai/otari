@@ -1,7 +1,10 @@
 import { useState } from "react"
 import type { TeamDefault } from "@/features/rules/rules"
 import { LimitDialog } from "@/features/spend/LimitDialog"
-import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
+import {
+  DEFAULT_LIMIT_DESCRIPTION,
+  defaultLimitTitle,
+} from "@/features/spend/limitCopy"
 import { useUpdateOrganizationBudget } from "@/shared/api/budgets"
 
 /**
@@ -23,8 +26,8 @@ export function ChangeDefaultDialog({
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
-      title={`Spend limit for everyone in ${teamDefault.team}`}
-      description={`Each member gets the full amount, people who join later included. ${DEFAULT_LIMIT_REACH}`}
+      title={defaultLimitTitle(teamDefault.team)}
+      description={DEFAULT_LIMIT_DESCRIPTION}
       initial={teamDefault.max !== null ? String(teamDefault.max) : ""}
       period={teamDefault.period}
       isPending={updateBudget.isPending}

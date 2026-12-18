@@ -120,6 +120,22 @@ export function isPromotionToManager(
   return isManagementRole(to) && rank(to) < rank(from)
 }
 
+/**
+ * Whether giving someone holding `from` the role `to` takes away managing the
+ * organization, and with it every workspace they were not added to by name.
+ */
+export function isDemotionFromManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  return isManagementRole(from) && !isManagementRole(to)
+}
+
+const NAMES = new Intl.ListFormat("en-US", { type: "conjunction" })
+
+/** "Design, Research, and Sales". */
+export const listNames = (names: readonly string[]) => NAMES.format(names)
+
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
   return context !== undefined && isManagementRole(context.role)

@@ -167,10 +167,12 @@ function paceLine(limit: AppliedLimit, now: number): string {
 function LimitCell({
   row,
   workspaceId,
+  workspaceName,
 }: {
   row: SpendRow
   /** The workspace the page is filtered to, or "" for all of them. */
   workspaceId: string
+  workspaceName: string
 }) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
@@ -178,6 +180,14 @@ function LimitCell({
   const limit = row.limits.binding
   if (!limit) {
     const { manager } = row
+    if (
+      workspaceId &&
+      row.workspaceIds &&
+      row.isMember &&
+      !row.workspaceIds.includes(workspaceId)
+    ) {
+      return <span className="text-muted">Not in {workspaceName}</span>
+    }
     const isInherited =
       manager &&
       !row.limits.hasOtherLimit &&
@@ -193,14 +203,10 @@ function LimitCell({
     )
   }
   const more = row.limits.count - 1
-  // Whose limit it is when a person has one of their own or shares one, then
-  // how many others reach the row: the one shown is the closest to its cap.
+  // Whether it is a person's own limit or on them in one workspace, then how
+  // many others reach the row: the one shown is the closest to its cap.
   const note = [
-    limit.origin
-      ? `everyone ${limit.origin}`
-      : row.id.startsWith("person:")
-        ? "their own"
-        : undefined,
+    limit.origin ?? (row.id.startsWith("person:") ? "their own" : undefined),
     more > 0 ? `${more} more` : undefined,
   ]
     .filter(Boolean)
@@ -493,6 +499,11 @@ export function TeamHome({
     return actions
   }
 
+  const scopeName = workspaceId
+    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
+      "this workspace")
+    : "all workspaces"
+
   const columns: DataTableColumn<SpendRow>[] = [
     {
       id: "name",
@@ -591,7 +602,13 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} workspaceId={workspaceId} />,
+            cell: (row) => (
+              <LimitCell
+                row={row}
+                workspaceId={workspaceId}
+                workspaceName={scopeName}
+              />
+            ),
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),
@@ -616,10 +633,6 @@ export function TeamHome({
     ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
-  const scopeName = workspaceId
-    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
-      "this workspace")
-    : "all workspaces"
   const isActiveKnown =
     spend.reads.roster === "ready" && spend.reads.usage === "ready"
   // A figure with no read behind it: still coming, or not coming.
@@ -670,7 +683,8 @@ export function TeamHome({
       <ErrorBanner
         error={
           spend.error ??
-          (cut.value === "workspaces" ? byWorkspace.error : undefined)
+          (cut.value === "workspaces" ? byWorkspace.error : undefined) ??
+          (isTeam ? workspaces.error : undefined)
         }
       />
       <KpiStrip isEmpty={false} columns={5}>
@@ -850,7 +864,14 @@ export function TeamHome({
             )}
           </div>
         </div>
-        {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}
+        {isTeam && cut.value === "people" ? (
+          <WorkspaceDefaultLimit
+            key={workspaceId}
+            workspaces={(workspaces.data ?? []).filter(
+              (one) => !workspaceId || one.id === workspaceId,
+            )}
+          />
+        ) : null}
         {cut.value === "tasks" ? (
           <ReceiptsBreakdown
             filters={{
@@ -930,10 +951,14 @@ export function TeamHome({
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
             </span>
-            {/* People adds to the selected workspace; with none selected,
-                the organization's own invitations are the way in. */}
+            {/* People adds to the selected workspace, so the one this page is
+                narrowed to is selected first; with none selected, the
+                organization's own invitations are the way in. */}
             <Link
               to={selected ? "/people" : "/organization/members"}
+              onClick={() => {
+                if (workspaceId) select(workspaceId)
+              }}
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
               {selected ? "Add people" : "Invite people"}

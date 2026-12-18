@@ -3582,9 +3582,9 @@ body {
     grid-column: 2;
   }
 }
-/* One rule's action can be long ("Change the limit for everyone in
-   Platform"), so below md it goes under the title, as PageIntro places an
-   action on a phone, rather than squeezing the title beside it. */
+/* One rule's action is a phrase ("Change default limit"), so below md it goes
+   under the title, as PageIntro places an action on a phone, rather than
+   squeezing the title beside it. */
 @media (max-width: 47.99rem) {
   .otari-rules-intro.is-stacked > header {
     display: flex;

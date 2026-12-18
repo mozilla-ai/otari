@@ -566,6 +566,13 @@ describe("People", () => {
     await within(table).findByText("Ada")
     expect(within(table).getByText("Organization admin")).toBeVisible()
     expect(within(table).getByText("Organization owner")).toBeVisible()
+    // Olu was added by name, so only Ada is here through the role alone.
+    expect(
+      within(within(table).getAllByRole("row")[1]).getByText(
+        "Via organization role",
+      ),
+    ).toBeVisible()
+    expect(within(table).getAllByText("Via organization role")).toHaveLength(1)
     expect(
       within(table).queryByRole("button", { name: /^Workspace role for/ }),
     ).toBeNull()
@@ -601,9 +608,19 @@ describe("People", () => {
     expect(
       await screen.findByText(/^No personal limit: organization admin\./),
     ).toHaveTextContent(
-      "A limit for each person in Platform does not apply to them.",
+      "A limit for each person added to Platform does not apply to them.",
     )
     expect(screen.getByText(/Every workspace/)).toBeVisible()
+    expect(screen.getByText("Via organization role in Platform")).toBeVisible()
+  })
+
+  it("does not mark an organization owner who was added to the workspace", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Olu",
+      members: [person("Olu", [["ws-platform", "member"]], { role: "owner" })],
+    })
+    expect(await screen.findByText(/Organization owner/)).toBeVisible()
+    expect(screen.queryByText(/Via organization role/)).toBeNull()
   })
 
   it("lists someone invited to the workspace with the role they will get", async () => {
@@ -905,7 +922,7 @@ describe("People", () => {
     expect(await screen.findByText(/Ada, monthly/)).toBeVisible()
     expect(
       screen.getByText(
-        "A limit for each person in Platform does not apply to them: organization admin.",
+        "A limit for each person added to Platform does not apply to them: organization admin.",
       ),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
@@ -926,7 +943,9 @@ describe("People", () => {
     })
 
     expect(
-      await screen.findByText(/A limit for each person in Platform does not/),
+      await screen.findByText(
+        /A limit for each person added to Platform does not/,
+      ),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
   })
@@ -957,7 +976,7 @@ describe("People", () => {
 
     expect(
       await screen.findByText(
-        "A limit for each person in Platform does not apply to them: organization admin.",
+        "A limit for each person added to Platform does not apply to them: organization admin.",
       ),
     ).toBeVisible()
   })

@@ -84,8 +84,8 @@ export function workspaceRoleOf(
 
 /**
  * Whether someone is a member of a workspace as an owner or admin of the
- * organization alone, without having been added to it. The workspace's limit for
- * each person reaches only people who were added.
+ * organization alone, without having been added to it. The workspace's default
+ * limit reaches only people who were added.
  */
 export function isInheritedMember(
   member: Pick<OrganizationMember, "status" | "role" | "workspaces">,
@@ -148,6 +148,9 @@ export function orgRoleNote(
 export function organizationManagerLabel(orgRole: string): string | undefined {
   return isManagementRole(orgRole) ? `Organization ${orgRole}` : undefined
 }
+
+/** What marks access that `isInheritedMember` finds, under or beside a role. */
+export const INHERITED_ACCESS = "Via organization role"
 
 /**
  * Whether an invited member's invitation has passed its expiry, at `now`
