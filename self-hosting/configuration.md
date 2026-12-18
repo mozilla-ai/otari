@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/72741828496f046ab64d08fdceab8f492a1d4b22/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/abb747fc6a26a96bcea1bb0162566088e8f33994/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -127,6 +127,7 @@ the corresponding startup value after the database is available.
 | `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
 | `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
+| `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](https://docs.otari.ai/reference/gateway/vector-stores#search). |
 | `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores (default `true`). Files attached while it is off wait in the queue. See [Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion). |
 | `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](https://docs.otari.ai/reference/gateway/vector-stores#limits). |
@@ -962,7 +963,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/72741828496f046ab64d08fdceab8f492a1d4b22/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/abb747fc6a26a96bcea1bb0162566088e8f33994/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2122,7 +2123,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/72741828496f046ab64d08fdceab8f492a1d4b22/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/abb747fc6a26a96bcea1bb0162566088e8f33994/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
