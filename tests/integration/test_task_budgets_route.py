@@ -23,7 +23,12 @@ from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog, UsageTaskBudget, UsageTaskContext
 from gateway.models.users import User as GatewayUser
-from gateway.repositories.usage_and_telemetry import TaskBudgetRepository, TaskContextRepository, UsageLogRepository
+from gateway.repositories.usage_and_telemetry import (
+    TaskBudgetRepository,
+    TaskContextRepository,
+    UsageLogRepository,
+    UsageRollupRepository,
+)
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.usage_and_telemetry import UsageService
 
@@ -516,6 +521,7 @@ def _usage_service(db: AsyncSession) -> UsageService:
         UsageLogRepository(uow),
         TaskContextRepository(uow),
         TaskBudgetRepository(uow),
+        rollup=UsageRollupRepository(uow),
         keys=get_api_key_service(uow),
         users=get_user_access(uow),
     )

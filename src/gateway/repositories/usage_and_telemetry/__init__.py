@@ -12,11 +12,15 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     UsageFilters,
     UsageLogRepository,
     UsageScope,
+    group_hours,
+    hour_of,
     new_usage_row,
     settled_job_row,
 )
+from gateway.repositories.usage_and_telemetry.usage_rollup_repository import Coverage, UsageRollupRepository
 
 __all__ = [
+    "Coverage",
     "ReceiptRow",
     "ReceiptSessionRow",
     "RequestRows",
@@ -27,7 +31,10 @@ __all__ = [
     "TaskContextRepository",
     "UsageFilters",
     "UsageLogRepository",
+    "UsageRollupRepository",
     "UsageScope",
+    "group_hours",
+    "hour_of",
     "new_usage_row",
     "settled_job_row",
 ]

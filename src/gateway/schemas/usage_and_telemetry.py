@@ -482,7 +482,7 @@ class UsageTotals(BaseModel):
     # allow-list incident read as a pricing misconfiguration.
     unpriced_requests: int = 0
     # Billed input tokens (fresh input plus both cache buckets), normalized via
-    # each row's billing meters where present (see ``_billed_expr``). Unlike
+    # each row's billing meters where present (see ``billed_expr``). Unlike
     # ``prompt_tokens`` this is convention-independent, so cache hit rate
     # (cache_read_tokens / billed_input_tokens) is meaningful across providers.
     billed_input_tokens: int = 0
@@ -549,7 +549,7 @@ class UsageSeriesPoint(BaseModel):
 
     ``tokens`` stays the raw provider-reported total (the field predates the
     composition split and external consumers may read it). The billed
-    composition fields are normalized via billing meters (see ``_billed_expr``):
+    composition fields are normalized via billing meters (see ``billed_expr``):
     ``input_tokens`` includes both cache buckets, so a chart derives fresh input
     as ``max(0, input_tokens - cache_read_tokens - cache_write_tokens)`` and the
     billed total as ``fresh + cache_read + cache_write + output``.

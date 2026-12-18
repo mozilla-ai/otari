@@ -9,13 +9,16 @@ from gateway.core.sql import utc_iso
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
+    Coverage,
     ReceiptRow,
     ServedTraffic,
     TaskBudgetRepository,
     TaskContextRepository,
     UsageFilters,
     UsageLogRepository,
+    UsageRollupRepository,
     UsageScope,
+    hour_of,
 )
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
@@ -135,6 +138,7 @@ class UsageService:
         task_contexts: TaskContextRepository,
         task_budgets: TaskBudgetRepository,
         *,
+        rollup: UsageRollupRepository,
         keys: ApiKeyService,
         users: UserAccess,
     ) -> None:
@@ -142,15 +146,48 @@ class UsageService:
         self._usage_logs = usage_logs
         self._task_contexts = task_contexts
         self._task_budgets = task_budgets
+        self._rollup = rollup
         self._keys = keys
         self._users = users
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
         """Task contexts and the budgets set on them go too, since a repository or branch name can name a person."""
         async with self._uow:
+            # Before the rows move: a refresh pass that read them under the old owner
+            # would write that owner's cells back, and the backfill would never revisit them.
+            await self._rollup.lock()
+            # The rows change hands, so the hours they sit in are built again after.
+            hours = await self._usage_logs.hours_by_workspace(user_ids=user_ids)
             await self._usage_logs.reassign_owner(user_ids, to_user_id)
+            await self._rollup.rebuild_hours(hours)
             await self._task_contexts.delete_for_users(user_ids)
             await self._task_budgets.delete_for_users(user_ids)
+
+    async def refresh_rollup(self, *, now: datetime, settle: timedelta, recent_hours: int, backfill_hours: int) -> None:
+        """Build the hours closed at least ``settle`` ago, and the ``backfill_hours`` before what the rollup covers.
+
+        The last ``recent_hours`` of them are built again every pass, so a row that
+        lands in an hour after it was built is in its cell within a pass. Older
+        history is filled a chunk per pass, newest first, and the coverage moves back
+        with each chunk. Another worker holding the lock means this pass is already
+        being done, so it is skipped.
+        """
+        async with self._uow:
+            if not await self._rollup.try_lock():
+                return
+            through = hour_of(now - settle)
+            coverage = await self._rollup.coverage()
+            recent = through - recent_hours
+            # Back to where the last pass stopped, should the worker have been down for longer.
+            start = recent if coverage is None else min(recent, coverage.through_hour)
+            await self._rollup.rebuild(start, through)
+            covered = start if coverage is None else min(coverage.from_hour, start)
+            oldest = await self._usage_logs.oldest_hour()
+            if oldest is not None and oldest < covered:
+                first = max(oldest, covered - backfill_hours)
+                await self._rollup.rebuild(first, covered)
+                covered = first
+            await self._rollup.set_coverage(Coverage(covered, through))
 
     async def record_task_context(
         self,

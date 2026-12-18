@@ -26516,7 +26516,7 @@ export interface components {
          *
          *     ``tokens`` stays the raw provider-reported total (the field predates the
          *     composition split and external consumers may read it). The billed
-         *     composition fields are normalized via billing meters (see ``_billed_expr``):
+         *     composition fields are normalized via billing meters (see ``billed_expr``):
          *     ``input_tokens`` includes both cache buckets, so a chart derives fresh input
          *     as ``max(0, input_tokens - cache_read_tokens - cache_write_tokens)`` and the
          *     billed total as ``fresh + cache_read + cache_write + output``.
