@@ -783,8 +783,8 @@ for it works against Otari with its base URL changed. `include_raw` and
   the key's provider: `web_search` is the response's `search_tool` and the
   usage row's model, and the key's provider is the usage row's provider, also
   when that provider fails the search. When Otari refuses a search after
-  picking the tool and writes a usage row for the refusal, that row carries the
-  tool's own name and provider.
+  picking a configured tool and writes a usage row for the refusal, that row
+  carries that tool's own name and provider.
 - Where there is no tool to pick (none configured, or several and no default),
   a call that names none still runs on the organization key, as the tool
   `web_search` on the key's provider, with a 30 second timeout.

@@ -1284,9 +1284,9 @@ the deployment's default tool. The request is still checked against the key's
 tool to pick, as `web_search` with a 30 second timeout. The response's
 `search_tool` and the usage row name the search `web_search` on the organization
 key's provider, and it is priced under `otari:web_search`; a usage row Otari
-writes for a search it refuses after picking the tool names the tool. A search
-that names a tool, in the path or in `search_tool_name`, runs on that tool with
-its own key.
+writes for a search it refuses after picking a configured tool names that tool.
+A search that names a tool, in the path or in `search_tool_name`, runs on that
+tool with its own key.
 
 A deployment with no search tool falls back to the search backend the legacy
 settings describe (`web_search_provider` with its key, else `web_search_url`),
