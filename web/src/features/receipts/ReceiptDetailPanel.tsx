@@ -73,12 +73,30 @@ export function ReceiptDetailPanel({
       header: "Session",
       isRowHeader: true,
       cell: (row) => (
-        <span className="flex min-w-0 flex-col">
-          <span className="text-foreground">
-            {formatDateTimeMinutes(row.first_activity)}
-          </span>
+        <span className="flex min-w-0 items-baseline gap-2">
+          {/* Receipts outlive trace capture: with it off there is no page to open. */}
+          {hasTraces ? (
+            <Link
+              to="/traces"
+              search={{
+                start_date: filters.start_date,
+                end_date: filters.end_date,
+                peek: row.trace_id,
+              }}
+              aria-label={`Open the ${formatDateTimeMinutes(row.first_activity)} session in Traces`}
+              className="shrink-0 text-link underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            >
+              {formatDateTimeMinutes(row.first_activity)}
+            </Link>
+          ) : (
+            <span className="shrink-0 text-foreground">
+              {formatDateTimeMinutes(row.first_activity)}
+            </span>
+          )}
           {row.user_alias ? (
-            <span className="truncate text-caption">{row.user_alias}</span>
+            <span className="min-w-0 truncate text-muted">
+              {row.user_alias}
+            </span>
           ) : null}
         </span>
       ),
@@ -95,29 +113,6 @@ export function ReceiptDetailPanel({
       align: "end",
       cell: (row) => money(row.cost),
     },
-    // Receipts outlive trace capture: with it off there is no page to open.
-    ...(hasTraces
-      ? [
-          {
-            id: "trace",
-            header: "",
-            align: "end" as const,
-            cell: (row: ReceiptSession) => (
-              <Link
-                to="/traces"
-                search={{
-                  start_date: filters.start_date,
-                  end_date: filters.end_date,
-                  peek: row.trace_id,
-                }}
-                className="inline-flex shrink-0 items-center text-xs text-link underline pointer-coarse:min-h-11"
-              >
-                Open in Traces
-              </Link>
-            ),
-          },
-        ]
-      : []),
   ]
 
   return (
