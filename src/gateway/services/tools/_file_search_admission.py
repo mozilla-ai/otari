@@ -144,12 +144,13 @@ async def _openai_declarations_left_alone(tools: list[dict[str, Any]], port: Fil
     Raises:
         FileSearchDeclarationError: a declaration names stores of the workspace and stores that are not.
     """
+    declared = [(entry, listed_store_ids(entry)) for entry in tools if declares_openai_file_search(entry)]
+    named = list(dict.fromkeys(store_id for _, ids in declared for store_id in ids or ()))
+    # One lookup for every declaration, however many the request makes.
+    workspace = frozenset() if port is None or not named else await port.owned(named)
     left: set[int] = set()
-    for entry in tools:
-        if not declares_openai_file_search(entry):
-            continue
-        ids = listed_store_ids(entry)
-        owned = frozenset() if port is None or ids is None else await port.owned(ids)
+    for entry, ids in declared:
+        owned = workspace.intersection(ids or ())
         if not owned:
             left.add(id(entry))
         elif ids is not None and len(owned) < len(ids):

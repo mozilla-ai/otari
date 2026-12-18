@@ -1492,3 +1492,25 @@ def test_results_a_guardrail_withheld_from_the_model_never_reach_the_client(
         assert _SENTENCE in text
         assert item["status"] == "completed"
         assert item["results"][0]["text"] == _SENTENCE
+
+
+def test_many_openai_declarations_are_looked_up_in_one_query(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookups: list[list[str]] = []
+    real = VectorStoreService.reachable_store_ids
+
+    async def counted(self: VectorStoreService, caller: Any, store_ids: Any) -> dict[str, bool]:
+        lookups.append(list(store_ids))
+        return await real(self, caller, store_ids)
+
+    monkeypatch.setattr(VectorStoreService, "reachable_store_ids", counted)
+    body = _body(store_id)
+    body["tools"] = [{"type": "file_search", "vector_store_ids": [store_id]} for _ in range(5)]
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert "declare it once" in response.text
+    assert not sent
+    assert len(lookups) == 1
