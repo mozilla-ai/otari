@@ -1524,10 +1524,9 @@ export interface paths {
         };
         /**
          * List Catalog Providers
-         * @description The provider instances offering a model this caller may use, with each one's policy links.
+         * @description List all hosted providers and any other providers with models visible to the caller.
          *
-         *     Read from the same grouped catalog as ``GET /catalog/models``, so a provider
-         *     is listed exactly when that listing shows one of its models.
+         *     Model counts include only models visible in ``GET /catalog/models`` and may be zero.
          */
         get: operations["catalog-list_catalog_providers"];
         put?: never;
@@ -1549,8 +1548,7 @@ export interface paths {
          * Get Catalog Provider
          * @description One provider instance and a page of the models it offers this caller, at the caller's rates.
          *
-         *     An instance offering the caller nothing answers 404, the same as one that
-         *     does not exist, so the route cannot be used to probe for a restricted provider.
+         *     A hosted provider with no visible models returns an empty list.
          */
         get: operations["catalog-get_catalog_provider"];
         put?: never;
@@ -13091,7 +13089,7 @@ export interface components {
         };
         /**
          * CatalogProviderSummary
-         * @description One provider instance offering at least one model the caller may see.
+         * @description One provider instance and its count of models visible to the caller.
          */
         CatalogProviderSummary: {
             /**
@@ -30962,7 +30960,7 @@ export interface operations {
     "catalog-list_catalog_providers": {
         parameters: {
             query?: {
-                /** @description For a signed-in caller, only the providers a request billed to this workspace may call. */
+                /** @description For a signed-in caller, only count models a request billed to this workspace may call. */
                 workspace_id?: string | null;
                 /** @description Number of providers to skip. */
                 skip?: number;

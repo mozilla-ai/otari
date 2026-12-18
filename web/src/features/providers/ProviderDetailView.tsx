@@ -181,7 +181,9 @@ export function ProviderDetailView({
             getRowKey={rowKey}
             mobileLayout="cards"
             emptyContent={
-              <EmptyMessage>This provider offers no models yet.</EmptyMessage>
+              <EmptyMessage>
+                No models are visible in this catalog.
+              </EmptyMessage>
             }
           />
         </TableScrollFrame>
