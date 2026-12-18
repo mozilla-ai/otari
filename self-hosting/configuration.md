@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.78.0/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/v0.79.0/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -127,6 +127,7 @@ the corresponding startup value after the database is available.
 | `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
 | `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
+| `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](https://docs.otari.ai/reference/gateway/vector-stores#search). |
 | `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores (default `true`). Files attached while it is off wait in the queue. See [Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion). |
 | `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](https://docs.otari.ai/reference/gateway/vector-stores#limits). |
@@ -962,7 +963,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.78.0/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/v0.79.0/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1279,20 +1280,20 @@ the stated charge too, rather than recorded with no cost.
 Models page to a visitor with no credential, so a deployment can show what it
 serves before anyone signs up. A visitor sees the configured `providers:`
 instances and any hosted models the deployment serves to every organization,
-priced at the deployment's rates, and never a hosted provider restricted to one
-organization, an organization's
-override, key-scoped allow-list, or usage. A caller who sends a credential is
-served as that caller, valid or not. The setting is off by default and can be
-changed at runtime.
+priced at the deployment's rates, and never models restricted to one
+organization, an organization's overrides, key-scoped allow-lists, or usage.
+A caller who sends a credential is served as that caller, valid or not. The
+setting is off by default and can be changed at runtime.
 
-The same setting publishes the Providers pages: `GET /api/v1/catalog/providers`
-lists every provider instance offering a model the caller may see, with how many,
-and `GET /api/v1/catalog/providers/{name}` lists that instance's models at its own
-rates for the caller. Both are read from the Models catalog, so a provider is
-listed exactly when one of its models is, and an instance the caller may not see
-answers 404. A hosted provider links its own terms of service and privacy policy
-there through its `terms_url` and `privacy_url`, each an absolute `http` or `https`
-address with no username or password; a `providers:` instance has neither.
+The same setting makes the Providers pages public. `GET /api/v1/catalog/providers`
+lists every hosted provider, including disabled providers and those restricted
+to one organization. Visitors can see their instance names, implementations,
+terms of service and privacy links. Other providers appear only when the caller
+can see at least one of their models.
+
+Counts and `GET /api/v1/catalog/providers/{name}` include only models the caller
+can see in the Models catalog, at that caller's rates. A hosted provider with
+no visible models has a count of zero and an empty model list.
 
 Anonymous reads are throttled per client address by
 `public_catalog_rate_limit_per_minute`, sixty a minute by default and its own
@@ -1724,6 +1725,15 @@ file or environment, then to the built-in default.
   together. Default 10. Once it is reached, later rounds no longer offer either
   tool, and a call past it within one round gets a tool error the model can
   recover from.
+- `file_search_call_timeout`: how many seconds one call of the
+  [file search tool](https://docs.otari.ai/reference/gateway/vector-stores#the-file-search-tool) may take over all
+  the vector stores it searches, above 0 and at most 600. Default 60. When it
+  runs out, the model gets what the stores already searched found.
+- `file_search_max_calls`: how many file search calls one request may make, at
+  least 1. Default 10. It is separate from `web_search_max_calls`: changing one
+  does not change the other. Once it is reached, later rounds no longer offer
+  the tool, and a call past it within one round gets a tool error the model can
+  recover from.
 
 A default that names no instance, set in the file or earlier at runtime, is treated
 as unset, with a warning at startup, or from the refresh that first finds it so.
@@ -2122,7 +2132,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.78.0/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/v0.79.0/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team

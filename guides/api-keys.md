@@ -204,7 +204,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.78.0/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.79.0/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -269,7 +269,7 @@ owner can do.
 | `files:write` | Upload and delete files |
 | `batches:read` | List batches and read their results |
 | `batches:write` | Create and cancel batches |
-| `vector-stores:read` | List and read the vector stores the key reaches (shared ones, and its user's private ones) and the files attached to them |
+| `vector-stores:read` | List and read the vector stores the key reaches (shared ones, and its user's private ones) and the files attached to them, and [search](https://docs.otari.ai/reference/gateway/vector-stores#search) them with `files:read` and `inference:run` as well |
 | `vector-stores:write` | Create vector stores, change and delete the ones the key reaches, and attach and remove their files. Deleting deletes the chunks in the workspace's vector database |
 | `web:search` | Search the web, directly or by declaring a search in a model call |
 | `web:fetch` | Fetch a web page, directly or by declaring a fetch in a model call |
@@ -321,7 +321,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.78.0/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.79.0/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page

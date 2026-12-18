@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.78.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.79.0/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -206,7 +206,10 @@ carries neither.
   - Responses: `response.completed`.
 
 The amount is the one the gateway wrote to its own usage
-record, including any gateway-run tool charges, and `pricing_source` names the
+record, including any gateway-run tool charges. A Responses request's file
+search embeddings are billed as usage rows of their own, so they are not in it:
+[`GET /api/v1/usage/requests/{request_id}`](#cost-of-a-failed-or-interrupted-request) gives the
+request's total with them. `pricing_source` names the
 rate that priced the model: `organization` (an organization's override),
 `deployment` (a rate stored on this gateway), `defaults` (the bundled or
 accepted models.dev snapshot), or `reported` (the charge the provider stated,
