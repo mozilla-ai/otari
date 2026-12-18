@@ -59,3 +59,44 @@ def load_projects(path: Path | None = None) -> dict[str, Project]:
             raise ProjectError(f"{path}: project {project_id}: {directory} is not a directory")
         projects[project_id] = Project(project_id, resolved)
     return projects
+
+
+def _entries(path: Path) -> tuple[dict[str, object], dict[str, object]]:
+    document: object = {}
+    if path.is_file():
+        try:
+            document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError as exc:
+            raise ProjectError(f"{path} is not valid YAML") from exc
+    if not isinstance(document, dict):
+        raise ProjectError(f"{path} is not a mapping")
+    entries = document.setdefault("projects", {})
+    if not isinstance(entries, dict):
+        raise ProjectError(f"{path}: 'projects' maps a project id to a directory")
+    return document, entries
+
+
+def add_project(project_id: str, directory: Path, path: Path | None = None) -> Project:
+    """Rewriting the file drops its comments; every other entry and key is kept."""
+    path = path or config_path()
+    if not _PROJECT_ID.fullmatch(project_id):
+        raise ProjectError(f"project id {project_id!r} is not letters, digits, '_' or '-'")
+    resolved = directory.expanduser().resolve()
+    if not resolved.is_dir():
+        raise ProjectError(f"{directory} is not a directory")
+    document, entries = _entries(path)
+    entries[project_id] = str(resolved)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return Project(project_id, resolved)
+
+
+def remove_project(project_id: str, path: Path | None = None) -> bool:
+    path = path or config_path()
+    if not path.is_file():
+        return False
+    document, entries = _entries(path)
+    if entries.pop(project_id, None) is None:
+        return False
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return True

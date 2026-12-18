@@ -2097,6 +2097,20 @@ def pi_environment() -> dict[str, str]:
     return env
 
 
+def remote_agent_problem(tool: str) -> str | None:
+    """Why ``tool`` cannot use Otari here, or None once `otari setup` connected it. Reads local state only."""
+    manifest, key = _connection()
+    if not manifest.get("url") or key is None:
+        return "Otari is not set up on this machine. Run: otari setup"
+    if tool == "pi" and not _pi_otari_present():
+        return "pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup"
+    if tool == "codex":
+        profile = _codex_profile()
+        if profile.is_symlink() or not profile.is_file():
+            return "Codex is not set up for Otari on this machine. Run: otari setup"
+    return None
+
+
 def codex_remote_home() -> Path:
     """A Codex home for Otari Remote holding only the profile ``otari setup`` wrote for Codex, so the
     Codex it runs uses Otari with this machine's key and cannot reach the user's own Codex login. A

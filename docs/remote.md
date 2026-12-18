@@ -63,6 +63,14 @@ folder the link pointed to then. Check the list with:
 otari runner projects
 ```
 
+Or edit it from the command line. Rewriting the file this way drops its
+comments, and a running runner offers the change once it restarts:
+
+```bash
+otari runner projects add my-app ~/src/my-app
+otari runner projects remove docs-site
+```
+
 ### Make a runner key
 
 The runner signs in with one of your API keys that has the `remote:run` scope.
@@ -82,13 +90,38 @@ otari runner start --url https://otari.example.com --agent pi --agent codex
 
 | Option | What it does |
 | --- | --- |
-| `--url` | The gateway's base URL. Defaults to `OTARI_URL`, then `http://localhost:8000`. |
-| `--agent` | An agent to offer: `pi` (the default), `codex`, or `fake`. Repeat it to offer several. |
-| `--label` | The name clients show for this runner. Defaults to the machine's name. |
+| `--url` | The gateway's base URL. Defaults to `OTARI_URL`, then the saved one, then `http://localhost:8000`. |
+| `--agent` | An agent to offer: `pi`, `codex`, or `fake`. Repeat it to offer several. Defaults to the saved ones, then `pi`. |
+| `--label` | The name clients show for this runner. Defaults to the saved one, then the machine's name. |
 | `--allow-http` | Send the key over plain HTTP to a gateway on another machine. Without it, the runner refuses `http://` unless the gateway is on this machine. |
 
 Leave it running. It reconnects by itself when the gateway restarts or the
 network drops, and it keeps the same runner id across restarts. Ctrl-C stops it.
+
+To start it without options, save them once. `--key-stdin` asks for the key
+without showing it, or reads it from a pipe, and stores it in your macOS
+Keychain (in a private file on other systems):
+
+```bash
+otari runner configure --url https://otari.example.com --agent pi --agent codex --key-stdin
+otari runner start
+```
+
+An option given to `otari runner start`, or `OTARI_RUNNER_KEY`, still wins over
+what was saved.
+
+### Check and install agents
+
+`otari runner status` shows the gateway, whether a key is stored, the projects,
+and each agent: whether it is installed, whether it uses Otari, and what is
+missing. `--json` prints the same as one object, for scripts and apps.
+
+To install an agent with its upstream installer (npm), then connect it to Otari:
+
+```bash
+otari runner agents install codex
+otari setup --tool codex
+```
 
 Each agent has its own rules:
 
