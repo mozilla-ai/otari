@@ -27268,7 +27268,7 @@ export interface components {
             has_more: boolean;
             /**
              * Incomplete
-             * @description Otari's own: true when more chunks may match than are returned, because the search reached the 200 chunks it looks at before finding max_num_results, or a file was ingested again while it ran.
+             * @description Otari's own: true when more chunks may match than are returned, because the search reached the 200 chunks it looks at before finding max_num_results, or a file the filter still selects was ingested again while it ran.
              * @default false
              */
             incomplete: boolean;

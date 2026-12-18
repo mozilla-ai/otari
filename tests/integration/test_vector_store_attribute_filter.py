@@ -301,10 +301,11 @@ def test_numbers_a_filter_may_name_never_match_a_neighbor_and_tiny_stored_ones_m
     """SQLite reads some numbers nearer to 0 than about 1e-84 as their neighbor, so two such numbers compare equal."""
     tiny = [-4.462095865269501e-308, -4.462095865269502e-308, -5.7396506427929306e-294, -5.73965064279293e-294]
     edge = [1e-50, math.nextafter(1e-50, 1), -0.1, math.nextafter(-0.1, 0), 123456.789, math.nextafter(123456.789, 0)]
-    rows = {repr(value): {"k": value} for value in [*tiny, *edge, 5e-324, 0.0]}
+    rows = {repr(value): {"k": value} for value in [*tiny, *edge, 5e-324, 0.0, 0]}
     asked: dict[str, SearchFilter] = {repr(value): _eq("k", value) for value in edge}
     asked["zero"] = _eq("k", 0)
+    asked["negative zero"] = _eq("k", -0.0)
     for search_filter in asked.values():
         check_filter(search_filter)
-    expected = {repr(value): [repr(value)] for value in edge} | {"zero": ["0.0"]}
+    expected = {repr(value): [repr(value)] for value in edge} | {"zero": ["0", "0.0"], "negative zero": ["0", "0.0"]}
     assert _select(database, rows, asked) == expected

@@ -1725,3 +1725,22 @@ def test_search_waits_on_nobody_who_holds_the_store_its_files_or_its_connection(
             test_db.rollback()
     assert response.status_code == 200, response.text
     assert len(response.json()["data"]) == 1
+
+
+def test_a_filter_number_that_decodes_to_zero_is_zero(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """JSON numbers too small for a float arrive as 0 before any check sees them."""
+    zero, _ = _add_file(test_db, fake_db, store, [Chunk("zero", 0.9)], attributes={"n": 0})
+    _add_file(test_db, fake_db, store, [Chunk("one", 0.8)], attributes={"n": 1})
+    headers = {**api_key_header, "Content-Type": "application/json"}
+    for literal in ("1e-324", "-1e-324", "0.0"):
+        body = f'{{"query": "q", "search_mode": "vector", "filters": {{"type": "eq", "key": "n", "value": {literal}}}}}'
+        response = client.post(f"{_STORES}/{store}/search", content=body, headers=headers)
+        assert response.status_code == 200, response.text
+        assert [hit["file_id"] for hit in response.json()["data"]] == [zero]

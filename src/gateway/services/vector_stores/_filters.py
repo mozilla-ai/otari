@@ -18,6 +18,7 @@ MAX_IN_VALUES = 100
 # would match different files.
 _NUMBER_BOUND = 2**53
 # Nearer to 0 than this, SQLite reads some numbers as their neighbor, so two different numbers would match each other.
+# A JSON number too small for a float has already been read as 0, and matches 0 on both databases.
 _NUMBER_FLOOR = 1e-50
 
 
