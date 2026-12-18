@@ -379,8 +379,8 @@ class CallerIdentityPublic(SQLModel):
     ``email`` and ``full_name`` are nullable for opposite reasons. A local
     operator identity has no address, because first boot provisions it with a
     name and nothing to sign in with but the master key; an account created
-    without a name has none until its holder supplies one. So a shell has to be
-    ready to draw either one alone.
+    without a name has none until its holder or their sign-in provider supplies
+    one. So a shell has to be ready to draw either one alone.
     """
 
     user_id: uuid.UUID

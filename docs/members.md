@@ -272,9 +272,10 @@ link, the response hands it to the admin on the terms **Delivery** above sets,
 and they can open it as the invitee; what survives is the record that the
 invitation existed.
 
-**Accepting is what admits an invitee.** Until then the invitee holds no
-membership, so there is nothing for an owner or admin to restore, and accepting
-is also what grants the workspaces the invitation offered. A member whose invitation offered no workspace cannot own an
+**Accepting is what admits an invitee.** Sending an invitation creates no
+membership and changes none, so a first invitation leaves nothing for an owner
+or admin to restore, and accepting is also what grants the workspaces the
+invitation offered. A member whose invitation offered no workspace cannot own an
 API key until a manager gives them one from
 [Manage existing members](#manage-existing-members); an owner or admin reaches
 every workspace anyway, as
@@ -327,9 +328,6 @@ so it is deliberately limited.
 - **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
-- **Other organizations cannot add or invite** an
-  address at a proven domain while its proof is current. Only a deployment
-  operator can.
 
 A proof expires after the deployment's set time, since domains change hands.
 Otari does not re-check DNS between verifications, so until then a transferred

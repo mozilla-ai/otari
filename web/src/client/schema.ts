@@ -5022,7 +5022,7 @@ export interface paths {
          * @description Restore a member an owner or admin removed. Organization owners and admins only.
          *
          *     Refused with 409 for a membership that anything other than a removal by an owner or admin
-         *     ended. A membership that has not ended is returned unchanged.
+         *     ended. A membership that has not ended, and that the caller may manage, is returned unchanged.
          */
         post: operations["organizations-restore_active_organization_member"];
         delete?: never;
@@ -12457,8 +12457,8 @@ export interface components {
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
          *     name and nothing to sign in with but the master key; an account created
-         *     without a name has none until its holder supplies one. So a shell has to be
-         *     ready to draw either one alone.
+         *     without a name has none until its holder or their sign-in provider supplies
+         *     one. So a shell has to be ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**

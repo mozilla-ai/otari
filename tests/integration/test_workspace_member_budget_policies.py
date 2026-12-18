@@ -55,8 +55,6 @@ from .tenancy_helpers import (
 
 pytestmark = pytest.mark.asyncio
 
-# Closed signup and no mail, whatever the environment says, so an unsent accept link is always returned.
-
 
 async def _member_budget(
     db: AsyncSession, member_id: uuid.UUID, *, provider_key_id: str | None = None
