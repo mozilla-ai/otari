@@ -1041,7 +1041,9 @@ missing, and `failed` when no store was searched: every store
 failed, or the call was refused. Its `results` (each
 hit's `file_id`, `filename`, `score`, `text` and `attributes`) are filled only
 when `include` lists `file_search_call.results`; that value is never sent to the
-provider. A stream announces each call with `response.output_item.added` (the item
+provider. When a guardrail on `tool_results` withholds a call's passages from the model,
+the item is `failed` and carries no `results`, so the client never gets what the
+model was kept from. A stream announces each call with `response.output_item.added` (the item
 `in_progress`, without results),
 `response.file_search_call.in_progress`, `response.file_search_call.searching`,
 `response.file_search_call.completed` (only when the status is `completed`) and
