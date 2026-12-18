@@ -400,11 +400,11 @@ class SandboxBackend:
                 await self._containers.record(self.lease)
             except Exception:  # noqa: BLE001 - bookkeeping must not fail a completed run
                 logger.warning("could not record container lease %s", self.lease.container_id, exc_info=True)
-        elif self._resume is not None:
-            # Resumed and not held: nothing records a lease, so the admission claim is handed back
-            # here rather than waiting out its TTL.
+                self.lease = None
+        if self.lease is None and self._resume is not None:
+            # Without a successful upsert the admission claim would otherwise last until its TTL.
             try:
-                await self._containers.release(self._resume.container_id)
+                await self._containers.release(self._resume)
             except Exception:  # noqa: BLE001 - the claim expires on its own either way
                 logger.warning("could not release container claim %s", self._resume.container_id, exc_info=True)
 
@@ -525,7 +525,7 @@ def _flatten_result_block(
         parts.append(f"return_code: {content.return_code}")
     # A reference with no name was never fetched, so there is nothing the model could do with it.
     listed = [ref.filename for ref in content.content if ref.filename]
-    listed += [name for name in [*produced, *file_ids] if name not in listed]
+    listed = list(dict.fromkeys([*listed, *produced, *file_ids]))
     if listed:
         names = [f"{name} (file_id: {file_ids[name]})" if name in file_ids else name for name in listed]
         parts.append("files: " + ", ".join(names))

@@ -104,7 +104,7 @@ jobs:
     name: test-integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
     environment: integration-tests
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

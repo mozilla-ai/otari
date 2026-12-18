@@ -104,6 +104,8 @@ export function mockApi(
     // The caller's organization role; the default is the owner the operator is.
     role?: string
     members?: OrganizationMember[]
+    // The signed-in person's identity id, which the context's `caller` carries.
+    callerId?: string
     // The trace explorer's reads: one page of sessions, and the one that opens.
     traces?: TraceSummary[]
     traceDetail?: TraceDetail
@@ -263,7 +265,14 @@ export function mockApi(
       }
       if (url.includes(`${API_ROOT}/organizations/me/members`)) {
         const members = opts.members ?? []
-        return jsonResponse({ data: members, total: members.length })
+        const asked = new URL(url, "http://localhost").searchParams
+        const limit = Number(asked.get("limit") ?? members.length)
+        const skip = Number(asked.get("skip") ?? 0)
+        return jsonResponse({
+          data: members.slice(skip, skip + limit),
+          count: members.length,
+          total: members.length,
+        })
       }
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return jsonResponse({
@@ -278,6 +287,7 @@ export function mockApi(
             created_at: new Date().toISOString(),
             updated_at: null,
           },
+          ...(opts.callerId ? { caller: { user_id: opts.callerId } } : {}),
           deployment_operator: opts.deploymentOperator ?? true,
           provider_key_encryption_available: true,
           workspaces: opts.workspace

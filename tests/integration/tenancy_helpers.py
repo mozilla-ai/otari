@@ -55,7 +55,7 @@ def membership_writes(db: AsyncSession) -> MembershipWrites:
 NO_TERMS = InvitationClaimSettings(terms_url=None)
 
 # No invitation mail limit, for a test that is not about it.
-NO_MAIL_LIMIT = InvitationMailLimit(None, per_organization=None, per_address=None)
+NO_MAIL_LIMIT = InvitationMailLimit(None, per_address=None)
 
 
 class _NoBlockedAddresses:

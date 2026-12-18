@@ -1,16 +1,38 @@
+import functools
+import math
+import operator
 import uuid
-from collections.abc import Collection, Mapping
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, String, and_, case, func, null, or_, select, tuple_, union_all, update
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Integer,
+    Select,
+    String,
+    and_,
+    bindparam,
+    case,
+    delete,
+    func,
+    null,
+    or_,
+    select,
+    tuple_,
+    union_all,
+    update,
+)
 from sqlalchemy import cast as sa_cast
 from sqlalchemy import literal as sa_literal
 from sqlalchemy import literal_column as sa_literal_column
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import Subquery
 
 from gateway.core.metered_pricing import ChargeLine
@@ -24,7 +46,7 @@ from gateway.core.sql import (
 )
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import MIN_THROUGHPUT_TOKENS
-from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
+from gateway.models.usage import ROLLUP_NO_STATUS_CODE, ROLLUP_NONE, SERVED_HERE_SLUG, UsageLog
 from gateway.repositories.base_repository import BaseRepository
 from gateway.schemas.usage_and_telemetry import (
     ANY_TOOL,
@@ -258,9 +280,9 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
         # for the dashboard's batched page lookup.
         conditions.append(match_any(UsageLog.request_group_id, filters.request_group_id))
     if filters.priced is True:
-        conditions.append(~_needs_pricing_expr())
+        conditions.append(~needs_pricing_expr())
     elif filters.priced is False:
-        conditions.append(_needs_pricing_expr())
+        conditions.append(needs_pricing_expr())
     if filters.tool is not None:
         conditions.append(_tool_used_expr(filters.tool, dialect))
     if filters.counts_toward_budget is not None:
@@ -270,7 +292,7 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
     return conditions
 
 
-def _deployment_paid_cost_expr() -> Any:
+def deployment_paid_cost_expr() -> Any:
     return func.coalesce(UsageLog.deployment_paid_cost, case((UsageLog.deployment_paid, UsageLog.cost), else_=None))
 
 
@@ -303,14 +325,14 @@ def _request_count_expr(status_filter: str | None = None) -> Any:
     return func.coalesce(func.sum(case((UsageLog.status != "absorbed", 1), else_=0)), 0)
 
 
-def _billed_expr(meter: str, fallback: Any) -> Any:
+def billed_expr(meter: str, fallback: Any) -> Any:
     """Providers disagree on whether cache tokens are counted inside prompt_tokens, so
     billing_meters is preferred, falling back to the raw column.
     """
     return func.coalesce(UsageLog.billing_meters[meter].as_integer(), fallback, 0)
 
 
-def _needs_pricing_expr() -> ColumnElement[bool]:
+def needs_pricing_expr() -> ColumnElement[bool]:
     """A row whose cost came only from tool calls with no token meters still needs pricing; a cost
     with no meters at all was priced before meters existed.
     """
@@ -357,11 +379,11 @@ def _tool_used_expr(tool: str, dialect: str) -> ColumnElement[bool]:
 
 
 def _billed_input_sum() -> Any:
-    return func.coalesce(func.sum(_billed_expr("total_input_tokens", UsageLog.prompt_tokens)), 0)
+    return func.coalesce(func.sum(billed_expr("total_input_tokens", UsageLog.prompt_tokens)), 0)
 
 
 def _billed_output_sum() -> Any:
-    return func.coalesce(func.sum(_billed_expr("completion_tokens", UsageLog.completion_tokens)), 0)
+    return func.coalesce(func.sum(billed_expr("completion_tokens", UsageLog.completion_tokens)), 0)
 
 
 def _totals_aggregates(status_filter: str | None) -> list[Any]:
@@ -379,13 +401,13 @@ def _totals_aggregates(status_filter: str | None) -> list[Any]:
         # serve would make a recovering policy look slower.
         func.avg(case((UsageLog.status != "absorbed", UsageLog.latency_ms))).label("avg_latency_ms"),
         func.coalesce(
-            func.sum(case(((UsageLog.status == "success") & _needs_pricing_expr(), 1), else_=0)),
+            func.sum(case(((UsageLog.status == "success") & needs_pricing_expr(), 1), else_=0)),
             0,
         ).label("unpriced_requests"),
         _billed_input_sum().label("billed_input_tokens"),
         _billed_output_sum().label("billed_output_tokens"),
         func.coalesce(func.sum(UsageLog.reasoning_tokens), 0).label("reasoning_tokens"),
-        func.coalesce(func.sum(_deployment_paid_cost_expr()), 0.0).label("deployment_paid_cost"),
+        func.coalesce(func.sum(deployment_paid_cost_expr()), 0.0).label("deployment_paid_cost"),
     ]
 
 
@@ -420,8 +442,8 @@ def session_usage(filters: UsageFilters, scope: UsageScope, dialect: str) -> Sub
             UsageLog.user_id.label("user_id"),
             UsageLog.cost.label("cost"),
             (
-                func.coalesce(_billed_expr("total_input_tokens", UsageLog.prompt_tokens), 0)
-                + func.coalesce(_billed_expr("completion_tokens", UsageLog.completion_tokens), 0)
+                func.coalesce(billed_expr("total_input_tokens", UsageLog.prompt_tokens), 0)
+                + func.coalesce(billed_expr("completion_tokens", UsageLog.completion_tokens), 0)
             ).label("tokens"),
             case((UsageLog.status != "absorbed", 1), else_=0).label("requests"),
         )
@@ -434,13 +456,177 @@ def session_usage(filters: UsageFilters, scope: UsageScope, dialect: str) -> Sub
     )
 
 
+HOUR_S = 3600
+
+
+def usage_hour(dialect: str) -> Any:
+    """Hours since the Unix epoch of a usage row's timestamp, in UTC, as an integer."""
+    if dialect == "sqlite":
+        # Seconds dropped first: SQLite's ``strftime('%s')`` rounds a fractional
+        # second up on some versions, which would put :59:59.999999 in the next hour.
+        minute = func.strftime("%Y-%m-%d %H:%M:00", UsageLog.timestamp)
+        seconds = sa_cast(func.strftime("%s", minute), Integer)
+        # SQLite's integer division truncates toward zero, so a time before 1970 is floored by hand.
+        return (seconds - (seconds % HOUR_S + HOUR_S) % HOUR_S) // HOUR_S
+    return sa_cast(func.floor(func.extract("epoch", UsageLog.timestamp) / HOUR_S), BigInteger)
+
+
+def hour_of(timestamp: datetime) -> int:
+    """The hour ``usage_hour`` gives a row with this timestamp, for a row already in hand."""
+    return math.floor(cast(datetime, utc_bound(timestamp)).timestamp()) // HOUR_S
+
+
+def _sum(expr: Any, zero: Any = 0) -> Any:
+    return func.coalesce(func.sum(expr), zero)
+
+
+# The columns that tell one cell from another; every other ``usage_hourly`` column is a sum.
+CELL_KEY = (
+    "workspace_id",
+    "hour",
+    "cell_key",
+    "model",
+    "provider",
+    "user_id",
+    "api_key_id",
+    "source",
+    "endpoint",
+    "status",
+    "status_code",
+    "counts_toward_budget",
+    "deployment_paid",
+)
+
+
+def _cell_key(dialect: str, values: Sequence[Any]) -> Any:
+    """``values`` as one string, each prefixed by its length so no two sets of values join alike."""
+    parts: list[Any] = []
+    for value in values:
+        text = sa_cast(value, String)
+        parts.extend([sa_cast(func.length(text), String), sa_literal(":"), text])
+    joined = functools.reduce(operator.add, parts)
+    return func.md5(joined) if dialect == "postgresql" else joined
+
+
+def usage_cells(
+    dialect: str,
+    *,
+    by_ids: bool = False,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    workspace_ids: Collection[uuid.UUID] | None = None,
+) -> Select[Any]:
+    """The matching usage rows summed by their ``usage_hourly`` cell, labeled as its columns, in key order.
+
+    Absent key values read as the rollup's stand-ins, and every measure is a plain
+    sum of the per-row expressions the summaries read, so a cell built here and a
+    summary over the same rows agree. Ordered so two writers upserting overlapping
+    cells lock them in the same order rather than deadlocking on each other.
+    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution.
+    """
+    described: list[tuple[str, Any]] = [
+        ("model", func.coalesce(UsageLog.model, ROLLUP_NONE)),
+        ("provider", func.coalesce(UsageLog.provider, ROLLUP_NONE)),
+        ("user_id", func.coalesce(UsageLog.user_id, ROLLUP_NONE)),
+        ("api_key_id", func.coalesce(UsageLog.api_key_id, ROLLUP_NONE)),
+        ("source", UsageLog.source),
+        ("endpoint", func.coalesce(UsageLog.endpoint, ROLLUP_NONE)),
+        ("status", UsageLog.status),
+        ("status_code", func.coalesce(UsageLog.status_code, ROLLUP_NO_STATUS_CODE)),
+        ("counts_toward_budget", UsageLog.counts_toward_budget),
+        ("deployment_paid", UsageLog.deployment_paid),
+    ]
+    key: list[tuple[str, Any]] = [
+        ("workspace_id", UsageLog.workspace_id),
+        ("hour", usage_hour(dialect)),
+        ("cell_key", _cell_key(dialect, [expr for _, expr in described])),
+        *described,
+    ]
+    measures: list[tuple[str, Any]] = [
+        ("rows", func.count()),
+        ("cost", _sum(UsageLog.cost, 0.0)),
+        ("prompt_tokens", _sum(UsageLog.prompt_tokens)),
+        ("completion_tokens", _sum(UsageLog.completion_tokens)),
+        ("total_tokens", _sum(UsageLog.total_tokens)),
+        ("cache_read_tokens", _sum(UsageLog.cache_read_tokens)),
+        ("cache_write_tokens", _sum(UsageLog.cache_write_tokens)),
+        ("cache_write_1h_tokens", _sum(UsageLog.cache_write_1h_tokens)),
+        ("reasoning_tokens", _sum(UsageLog.reasoning_tokens)),
+        ("billed_input_tokens", _sum(billed_expr("total_input_tokens", UsageLog.prompt_tokens))),
+        ("billed_output_tokens", _sum(billed_expr("completion_tokens", UsageLog.completion_tokens))),
+        ("billed_cache_read_tokens", _sum(billed_expr("cache_read_tokens", UsageLog.cache_read_tokens))),
+        ("billed_cache_write_tokens", _sum(billed_expr("cache_write_tokens", UsageLog.cache_write_tokens))),
+        ("latency_ms_sum", _sum(UsageLog.latency_ms)),
+        ("latency_ms_count", func.count(UsageLog.latency_ms)),
+        ("needs_pricing", _sum(case((needs_pricing_expr(), 1), else_=0))),
+        ("deployment_paid_cost", _sum(deployment_paid_cost_expr(), 0.0)),
+    ]
+    where: list[ColumnElement[bool]] = []
+    if by_ids:
+        where.append(UsageLog.id.in_(bindparam("ids", expanding=True)))
+    if start is not None:
+        where.append(UsageLog.timestamp >= start)
+    if end is not None:
+        where.append(UsageLog.timestamp < end)
+    if workspace_ids is not None:
+        where.append(UsageLog.workspace_id.in_(list(workspace_ids)))
+    group = [expr for _, expr in key]
+    return (
+        select(*(expr.label(name) for name, expr in [*key, *measures])).where(*where).group_by(*group).order_by(*group)
+    )
+
+
+def group_hours(rows: Iterable[Any]) -> dict[uuid.UUID, list[int]]:
+    """``(workspace_id, hour)`` pairs gathered per workspace."""
+    hours: dict[uuid.UUID, list[int]] = defaultdict(list)
+    for workspace_id, hour in rows:
+        hours[workspace_id].append(int(hour))
+    return dict(hours)
+
+
 class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
-    def __init__(self, uow: UnitOfWork) -> None:
-        super().__init__(uow, UsageLog)
+    def __init__(self, db: AsyncSession | UnitOfWork) -> None:
+        super().__init__(db, UsageLog)
+
+    async def hours_by_workspace(
+        self, *, user_ids: Collection[str] | None = None, conditions: Sequence[ColumnElement[bool]] = ()
+    ) -> dict[uuid.UUID, list[int]]:
+        """Per workspace, the hours holding a usage row of these users or matching ``conditions``."""
+        where = list(conditions)
+        if user_ids is not None:
+            if not user_ids:
+                return {}
+            where.append(UsageLog.user_id.in_(list(user_ids)))
+        hour = usage_hour(dialect_name(self.db))
+        rows = await self.db.execute(
+            select(UsageLog.workspace_id, hour).where(*where).group_by(UsageLog.workspace_id, hour)
+        )
+        return group_hours(rows.all())
+
+    async def oldest_hour(self) -> int | None:
+        """The hour of the oldest usage row, or None when there is none."""
+        # SQLite hands the instant back without its offset, so it is pinned to UTC
+        # before it is read as seconds.
+        oldest = utc_bound((await self.db.execute(select(func.min(UsageLog.timestamp)))).scalar_one_or_none())
+        if oldest is None:
+            return None
+        return hour_of(oldest)
 
     async def add(self, row: UsageLog) -> None:
         self.db.add(row)
         await self.db.flush()
+
+    async def delete_rows(self, conditions: Sequence[ColumnElement[bool]]) -> list[tuple[uuid.UUID, int]]:
+        """Delete the rows matching ``conditions``, giving each deleted row's workspace and hour.
+
+        Read from the rows the statement itself removed, so a row another transaction
+        committed after the selection was read still has its hour rebuilt.
+        """
+        hour = usage_hour(dialect_name(self.db))
+        deleted = await self.db.execute(
+            delete(UsageLog).where(*conditions).returning(UsageLog.workspace_id, hour.label("hour"))
+        )
+        return [(row[0], int(row[1])) for row in deleted.all()]
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
         """The caller's tags, session label, provider-facing end-user identifier and upstream error
@@ -807,8 +993,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                     _request_count_expr(filters.status),
                     func.coalesce(func.sum(case((UsageLog.status == "error", 1), else_=0)), 0),
                     _billed_input_sum(),
-                    func.coalesce(func.sum(_billed_expr("cache_read_tokens", UsageLog.cache_read_tokens)), 0),
-                    func.coalesce(func.sum(_billed_expr("cache_write_tokens", UsageLog.cache_write_tokens)), 0),
+                    func.coalesce(func.sum(billed_expr("cache_read_tokens", UsageLog.cache_read_tokens)), 0),
+                    func.coalesce(func.sum(billed_expr("cache_write_tokens", UsageLog.cache_write_tokens)), 0),
                     _billed_output_sum(),
                 )
                 .where(*usage_conditions(filters, scope, dialect_name(self.db)))

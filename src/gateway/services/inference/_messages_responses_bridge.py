@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from any_llm import AnyLLM, LLMProvider
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import ProviderError, UnsupportedParameterError
 from any_llm.types.messages import (
     ContentBlockDeltaEvent,
     ContentBlockStartEvent,
@@ -640,10 +640,9 @@ def message_from_response(response: dict[str, Any], *, instance: str) -> Message
     )
 
 
-class ResponsesStreamFailedError(Exception):
+class ResponsesStreamFailedError(ProviderError):
     def __init__(self, event_type: str, code: str | None) -> None:
-        super().__init__(f"{event_type} ({code})" if code else event_type)
-        self.code = code
+        super().__init__(f"{event_type} ({code})" if code else event_type, code=code)
 
 
 def _stream_error_code(event: dict[str, Any]) -> str | None:

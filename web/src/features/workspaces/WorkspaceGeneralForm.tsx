@@ -170,8 +170,8 @@ export function WorkspaceGeneralForm({
               onChange={setBudgetId}
             />
             <span className="text-caption">
-              Each member gets their own allowance of this budget. A change
-              applies to members who join afterwards.
+              Each person added to this workspace gets their own allowance of
+              this budget. A change applies to people added afterwards.
               {selectedBudget === NO_DEFAULT ? null : ` ${DEFAULT_LIMIT_REACH}`}
             </span>
           </>

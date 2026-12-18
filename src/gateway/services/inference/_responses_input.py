@@ -10,6 +10,30 @@ from gateway.log_config import logger
 from gateway.services.inference._responses_bridge import REASONING_ITEM_ID_PREFIX
 from gateway.services.tools import CODE_INTERPRETER_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX
 
+OMIT_REASONING_EFFORT_HEADER = "Otari-Omit-Reasoning-Effort"
+
+
+def apply_reasoning_preference(fields: dict[str, Any], omit_effort: str | None) -> None:
+    if not omit_effort or omit_effort.strip().lower() != "true":
+        return
+    _remove_effort(fields)
+    if isinstance(extra := fields.get("extra_body"), dict):
+        body = extra.copy()
+        _remove_effort(body)
+        if body:
+            fields["extra_body"] = body
+        else:
+            fields.pop("extra_body")
+
+
+def _remove_effort(fields: dict[str, Any]) -> None:
+    fields.pop("reasoning_effort", None)
+    if isinstance(reasoning := fields.get("reasoning"), dict) and "effort" in reasoning:
+        if remaining := {key: value for key, value in reasoning.items() if key != "effort"}:
+            fields["reasoning"] = remaining
+        else:
+            fields.pop("reasoning")
+
 
 def _is_gateway_minted(item: Any, item_type: str, id_prefix: str) -> bool:
     if not isinstance(item, dict) or item.get("type") != item_type:

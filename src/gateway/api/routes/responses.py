@@ -74,8 +74,10 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     InvocationClassifier,
     UpstreamFailure,
+    apply_reasoning_preference,
     bind_upstream_user,
     call_responses,
     provider_failure,
@@ -101,8 +103,10 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    adjust_omitted_search_choice,
     provider_code_containers,
     provider_web_searches,
+    responses_search_defaults,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
@@ -540,6 +544,7 @@ async def create_response(
         code_execution_header=raw_request.headers.get(CODE_EXECUTION_HEADER),
         web_fetch_header=raw_request.headers.get(WEB_FETCH_HEADER),
         web_search_header=raw_request.headers.get(WEB_SEARCH_HEADER),
+        search_defaults=responses_search_defaults(raw_request.headers, request_body.tools, request_body.tool_choice),
     )
 
     try:
@@ -658,6 +663,8 @@ async def create_response(
             remaining_user_tools=tools.remaining_user_tools,
             web_search_declared_name=tools.web_search_declared_name,
         )
+        if tools.omitted_search:
+            adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal
@@ -680,15 +687,20 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
-    prepare_kwargs = None
+    copy_files = None
     if interpreter_inputs:
         assert files is not None and config.provider_account_pepper is not None
-        prepare_kwargs = interpreter_copies_step(
+        copy_files = interpreter_copies_step(
             files=files,
             inputs=interpreter_inputs,
             accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
             render=partial(domain_error, _ADAPTER),
         )
+
+    async def prepare_kwargs(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        apply_reasoning_preference(kwargs, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
+        return await copy_files(instance, kwargs) if copy_files is not None else kwargs
+
     stream = bool(request_body.stream)
 
     if stream:

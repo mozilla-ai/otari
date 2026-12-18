@@ -25,6 +25,7 @@ import type {
   OrganizationDomain,
   OrganizationGuardrail,
   OrganizationGuardrailDefinition,
+  OrganizationInvitation,
   OrganizationMember,
   OrganizationPricingOverride,
   OrganizationSpendCeiling,
@@ -35,7 +36,6 @@ import type {
   OrgProviderKey,
   OrgProviderModel,
   OwnSpendCeiling,
-  PendingOrganizationInvitation,
   PricingResponse,
   Receipt,
   ReceiptDetail,
@@ -44,6 +44,7 @@ import type {
   ScopedBudget,
   SubagentSavings,
   SubagentSavingsTotals,
+  TaskBudget,
   UpdateCheckStatus,
   UsageTotals,
   User,
@@ -315,23 +316,22 @@ export function callerOrganizationMembership(
 }
 
 /**
- * One invitation waiting on the caller, as their own inbox lists it.
+ * One invitation this organization has sent and nobody has answered.
  *
- * A second organization by default, because that is the case the inbox exists
- * for: an identity already active somewhere, invited elsewhere.
+ * Offered by default, because a refusal is the case a test says out loud.
  */
-export function pendingOrganizationInvitation(
-  overrides: Partial<PendingOrganizationInvitation> = {},
-): PendingOrganizationInvitation {
+export function organizationInvitation(
+  overrides: Partial<OrganizationInvitation> = {},
+): OrganizationInvitation {
   return {
-    organization_member_id: "44444444-4444-4444-4444-444444444444",
-    invitation_id: "55555555-5555-5555-5555-555555555555",
-    organization_id: "99999999-9999-9999-9999-999999999999",
-    organization_name: "Research",
+    id: "55555555-5555-5555-5555-555555555555",
     email: "invitee@example.com",
     role: "member",
-    expires_at: "2026-01-08T00:00:00Z",
+    state: "pending",
     created_at: "2026-01-01T00:00:00Z",
+    expires_at: "2026-01-08T00:00:00Z",
+    resend: { available_at: null, refusal: null },
+    workspaces: [],
     ...overrides,
   }
 }
@@ -1344,6 +1344,18 @@ export function receipt(overrides: Partial<Receipt> = {}): Receipt {
     tokens: 12_000,
     first_activity: "2026-12-10T09:00:00+00:00",
     last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** The signed-in person's budget for a branch: $5 set by them, $1.50 spent. */
+export function taskBudget(overrides: Partial<TaskBudget> = {}): TaskBudget {
+  return {
+    spent_usd: 1.5,
+    limit_usd: 5,
+    source: "set",
+    suggested_usd: null,
+    history_tasks: 0,
     ...overrides,
   }
 }

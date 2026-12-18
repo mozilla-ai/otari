@@ -13,10 +13,13 @@ from starlette.datastructures import Headers
 
 from gateway.api.routes.messages import _ADAPTER, _messages_stream_usage
 from gateway.core.config import GatewayConfig
+from gateway.core.error_codes import PROVIDER_ERROR
 from gateway.services.inference import (
     REASONING_SIGNATURE_PREFIX,
+    UpstreamFailure,
     call_messages,
     conversation_cache_key,
+    is_provider_cut,
     reasoning_signature,
     usage_unreported,
     with_responses_instance,
@@ -875,6 +878,15 @@ async def test_failed_stream_raises_with_the_provider_code() -> None:
     with pytest.raises(ResponsesStreamFailedError) as raised:
         await _collect(stream)
     assert raised.value.code == "context_length_exceeded"
+
+
+def test_a_failed_stream_is_the_providers_failure() -> None:
+    exc = ResponsesStreamFailedError("response.failed", "server_error")
+    failure = UpstreamFailure(exc)
+
+    assert is_provider_cut(exc)
+    assert failure.is_external
+    assert failure.stream_code == PROVIDER_ERROR
 
 
 @pytest.mark.asyncio

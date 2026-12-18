@@ -534,8 +534,11 @@ class IdentityService:
         self._users.stage(account)
 
     async def _prove_unproved_address(self, account: User, external: ProviderIdentity) -> bool:
-        """Proving the address clears the password, links, sessions, passkeys and tokens set up
-        through a mailbox that never saw it.
+        """Proving the address clears the password, links, sessions, passkeys, tokens and IP agreement
+        set up through a mailbox that never saw it.
+
+        A provider's assertion is evidence only for the address it named, and only where no tenant
+        can set what it says.
         """
         if account.email_verified_at is None or account.email_proven_at is not None:
             return False
@@ -549,6 +552,7 @@ class IdentityService:
         account.password_reset_token_hash = None
         account.password_reset_token_expires_at = None
         self._users.stage(account)
+        await self._users.write_ip_consent(account.id, at=None, ip=None, country=None)
         await self._sessions.delete_for_user(account.id)
         await self._passkeys.delete_for_user(account.id)
         await self._access_tokens.delete_all_for_users({account.id})

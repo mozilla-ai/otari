@@ -5,7 +5,7 @@
  */
 
 import type {
-  BulkInviteOrganizationMembersResult,
+  BulkInvitations,
   MembershipRole,
   OrganizationMember,
   WorkspaceMemberRole,
@@ -84,8 +84,8 @@ export function workspaceRoleOf(
 
 /**
  * Whether someone is a member of a workspace as an owner or admin of the
- * organization alone, without having been added to it. The workspace's limit for
- * each person reaches only people who were added.
+ * organization alone, without having been added to it. The workspace's default
+ * limit reaches only people who were added.
  */
 export function isInheritedMember(
   member: Pick<OrganizationMember, "status" | "role" | "workspaces">,
@@ -148,6 +148,9 @@ export function orgRoleNote(
 export function organizationManagerLabel(orgRole: string): string | undefined {
   return isManagementRole(orgRole) ? `Organization ${orgRole}` : undefined
 }
+
+/** What marks access that `isInheritedMember` finds, under or beside a role. */
+export const INHERITED_ACCESS = "Via organization role"
 
 /**
  * Whether an invited member's invitation has passed its expiry, at `now`
@@ -518,7 +521,7 @@ export function additionResults({
   role: string
   /** Each `add` in the plan, in order: undefined for done, or the error's text. */
   added: readonly (string | undefined)[]
-  invited: BulkInviteOrganizationMembersResult | { error: string } | undefined
+  invited: BulkInvitations | { error: string } | undefined
 }): AdditionResult[] {
   let addIndex = 0
   return plan.map((step): AdditionResult => {
@@ -547,23 +550,22 @@ export function additionResults({
           }
         }
         const key = step.label.toLowerCase()
-        const failure = invited.failed.find(
+        const refusal = invited.refused.find(
           (one) => one.email.toLowerCase() === key,
         )
-        if (failure) {
-          return { label: step.label, status: "failed", detail: failure.detail }
+        if (refusal) {
+          return { label: step.label, status: "failed", detail: refusal.detail }
         }
-        const done = invited.invited.find(
+        const done = invited.issued.find(
           (one) => one.email.toLowerCase() === key,
         )
-        const delivery = done?.mail_sent
-          ? "An invitation email is on its way."
-          : done?.accept_link
-            ? "Share this link with them."
-            : done
-              ? // Not emailed and no link to share, as Members & roles says it.
-                `${done.mail_limited ? "Otari held the email back: this organization or this address has had its share of invitation emails for today." : "Otari did not send the email."} They will find the invitation once they sign in with that address.`
-              : undefined
+        // A link comes back only where nobody can deliver it, so its absence
+        // means the deployment sends the invitation itself.
+        const delivery = done?.accept_link
+          ? "Share this link with them."
+          : done
+            ? "An invitation email is on its way."
+            : undefined
         return {
           label: step.label,
           status: "invited",
@@ -571,15 +573,16 @@ export function additionResults({
             step.expired === undefined
               ? delivery
               : [
-                  renewed(step.expired.orgRole, role, done?.mail_sent === true),
+                  renewed(
+                    step.expired.orgRole,
+                    role,
+                    done?.accept_link === null,
+                  ),
                   delivery,
                 ]
                   .filter(Boolean)
                   .join(" "),
-          acceptLink:
-            done && !done.mail_sent
-              ? (done.accept_link ?? undefined)
-              : undefined,
+          acceptLink: done?.accept_link ?? undefined,
         }
       }
     }
@@ -595,8 +598,6 @@ function renewed(
   role: string,
   isMailed: boolean,
 ): string {
-  // Only an emailed invitation was sent; otherwise there is one to share, or
-  // one they find by signing in.
   const said = isMailed
     ? "Their earlier invitation had expired, so a new one was sent."
     : "Their earlier invitation had expired, so this is a new one."

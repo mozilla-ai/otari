@@ -27,6 +27,7 @@ from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from gateway.core.metered_pricing import COST_QUANTUM
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
 from gateway.models.money import as_float
@@ -481,7 +482,7 @@ class UsageTotals(BaseModel):
     # allow-list incident read as a pricing misconfiguration.
     unpriced_requests: int = 0
     # Billed input tokens (fresh input plus both cache buckets), normalized via
-    # each row's billing meters where present (see ``_billed_expr``). Unlike
+    # each row's billing meters where present (see ``billed_expr``). Unlike
     # ``prompt_tokens`` this is convention-independent, so cache hit rate
     # (cache_read_tokens / billed_input_tokens) is meaningful across providers.
     billed_input_tokens: int = 0
@@ -548,7 +549,7 @@ class UsageSeriesPoint(BaseModel):
 
     ``tokens`` stays the raw provider-reported total (the field predates the
     composition split and external consumers may read it). The billed
-    composition fields are normalized via billing meters (see ``_billed_expr``):
+    composition fields are normalized via billing meters (see ``billed_expr``):
     ``input_tokens`` includes both cache buckets, so a chart derives fresh input
     as ``max(0, input_tokens - cache_read_tokens - cache_write_tokens)`` and the
     billed total as ``fresh + cache_read + cache_write + output``.
@@ -688,6 +689,45 @@ class TaskContextRecorded(BaseModel):
     recorded: bool = Field(description="False when the session already reported this repository and branch.")
 
 
+TaskBudgetSource = Literal["set", "history"]
+
+
+class TaskBudget(BaseModel):
+    """What one user means to spend on a branch, and what they have spent on it.
+
+    Advice for the agent working on the branch: no request is refused for it.
+    """
+
+    spent_usd: float = Field(
+        description="What the user's sessions on the branch cost, as far back as reports are kept."
+    )
+    limit_usd: float | None = Field(description="The budget in force, or null when there is none.")
+    source: TaskBudgetSource | None = Field(
+        description="`set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget."
+    )
+    suggested_usd: float | None = Field(
+        description="What three of four of the user's other branches in the repository cost at most; null below five."
+    )
+    history_tasks: int = Field(description="How many other branches `suggested_usd` was read from.")
+
+
+class TaskBudgetState(TaskBudget):
+    repo: str
+    branch: str
+
+
+class TaskBudgetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(min_length=1, max_length=TASK_REPO_MAX_LENGTH, pattern=_GIT_NAME)
+    branch: str = Field(min_length=1, max_length=TASK_BRANCH_MAX_LENGTH, pattern=_GIT_NAME)
+    limit_usd: float | None = Field(
+        ge=float(COST_QUANTUM),
+        le=1_000_000,
+        description="The budget in USD. Null removes the one set, so history decides again.",
+    )
+
+
 class Receipt(BaseModel):
     """What one branch of one repository cost in the window."""
 
@@ -699,6 +739,9 @@ class Receipt(BaseModel):
     sessions: int = Field(description="How many agent sessions spent on this branch.")
     first_activity: str
     last_activity: str
+    budget: TaskBudget | None = Field(
+        default=None, description="The caller's own budget for the branch, when `with_budget` asked and it is theirs."
+    )
 
 
 class ReceiptList(BaseModel):

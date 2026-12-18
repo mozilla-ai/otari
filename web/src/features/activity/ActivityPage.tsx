@@ -28,9 +28,11 @@ import {
   type ManualRates,
   SetPriceDialog,
 } from "@/features/models/SetPriceDialog"
+import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
+import { useShowUserColumn } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useSetPricing } from "@/shared/api/pricing"
 import {
@@ -486,6 +488,13 @@ function ActivityPageContent({
   }))
 
   const rows = usage.data ?? []
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify(filters),
+      isPlaceholder: usage.isPlaceholderData,
+    },
+  )
 
   // What the live control may report. A failed poll leaves the list unknown, not
   // unchanged: TanStack keeps the last successful payload, so without the
@@ -792,7 +801,8 @@ function ActivityPageContent({
 
   // A rolling preset clears any explicit bounds; a timeline selection sets them
   // (the preset key is left as-is, since it still names the extent).
-  const pickPreset = (preset: RangePreset) => {
+  // Restoring the full extent is not a choice of window, so it remembers nothing.
+  const applyPreset = (preset: RangePreset) => {
     // Re-picking the preset that is already active is the explicit "re-anchor to
     // now" gesture. It leaves the URL untouched, so the effect that snapshots the
     // window never fires; do it here instead. (Going *to* a different preset, or
@@ -808,6 +818,31 @@ function ActivityPageContent({
     }
     url.patch({ range: preset.key, start_date: "", end_date: "" })
   }
+  const pickPreset = (preset: RangePreset) => {
+    rememberRange(preset.key)
+    applyPreset(preset)
+  }
+  // The restored range stays in the URL even when it is the default: a bare URL
+  // reopens on the remembered range, not the one on screen.
+  const restoreExtent = (preset: RangePreset) => {
+    if (preset.key === range && !startParam && !endParam) {
+      applyPreset(preset)
+      return
+    }
+    navigate({
+      to: ".",
+      search: (prev) => {
+        const next: DashboardSearch = {
+          ...(prev as DashboardSearch),
+          range: preset.key,
+        }
+        delete next.start_date
+        delete next.end_date
+        return next
+      },
+      replace: true,
+    })
+  }
   const pickCustom = (startIso: string, endIso: string) =>
     url.patch({ start_date: startIso, end_date: endIso })
 
@@ -817,23 +852,27 @@ function ActivityPageContent({
   const columns = useMemo<DataTableColumn<UsageEntry>[]>(
     () => [
       TIME_COLUMN,
-      {
-        id: "user",
-        header: "User",
-        cell: (entry) => {
-          if (entry.user_id === null) return "—"
-          const { label } = userDisplay(
-            entry.user_id,
-            entry.user_alias,
-            memberLabels,
-          )
-          return (
-            <span className="block truncate" title={label}>
-              {label}
-            </span>
-          )
-        },
-      },
+      ...(showUser
+        ? [
+            {
+              id: "user",
+              header: "User",
+              cell: (entry: UsageEntry) => {
+                if (entry.user_id === null) return "—"
+                const { label } = userDisplay(
+                  entry.user_id,
+                  entry.user_alias,
+                  memberLabels,
+                )
+                return (
+                  <span className="block truncate" title={label}>
+                    {label}
+                  </span>
+                )
+              },
+            },
+          ]
+        : []),
       MODEL_COLUMN,
       {
         id: "routing",
@@ -861,7 +900,7 @@ function ActivityPageContent({
       },
       STATUS_COLUMN,
     ],
-    [groupOutcomes, memberLabels],
+    [groupOutcomes, memberLabels, showUser],
   )
 
   return (
@@ -954,7 +993,7 @@ function ActivityPageContent({
             onPreset={pickPreset}
             onSelectRange={pickCustom}
             onSelectFull={() =>
-              extentPreset ? pickPreset(extentPreset) : undefined
+              extentPreset ? restoreExtent(extentPreset) : undefined
             }
             series={timelineSeries}
             bucket={extentBucket}
@@ -1021,7 +1060,13 @@ function ActivityPageContent({
               </Button>
             </div>
           ) : null}
-          <TableScrollFrame className="otari-activity-table">
+          <TableScrollFrame
+            className={
+              showUser
+                ? "otari-activity-table"
+                : "otari-activity-table otari-activity-table--no-user"
+            }
+          >
             <DataTable
               mobileLayout="cards"
               ariaLabel="Activity log"

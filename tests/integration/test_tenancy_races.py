@@ -89,6 +89,10 @@ from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.repositories.budgets import BudgetRepositories, EndUserRepository
 from gateway.repositories.identity import IdentityRepositories
 from gateway.repositories.organizations import OrganizationRepositories, WorkspaceMemberActivationRepository
+from gateway.repositories.organizations.organization_invitation_repository import (
+    NewInvitation,
+    OrganizationInvitationRepository,
+)
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationMemberRepository,
@@ -2088,49 +2092,111 @@ async def test_accepting_refuses_a_password_once_enforcement_commits_before_its_
     assert invitee.hashed_password is None
 
 
-async def test_a_revocation_waits_for_the_transaction_a_live_membership_check_admitted(
+async def test_a_cancellation_waits_for_the_transaction_an_invitation_check_admitted(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A revocation that lands after the check blocks until the checked write commits, rather than slipping between."""
-    _, owner = await _seed_owner(async_db)
-    owner_row = await UserRepository(async_db).get(owner.id)
-    assert owner_row is not None
-    invited = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).invite_active_organization_member_for_user(
-        user=owner_row,
-        request=InviteOrganizationMemberRequest(email="juno@example.com"),
-        config=GatewayConfig(),
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    """A cancellation after the check blocks until the checked write commits, rather than slipping between."""
+    organization, owner = await _seed_owner(async_db)
+    invitation = await OrganizationInvitationRepository(async_db).add(
+        NewInvitation(
+            created_at=datetime.now(UTC),
+            email="juno@example.com",
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+            invited_by_user_id=owner.id,
+            next_send_at=None,
+            organization_id=organization.id,
+            role="member",
+            token_hash=hash_token(generate_token()),
+            workspace_assignments=[],
+        )
     )
-    assert invited.invitation_id is not None
-    membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
-    assert membership is not None
-    invitee_id = membership.user_id
+    assert invitation is not None
+    await async_db.commit()
 
-    async def revoke() -> None:
+    async def cancel() -> None:
         async with sessions() as session:
-            user = await UserRepository(session).get(owner.id)
-            assert user is not None
-            assert invited.invitation_id is not None
-            await OrganizationService(
-                session, **membership_writes(session)
-            ).revoke_organization_member_invitation_for_user(user=user, invitation_id=invited.invitation_id)
+            await OrganizationInvitationRepository(session).delete_in_organization(invitation.id, organization.id)
+            await session.commit()
 
     async with sessions() as checking:
         reader = OrganizationService(checking, membership_listener=None)
-        assert await reader.has_live_membership(invitee_id)
-        revocation = asyncio.create_task(revoke())
-        done, _ = await asyncio.wait({revocation}, timeout=_WRITER_WINDOW)
+        assert await reader.is_invited_anywhere("juno@example.com")
+        cancellation = asyncio.create_task(cancel())
+        done, _ = await asyncio.wait({cancellation}, timeout=_WRITER_WINDOW)
         assert not done
         await checking.commit()
-    await revocation
+    await cancellation
 
     async with sessions() as after:
         reader = OrganizationService(after, membership_listener=None)
-        assert not await reader.has_live_membership(invitee_id)
+        assert not await reader.is_invited_anywhere("juno@example.com")
+
+
+async def test_a_claim_passes_over_an_invitation_another_writer_holds(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Reading an invite and accepting one both take the invitation before the identity, and a claim the other way.
+
+    So the claim passes over an invitation another writer holds rather than waiting behind it, and the
+    two orders cannot close a cycle. Passing over the only live invitation refuses the claim.
+    """
+    organization, owner = await _seed_owner(async_db)
+    invitee = await UserRepository(async_db).create_local_identity(
+        full_name=None, active_organization_id=organization.id, email="juno@example.com"
+    )
+    invitation = await OrganizationInvitationRepository(async_db).add(
+        NewInvitation(
+            created_at=datetime.now(UTC),
+            email="juno@example.com",
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+            invited_by_user_id=owner.id,
+            next_send_at=None,
+            organization_id=organization.id,
+            role="member",
+            token_hash=hash_token(generate_token()),
+            workspace_assignments=[],
+        )
+    )
+    assert invitation is not None
+    await async_db.commit()
+
+    holds_the_invitation = asyncio.Event()
+    holds_the_identity = asyncio.Event()
+
+    async def invitation_then_identity() -> object:
+        async with sessions() as session:
+            try:
+                assert await OrganizationInvitationRepository(session).lock_live_addressed_to(
+                    "juno@example.com", now=datetime.now(UTC)
+                )
+                holds_the_invitation.set()
+                await asyncio.wait_for(holds_the_identity.wait(), timeout=_WRITER_WINDOW * 10)
+                await UserRepository(session).lock(invitee.id)
+                await session.commit()
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+            return "committed"
+
+    async def identity_then_invitation() -> object:
+        async with sessions() as session:
+            try:
+                await asyncio.wait_for(holds_the_invitation.wait(), timeout=_WRITER_WINDOW * 10)
+                await UserRepository(session).lock(invitee.id)
+                holds_the_identity.set()
+                answered = await OrganizationService(session, membership_listener=None).is_invited_anywhere(
+                    "juno@example.com"
+                )
+                await session.commit()
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+            return answered
+
+    first, second = await asyncio.gather(invitation_then_identity(), identity_then_invitation())
+
+    assert first == "committed"
+    assert second is False
 
 
 async def test_concurrent_open_signups_of_one_address_register_one_identity(

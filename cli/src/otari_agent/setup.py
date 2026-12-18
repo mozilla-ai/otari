@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 import click
 import httpx
 
-from otari_agent import _codex_catalog, _hermes, _opencode, ui
+from otari_agent import _codex_catalog, _hermes, _opencode, _opencode_migration, task_budget, ui
 from otari_agent import _coding_models as picker
 from otari_agent._approval import (
     Approval as Approval,
@@ -138,10 +138,11 @@ from otari_agent._common import (
     with_receipts as with_receipts,
 )
 from otari_agent._pi_tools import (
-    PI_OTARI_MIN_VERSION,
+    PI_OTARI_MIN_PICKER_VERSION,
     PI_OTARI_SOURCE,
     pi_otari_version,
     pi_package_listed,
+    pi_package_source,
     run_tool,
     tool_error,
 )
@@ -571,8 +572,16 @@ def _configure_opencode(text: str, *, pending: dict[Path, str] | None = None) ->
     return Configured("opencode", "OpenCode", "opencode", [config])
 
 
+def _pi_picker_version() -> tuple[int, ...] | None:
+    # Picker compatibility is advisory. Routing still requires valid package metadata.
+    try:
+        return pi_otari_version()
+    except (OSError, SetupError):
+        return None
+
+
 def _pi_otari_present() -> bool:
-    return pi_otari_version() is not None or pi_package_listed(PI_OTARI)
+    return _pi_picker_version() is not None or pi_package_listed(PI_OTARI)
 
 
 def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
@@ -591,14 +600,26 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
             raise tool_error("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
-    # An older pi-otari still serves `otari pi`; only routing's catalog-id candidates need the newer one.
-    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
-        say(ui.dim("  Updating pi-otari for otari routing..."))
-        done = run_tool(["pi", "update", PI_OTARI])
-        if done.returncode != 0 or (pi_otari_version() or found) < PI_OTARI_MIN_VERSION:
-            minimum = ".".join(map(str, PI_OTARI_MIN_VERSION))
-            say(ui.warn(f"  pi-otari is older than {minimum}, which otari routing needs. Run: pi update {PI_OTARI}"))
     return Configured("pi", "Pi", "pi", []), {"installed": installed}
+
+
+def _update_pi_picker(say: Any) -> None:
+    found = _pi_picker_version()
+    if found is None or found >= PI_OTARI_MIN_PICKER_VERSION:
+        return
+    minimum = ".".join(map(str, PI_OTARI_MIN_PICKER_VERSION))
+    message = f"  Pi may show extra models. Picker filtering needs pi-otari {minimum} or later."
+    try:
+        if pi_package_source() != PI_OTARI:
+            say(ui.warn(f"{message} Update your manually managed copy or version pin in Pi."))
+            return
+        say(ui.dim("  Updating pi-otari for model picker filtering..."))
+        done = run_tool(["pi", "update", PI_OTARI])
+        if done.returncode == 0 and (_pi_picker_version() or ()) >= PI_OTARI_MIN_PICKER_VERSION:
+            return
+    except OSError:
+        pass
+    say(ui.warn(f"{message} Run pi update {PI_OTARI} and check the installed version."))
 
 
 def _installed(tools: tuple[Tool, ...]) -> list[Tool]:
@@ -809,6 +830,8 @@ def _write_manifest(
         document["routing"] = routing
     if receipts := previous.get("receipts"):
         document["receipts"] = receipts
+    if task_budget := previous.get("task_budget"):
+        document["task_budget"] = task_budget
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
     installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
@@ -1414,6 +1437,8 @@ def _connect(
                 if tool.id == "claude-code":
                     item = _configure_claude_code(base, store, offered, list(chat), pending=pending)
                 elif tool.id == "opencode":
+                    for notice in _opencode_migration.picker_warnings(binary=shutil.which(tool.binary)):
+                        say(ui.warn(notice))
                     text = _opencode.configuration(base, chosen, offered)
                     item = _configure_opencode(text, pending=pending)
                     opencode_snapshot = _opencode.snapshot_id(base, key, text)
@@ -1423,6 +1448,8 @@ def _connect(
                     except SetupError as error:
                         say(ui.skipped(f"Hermes: {error}"))
                         continue
+                    if warning := _hermes.picker_warning():
+                        say(ui.warn(warning))
                     item = Configured("hermes", "Hermes", "hermes", [])
                 elif tool.id == "pi":
                     if shutil.which("pi") is None:
@@ -1481,6 +1508,9 @@ def _connect(
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
                 )
+        # A package update cannot be rolled back with the profiles.
+        if pi_record is not None:
+            _update_pi_picker(say)
         if not reused:
             claude_router_key(key)
             prefix = "" if adopted is not None else "Approved. "
@@ -1944,6 +1974,8 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
     env = dict(os.environ)
     if tool.id == "opencode":
         major = _opencode.major_version(binary)
+        for notice in _opencode_migration.picker_warnings(major):
+            click.echo(notice, err=True)
         config = _refresh_opencode(manifest, key, config, major, arguments)
         arguments = _opencode.launch_args(major, arguments)
         env["OTARI_API_KEY"] = key
@@ -1988,6 +2020,10 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                     )
                 if tool.id == "codex":
                     arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
+    if tool.id == "claude-code":
+        # The settings file sets this for the session's hook only when receipts are on.
+        hook_env = {**env, RECEIPTS_ENV: RECEIPTS_MANAGED} if receipts_on() else env
+        task_budget.read_before_launch(Path.cwd().resolve(), hook_env)
     _exec(tool.binary, [tool.binary, *arguments], env)
 
 
@@ -2037,6 +2073,8 @@ def hermes(arguments: tuple[str, ...]) -> None:
         if shutil.which("hermes") is None:
             raise SetupError("Install Hermes Agent 0.22.5 or later, then run hermes plugins install otari.")
         _hermes.check_enabled()
+        if warning := _hermes.picker_warning():
+            click.echo(warning, err=True)
         env = {
             **os.environ,
             "OTARI_API_KEY": key,
@@ -2082,6 +2120,8 @@ def pi(arguments: tuple[str, ...]) -> None:
             named += [name for name in candidates if name not in named]
             env["OTARI_MODELS"] = ",".join(named)
             env["OTARI_MODELS_ONLY"] = "1"
+            if (found := _pi_picker_version()) is not None and found < PI_OTARI_MIN_PICKER_VERSION:
+                click.echo("Pi may show extra models. Run otari setup --tool pi to check pi-otari.", err=True)
         _exec("pi", ["pi", *arguments], env)
 
 

@@ -135,11 +135,12 @@ const TABLE: readonly [string, readonly Access[]][] = [
   ["/tools/guardrails", [o, o, o, o, o, o]],
   ["/mcp-connections/callback", [o, o, o, o, o, o]],
   ["/keys", [o, o, o, o, o, o]],
+  // A redirect into API keys, where oh-my-pi's login links, so it opens as API keys does.
+  ["/settings/api-keys", [o, o, o, o, o, o]],
   // A redirect into People, so it opens as People does.
   ["/members", [o, o, o, o, o, o]],
   ["/playground", [o, o, o, x, o, o]],
   ["/account", [o, o, o, o, o, o]],
-  ["/invitations", [o, o, o, o, o, o]],
   // Organization pages.
   ["/organization", [o, o, x, x, x, x]],
   ["/organization/members", [o, o, x, x, x, x]],

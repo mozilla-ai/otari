@@ -72,13 +72,22 @@ def _ensure_ip_consent(gate: CountryGate, provider_type: str, *, under: str) -> 
 
 
 def ensure_provider_country(
-    config: GatewayConfig, gate: CountryGate | None, instance: str, provider_type: str | None = None
+    config: GatewayConfig,
+    gate: CountryGate | None,
+    instance: str,
+    provider_type: str | None = None,
+    *,
+    type_decides: bool = False,
 ) -> None:
+    """``provider_type`` decides for an instance ``providers`` does not declare, such as an organization key
+    named by its slug, whose name ``provider_vendor`` would misread as a type. ``type_decides`` makes it decide
+    for declared names too, as decision provider names are a namespace of their own.
+    """
     if gate is None:
         return
     vendor = (
         provider_type
-        if provider_type is not None and instance not in config.providers
+        if provider_type is not None and (type_decides or instance not in config.providers)
         else provider_vendor(config, instance)
     )
     closed = gate.closed_to(config.provider_supported_countries.get(vendor) if vendor is not None else None)

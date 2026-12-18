@@ -412,6 +412,16 @@ class WebSearchKeyOptionsUnreadableError(TenancyValidationError):
         )
 
 
+class WebSearchKeyOptionsSealedError(TenancyValidationError):
+    """Replacing or moving the options would drop a secret the right encryption key could still open."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This key's stored options cannot be decrypted with the current encryption key. "
+            "Restore the key they were saved with before changing this key's options or address."
+        )
+
+
 class WebSearchKeySettingRefusedError(TenancyValidationError):
     def __init__(self, field: str, problem: str):
         super().__init__(f"{field}: {problem}")

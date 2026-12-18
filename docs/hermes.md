@@ -17,8 +17,15 @@ otari hermes
 
 The launcher supplies the key and gateway to this process. It passes
 [coding models and personal additions](setup-coding-tools.md#manage-the-model-picker)
-to the plugin in `OTARI_MODELS`. Older plugins can still show the entire
-catalog. Use `otari hermes -m <id>` to choose a model for one session.
+to the plugin in `OTARI_MODELS`. Use `otari hermes -m <id>` to choose a model
+for one session.
+
+Picker filtering requires **Otari provider plugin 0.2.0 or later**. Setup and
+launch warn if the installed version is older or cannot be verified. You can
+still start Hermes, but its picker may show the full catalog. Run
+`hermes plugins update otari` once the catalog offers a compatible release,
+or update a local checkout yourself. Use `otari hermes --list-models` to see
+the selection Otari passes to Hermes.
 
 ## Set it up by hand
 

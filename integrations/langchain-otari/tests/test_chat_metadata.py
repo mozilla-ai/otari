@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 
 import httpx
 import pytest
 from langchain_core.load import dumps, loads
-from langchain_otari import ChatOtari
+from langchain_otari import ChatOtari, OtariUsageCallbackHandler
 
 ROUTE = {"request_id": "req-42", "provider": "openai", "model": "backup", "attempt_count": 2, "fallback": True}
 COST = {"cost_usd": "0.001234", "tool_cost_usd": "0.000000", "pricing_source": "defaults"}
@@ -68,8 +69,9 @@ def test_chat_metadata(finish_usage: bool) -> None:
                     metadata={"key": "private"},
                     tags=["private"],
                 )
+                usage = OtariUsageCallbackHandler()
                 options = {
-                    "config": {"metadata": {"secret": "private"}, "tags": ["private"]},
+                    "config": {"callbacks": [usage], "metadata": {"secret": "private"}, "tags": ["private"]},
                     "conversation_id": "run-42",
                     "otari_tags": {"a,=": " café%+\r\n"},
                     "extra_headers": {"Other": "kept", "otari-tags": "stale=value"},
@@ -80,6 +82,10 @@ def test_chat_metadata(finish_usage: bool) -> None:
                     assert next(c for c in chunks if c.usage_metadata).response_metadata["otari"] == COST
                     replies.append(chunks[0] + chunks[1:])
                 replies.append(model.model_copy(update={"streaming": True}).invoke("hi", **options))
+                assert usage.calls == usage.fallbacks == 5
+                assert usage.providers == {"openai": 5}
+                assert usage.total_cost_usd == 5 * Decimal(COST["cost_usd"])
+                assert usage.missing_costs == 0
                 for reply in replies:
                     assert reply.content == "ok"
                     assert reply.response_metadata["otari"] == {**ROUTE, **COST}

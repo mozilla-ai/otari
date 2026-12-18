@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false, text
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from gateway.models.base import Base, UtcDateTime
@@ -177,6 +177,87 @@ class UsageLog(Base):
     user = relationship("User", back_populates="usage_logs")
 
 
+# An absent value in a ``usage_hourly`` key column. The key is a primary key, and
+# both PostgreSQL and SQLite treat NULLs as distinct in one, so a missing model,
+# provider, user, key or status code is stored as this rather than as NULL.
+ROLLUP_NONE = ""
+ROLLUP_NO_STATUS_CODE = 0
+
+
+class UsageHourly(Base):
+    """The usage log summed by UTC hour and by every column a summary groups or filters by.
+
+    Built by the usage rollup worker once an hour has closed, so a summary over a
+    long window reads cells rather than every row in it. Every measure is a plain sum, so cells add up to
+    any window of whole hours; whatever depends on a row's status (requests, errors,
+    the latency average, unpriced rows) is read with ``status`` from the key.
+
+    ``api_key_id`` keeps a key's id after the key is deleted, where the usage log's
+    own column is set to NULL, so a reader joins ``api_keys`` and reads a missing
+    key as no key.
+    """
+
+    __tablename__ = "usage_hourly"
+    __table_args__ = (
+        # The worker rebuilds a span of hours across every workspace, which the key
+        # (workspace first) cannot narrow.
+        Index("ix_usage_hourly_hour", "hour"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Hours since the Unix epoch, so the bucket compares and divides the same way
+    # on every dialect: a day is ``hour // 24``.
+    hour: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The columns below, which a request can make arbitrarily long, as one value: a digest on
+    # PostgreSQL, whose btree entries are capped near 2.7 kB, and the values themselves on SQLite.
+    cell_key: Mapped[str] = mapped_column(primary_key=True)
+    model: Mapped[str] = mapped_column()
+    provider: Mapped[str] = mapped_column()
+    user_id: Mapped[str] = mapped_column()
+    api_key_id: Mapped[str] = mapped_column()
+    source: Mapped[str] = mapped_column()
+    endpoint: Mapped[str] = mapped_column()
+    status: Mapped[str] = mapped_column()
+    status_code: Mapped[int] = mapped_column()
+    counts_toward_budget: Mapped[bool] = mapped_column()
+    deployment_paid: Mapped[bool] = mapped_column()
+
+    rows: Mapped[int] = mapped_column(BigInteger)
+    cost: Mapped[Decimal] = mapped_column(UsdCost())
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger)
+    completion_tokens: Mapped[int] = mapped_column(BigInteger)
+    total_tokens: Mapped[int] = mapped_column(BigInteger)
+    cache_read_tokens: Mapped[int] = mapped_column(BigInteger)
+    cache_write_tokens: Mapped[int] = mapped_column(BigInteger)
+    cache_write_1h_tokens: Mapped[int] = mapped_column(BigInteger)
+    reasoning_tokens: Mapped[int] = mapped_column(BigInteger)
+    billed_input_tokens: Mapped[int] = mapped_column(BigInteger)
+    billed_output_tokens: Mapped[int] = mapped_column(BigInteger)
+    billed_cache_read_tokens: Mapped[int] = mapped_column(BigInteger)
+    billed_cache_write_tokens: Mapped[int] = mapped_column(BigInteger)
+    # Summed and counted apart, so an average over any set of cells is exact.
+    latency_ms_sum: Mapped[int] = mapped_column(BigInteger)
+    latency_ms_count: Mapped[int] = mapped_column(BigInteger)
+    # Rows that still need a price (see ``UsageTotals.unpriced_requests``), whatever
+    # their status; the summary counts the successful ones.
+    needs_pricing: Mapped[int] = mapped_column(BigInteger)
+    deployment_paid_cost: Mapped[Decimal] = mapped_column(UsdCost())
+
+
+class UsageHourlyCoverage(Base):
+    """The hours ``usage_hourly`` holds every row of, from ``from_hour`` up to ``through_hour``: one row, absent
+    until the first hours are built.
+    """
+
+    __tablename__ = "usage_hourly_coverage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_hour: Mapped[int] = mapped_column(BigInteger)
+    through_hour: Mapped[int] = mapped_column(BigInteger)
+
+
 class AgentTelemetry(Base):
     __tablename__ = "agent_telemetry"
     __table_args__ = (
@@ -244,6 +325,25 @@ class UsageTaskContext(Base):
     user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
     repo: Mapped[str] = mapped_column(String(TASK_REPO_MAX_LENGTH))
     branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH))
+
+
+class UsageTaskBudget(Base):
+    """What one user means to spend on one branch of one repository.
+
+    A row is a budget the user set by hand. It is advice an agent reads, never a
+    limit a request is checked against.
+    """
+
+    __tablename__ = "usage_task_budgets"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True, index=True)
+    repo: Mapped[str] = mapped_column(String(TASK_REPO_MAX_LENGTH), primary_key=True)
+    branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH), primary_key=True)
+    limit_usd: Mapped[Decimal] = mapped_column(UsdCost())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
 
 
 # Registered by the composition root: the provider domain owns that answer.

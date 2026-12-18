@@ -73,10 +73,13 @@ O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 RECEIPTS_ENV = "OTARI_HOOK_REPORT_TASK"
 RECEIPTS_MANAGED = "setup"
+# Every tool, not only the shell that can change the branch: the same hook tells the agent what its task
+# has cost, and before a tool is where it can hold the agent back once when the task's budget is spent.
 _RECEIPT_EVENTS: dict[str, str | None] = {
     "UserPromptSubmit": None,
-    "PostToolUse": "Bash",
-    "PostToolUseFailure": "Bash",
+    "PreToolUse": None,
+    "PostToolUse": None,
+    "PostToolUseFailure": None,
 }
 _RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
 

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeedMember
+from _roster_support import SeedMember, operator_organization_id, session_from_an_invitation, write_invitation_row
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import DOMAIN_VERIFICATION_TXT_PREFIX, OrganizationMember
 from gateway.repositories.identity import DashboardSessionRepository
@@ -207,34 +207,28 @@ def test_a_password_sign_in_joins_the_organization_that_proved_the_domain(
     _assert_joined(client, signed_in, beta=claiming_organization, home=home)
 
 
-def test_an_address_claimed_through_an_invitation_link_does_not_auto_join(
+def test_an_address_an_emailed_invitation_proved_joins_the_organization_that_proved_the_domain(
     client: TestClient,
     master_key_header: dict[str, str],
     claiming_organization: str,
+    db_session: Session,
+    mail_configured: None,
 ) -> None:
-    """A link claim is the inviting organization recording the address, which any organization can do.
+    """An emailed invitation proves the mailbox, so its account is admitted like any other.
 
-    Otherwise an admin anywhere could invite ``anyone@acme.example``, choose its
-    password through the link they were handed back, and sign in to the
-    organization that proved ``acme.example``.
+    A link carried by hand proves no mailbox and registers nobody, so no account reaches this rule
+    on an organization's word alone.
     """
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": ADDRESS, "role": "member"},
-        headers=master_key_header,
+    token = write_invitation_row(
+        db_session, organization_id=operator_organization_id(client, master_key_header), email=ADDRESS
     )
-    assert invited.status_code == 201, invited.text
-    token = _TOKEN_IN_LINK.search(invited.json()["accept_link"])
-    assert token
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token.group(1), "password": PASSWORD})
-    assert accepted.status_code == 200, accepted.text
-    client.cookies.clear()
+
+    session_from_an_invitation(client, email=ADDRESS, password=PASSWORD, token=token)
 
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": ADDRESS, "password": PASSWORD})
-
     assert signed_in.status_code == 200, signed_in.text
     joined = {row["organization"]["id"] for row in _memberships(client)}
-    assert claiming_organization not in joined
+    assert claiming_organization in joined
 
 
 def test_an_oauth_sign_in_joins_the_organization_that_proved_the_domain(
