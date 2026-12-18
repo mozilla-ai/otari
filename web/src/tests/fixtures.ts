@@ -7,7 +7,6 @@
 // the part under test, so a test states what it is about and nothing else.
 
 import type {
-  ActivationAttempt,
   ApiKey,
   Budget,
   CallerOrganizationMembership,
@@ -646,23 +645,6 @@ export function workspaceBudgetDefault(
     reset_alignment: null,
     created_at: "2026-01-01T00:00:00+00:00",
     updated_at: "2026-01-01T00:00:00+00:00",
-    ...overrides,
-  }
-}
-
-/** A request the setup guide reports, successful by default. */
-export function activationAttempt(
-  overrides: Partial<ActivationAttempt> = {},
-): ActivationAttempt {
-  return {
-    occurred_at: "2026-01-01T00:00:00+00:00",
-    request_id: "77777777-7777-7777-7777-777777777777",
-    status: "success",
-    provider: "openai",
-    model: "openai:gpt-4o-mini",
-    error_category: null,
-    cost_usd: 0.000123,
-    latency_ms: 412,
     ...overrides,
   }
 }
