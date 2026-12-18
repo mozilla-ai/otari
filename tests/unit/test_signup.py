@@ -165,6 +165,16 @@ def test_signup_claims_a_roster_identity_and_sends_a_verification_link(
         assert response.status_code == 200
 
 
+def test_an_internationalized_domain_signs_in_as_it_was_typed_at_signup(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client(tmp_path, open_signup=True) as client:
+        assert _signup(client, email="ada@münchen.de").status_code == 200
+        response = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@münchen.de", "password": PASSWORD})
+    # 403 is the unverified gate, which only a found account with the right password reaches.
+    assert response.status_code == 403, response.text
+
+
 def test_signup_preserves_the_existing_membership_and_organization(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:

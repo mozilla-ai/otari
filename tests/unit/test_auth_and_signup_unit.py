@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
-from gateway.core.addresses import same_address
+from gateway.core.addresses import same_address, stored_address
 from gateway.core.link_urls import normalize_link_url
 from gateway.models.identity import MAX_OIDC_ISSUER_LENGTH
 from gateway.models.tenancy import DOMAIN_PROOF_TTL, InvitationNextStep, OrganizationDomain, SignInMeans
@@ -128,6 +128,27 @@ def test_a_step_that_names_no_ways_in_carries_none() -> None:
 )
 def test_case_and_surrounding_space_are_the_same_address(first: str, second: str) -> None:
     assert same_address(first, second) is True
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("x@münchen.de", "x@xn--mnchen-3ya.de"),
+        ("x@MÜNCHEN.de", "x@xn--mnchen-3ya.de"),
+        ("x@ｅxample.test", "x@example.test"),
+    ],
+)
+def test_an_internationalized_domain_and_its_punycode_are_the_same_address(first: str, second: str) -> None:
+    assert same_address(first, second) is True
+    assert stored_address(first) == stored_address(second)
+
+
+def test_an_internationalized_domain_is_stored_as_punycode() -> None:
+    assert stored_address("x@münchen.de") == "x@xn--mnchen-3ya.de"
+
+
+def test_a_domain_that_punycodes_to_a_trailing_dot_is_refused() -> None:
+    assert stored_address("x@example.com\u3002") is None
 
 
 def test_two_different_addresses_are_not_the_same_address() -> None:
