@@ -18,6 +18,7 @@ from gateway.api.deps import (
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.tenancy import (
+    MAX_BULK_INVITATIONS,
     ActiveOrganizationMemberPublic,
     ActiveOrganizationMembersPublic,
     ActiveOrganizationMemberUpdateRequest,
@@ -43,6 +44,7 @@ from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.schemas.organizations import (
     BulkInvitationsPublic,
     InvitationResendPublic,
+    InvitationSenderPublic,
     InvitationWorkspacePublic,
     IssuedInvitationPublic,
     OrganizationInvitationPublic,
@@ -387,6 +389,13 @@ def _invitation_public(entry: InvitationEntry) -> OrganizationInvitationPublic:
         email=entry.email,
         expires_at=entry.expires_at,
         id=entry.id,
+        invited_by=(
+            InvitationSenderPublic(
+                email=entry.invited_by.email, full_name=entry.invited_by.full_name, user_id=entry.invited_by.user_id
+            )
+            if entry.invited_by is not None
+            else None
+        ),
         resend=InvitationResendPublic(available_at=entry.resend.available_at, refusal=entry.resend.refusal),
         role=entry.role,
         state=entry.state,
@@ -405,17 +414,36 @@ async def list_active_organization_member_invitations(
     limit: Annotated[
         int, Query(ge=1, le=MAX_INVITATION_PAGE_SIZE, description="Maximum number of records to return")
     ] = 100,
+    workspace_id: Annotated[
+        uuid.UUID | None,
+        Query(
+            description=(
+                "Only the invitations whose invitee will be in this workspace once they join: those that offer it, "
+                "and those that offer the organization's owner or admin role."
+            )
+        ),
+    ] = None,
+    email: Annotated[
+        list[str] | None,
+        Query(
+            max_length=MAX_BULK_INVITATIONS,
+            description="Only the invitations to these addresses. Repeat the parameter for several.",
+        ),
+    ] = None,
 ) -> OrganizationInvitationsPublic:
     """List the unanswered invitations of the caller's active organization, oldest first.
 
-    Organization owners and admins only. An invitation stays listed once its
-    deadline has passed, so an admin can see what lapsed and give it a fresh
-    link.
+    Organization owners and admins read every invitation. An owner or admin of
+    a workspace who does not manage the organization may read those to their
+    workspace by passing ``workspace_id``: each shows that workspace's placement
+    alone, and ``resend`` refuses them with ``organization_admins_only``. An
+    invitation stays listed once its deadline has passed, so an admin can see
+    what lapsed and give it a fresh link.
 
     ``resend`` answers this caller rather than the organization: the owner-only
     rule reads the caller's role, so one answer does not serve two callers.
     """
-    entries, count = await invitations.page(by, skip=skip, limit=limit)
+    entries, count = await invitations.page(by, skip=skip, limit=limit, workspace_id=workspace_id, emails=email)
     return OrganizationInvitationsPublic(data=[_invitation_public(entry) for entry in entries], count=count)
 
 

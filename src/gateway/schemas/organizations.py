@@ -47,6 +47,14 @@ class InvitationResendPublic(BaseModel):
     )
 
 
+class InvitationSenderPublic(BaseModel):
+    """The account that last sent an invitation. It is named even after leaving the organization."""
+
+    email: str | None = Field(description="The sender's address.")
+    full_name: str | None = Field(description="The sender's name, where they gave one.")
+    user_id: uuid.UUID = Field(description="The sender's account.")
+
+
 class OrganizationInvitationPublic(BaseModel):
     """One unanswered invitation, as the organization that sent it sees it."""
 
@@ -54,10 +62,18 @@ class OrganizationInvitationPublic(BaseModel):
     email: str = Field(description="The address the invitation was sent to.")
     expires_at: datetime = Field(description="When the invitation stops being acceptable.")
     id: uuid.UUID = Field(description="The invitation, for canceling or resending it.")
+    invited_by: InvitationSenderPublic | None = Field(
+        description="Who last sent the invitation, or null once their account no longer exists."
+    )
     resend: InvitationResendPublic = Field(description="Whether this caller may resend this invitation.")
     role: OrganizationMemberRole = Field(description="The role the invitee holds in the organization once they join.")
     state: InvitationState = Field(description="Whether the invitation is still within its deadline.")
-    workspaces: list[InvitationWorkspacePublic] = Field(description="The workspaces the invitation offers.")
+    workspaces: list[InvitationWorkspacePublic] = Field(
+        description=(
+            "The workspaces the invitation offers. A caller reading as a manager of one workspace sees "
+            "that workspace's placement alone."
+        )
+    )
 
 
 class OrganizationInvitationsPublic(BaseModel):
