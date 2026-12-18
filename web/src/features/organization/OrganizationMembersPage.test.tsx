@@ -492,7 +492,7 @@ describe("OrganizationMembersPage", () => {
       expect(confirm).toHaveTextContent("Make Analyst an organization member?")
       await waitFor(() =>
         expect(confirm).toHaveTextContent(
-          "They lose Design, which they reach only through this role. Any API keys they have there stop working, and giving the role back does not turn those keys on again.",
+          "They will lose access to Design. Any API keys they have there will stop working. Restoring the Admin role will not turn those keys back on.",
         ),
       )
       expect(confirm).not.toHaveTextContent("Research")
@@ -527,10 +527,10 @@ describe("OrganizationMembersPage", () => {
       const confirm = await screen.findByRole("alertdialog")
       await waitFor(() =>
         expect(confirm).toHaveTextContent(
-          "Any API keys they created for themselves in Research stop working, and they can turn those back on if they get a higher role again.",
+          "Any API keys they created for themselves in Research will stop working. They can turn those keys back on if they get a higher role again.",
         ),
       )
-      expect(confirm).toHaveTextContent("They lose Design")
+      expect(confirm).toHaveTextContent("They will lose access to Design")
     })
 
     it("reads the workspaces and the roster again rather than trusting what it has", async () => {
@@ -543,7 +543,7 @@ describe("OrganizationMembersPage", () => {
         ).toHaveLength(2),
       )
       expect(await screen.findByRole("alertdialog")).toHaveTextContent(
-        "They lose Design",
+        "They will lose access to Design",
       )
     })
 

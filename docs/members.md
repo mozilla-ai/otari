@@ -102,7 +102,8 @@ before making someone an admin or an owner, who can manage every workspace.
 Making an owner or admin a member or viewer asks first too, and names the
 workspaces they lose: every one they were not added to by name. Any API keys
 they have there stop working, and giving the role back does not turn those keys
-on again. To let them keep a workspace, add them to it in **Edit member** first.
+on again. To keep their access to a workspace, add them to it in **Edit member**
+first.
 In a workspace they keep where they end up a viewer, the keys they made for
 themselves stop too. [Who manages which keys](api-keys.md#who-manages-which-keys)
 has the details.

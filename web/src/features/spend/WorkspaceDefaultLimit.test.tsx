@@ -3,12 +3,21 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { WorkspaceBudgetDefault } from "@/client"
+import type {
+  OrganizationMember,
+  OrganizationSpendCeiling,
+  WorkspaceBudgetDefault,
+} from "@/client"
 import { WorkspaceDefaultLimit } from "@/features/spend/WorkspaceDefaultLimit"
 import { useAllSpendCeilings } from "@/shared/api/budgets"
 import { API_ROOT } from "@/shared/api/client"
 import { useOrganizationMembers } from "@/shared/api/organizations"
-import { organizationContext, workspaceBudgetDefault } from "@/tests/fixtures"
+import {
+  organizationContext,
+  organizationMember,
+  organizationSpendCeiling,
+  workspaceBudgetDefault,
+} from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 import { pickOption, selectTrigger } from "@/tests/select"
 
@@ -35,12 +44,20 @@ function mockApi({
   failDefaultCreate = false,
   budgetInUse = false,
   refusedRemoval,
+  others,
 }: {
   defaults: WorkspaceBudgetDefault[] | "failed" | "pending"
   failDefaultCreate?: boolean
   budgetInUse?: boolean
   /** Refuses a default's removal, once this settles. */
   refusedRemoval?: Promise<void>
+  /** The organization beyond Platform: its workspaces, their defaults, its ceilings and roster. */
+  others?: {
+    workspaces: { id: string; name: string }[]
+    defaults: Record<string, WorkspaceBudgetDefault[]>
+    ceilings: OrganizationSpendCeiling[]
+    members: OrganizationMember[]
+  }
 }) {
   const writes: string[] = []
   const requests: string[] = []
@@ -107,6 +124,26 @@ function mockApi({
           ],
         }),
       )
+    }
+    const elsewhere = /^\/workspaces\/([^/]+)\/member-budget-policies$/.exec(
+      path,
+    )?.[1]
+    if (others && elsewhere && elsewhere !== WORKSPACE) {
+      const rows = others.defaults[elsewhere] ?? []
+      return json({ data: rows, count: rows.length })
+    }
+    if (path === "/workspaces") {
+      const rows = [
+        { id: WORKSPACE, name: "Platform" },
+        ...(others?.workspaces ?? []),
+      ]
+      return json({ data: rows, count: rows.length })
+    }
+    if (others && path === "/organizations/me/spend-ceilings") {
+      return json({ data: others.ceilings, count: others.ceilings.length })
+    }
+    if (others && path === "/organizations/me/members") {
+      return json({ data: others.members, count: others.members.length })
     }
     if (path.endsWith("/member-budget-policies")) {
       if (listed === "pending") return new Promise<Response>(() => {})
@@ -237,14 +274,15 @@ describe("WorkspaceDefaultLimit", () => {
     await screen.findByText("$40.00 a week")
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
-      await screen.findByRole("menuitem", {
-        name: /^Remove the default limit for each person added to Platform/,
-      }),
+      await screen.findByRole("menuitem", { name: "Remove default limit…" }),
+    )
+    const confirm = await screen.findByRole("alertdialog")
+    expect(confirm).toHaveTextContent("Remove Platform’s default limit?")
+    expect(confirm).toHaveTextContent(
+      "People added to Platform from now on will not get it. Everyone added so far keeps the limit they have now.",
     )
     await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Remove",
-      }),
+      within(confirm).getByRole("button", { name: "Remove default limit" }),
     )
     await waitFor(() =>
       expect(writes).toEqual([
@@ -296,12 +334,8 @@ describe("WorkspaceDefaultLimit", () => {
     ).toBeNull()
   })
 
-  it("does not show a late refusal under the workspace picked since", async () => {
-    let refuse = () => {}
-    const refusedRemoval = new Promise<void>((resolve) => {
-      refuse = resolve
-    })
-    mockApi({ defaults: [weekly], refusedRemoval })
+  it("keeps a refused removal with its workspace", async () => {
+    mockApi({ defaults: [weekly], refusedRemoval: Promise.resolve() })
     const user = await renderLimit([
       { id: WORKSPACE, name: "Platform" },
       { id: "w-data", name: "Data" },
@@ -309,19 +343,104 @@ describe("WorkspaceDefaultLimit", () => {
     await pickOption(user, "Workspace whose default limit to show", "Platform")
     await screen.findByText("$40.00 a week")
     await user.click(screen.getByRole("button", { name: "Row actions" }))
-    await user.click(await screen.findByRole("menuitem", { name: /^Remove/ }))
     await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Remove",
-      }),
+      await screen.findByRole("menuitem", { name: "Remove default limit…" }),
     )
+    const confirm = await screen.findByRole("alertdialog")
+    await user.click(
+      within(confirm).getByRole("button", { name: "Remove default limit" }),
+    )
+    expect(await within(confirm).findByText("Removal refused")).toBeVisible()
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
-    await pickOption(user, "Workspace whose default limit to show", "Data")
-    refuse()
-    await pickOption(user, "Workspace whose default limit to show", "Platform")
-    expect(await screen.findByText("Removal refused")).toBeVisible()
+    expect(screen.getByText("Removal refused")).toBeVisible()
     await pickOption(user, "Workspace whose default limit to show", "Data")
     expect(screen.queryByText("Removal refused")).toBeNull()
+  })
+
+  it("names the other workspaces a shared budget changes, before saving", async () => {
+    const support = { id: "w-support", name: "Support" }
+    const data = { id: "w-data", name: "Data" }
+    const { writes } = mockApi({
+      defaults: [weekly],
+      others: {
+        workspaces: [support, data],
+        // Support hands out the same budget; Data caps one person with it.
+        defaults: {
+          [support.id]: [
+            workspaceBudgetDefault({
+              workspace_id: support.id,
+              budget_id: weekly.budget_id,
+            }),
+          ],
+        },
+        ceilings: [
+          organizationSpendCeiling({
+            scope_type: "workspace_member",
+            scope_id: "wei-in-data",
+            budget_id: weekly.budget_id,
+          }),
+        ],
+        members: [
+          organizationMember({
+            workspaces: [
+              {
+                workspace_id: data.id,
+                workspace_member_id: "wei-in-data",
+                workspace_name: data.name,
+                role: "member",
+              },
+            ],
+          }),
+        ],
+      },
+    })
+    const user = await renderLimit()
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText(
+        "This budget is also the limit in Data and Support. Saving changes those limits too.",
+      ),
+    ).toBeVisible()
+    const amount = within(dialog).getByLabelText("Spend limit, in dollars")
+    await user.clear(amount)
+    await user.type(amount, "55")
+    await user.click(
+      within(dialog).getByRole("button", { name: "Update shared budget" }),
+    )
+    await waitFor(() =>
+      expect(writes).toEqual([
+        `PATCH /organizations/me/budgets/${weekly.budget_id}`,
+      ]),
+    )
+  })
+
+  it("says nothing more where the budget is this workspace's alone", async () => {
+    mockApi({
+      defaults: [weekly],
+      others: { workspaces: [], defaults: {}, ceilings: [], members: [] },
+    })
+    const user = await renderLimit()
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const amount = within(dialog).getByLabelText("Spend limit, in dollars")
+    await user.clear(amount)
+    await user.type(amount, "55")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Save limit" }),
+      ).toBeEnabled(),
+    )
+    expect(within(dialog).queryByText(/This budget/)).toBeNull()
   })
 
   it("closes the editor rather than move it when its workspace leaves the list", async () => {

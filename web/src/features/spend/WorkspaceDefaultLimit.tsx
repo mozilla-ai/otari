@@ -1,8 +1,8 @@
 import { useState } from "react"
 import { FiDollarSign, FiTrash2 } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
-import { ConfirmRowAction } from "@/design-system/actions/ConfirmRowAction"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
+import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { LimitDialog } from "@/features/spend/LimitDialog"
@@ -13,18 +13,28 @@ import {
 } from "@/features/spend/limitCopy"
 import { perWords } from "@/features/spend/limits"
 import {
+  budgetSharedWith,
+  sharedBudgetWords,
+} from "@/features/spend/sharedBudget"
+import {
+  useAllSpendCeilings,
   useCreateOrganizationBudget,
   useDeleteOrganizationBudget,
   useRefreshSpendCeilings,
   useUpdateOrganizationBudget,
 } from "@/shared/api/budgets"
 import { ApiError } from "@/shared/api/client"
+import { useOrganizationMembers } from "@/shared/api/organizations"
 import {
+  useAllWorkspaceBudgetDefaults,
   useCreateWorkspaceBudgetDefault,
   useDeleteWorkspaceBudgetDefault,
   useWorkspaceBudgetDefaults,
+  useWorkspaces,
 } from "@/shared/api/workspaces"
 import { formatUsd } from "@/shared/helpers/format"
+
+const NO_IDS: string[] = []
 
 interface LimitedWorkspace {
   id: string
@@ -66,6 +76,15 @@ export function WorkspaceDefaultLimit({
     error: unknown
   }>()
   const error = failure?.workspaceId === workspaceId ? failure.error : undefined
+  const [isRemoving, setRemoving] = useState(false)
+  // Read while the editor is open: a default holds a budget, which other
+  // workspaces and limits may hold too, and the editor names them.
+  const allWorkspaces = useWorkspaces(isEditing)
+  const allDefaults = useAllWorkspaceBudgetDefaults(
+    isEditing ? (allWorkspaces.data ?? []).map((one) => one.id) : NO_IDS,
+  )
+  const ceilings = useAllSpendCeilings(isEditing)
+  const members = useOrganizationMembers(isEditing)
 
   if (workspaces.length === 0) return null
   // An unread list is not an empty one: setting a limit over it would make a
@@ -78,6 +97,27 @@ export function WorkspaceDefaultLimit({
   // $0 is a limit: nothing may be spent.
   const max = current?.max_budget ?? null
   const workspace = shown?.name ?? ""
+  const sharingReads = [allWorkspaces, ceilings, members]
+  const isSharingUnread =
+    sharingReads.some((read) => read.isError) || allDefaults.error !== null
+  const isSharingKnown =
+    !isSharingUnread &&
+    sharingReads.every((read) => read.data !== undefined) &&
+    allDefaults.isSuccess
+  const sharing =
+    current && workspaceId && isSharingKnown
+      ? budgetSharedWith({
+          budgetId: current.budget_id,
+          workspaceId,
+          defaults: allDefaults.data,
+          ceilings: ceilings.data ?? [],
+          members: members.data ?? [],
+          workspaceName: (id) =>
+            allWorkspaces.data?.find((one) => one.id === id)?.name ??
+            "a workspace you cannot see",
+        })
+      : { workspaces: [], otherLimits: 0 }
+  const isShared = sharing.workspaces.length + sharing.otherLimits > 0
 
   const save = async (amount: number) => {
     if (!workspaceId) return
@@ -130,6 +170,7 @@ export function WorkspaceDefaultLimit({
           if (!(caught instanceof ApiError && caught.status === 409))
             throw caught
         })
+      setRemoving(false)
     } catch (caught) {
       setFailure({ workspaceId, error: caught })
     }
@@ -174,13 +215,11 @@ export function WorkspaceDefaultLimit({
               label="Change spend limit…"
               onPress={() => setEditingId(workspaceId ?? "")}
             />
-            <ConfirmRowAction
+            <RowAction
               icon={FiTrash2}
-              label={`Remove the default limit for each person added to ${workspace}`}
-              confirmLabel="Remove"
+              label="Remove default limit…"
               isDestructive
-              isPending={deleteDefault.isPending || deleteBudget.isPending}
-              onConfirm={() => void remove()}
+              onPress={() => setRemoving(true)}
             />
           </RowActionRow>
         ) : defaults.data !== undefined ? (
@@ -192,7 +231,24 @@ export function WorkspaceDefaultLimit({
       {max !== null ? (
         <p className="text-caption">{DEFAULT_LIMIT_REACH}</p>
       ) : null}
-      <ErrorBanner error={error ?? (isUnread ? defaults.error : undefined)} />
+      <ErrorBanner
+        error={
+          (isRemoving ? undefined : error) ??
+          (isUnread ? defaults.error : undefined)
+        }
+      />
+      <ConfirmDialog
+        isOpen={isRemoving && current !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(false)
+        }}
+        heading={`Remove ${workspace}’s default limit?`}
+        body={`People added to ${workspace} from now on will not get it. Everyone added so far keeps the limit they have now.`}
+        confirmLabel="Remove default limit"
+        isPending={deleteDefault.isPending || deleteBudget.isPending}
+        error={error}
+        onConfirm={() => void remove()}
+      />
       {isEditing ? (
         <LimitDialog
           isOpen
@@ -209,6 +265,17 @@ export function WorkspaceDefaultLimit({
             createDefault.isPending
           }
           error={error}
+          notice={
+            !current
+              ? ""
+              : isSharingUnread
+                ? "Otari could not check whether other workspaces or limits use this budget. Saving changes every limit that does."
+                : sharedBudgetWords(sharing)
+          }
+          submitLabel={isShared ? "Update shared budget" : "Save limit"}
+          isSubmitBlocked={
+            Boolean(current) && !isSharingKnown && !isSharingUnread
+          }
           onSave={(amount) => void save(amount)}
         />
       ) : null}
