@@ -899,38 +899,6 @@ def test_the_count_excludes_a_suspended_member(client: TestClient, db_session_fa
     assert after["affected_count"] == before["affected_count"]
 
 
-def test_the_count_excludes_an_invitee_who_has_not_accepted(
-    client: TestClient, db_session_factory: Callable[[], Session]
-) -> None:
-    """An invitation nobody has accepted is not an active membership, so the denominator must not move for one."""
-    session = db_session_factory()
-    try:
-        organization = _organization(session, slug="acme-preflight-invited")
-        owner_token = _identity(
-            session, email="owner@acme-preflight-invited.test", organization_id=organization.id, role="owner"
-        )
-        owner_id = _owner_id(session, email="owner@acme-preflight-invited.test")
-        session.add(_connection(organization.id))
-        session.commit()
-        _link(session, provider=oidc_identity_provider(_ISSUER), subject="owner-subject", user_id=owner_id)
-        organization_id = organization.id
-    finally:
-        session.close()
-
-    before = _call(client, owner_token, "GET", f"{_ENDPOINT}/preflight").json()
-
-    session = db_session_factory()
-    try:
-        _member(session, organization_id=organization_id, status="invited")
-    finally:
-        session.close()
-
-    after = _call(client, owner_token, "GET", f"{_ENDPOINT}/preflight").json()
-
-    assert after["total_members"] == before["total_members"]
-    assert after["affected_count"] == before["affected_count"]
-
-
 def test_an_empty_list_is_answered_as_an_empty_list(
     client: TestClient, db_session_factory: Callable[[], Session]
 ) -> None:

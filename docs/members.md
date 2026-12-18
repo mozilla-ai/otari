@@ -272,9 +272,9 @@ link, the response hands it to the admin on the terms **Delivery** above sets,
 and they can open it as the invitee; what survives is the record that the
 invitation existed.
 
-**Accepting is what admits an invitee.** An owner or admin cannot restore an
-invited membership, because accepting is also what grants the workspaces the
-invitation offered. A member whose invitation offered no workspace cannot own an
+**Accepting is what admits an invitee.** Until then the invitee holds no
+membership, so there is nothing for an owner or admin to restore, and accepting
+is also what grants the workspaces the invitation offered. A member whose invitation offered no workspace cannot own an
 API key until a manager gives them one from
 [Manage existing members](#manage-existing-members); an owner or admin reaches
 every workspace anyway, as
@@ -298,12 +298,9 @@ deactivated cannot be restored at all, since a membership grants it nothing. No
 row says so, because that is not a membership's state, so Restore is offered and
 refused when it is pressed.
 
-Inviting a member again does not change that answer. While that new invitation
-is pending the membership counts as invited, so accepting it is the only way in
-and Restore is refused for the same reason it is for any invited member. Once
-the offer is withdrawn, Restore works again for a member an owner or admin
-removed, and a member who has refused an offer since stays refused however many
-more follow.
+Inviting a member again does not change that answer. The invitation leaves the
+membership as it is until they accept, so Restore still works for a member an
+owner or admin removed while a new invitation to them is pending.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

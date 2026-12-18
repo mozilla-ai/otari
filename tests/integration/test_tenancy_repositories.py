@@ -8,7 +8,7 @@ database.
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
 import pytest
 from sqlalchemy import update
@@ -25,7 +25,6 @@ from gateway.models.tenancy import (
     WorkspaceMemberUpdate,
 )
 from gateway.repositories.tenancy import (
-    InvitationRepository,
     OrganizationMemberRepository,
     OrganizationRepository,
     UserRepository,
@@ -434,25 +433,25 @@ async def test_roster_joins_identities_and_hides_suspended_members(async_db: Asy
 
 async def test_memberships_join_their_organizations(async_db: AsyncSession) -> None:
     organization = await _organization(async_db, name="Acme", slug="acme")
-    invited_to = await _organization(async_db, name="Globex", slug="globex")
+    removed_from = await _organization(async_db, name="Globex", slug="globex")
     user = await _identity(async_db, organization)
     repository = OrganizationMemberRepository(async_db)
     await repository.create_membership(organization_id=organization.id, user_id=user.id, role="owner")
     await repository.create_membership(
-        organization_id=invited_to.id,
+        organization_id=removed_from.id,
         user_id=user.id,
         role="member",
-        status="invited",
+        status="suspended",
     )
 
     all_rows, all_count = await repository.get_by_user_with_organizations(user.id)
-    invited_rows, invited_count = await repository.get_by_user_with_organizations(user.id, status="invited")
+    suspended_rows, suspended_count = await repository.get_by_user_with_organizations(user.id, status="suspended")
     second_page, _ = await repository.get_by_user_with_organizations(user.id, skip=1, limit=1)
 
     assert all_count == 2
     assert {organization_row.name for _, organization_row in all_rows} == {"Acme", "Globex"}
-    assert invited_count == 1
-    assert [organization_row.name for _, organization_row in invited_rows] == ["Globex"]
+    assert suspended_count == 1
+    assert [organization_row.name for _, organization_row in suspended_rows] == ["Globex"]
     # The count is of every matching row, not of the page, so a switcher can
     # tell that it is looking at a truncated list.
     assert len(second_page) == 1
@@ -645,55 +644,3 @@ async def test_identity_lookup_by_email(async_db: AsyncSession) -> None:
     assert (await repository.get_by_email("operator@example.com")) is not None
     assert (await repository.get_by_email("operator@example.com")).id == user.id  # type: ignore[union-attr]
     assert await repository.get_by_email("nobody@example.com") is None
-
-
-# =============================================================================
-# Invitations
-# =============================================================================
-
-
-async def test_each_membership_answers_its_newest_pending_or_expired_invitation(async_db: AsyncSession) -> None:
-    """Re-inviting leaves expired rows behind; the roster gets the current one per membership, and only that."""
-    organization = await _organization(async_db)
-    members = OrganizationMemberRepository(async_db)
-    invitations = InvitationRepository(async_db)
-    start = datetime.now(UTC) - timedelta(days=30)
-
-    async def membership(email: str) -> uuid.UUID:
-        user = await _identity(async_db, organization, email=email)
-        row = await members.create_membership(
-            organization_id=organization.id, user_id=user.id, role="member", status="invited"
-        )
-        return row.id
-
-    async def invite(membership_id: uuid.UUID, *, day: int, status: str) -> uuid.UUID:
-        row = await invitations.create_invitation(
-            organization_id=organization.id,
-            organization_member_id=membership_id,
-            email=f"{membership_id}@example.com",
-            invited_by_user_id=None,
-            token_hash=uuid.uuid4().hex + uuid.uuid4().hex,
-            workspace_assignments=[],
-            expires_at=start + timedelta(days=day + 7),
-        )
-        # Rows written in one transaction share a timestamp, so each gets its own.
-        await invitations.update_status(row, {"status": status, "created_at": start + timedelta(days=day)})
-        return row.id
-
-    reinvited = await membership("reinvited@example.com")
-    for day in range(5):
-        await invite(reinvited, day=day, status="expired")
-    pending = await invite(reinvited, day=5, status="pending")
-    await invite(reinvited, day=6, status="cancelled")
-    lapsed = await membership("lapsed@example.com")
-    await invite(lapsed, day=0, status="expired")
-    newest_expired = await invite(lapsed, day=1, status="expired")
-    revoked = await membership("revoked@example.com")
-    await invite(revoked, day=0, status="cancelled")
-
-    current = await invitations.get_current_by_organization_members([reinvited, lapsed, revoked])
-
-    assert {membership_id: invitation.id for membership_id, invitation in current.items()} == {
-        reinvited: pending,
-        lapsed: newest_expired,
-    }

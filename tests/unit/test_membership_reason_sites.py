@@ -31,8 +31,6 @@ _SUSPENDED = "suspended"
 # is computed rather than literal names the function that computes it.
 _UPDATE_SITES: dict[str, str] = {
     "services/tenancy/organization_service.py:_restore_membership": "active",
-    "services/tenancy/organization_service.py:_resolve_invitation_to_active_membership": "active",
-    "services/tenancy/organization_service.py:_stage_invitation": "invited",
     "services/tenancy/organization_service.py:_suspend_membership": _SUSPENDED,
     "services/tenancy/organization_service.py:admit": "active",
     "services/tenancy/organization_service.py:update_active_organization_member_for_user": "none: a role only",
@@ -40,11 +38,7 @@ _UPDATE_SITES: dict[str, str] = {
 
 # Each ``_suspend_membership`` site, by the reason it names.
 _SUSPEND_SITES: dict[str, str] = {
-    "services/tenancy/organization_service.py:decline_pending_membership_for_user": "MEMBERSHIP_INVITATION_DECLINED",
     "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_ended_reason",
-    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": (
-        "MEMBERSHIP_INVITATION_REVOKED"
-    ),
 }
 
 # Each site that creates a membership, by the grant it names. A site that names
@@ -53,7 +47,6 @@ _GRANT_SITES: dict[str, str] = {
     "repositories/tenancy/organization_member_repository.py:add_if_absent": "passes its caller's through",
     "services/tenancy/organization_domain_service.py:join": "MEMBERSHIP_GRANTED_BY_DOMAIN",
     "services/tenancy/organization_service.py:_found_own_tenancy": "MEMBERSHIP_GRANTED_BY_FOUNDING",
-    "services/tenancy/organization_service.py:_stage_invitation": "MEMBERSHIP_GRANTED_BY_INVITATION",
     "services/tenancy/organization_service.py:admit": "MEMBERSHIP_GRANTED_BY_INVITATION",
     "services/tenancy/organization_service.py:create_organization_for_user": "MEMBERSHIP_GRANTED_BY_FOUNDING",
     "services/tenancy/organization_service.py:provision_sso_tenancy": "MEMBERSHIP_GRANTED_BY_CONNECTION",
@@ -70,11 +63,8 @@ _LOCK_RELEASE = "_require_unit_of_work"
 _EXPLICIT_COMMIT = "commit"
 _CALLER_COMMITS = "caller: a private helper, called inside its caller's block"
 _VALIDATION_SITES: dict[str, str] = {
-    "services/tenancy/organization_service.py:_stage_invitation": _CALLER_COMMITS,
     "services/tenancy/organization_service.py:restore_active_organization_member_for_user": _LOCK_RELEASE,
-    "services/tenancy/organization_service.py:reissue_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:remove_active_organization_member_for_user": _LOCK_RELEASE,
-    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:update_active_organization_member_for_user": _LOCK_RELEASE,
 }
 
