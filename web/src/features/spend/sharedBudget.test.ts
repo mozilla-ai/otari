@@ -14,6 +14,22 @@ const NAMES: Record<string, string> = {
   "w-research": "Research",
   "w-support": "Support",
 }
+const ADA = organizationMember({
+  workspaces: [
+    {
+      workspace_id: "w-research",
+      workspace_member_id: "ada-in-research",
+      workspace_name: "Research",
+      role: "member",
+    },
+    {
+      workspace_id: "w-design",
+      workspace_member_id: "ada-in-design",
+      workspace_name: "Design",
+      role: "member",
+    },
+  ],
+})
 const shared = (ceilings: Parameters<typeof budgetSharedWith>[0]["ceilings"]) =>
   budgetSharedWith({
     budgetId: "b-1",
@@ -33,24 +49,7 @@ const shared = (ceilings: Parameters<typeof budgetSharedWith>[0]["ceilings"]) =>
       },
     ],
     ceilings,
-    members: [
-      organizationMember({
-        workspaces: [
-          {
-            workspace_id: "w-research",
-            workspace_member_id: "ada-in-research",
-            workspace_name: "Research",
-            role: "member",
-          },
-          {
-            workspace_id: "w-design",
-            workspace_member_id: "ada-in-design",
-            workspace_name: "Design",
-            role: "member",
-          },
-        ],
-      }),
-    ],
+    members: [ADA],
     workspaceName: (id) => NAMES[id] ?? id,
   })
 
@@ -79,6 +78,7 @@ describe("budgetSharedWith", () => {
       otherLimits: 0,
       isOwnTotal: false,
       ownProviderDefaults: 0,
+      ownLeftLimits: 0,
     })
   })
 
@@ -96,6 +96,7 @@ describe("budgetSharedWith", () => {
       otherLimits: 1,
       isOwnTotal: false,
       ownProviderDefaults: 0,
+      ownLeftLimits: 0,
     })
   })
 
@@ -113,6 +114,7 @@ describe("budgetSharedWith", () => {
       otherLimits: 0,
       isOwnTotal: true,
       ownProviderDefaults: 0,
+      ownLeftLimits: 0,
     })
   })
 
@@ -133,13 +135,54 @@ describe("budgetSharedWith", () => {
           }),
         },
       ],
-      ceilings: [],
-      members: [],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "workspace_member",
+          scope_id: "ada-in-research",
+          budget_id: "b-1",
+          provider_key_id: "pk-1",
+        }),
+      ],
+      members: [ADA],
       workspaceName: (id) => NAMES[id] ?? id,
     })
     expect(sharing.ownProviderDefaults).toBe(1)
+    expect(sharing.ownLeftLimits).toBe(0)
     expect(sharedBudgetWords(sharing, "Research")).toBe(
       "This budget is also Research’s default limit for one provider key. Saving changes that limit too.",
+    )
+  })
+
+  it("names a person's limit left on the budget after its default was removed", () => {
+    const sharing = budgetSharedWith({
+      budgetId: "b-1",
+      workspaceId: "w-research",
+      defaults: [
+        {
+          workspaceId: "w-research",
+          default: workspaceBudgetDefault({ budget_id: "b-1" }),
+        },
+      ],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "workspace_member",
+          scope_id: "ada-in-research",
+          budget_id: "b-1",
+          provider_key_id: "pk-1",
+        }),
+        organizationSpendCeiling({
+          scope_type: "workspace_member",
+          scope_id: "ada-in-research",
+          budget_id: "b-1",
+          provider_key_id: null,
+        }),
+      ],
+      members: [ADA],
+      workspaceName: (id) => NAMES[id] ?? id,
+    })
+    expect(sharing.ownLeftLimits).toBe(1)
+    expect(sharedBudgetWords(sharing, "Research")).toBe(
+      "This budget also sets 1 other limit on a person in Research. Saving changes that limit too.",
     )
   })
 })
@@ -153,6 +196,7 @@ describe("sharedBudgetWords", () => {
           otherLimits: 0,
           isOwnTotal: false,
           ownProviderDefaults: 0,
+          ownLeftLimits: 0,
         },
         "Research",
       ),
@@ -167,6 +211,7 @@ describe("sharedBudgetWords", () => {
           otherLimits: 0,
           isOwnTotal: false,
           ownProviderDefaults: 0,
+          ownLeftLimits: 0,
         },
         "Research",
       ),
@@ -183,6 +228,7 @@ describe("sharedBudgetWords", () => {
           otherLimits: 2,
           isOwnTotal: false,
           ownProviderDefaults: 0,
+          ownLeftLimits: 0,
         },
         "Research",
       ),
@@ -199,6 +245,7 @@ describe("sharedBudgetWords", () => {
           otherLimits: 0,
           isOwnTotal: true,
           ownProviderDefaults: 0,
+          ownLeftLimits: 0,
         },
         "Research",
       ),

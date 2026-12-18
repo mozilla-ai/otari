@@ -37,11 +37,18 @@ export function budgetSharedWith({
   let otherLimits = 0
   let isOwnTotal = false
   let ownProviderDefaults = 0
+  let ownLeftLimits = 0
+  // The keys this workspace's defaults on the budget cover; the per-person
+  // limits they gave are named with them.
+  const ownKeys = new Set<string | null>()
   for (const row of defaults) {
     if (row.default.budget_id !== budgetId) continue
-    if (row.workspaceId !== workspaceId) others.add(row.workspaceId)
-    // The per-person limits such a default gave are named with it.
-    else if (row.default.provider_key_id !== null) ownProviderDefaults += 1
+    if (row.workspaceId !== workspaceId) {
+      others.add(row.workspaceId)
+      continue
+    }
+    ownKeys.add(row.default.provider_key_id)
+    if (row.default.provider_key_id !== null) ownProviderDefaults += 1
   }
   for (const ceiling of ceilings) {
     if (ceiling.budget_id !== budgetId) continue
@@ -54,6 +61,8 @@ export function budgetSharedWith({
     if (where === workspaceId) {
       // This workspace's people are the default's own; its total is another limit.
       if (ceiling.scope_type === "workspace") isOwnTotal = true
+      // Removing a default keeps the limits it gave, still on this budget.
+      else if (!ownKeys.has(ceiling.provider_key_id)) ownLeftLimits += 1
       continue
     }
     if (where) others.add(where)
@@ -67,6 +76,7 @@ export function budgetSharedWith({
     otherLimits,
     isOwnTotal,
     ownProviderDefaults,
+    ownLeftLimits,
   }
 }
 
@@ -76,6 +86,8 @@ export interface SharedBudget {
   isOwnTotal: boolean
   /** Defaults of this workspace for a single provider key that hold it too. */
   ownProviderDefaults: number
+  /** Limits on people in this workspace that no default of it covers. */
+  ownLeftLimits: number
 }
 
 export const UNSHARED: SharedBudget = {
@@ -83,6 +95,7 @@ export const UNSHARED: SharedBudget = {
   otherLimits: 0,
   isOwnTotal: false,
   ownProviderDefaults: 0,
+  ownLeftLimits: 0,
 }
 
 export function isBudgetShared(sharing: SharedBudget): boolean {
@@ -94,9 +107,14 @@ function sharedCount({
   otherLimits,
   isOwnTotal,
   ownProviderDefaults,
+  ownLeftLimits,
 }: SharedBudget): number {
   return (
-    workspaces.length + otherLimits + (isOwnTotal ? 1 : 0) + ownProviderDefaults
+    workspaces.length +
+    otherLimits +
+    (isOwnTotal ? 1 : 0) +
+    ownProviderDefaults +
+    ownLeftLimits
   )
 }
 
@@ -105,7 +123,13 @@ export function sharedBudgetWords(
   sharing: SharedBudget,
   workspace: string,
 ): string {
-  const { workspaces, otherLimits, isOwnTotal, ownProviderDefaults } = sharing
+  const {
+    workspaces,
+    otherLimits,
+    isOwnTotal,
+    ownProviderDefaults,
+    ownLeftLimits,
+  } = sharing
   const lead = (said: boolean, first: string, next: string) =>
     said ? next : first
   const parts: string[] = []
@@ -121,6 +145,15 @@ export function sharedBudgetWords(
           ? "one provider key"
           : `${ownProviderDefaults} provider keys`
       }.`,
+    )
+  }
+  if (ownLeftLimits > 0) {
+    parts.push(
+      `${lead(parts.length > 0, "This budget also sets", "It also sets")} ${
+        ownLeftLimits === 1
+          ? "1 other limit on a person"
+          : `${ownLeftLimits} other limits on people`
+      } in ${workspace}.`,
     )
   }
   if (workspaces.length > 0) {
