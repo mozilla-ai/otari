@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -431,6 +433,8 @@ class _Embedder:
 
     refusal: Exception | None = None
     sent: list[str] = field(default_factory=list)
+    # Seconds the provider takes before answering or failing.
+    delay: float = 0.0
 
     async def admit(self) -> None:
         return None
@@ -441,6 +445,7 @@ class _Embedder:
     async def embed_query(
         self, target: str, text: str, *, dimensions: int | None, before_sending: Callable[[], Awaitable[None]]
     ) -> EmbeddedQuery:
+        await asyncio.sleep(self.delay)
         if self.refusal is not None:
             raise self.refusal
         await before_sending()
@@ -518,3 +523,37 @@ async def test_one_stores_database_failing_is_not_kept_for_the_next_store() -> N
 )
 def test_an_embedding_call_s_answer_is_told_to_the_model_as_a_refusal_or_a_failure(status_code: int, tag: str) -> None:
     assert VectorStoreFileSearch.failure_tag(HTTPException(status_code, "detail the model never sees")) == tag
+
+
+@pytest.mark.asyncio
+async def test_an_embedding_that_fails_after_the_deadline_still_ends_the_call() -> None:
+    # The embedding outlives the deadline and then fails; the deadline cancels only once.
+    inner = _Embedder(refusal=RuntimeError("provider 500"), delay=0.3)
+    shared = _SharedEmbeddings(inner)
+    started: list[str] = []
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            for target in ("m:a", "m:b", "m:c"):
+                started.append(target)
+                with contextlib.suppress(RuntimeError):
+                    await shared.embed_query(target, "q", dimensions=None, before_sending=_Opened())
+
+    assert started == ["m:a"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_during_an_embedding_that_then_fails_is_not_swallowed() -> None:
+    inner = _Embedder(refusal=RuntimeError("provider 500"), delay=0.2)
+    shared = _SharedEmbeddings(inner)
+
+    async def search() -> None:
+        with contextlib.suppress(RuntimeError):
+            await shared.embed_query("m:a", "q", dimensions=None, before_sending=_Opened())
+        await asyncio.sleep(5)
+
+    task = asyncio.create_task(search())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 1)

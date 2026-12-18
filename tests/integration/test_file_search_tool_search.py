@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from any_vector import In, ProviderError
@@ -28,6 +28,7 @@ from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.core.database import create_session
 from gateway.models.api_keys import APIKey
+from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore
@@ -707,3 +708,44 @@ def test_an_embedding_the_deadline_overtakes_is_finished_and_charged(
     (row,) = _usage_rows(test_db)
     assert row.status == "success"
     assert row.prompt_tokens == 9
+
+
+def test_an_embedding_that_fails_after_the_deadline_ends_the_call_with_every_store_timed_out(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = _new_store(client, api_key_header, "other")
+    for store_id in (store, other):
+        _add_file(test_db, fake_db, store_id, [Chunk(_SENTENCE, 0.9)])
+    # A model of its own, so the second store would make an embedding of its own.
+    test_db.execute(
+        update(VectorStore).where(VectorStore.id == other).values(embedding_target="openai:text-embedding-3-large")
+    )
+    test_db.commit()
+    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+
+    async def slow_then_fails(**kwargs: Any) -> Any:
+        embeddings.inputs.append([str(kwargs["inputs"])])
+        await asyncio.sleep(0.6)
+        raise RuntimeError("provider failed")
+
+    with (
+        patch("gateway.api.routes.embeddings.aembedding", new=slow_then_fails),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, other), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (timeout)"
+    assert _search_item(response)["status"] == "failed"
+    # Only the first store's embedding was sent; the deadline stopped the call there.
+    assert len(embeddings.inputs) == 1
+    test_db.expire_all()
+    # Nothing is left held.
+    assert RESERVATION_ACTIVE not in {r.status for r in test_db.execute(select(BudgetReservation)).scalars()}

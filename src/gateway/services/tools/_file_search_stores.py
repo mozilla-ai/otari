@@ -109,6 +109,8 @@ class _SharedEmbeddings:
                 own.append(exc)
                 raise
 
+        task = asyncio.current_task()
+        cancelling = task.cancelling() if task is not None else 0
         try:
             # The call's deadline cannot cancel an embedding once started: the provider bills it, so it is charged.
             answer = await run_to_completion(
@@ -117,6 +119,10 @@ class _SharedEmbeddings:
         except Exception as exc:
             if exc not in own:
                 self._answers[key] = exc
+            # run_to_completion raises the work's failure in place of a cancellation it held back, and a
+            # deadline cancels only once: the cancellation is raised here so the deadline still ends the call.
+            if task is not None and task.cancelling() > cancelling:
+                raise asyncio.CancelledError from exc
             raise
         self._answers[key] = answer
         return answer
