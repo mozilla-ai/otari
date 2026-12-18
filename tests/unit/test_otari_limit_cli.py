@@ -211,6 +211,7 @@ def test_raising_runs_the_browser_approval_and_replaces_the_key(
     assert asked["limit"] == "25"
     assert asked["open_browser"] is False
     assert store.load() == NEW_KEY
+    assert "while online to save its model list for the new key" in result.output
     assert gateway.revoked == [OLD_KEY]
     assert "Limit is now $25.00." in result.output
     assert "The new key starts with the full $25.00" in result.output
@@ -1006,7 +1007,14 @@ def test_a_replacement_key_brings_its_own_expiry_and_manage_link(
 ) -> None:
     _stored()
     gateway = serve(Gateway(cap=10, spent=1))
-    otari_setup.update_manifest(url=URL, expires_at="2099-01-01T00:00:00+00:00", manage_url=f"{URL}/keys/old")
+    otari_setup.update_manifest(
+        url=URL,
+        expires_at="2099-01-01T00:00:00+00:00",
+        manage_url=f"{URL}/keys/old",
+        opencode_snapshot="old",
+        picker_snapshots={"codex": "old"},
+        environment_picker={"ids": ["old"]},
+    )
 
     def approve(client: httpx.Client, url: str, **options: Any) -> tuple[str, list[str], str]:
         gateway.cap = float(options["limit"])
@@ -1022,5 +1030,6 @@ def test_a_replacement_key_brings_its_own_expiry_and_manage_link(
     assert result.exit_code == 0, result.output
     manifest = otari_setup._read_manifest()  # noqa: SLF001
     assert manifest["manage_url"] == f"{URL}/keys/new"
+    assert not ({"opencode_snapshot", "picker_snapshots", "environment_picker"} & manifest.keys())
     left = datetime.fromisoformat(manifest["expires_at"]) - datetime.now(UTC)
     assert timedelta(days=6) < left <= timedelta(days=7)

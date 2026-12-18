@@ -1,10 +1,24 @@
 # Gateway config used only by the Playwright E2E suite (web/playwright.config.ts
-# boots a gateway with this, serving the built dashboard bundle). SQLite so there
-# is no external dependency; a fixed master key so the login step is deterministic.
+# boots a gateway with this, serving the built dashboard bundle). SQLite so the
+# database needs nothing running; a fixed master key so the login step is
+# deterministic.
 database_url: "sqlite:///./web/e2e/e2e.db"
 host: "127.0.0.1"
 port: 8000
 master_key: "e2e-master-key"
+# Invitations are the only way a second account reaches this deployment: an
+# invitation proves its address by reaching that mailbox, so without a transport
+# the operator the first boot provisions is the only way in. The sink that
+# receives these is Mailpit, held in docker-compose.yml's `mail` profile locally
+# and started as a service container in CI, and the suite reads the token out of
+# its inbox because the invitation row keeps only a hash. Any credential is
+# accepted, so none is set.
+public_base_url: "http://127.0.0.1:8000"
+mail_transport: smtp
+smtp_host: "127.0.0.1"
+smtp_port: 1025
+smtp_tls: false
+mail_from_email: "otari@example.com"
 # Exercise consent against real app metadata and workspace endpoints.
 oauth_apps:
   thunderbolt:

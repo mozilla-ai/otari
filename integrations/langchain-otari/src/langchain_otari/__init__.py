@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from collections.abc import AsyncIterator, Iterator, Sequence
+from typing import Annotated, Any
+from uuid import UUID
 
 from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
+from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
-from pydantic import model_validator
+from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, model_validator
 
-from ._config import DEFAULT_BASE_URL, gateway_settings
+from ._config import DEFAULT_BASE_URL, model_settings
 from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
+from .callbacks import OtariUsageCallbackHandler
 from .embeddings import OtariEmbeddings
+from .mcp import OtariMCPToolkit, _MCPTool
 from .profiles import OtariCatalog, OtariModel
 from .rerank import OtariRerank
+from .retrieval import OtariSearchRetriever, OtariWebLoader
 from .routing import routing_headers
 from .tools import OtariWebFetch, OtariWebSearch
 
@@ -24,12 +30,24 @@ __all__ = [
     "ChatOtari",
     "OtariCatalog",
     "OtariEmbeddings",
+    "OtariMCPToolkit",
     "OtariModel",
     "OtariRerank",
+    "OtariSearchRetriever",
+    "OtariUsageCallbackHandler",
     "OtariWebFetch",
+    "OtariWebLoader",
     "OtariWebSearch",
     "routing_headers",
 ]
+
+
+def _server_id(value: str) -> str:
+    return str(UUID(value))
+
+
+_ServerIds = Annotated[list[Annotated[str, AfterValidator(_server_id)]], Field(max_length=50)]
+_server_ids = TypeAdapter(_ServerIds)
 
 
 class ChatOtari(ChatOpenAI):
@@ -41,15 +59,30 @@ class ChatOtari(ChatOpenAI):
     replaced per call, independently of LangChain tracing tags and metadata.
     """
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    mcp_server_ids: _ServerIds | None = None
     conversation_id: ConversationId | None = None
     otari_tags: Tags | None = None
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Runnable[LanguageModelInput, AIMessage]:
+        # LangChain's generic converter also dereferences literal JSON in MCP defaults and property maps.
+        return super().bind_tools(
+            [tool.as_openai_tool()["function"] if isinstance(tool, _MCPTool) else tool for tool in tools], **kwargs
+        )
 
     def _get_request_payload(
         self, input_: LanguageModelInput, *, stop: list[str] | None = None, **kwargs: Any
     ) -> dict[str, Any]:
+        servers = kwargs.pop("mcp_server_ids", self.mcp_server_ids)
         conversation = kwargs.pop("conversation_id", self.conversation_id)
         tags = kwargs.pop("otari_tags", self.otari_tags)
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if servers is not None:
+            if "mcp_server_ids" in (payload.get("extra_body") or {}):
+                raise ValueError("Set mcp_server_ids directly or in extra_body, not both.")
+            ids = _server_ids.validate_python(servers)
+            payload["extra_body"] = {**(payload.get("extra_body") or {}), "mcp_server_ids": ids}
         headers = request_headers(conversation, tags, payload)
         if headers:
             extra = payload.get("extra_headers") or {}
@@ -106,7 +139,7 @@ class ChatOtari(ChatOpenAI):
         """Fill ``base_url`` and ``api_key`` from the Otari variables, before ChatOpenAI looks for its own."""
         if not isinstance(values, dict):
             return values
-        values = gateway_settings(values)
+        values = model_settings(values, chat=True)
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values

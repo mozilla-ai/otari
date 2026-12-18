@@ -200,10 +200,11 @@ provider to expire, and the file sweep removes its unconfirmed row.
 - A provider that reports a longer expiry than that has the copy deleted again,
   and the request is refused.
 - Anthropic will not hold a file for less than an hour, so a file with less
-  than an hour and a minute left cannot have a copy, and the request is
-  refused. With `files_retention_hours: 1` against Anthropic, no file is ever
-  copyable; keep retention well above an hour where provider-side code
-  execution is wanted.
+  than an hour and a minute left cannot be copied, and a request that needs a
+  new copy is refused. A copy already recorded, that the provider still holds
+  and that still has time left, is reused. With `files_retention_hours: 1`
+  against Anthropic, no new copy can be made; keep retention well above an
+  hour where provider-side code execution is wanted.
 - Deleting a file early does not reach the copy yet (see the end of this
   section).
 
@@ -213,7 +214,8 @@ request asked for code over that file:
 - 400: a `file_id` this deployment does not hold, which also keeps a provider
   file ID of the caller's choosing from reaching the provider, whose files are
   scoped to the account rather than to the caller;
-- 400: a file with too little left for a copy to expire no later than it does;
+- 400: a file with too little left to make a copy that expires no later than it
+  does, when no usable copy is already recorded;
 - 400: `files_provider_upload_enabled` set to `false`, or
   `OTARI_PROVIDER_ACCOUNT_PEPPER` unset;
 - 400: a routing policy with no candidate whose provider can hold a copy;

@@ -2,6 +2,7 @@ import { Outlet, useLocation, useRouterState } from "@tanstack/react-router"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { OrganizationMember, OrganizationSpendCeiling } from "@/client"
 import { TeamHome } from "@/features/home/TeamHome"
 import { API_ROOT } from "@/shared/api/client"
 import { formatUsd } from "@/shared/helpers/format"
@@ -11,14 +12,16 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  organizationSpendCeiling,
   SURFACES,
   usageTotals,
   workspace,
+  workspaceBudgetDefault,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { LocationProbe, renderWithRouter } from "@/tests/router"
 import { findRowMenuItem } from "@/tests/rowMenu"
-import { selectTrigger } from "@/tests/select"
+import { pickOption, selectTrigger } from "@/tests/select"
 
 const ADA = organizationMember({
   organization_member_id: "m-ada",
@@ -143,6 +146,8 @@ describe("Home, Where it went by model", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         return Response.json({
           totals: usageTotals({ cost: 270.08, request_count: 1400 }),
@@ -204,6 +209,7 @@ describe("Home, People active", () => {
 
   const placed = (id: string, workspaceId: string, name: string) =>
     organizationMember({
+      role: "member",
       organization_member_id: `m-${id}`,
       user_id: `u-${id}`,
       attribution_user_id: `u-${id}`,
@@ -219,7 +225,14 @@ describe("Home, People active", () => {
     })
 
   /** Every read answered; returns the trace count requests it saw. */
-  function mockApi() {
+  function mockApi(
+    others: OrganizationMember[] = [],
+    {
+      workspaces = [] as { id: string; name: string }[],
+      ceilings = [] as OrganizationSpendCeiling[],
+      failedReads = [] as string[],
+    } = {},
+  ) {
     const counts: URL[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input), "http://test")
@@ -237,6 +250,12 @@ describe("Home, People active", () => {
             workspace_memberships: [
               { workspace_id: "ws-a", name: "Platform", role: "owner" },
             ],
+            workspaces: ["ws-a", "ws-b"].map((id) => ({
+              workspace_id: id,
+              name: id,
+              role: "owner",
+              inherited: id === "ws-b",
+            })),
           }),
         )
       }
@@ -246,11 +265,17 @@ describe("Home, People active", () => {
             placed("ada", "ws-a", "Ada Lovelace"),
             placed("lin", "ws-a", "Lin Chen"),
             placed("wei", "ws-b", "Wei Zhang"),
+            ...others,
           ],
-          count: 3,
+          count: 3 + others.length,
         })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
+        if (failedReads.includes(url.searchParams.get("workspace_id") ?? "")) {
+          return Response.json({ detail: "Usage is down" }, { status: 403 })
+        }
         return Response.json({
           totals: usageTotals({ cost: 0, request_count: 0 }),
           series: [],
@@ -265,9 +290,11 @@ describe("Home, People active", () => {
         return Response.json({ count: 3 })
       }
       if (path === "/organizations/me/spend-ceilings") {
-        return Response.json({ data: [], count: 0 })
+        return Response.json({ data: ceilings, count: ceilings.length })
       }
-      if (path === "/workspaces") return Response.json({ data: [], count: 0 })
+      if (path === "/workspaces") {
+        return Response.json({ data: workspaces, count: workspaces.length })
+      }
       return Response.json([])
     })
     return counts
@@ -276,6 +303,7 @@ describe("Home, People active", () => {
   async function renderHome(url: string, { hasTraces = true } = {}) {
     await renderWithRouter(<TeamHome />, {
       url,
+      routes: [{ path: "/traces", element: <LocationProbe /> }],
       shell: (
         <Provider>
           <DeploymentProvider
@@ -318,6 +346,132 @@ describe("Home, People active", () => {
     expect(await screen.findByText("0 of 2")).toBeVisible()
   })
 
+  it.each([
+    ["no workspace", []],
+    ["another workspace", placed("olu", "ws-b", "Olu Ade").workspaces],
+  ])(
+    "counts an organization admin added to %s, and says why no limit reaches them",
+    async (_case, workspaces) => {
+      mockApi([
+        { ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces },
+      ])
+      await renderHome("/?workspace=ws-a&by=people")
+      expect(await screen.findByText("0 of 3")).toBeVisible()
+      expect(
+        await screen.findByText("No personal limit: organization admin"),
+      ).toBeVisible()
+    },
+  )
+
+  it.each([
+    ["no workspace", [], "No personal limit: organization admin"],
+    ["one", placed("olu", "ws-b", "Olu Ade").workspaces, "No limit"],
+  ])(
+    "words the limit of an admin added to %s, over all workspaces",
+    async (_case, workspaces, expected) => {
+      mockApi([
+        { ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces },
+      ])
+      await renderHome("/?by=people")
+      const row = (await screen.findByText("Olu Ade")).closest("tr")
+      expect(
+        await within(row as HTMLElement).findByText(expected),
+      ).toBeVisible()
+    },
+  )
+
+  it("does not say an admin with a token limit has no personal limit", async () => {
+    mockApi(
+      [{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces: [] }],
+      {
+        ceilings: [
+          organizationSpendCeiling({
+            scope_type: "org_member",
+            scope_id: "m-olu",
+            max_budget: null,
+            token_limit: 1000,
+          }),
+        ],
+      },
+    )
+    await renderHome("/?by=people")
+    const row = (await screen.findByText("Olu Ade")).closest("tr")
+    expect(
+      await within(row as HTMLElement).findByText("No limit"),
+    ).toBeVisible()
+  })
+
+  it("stays in the workspace open for an admin who used none and was added to none", async () => {
+    window.localStorage.setItem("otari.dashboard.selectedWorkspace", "ws-b")
+    mockApi(
+      [{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces: [] }],
+      {
+        workspaces: [
+          { id: "ws-a", name: "Platform" },
+          { id: "ws-b", name: "Data" },
+        ],
+      },
+    )
+    const user = userEvent.setup()
+    await renderHome("/?by=people")
+    await user.click(await screen.findByText("Olu Ade"))
+    await screen.findByTestId("location")
+    expect(
+      window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+    ).toBe("ws-b")
+  })
+
+  it.each([
+    ["any workspace's", ["ws-a", "ws-b"]],
+    ["one workspace's", ["ws-a"]],
+  ])(
+    "stays in the workspace open when %s usage could not be read",
+    async (_case, failedReads) => {
+      window.localStorage.setItem("otari.dashboard.selectedWorkspace", "ws-a")
+      mockApi([{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin" }], {
+        workspaces: [
+          { id: "ws-a", name: "Platform" },
+          { id: "ws-b", name: "Data" },
+        ],
+        failedReads,
+      })
+      const user = userEvent.setup()
+      await renderHome("/?by=people")
+      await user.click(await screen.findByText("Olu Ade"))
+      await screen.findByTestId("location")
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-a")
+    },
+  )
+
+  it.each([
+    ["is not loaded", []],
+    [
+      "is, and nothing they used cost anything",
+      [
+        { id: "ws-a", name: "Platform" },
+        { id: "ws-b", name: "Data" },
+      ],
+    ],
+  ])(
+    "opens an admin's sessions where they were added when the workspace list %s",
+    async (_case, workspaces) => {
+      mockApi([{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin" }], {
+        workspaces,
+      })
+      const user = userEvent.setup()
+      await renderHome("/?by=people")
+      await user.click(await screen.findByText("Olu Ade"))
+      expect((await screen.findByTestId("location")).textContent).toContain(
+        "/traces",
+      )
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-b")
+    },
+  )
+
   it("links the sessions where the deployment records them", async () => {
     mockApi()
     await renderHome("/?workspace=ws-a")
@@ -345,6 +499,229 @@ describe("Home, People active", () => {
     for (const url of counts) {
       expect(url.searchParams.get("workspace_id")).toBeNull()
     }
+  })
+})
+
+describe("Home, the limits of the workspace the page shows", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  const WORKSPACES = [
+    { id: "w-design", name: "Design", max: 25 },
+    { id: "w-research", name: "Research", max: 10 },
+  ]
+  const inWorkspaces = (id: string, name: string, places: string[]) =>
+    organizationMember({
+      role: "member",
+      organization_member_id: `m-${id}`,
+      user_id: `u-${id}`,
+      attribution_user_id: `u-${id}`,
+      full_name: name,
+      workspaces: WORKSPACES.filter((one) => places.includes(one.id)).map(
+        (one) => ({
+          workspace_id: one.id,
+          workspace_member_id: `${id}-in-${one.id}`,
+          workspace_name: one.name,
+          role: "member",
+        }),
+      ),
+    })
+  const ceiling = (person: string, workspaceId: string, spent: number) =>
+    organizationSpendCeiling({
+      id: `c-${person}-${workspaceId}`,
+      scope_type: "workspace_member",
+      scope_id: `${person}-in-${workspaceId}`,
+      provider_key_id: null,
+      budget_id: `b-${workspaceId}`,
+      max_budget: WORKSPACES.find((one) => one.id === workspaceId)?.max,
+      current_spend: spent,
+      reset_alignment: "calendar_month",
+      budget_duration_sec: null,
+      period_end: null,
+    })
+
+  /** Design is the workspace in the sidebar. Returns every write. */
+  async function renderPeople(
+    url: string,
+    { workspaces = WORKSPACES, isListDown = false, isAlone = false } = {},
+  ): Promise<{ writes: string[] }> {
+    const writes: string[] = []
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input).slice(API_ROOT.length).split("?")[0]
+      if (init?.method && init.method !== "GET") {
+        writes.push(`${init.method} ${path}`)
+        return Response.json({})
+      }
+      if (path === "/organizations/me") {
+        return Response.json(
+          organizationContext({
+            role: "owner",
+            deployment_operator: false,
+            workspaces: workspaces.map((one) => ({
+              workspace_id: one.id,
+              name: one.name,
+              role: "owner",
+              inherited: false,
+            })),
+          }),
+        )
+      }
+      if (path === "/organizations/me/members") {
+        const data = [
+          inWorkspaces("ada", "Ada Lovelace", ["w-design", "w-research"]),
+          ...(isAlone ? [] : [inWorkspaces("wei", "Wei Zhang", ["w-design"])]),
+        ]
+        return Response.json({ data, count: data.length })
+      }
+      if (path === "/organizations/me/usage/summary") {
+        return Response.json({
+          totals: usageTotals({ cost: 0, request_count: 0 }),
+          series: [],
+          by_user: [],
+          by_api_key: [],
+          by_model: [],
+          errors_by_status_code: [],
+        })
+      }
+      if (path === "/organizations/me/spend-ceilings") {
+        const data = [
+          ceiling("ada", "w-design", 20),
+          ceiling("ada", "w-research", 1),
+          ceiling("wei", "w-design", 5),
+        ]
+        return Response.json({ data, count: data.length })
+      }
+      const policies = /^\/workspaces\/([^/]+)\/member-budget-policies$/.exec(
+        path,
+      )
+      if (policies) {
+        const one = workspaces.find(({ id }) => id === policies[1])
+        const data = [
+          workspaceBudgetDefault({
+            id: `d-${one?.id}`,
+            workspace_id: one?.id,
+            budget_id: `b-${one?.id}`,
+            provider_key_id: null,
+            max_budget: one?.max,
+            reset_alignment: "calendar_month",
+            budget_duration_sec: null,
+          }),
+        ]
+        return Response.json({ data, count: 1 })
+      }
+      if (path === "/workspaces") {
+        if (isListDown) {
+          return Response.json({ detail: "The list is down" }, { status: 400 })
+        }
+        const data = workspaces.map(({ id, name }) => workspace({ id, name }))
+        return Response.json({ data, count: data.length })
+      }
+      return Response.json([])
+    })
+    window.localStorage.setItem("otari.dashboard.selectedWorkspace", "w-design")
+    await renderWithRouter(<TeamHome />, {
+      url,
+      shell: (
+        <Provider>
+          <DeploymentProvider value={bootstrap()}>
+            <SelectedWorkspaceProvider>
+              <Outlet />
+            </SelectedWorkspaceProvider>
+          </DeploymentProvider>
+        </Provider>
+      ),
+    })
+    return { writes }
+  }
+
+  const rowOf = async (name: string) => {
+    const table = await screen.findByRole("grid", { name: "Spend by people" })
+    const header = await within(table).findByRole("rowheader", { name })
+    return header.closest("[role=row]") as HTMLElement
+  }
+
+  async function openEditor(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    return screen.findByRole("dialog")
+  }
+
+  it("says so when the workspaces, and so the default limit, cannot be read", async () => {
+    await renderPeople("/?by=people", { isListDown: true })
+    // The app's query client retries twice before it gives up.
+    expect(
+      await screen.findByText("The list is down", {}, { timeout: 10_000 }),
+    ).toBeVisible()
+  })
+
+  it("opens the editor on the workspace in the filter, not the sidebar's", async () => {
+    const { writes } = await renderPeople("/?by=people&workspace=w-research")
+    const user = userEvent.setup()
+    const dialog = await openEditor(user)
+    expect(dialog).toHaveTextContent("Research")
+    expect(dialog).not.toHaveTextContent("Design")
+    const amount = within(dialog).getByRole("textbox")
+    expect(amount).toHaveValue("10")
+
+    await user.clear(amount)
+    await user.type(amount, "12")
+    await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
+    await waitFor(() =>
+      expect(writes).toEqual(["PATCH /organizations/me/budgets/b-w-research"]),
+    )
+  })
+
+  it("shows each person's limit in the workspace in the filter", async () => {
+    await renderPeople("/?by=people&workspace=w-research")
+    const ada = await rowOf("Ada Lovelace")
+    expect(
+      await within(ada).findByText("$1.00 of $10.00 a month"),
+    ).toBeVisible()
+    expect(ada).not.toHaveTextContent("$25.00")
+    // Nobody is capped in a workspace they are not in.
+    const wei = await rowOf("Wei Zhang")
+    expect(wei).not.toHaveTextContent("$25.00")
+    expect(wei).toHaveTextContent("Not in Research")
+  })
+
+  it("asks which workspace to edit while the page shows them all", async () => {
+    await renderPeople("/?by=people")
+    const user = userEvent.setup()
+    // The limit closest to its cap, wherever it is.
+    expect(
+      await within(await rowOf("Ada Lovelace")).findByText(
+        "$20.00 of $25.00 a month",
+      ),
+    ).toBeVisible()
+    const picker = selectTrigger("Workspace whose default limit to show")
+    expect(picker).toHaveTextContent("Choose a workspace")
+    expect(screen.queryByRole("button", { name: "Row actions" })).toBeNull()
+
+    await pickOption(user, "Workspace whose default limit to show", "Research")
+    const dialog = await openEditor(user)
+    expect(dialog).toHaveTextContent("Research")
+    expect(within(dialog).getByRole("textbox")).toHaveValue("10")
+  })
+
+  it("adds people to the workspace in the filter", async () => {
+    await renderPeople("/?workspace=w-research", { isAlone: true })
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("link", { name: "Add people" }))
+    expect(
+      window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+    ).toBe("w-research")
+  })
+
+  it("asks nothing where there is one workspace", async () => {
+    await renderPeople("/?by=people", { workspaces: [WORKSPACES[0]] })
+    const dialog = await openEditor(userEvent.setup())
+    expect(dialog).toHaveTextContent("Design")
+    expect(within(dialog).getByRole("textbox")).toHaveValue("25")
   })
 })
 
@@ -377,6 +754,8 @@ describe("Home, by provider", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         const provider = url.searchParams.get("provider")
         if (provider && url.searchParams.get("dimensions") === "none") {
@@ -648,6 +1027,8 @@ describe("Home, the window", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         return Response.json({
           totals: usageTotals({
@@ -815,7 +1196,7 @@ describe("Home, the window", () => {
       ).toBe(true),
     )
     for (const url of windowed(asked)) {
-      const isPrevious = url.searchParams.getAll("dimensions").includes("none")
+      const isPrevious = url.pathname.endsWith("/usage/cost")
       expect(url.searchParams.has("end_date"), String(url)).toBe(isPrevious)
     }
 
@@ -833,6 +1214,20 @@ describe("Home, the window", () => {
         ),
       ).toBe(true),
     )
+  })
+
+  it("remembers the window picked, the default included", async () => {
+    const user = userEvent.setup()
+    localStorage.clear()
+    mockApi()
+    await renderHome("/")
+    const picker = await screen.findByRole("radiogroup", { name: "Window" })
+
+    await user.click(within(picker).getByRole("radio", { name: "7D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("7d")
+
+    await user.click(within(picker).getByRole("radio", { name: "30D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("30d")
   })
 
   it("reads an old 90-day link as 3M, and a retired or unknown one as 30D", async () => {

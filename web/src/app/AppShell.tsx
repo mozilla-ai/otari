@@ -66,6 +66,7 @@ import { PostSignInGate } from "@/app/overlayPostSignInGate"
 import { ShellBanner } from "@/app/overlayShellBanner"
 import { PendingPage } from "@/app/PendingPage"
 import { TelemetryIdentity } from "@/app/TelemetryIdentity"
+import { useDashboardPath } from "@/app/useDashboardPath"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { useAdoptBrowserAvatar } from "@/features/account/avatar/avatarChoice"
 import { FeedbackDialog } from "@/features/feedback/FeedbackDialog"
@@ -473,9 +474,9 @@ function AppShellChrome() {
   const isVisible = useNavVisibility()
   const isHeld = useHeldNavRow()
   const recordNavigation = useRecordNavigation()
-  const { pathname } = useLocation()
+  const pathname = useDashboardPath()
   const navigate = useNavigate()
-  useDocumentTitle(pageLabelForPath(pathname))
+  useDocumentTitle(pathname ? pageLabelForPath(pathname) : "Page not found")
   // Every signed-in page, so an avatar picked before picks were stored reaches
   // the profile on the first load, whichever page that is.
   useAdoptBrowserAvatar()
@@ -484,10 +485,9 @@ function AppShellChrome() {
   // server would refuse. An unregistered path (the guide, the 404 splat) has no
   // entry and is never gated.
   const currentItem = navItemForPath(pathname)
-  // A page the caller may not open answers as an unknown address does, by
-  // going Home. Decided once their role is known: until then the page waits,
-  // so nobody who may open it is sent away while it loads.
-  const access = useRouteAccess()(pathname)
+  // Wait for the caller's role before deciding whether to send them Home.
+  const location = useLocation()
+  const access = useRouteAccess()(location.pathname)
   const routeCaller = useCaller()
   // Through the registry's predicate rather than `isVisible(currentItem)` here,
   // so this and the rail memory cannot answer "is this destination served"
@@ -1246,7 +1246,12 @@ function AppShellChrome() {
             {/* First in `main`, which is what scrolls, so the band can pin
                 itself to the top of the pane while the page moves under it. */}
             <ConnectionStatus />
-            <div className="mx-auto flex max-w-[112.5rem] flex-col gap-6 px-4 pt-5 pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))] md:px-6 md:pt-6 md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]">
+            <div
+              className={cn(
+                !pathname && "min-h-full",
+                "mx-auto flex max-w-[112.5rem] flex-col gap-6 px-4 pt-5 pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))] md:px-6 md:pt-6 md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
+              )}
+            >
               {access === "blocked" ? (
                 <Navigate to="/" replace />
               ) : access === "pending" || answerIsStillComing ? (

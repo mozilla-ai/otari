@@ -1172,7 +1172,9 @@ async def test_a_result_for_a_deleted_invitation_changes_nothing(async_db: Async
         assert await repository.retry_send(invitation.id, token_hash="claim", next_send_at=_NOW) is False
 
 
-async def test_request_send_replaces_the_hash_and_resets_the_attempts(async_db: AsyncSession) -> None:
+async def test_request_send_replaces_the_hash_resets_the_attempts_and_clears_the_decline(
+    async_db: AsyncSession,
+) -> None:
     uow = UnitOfWork(async_db)
 
     async with uow:
@@ -1218,7 +1220,7 @@ async def test_request_send_replaces_the_hash_and_resets_the_attempts(async_db: 
         assert stored.next_send_at == new_next_send_at
         assert stored.last_send_requested_at == requested_at
         assert stored.invited_by_user_id == inviter.id
-        assert stored.declined_at == _NOW
+        assert stored.declined_at is None
 
 
 async def test_request_send_with_a_stale_send_count_changes_nothing(async_db: AsyncSession) -> None:

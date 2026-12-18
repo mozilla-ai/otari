@@ -1,6 +1,6 @@
 ---
 name: otari-setup
-description: Connect this machine to Otari and manage it with the `otari` CLI. Use whenever the user mentions Otari: setting up or connecting Claude Code, Codex, OpenCode or pi; checking spend, balance or the spending limit; changing the limit or the model; turning routing on or off; running a project through Otari; `otari claude` failing; or removing Otari from the machine.
+description: Connect this machine to Otari and manage it with the `otari` CLI. Use whenever the user mentions Otari: setting up or connecting Claude Code, Codex, OpenCode, pi or Hermes; checking spend, balance or the spending limit; changing the limit or the model; turning routing on or off; running a project through Otari; `otari claude` failing; or removing Otari from the machine.
 ---
 
 # Otari
@@ -12,7 +12,7 @@ cannot create the account or approve the key: the user does both in the browser.
 
 - Read, print, copy or ask for the API key. The CLI stores it itself.
 - Read the key to call the API by hand.
-- Edit the user's Claude Code, Codex, OpenCode or pi settings.
+- Edit the user's Claude Code, Codex, OpenCode, pi or Hermes settings.
 - Delete files or folders because their name contains "otari".
 - Change the limit or routing unless the user asks.
 
@@ -26,9 +26,9 @@ cannot create the account or approve the key: the user does both in the browser.
    stop. If uv says an `otari` executable already exists, an older install owns it:
    run `uv tool uninstall otari-agent` and install again. Never `pip install otari`:
    that is the Otari client SDK, not the CLI.
-2. Ask the user which of Claude Code, Codex, OpenCode and pi to set up. Run
+2. Ask the user which of Claude Code, Codex, OpenCode, pi and Hermes to set up. Run
    `otari setup` with `--tool <id>` for each one they pick (`claude-code`,
-   `codex`, `opencode`, `pi`), or with no `--tool` for all. Run by a person in a terminal, it asks for the browser approval first, then shows a checklist with every tool on to turn off. With no terminal it returns at once with an approval link.
+   `codex`, `opencode`, `pi`, `hermes`), or with no `--tool` for all. Run by a person in a terminal, it asks for the browser approval first, then shows a checklist with every tool on to turn off. With no terminal it returns at once with an approval link.
    If it is already connected it says it checked the key just now, then rewrites
    the tool files and sends the test request again. Running it again while an
    approval is pending prints the same link.
@@ -70,9 +70,11 @@ when there is none. Never read, print or copy it.
 - `otari setup --model <id>` sets the model the tools start on.
 - A launcher passes `--model` through to the tool, so `otari claude --model
   <id>` starts Claude Code on that model. The same works for `otari codex`,
-  `otari opencode` and `otari pi`.
-- To see the models: the dashboard's Models page (`/models`), or
-  `otari opencode models`.
+  `otari opencode`, `otari pi` and `otari hermes`.
+- Run `otari models` for coding models and personal additions or `otari models search TEXT`
+  for other eligible IDs. With the user's permission, `otari models add ID` and
+  `otari models remove ID` manage personal additions. Use `--browse` to inspect
+  the catalog. `--all` and `--coding` change the saved mode.
 - Never read the key to call the API.
 
 ## If `otari claude` fails or hangs
@@ -89,7 +91,7 @@ Claude Code plugin and pi extensions, so say that first.
 ## Run a project
 
 If asked to get the project running, start it through Otari with `otari claude`,
-`otari codex`, `otari opencode` or `otari pi`, or run the project's own start
+`otari codex`, `otari opencode`, `otari pi` or `otari hermes`, or run the project's own start
 command when it does not need Otari. Anything after the launcher goes to the
 tool, for example `otari codex exec "fix the tests"`.
 

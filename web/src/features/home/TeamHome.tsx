@@ -82,6 +82,7 @@ import {
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
 /** Rows shown before the rest folds behind "Show all". */
 const TOP_ROWS = 5
@@ -163,21 +164,49 @@ function paceLine(limit: AppliedLimit, now: number): string {
     : line
 }
 
-function LimitCell({ row }: { row: SpendRow }) {
+function LimitCell({
+  row,
+  workspaceId,
+  workspaceName,
+}: {
+  row: SpendRow
+  /** The workspace the page is filtered to, or "" for all of them. */
+  workspaceId: string
+  workspaceName: string
+}) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
   }
   const limit = row.limits.binding
-  if (!limit) return <span className="text-muted">No limit</span>
+  if (!limit) {
+    const { manager } = row
+    if (
+      workspaceId &&
+      row.workspaceIds &&
+      row.isMember &&
+      !row.workspaceIds.includes(workspaceId)
+    ) {
+      return <span className="text-muted">Not in {workspaceName}</span>
+    }
+    const isInherited =
+      manager &&
+      !row.limits.hasOtherLimit &&
+      (workspaceId
+        ? !manager.addedTo.includes(workspaceId)
+        : manager.addedTo.length === 0)
+    return (
+      <span className="text-muted">
+        {isInherited
+          ? `No personal limit: organization ${manager.role}`
+          : "No limit"}
+      </span>
+    )
+  }
   const more = row.limits.count - 1
-  // Whose limit it is when a person has one of their own or shares one, then
-  // how many others reach the row: the one shown is the closest to its cap.
+  // Whether it is a person's own limit or on them in one workspace, then how
+  // many others reach the row: the one shown is the closest to its cap.
   const note = [
-    limit.origin
-      ? `everyone ${limit.origin}`
-      : row.id.startsWith("person:")
-        ? "their own"
-        : undefined,
+    limit.origin ?? (row.id.startsWith("person:") ? "their own" : undefined),
     more > 0 ? `${more} more` : undefined,
   ]
     .filter(Boolean)
@@ -253,12 +282,22 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
+  const isPeopleHeld =
+    spend.reads.roster === "loading" ||
+    (!isTeam && spend.reads.usage === "loading")
+  const hasPeople =
+    isTeam ||
+    spend.reads.roster === "failed" ||
+    spend.reads.usage === "failed" ||
+    spend.hasOtherSpenders
   const hasSurface = useSurfaces()
   const cuts = CUTS.filter(
     (one) =>
+      (one.value !== "people" || hasPeople || isPeopleHeld) &&
       (one.value !== "workspaces" || hasWorkspaces) &&
       (one.value !== "tasks" || hasSurface("receipts")),
   )
+  const offered = cuts.filter((one) => one.value !== "people" || hasPeople)
   const shownCut = breakdownCut({
     chosen: cuts.find((one) => one.value === get("by"))?.value,
     roster: spend.reads.roster,
@@ -296,6 +335,7 @@ export function TeamHome({
               : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
+  const isCutHeld = isPeopleHeld && cut.value === "people"
   // A workspace's own total is the whole organization's when none is picked.
   const tableTotal =
     cut.value === "workspaces"
@@ -343,26 +383,43 @@ export function TeamHome({
   const workspaceFor = async (row: SpendRow): Promise<string | undefined> => {
     if (workspaceId) return workspaceId
     // A model's or a provider's spend is in any workspace, so every one is a
-    // candidate; a person's or a key's are the ones they are in.
-    const candidates =
-      row.workspaceIds ?? (workspaces.data ?? []).map((one) => one.id)
+    // candidate, as for an organization owner or admin, the ones they were
+    // added to first; anyone else's or a key's are the ones they are in.
+    const candidates = row.workspaceIds ?? [
+      ...new Set([
+        ...(row.manager?.addedTo ?? []),
+        ...(workspaces.data ?? []).map((one) => one.id),
+      ]),
+    ]
     const { filter } = cut
     if (candidates.length <= 1 || !filter) return candidates[0]
-    const costs = await Promise.all(
+    const uses = await Promise.all(
       candidates.map((candidate) => {
         const params = new URLSearchParams({
           workspace_id: candidate,
           ...usageRange(window),
           bucket: "day",
           dimensions: "none",
+          include_series: "false",
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)
-          .then((summary) => summary.totals.cost)
+          .then(({ totals }) => ({
+            cost: totals.cost,
+            requests: totals.request_count,
+          }))
           .catch(() => undefined)
       }),
     )
-    return busiestWorkspace(candidates, costs)
+    // Nothing anywhere points to no workspace, so stay unless they were added
+    // to one. With a read failed, what they used may be there, so stay.
+    if (
+      row.manager &&
+      uses.every((use) => !use || (use.cost === 0 && use.requests === 0))
+    ) {
+      return uses.includes(undefined) ? undefined : row.manager.addedTo[0]
+    }
+    return busiestWorkspace(candidates, uses)
   }
 
   const open = async (row: SpendRow) => {
@@ -441,6 +498,11 @@ export function TeamHome({
     }
     return actions
   }
+
+  const scopeName = workspaceId
+    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
+      "this workspace")
+    : "all workspaces"
 
   const columns: DataTableColumn<SpendRow>[] = [
     {
@@ -540,7 +602,13 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} />,
+            cell: (row) => (
+              <LimitCell
+                row={row}
+                workspaceId={workspaceId}
+                workspaceName={scopeName}
+              />
+            ),
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),
@@ -562,13 +630,9 @@ export function TeamHome({
   // The people of the scope the figures cover: a picked workspace's members,
   // or the whole organization's.
   const inScope = workspaceId
-    ? members.filter((row) => row.workspaceIds?.includes(workspaceId))
+    ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
-  const scopeName = workspaceId
-    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
-      "this workspace")
-    : "all workspaces"
   const isActiveKnown =
     spend.reads.roster === "ready" && spend.reads.usage === "ready"
   // A figure with no read behind it: still coming, or not coming.
@@ -594,6 +658,7 @@ export function TeamHome({
               value={period}
               onChange={(next) => {
                 refreshClock()
+                rememberPeriod(next)
                 patch({ period: next })
               }}
             />
@@ -618,7 +683,8 @@ export function TeamHome({
       <ErrorBanner
         error={
           spend.error ??
-          (cut.value === "workspaces" ? byWorkspace.error : undefined)
+          (cut.value === "workspaces" ? byWorkspace.error : undefined) ??
+          (isTeam ? workspaces.error : undefined)
         }
       />
       <KpiStrip isEmpty={false} columns={5}>
@@ -780,25 +846,32 @@ export function TeamHome({
             <h2 className="text-title">Where it went</h2>
             {/* A segmented track holds five choices at most, and a phone
               fits three at a larger text size. */}
-            {cuts.length > (isMobile ? 3 : 5) ? (
+            {offered.length > (isMobile ? 3 : 5) ? (
               <FilterSelect
                 ariaLabel="Break down by"
                 value={cut.value}
                 onChange={pickCut}
-                options={cuts}
+                options={offered}
               />
             ) : (
               <Segmented
                 label="Break down by"
                 size="md"
-                options={cuts}
-                value={shownCut ?? ""}
+                options={offered}
+                value={isCutHeld ? "" : (shownCut ?? "")}
                 onChange={pickCut}
               />
             )}
           </div>
         </div>
-        {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}
+        {isTeam && cut.value === "people" ? (
+          <WorkspaceDefaultLimit
+            key={workspaceId}
+            workspaces={(workspaces.data ?? []).filter(
+              (one) => !workspaceId || one.id === workspaceId,
+            )}
+          />
+        ) : null}
         {cut.value === "tasks" ? (
           <ReceiptsBreakdown
             filters={{
@@ -816,9 +889,13 @@ export function TeamHome({
                 key={cut.value}
                 ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
                 columns={columns}
-                rows={isLoading || shownCut === undefined ? [] : visible}
+                rows={
+                  isLoading || isCutHeld || shownCut === undefined
+                    ? []
+                    : visible
+                }
                 getRowKey={(row) => row.id}
-                isLoading={isLoading || shownCut === undefined}
+                isLoading={isLoading || isCutHeld || shownCut === undefined}
                 loadingRows={loadingRows}
                 emptyContent={
                   <EmptyMessage>
@@ -874,10 +951,14 @@ export function TeamHome({
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
             </span>
-            {/* People adds to the selected workspace; with none selected,
-                the organization's own invitations are the way in. */}
+            {/* People adds to the selected workspace, so the one this page is
+                narrowed to is selected first; with none selected, the
+                organization's own invitations are the way in. */}
             <Link
               to={selected ? "/people" : "/organization/members"}
+              onClick={() => {
+                if (workspaceId) select(workspaceId)
+              }}
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
               {selected ? "Add people" : "Invite people"}

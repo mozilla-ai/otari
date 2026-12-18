@@ -39,12 +39,13 @@ from gateway.schemas.usage_and_telemetry import (
     SeriesGroupBy,
     SummaryDimension,
     ToolFilter,
+    UsageCost,
     UsageCount,
     UsageEntry,
     UsageGroupedSeries,
     UsageSummary,
 )
-from gateway.services.usage_and_telemetry import UsageFilters, UsageScope, parse_tag_filters
+from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters, resolve_window
 
 router = APIRouter(
     prefix="/organizations/me/usage",
@@ -91,7 +92,7 @@ async def list_organization_usage(
     JSON array, same separate ``/count`` for a paginator's total, confined to
     what the caller's membership lets them see. Scope is never a parameter here.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -152,7 +153,7 @@ async def count_organization_usage(
     is not narrowed to imported rows here: that narrowing sizes the bulk mutations, and
     this surface has none. So this total keeps matching the list beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -174,6 +175,24 @@ async def count_organization_usage(
         workspace_id=workspace_id,
     )
     return UsageCount(total=await usage.count(filters, scope))
+
+
+@router.get("/cost")
+async def organization_usage_cost(
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
+    usage: UsageServiceDep,
+    start_date: datetime | None = Query(default=None, description=_START_DESC),
+    end_date: datetime | None = Query(default=None, description=_END_DESC),
+    user_id: Annotated[list[str] | None, Query(max_length=MAX_FILTER_VALUES, description=_USER_MULTI_DESC)] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
+) -> UsageCost:
+    """Total cost over the same bounded window and visible requests as the organization summary."""
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
+    start, end = resolve_window(start_date, end_date)
+    filters = UsageFilters(start_date=start, end_date=end, user_id=user_id, workspace_id=workspace_id)
+    cost, _ = await usage.cost_and_requests(filters, scope)
+    return UsageCost(cost=cost)
 
 
 @router.get("/summary")
@@ -202,17 +221,20 @@ async def organization_usage_summary(
     workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Aggregate spend, tokens and request volume for the caller's organization.
 
-    The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-    aggregation over a narrower row set: the same bounded window, the same
-    breakdowns, the same ``dimensions`` selector for paying only for the passes a
-    caller reads. The breakdown by user names the people inside the caller's own
-    scope, which is the roster they can already read.
+    Organization owners and admins see all usage in the organization. Everyone
+    else sees their own usage across their workspaces plus all other usage in
+    workspaces where they are an owner or admin. Members and viewers see only
+    their own usage in each workspace they do not manage. The same scope applies
+    to the log, count, series and user and API key breakdowns.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -232,7 +254,9 @@ async def organization_usage_summary(
         deployment_paid=deployment_paid,
         workspace_id=workspace_id,
     )
-    return await usage.summary(filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag)
+    return await usage.summary(
+        filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag, include_series=include_series
+    )
 
 
 @router.get("/series")
@@ -269,7 +293,7 @@ async def organization_usage_series(
     dashboard serializes one filter object for both, so a filter one of them
     ignored would make the stacked chart disagree with the tiles beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,

@@ -26,7 +26,7 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
 from gateway.log_config import logger
-from gateway.models.vector_stores import VectorDatabaseConnection
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
 from gateway.services.web_retrieval_network import NoCookieJar
@@ -157,6 +157,33 @@ def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabi
         connection_id=connection.id,
         capabilities=capabilities,
     )
+
+
+def database_of_store(
+    config: GatewayConfig, store: VectorStore, connection: VectorDatabaseConnection | None
+) -> ResolvedDatabase:
+    """The database ``store`` was created on: ``connection``, the row it names, or the operator's when it names none.
+
+    Raises:
+        VectorDatabaseUnavailableError: it is no longer configured, is another database now, or its key cannot be read.
+    """
+    if store.connection_id is None:
+        try:
+            database = operator_database(config)
+        except NoVectorDatabaseError:
+            # A store that exists is not being created: its database is unavailable, and nothing changes.
+            raise VectorDatabaseUnavailableError("the deployment's vector database is no longer configured") from None
+        if store.operator_database in (database.operator_identity, database.operator_address_identity):
+            return database
+        raise VectorDatabaseUnavailableError(
+            "the deployment's vector database has changed since this store was created"
+        )
+    if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
+        raise NoVectorDatabaseError
+    try:
+        return tenant_database(connection, use_recorded_capabilities=True)
+    except SecretBoxUnavailableTenancyError:
+        raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
 
 
 class VectorDatabaseOpener(Protocol):

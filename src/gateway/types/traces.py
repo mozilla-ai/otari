@@ -452,12 +452,14 @@ class SessionOwners(Protocol):
 
 @dataclass(frozen=True)
 class SearchChargeLine:
-    """One web search charge line of a settled usage row, as much of it as a trace shows.
+    """One web search or provider code charge line of a settled usage row, as much of it as a trace shows.
 
     ``rate_priced`` is true when every call on the line was priced at one rate,
-    so ``unit_rate`` is what each call cost. ``per`` is ``search`` or
-    ``request``: how the provider bills, or None on a row settled before lines
-    said. Both are False and None on such a row.
+    so ``unit_rate`` is what each call cost. ``per`` is ``search``,
+    ``request`` or, for code a model's provider ran, ``session``: how the
+    provider bills, or None on a row settled before lines said. Both are False
+    and None on such a row. ``estimate`` is true where the provider reports
+    nothing the line could price exactly, as for a container session.
     """
 
     label: str
@@ -466,16 +468,17 @@ class SearchChargeLine:
     cost: Decimal
     deployment_paid: bool
     rate_priced: bool = False
-    per: Literal["search", "request"] | None = None
+    per: Literal["search", "request", "session"] | None = None
+    estimate: bool = False
 
 
 class SettledCharges(Protocol):
-    """The web search charge lines settlement wrote on a trace's usage rows, read when the trace is read."""
+    """The web search and provider code lines settlement wrote on a trace's usage rows, read with the trace."""
 
     async def search_lines(
         self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
     ) -> Mapping[str, tuple[SearchChargeLine, ...]]:
-        """Each settled row's web search lines, by its id, among ``attempt_ids`` in ``workspace_id``.
+        """Each settled row's web search and provider code lines, by its id, among ``attempt_ids`` in ``workspace_id``.
 
         A row with no such line is left out.
         """

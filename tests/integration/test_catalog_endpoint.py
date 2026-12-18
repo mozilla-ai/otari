@@ -635,15 +635,18 @@ def test_the_catalog_names_the_short_spellings_the_gateway_accepts(
         selectors.reset_selector_index()
 
 
-def test_a_visitor_reads_the_catalog_only_while_it_is_public(
-    catalog_client: TestClient, public_client: TestClient, master_header: dict[str, str]
-) -> None:
-    # Off (the default): a visitor is refused as before.
+def test_a_visitor_cannot_read_the_private_catalog(catalog_client: TestClient) -> None:
     assert catalog_client.get(f"{API_ROOT}/catalog/models").status_code in (
         status.HTTP_401_UNAUTHORIZED,
         status.HTTP_403_FORBIDDEN,
     )
 
+    for path in ("/catalog/providers", "/catalog/providers/nebius"):
+        refused = catalog_client.get(f"{API_ROOT}{path}")
+        assert refused.status_code == status.HTTP_401_UNAUTHORIZED, refused.text
+
+
+def test_a_visitor_reads_the_public_catalog(public_client: TestClient, master_header: dict[str, str]) -> None:
     _price(public_client, master_header, _NEBIUS_GLM, 0.5, 2.0)
     body = _get(public_client, f"{API_ROOT}/catalog/models")
     assert [model["id"] for model in body["models"]] == ["z-ai/glm-5.3"]
@@ -1029,13 +1032,7 @@ def test_a_configured_provider_offering_nothing_priced_is_not_listed(
     assert response.status_code == status.HTTP_404_NOT_FOUND, response.text
 
 
-def test_a_visitor_reads_the_providers_only_while_the_catalog_is_public(
-    catalog_client: TestClient, public_client: TestClient, master_header: dict[str, str]
-) -> None:
-    for path in ("/catalog/providers", "/catalog/providers/nebius"):
-        refused = catalog_client.get(f"{API_ROOT}{path}")
-        assert refused.status_code == status.HTTP_401_UNAUTHORIZED, refused.text
-
+def test_a_visitor_reads_the_public_providers(public_client: TestClient, master_header: dict[str, str]) -> None:
     _price(public_client, master_header, _NEBIUS_GLM, 0.5, 2.0)
     body = _get(public_client, f"{API_ROOT}/catalog/providers")
     assert [(provider["name"], provider["model_count"]) for provider in body["providers"]] == [("nebius", 1)]
@@ -1047,13 +1044,14 @@ def test_a_visitor_reads_the_providers_only_while_the_catalog_is_public(
 def linked_hosted_client(postgres_url: str, clean_database: None) -> Generator[TestClient]:
     mcs.clear_catalog_cache()
     hosted = {
+        "tinfoil": {"provider": "tinfoil", "api_key": "sk-fake", "models": ["gpt-oss-120b"]},
         "groq-eu": {
             "provider": "groq",
             "api_key": "sk-fake",
             "models": ["glm-5.3"],
             "terms_url": "https://groq.com/terms",
             "privacy_url": "https://groq.com/privacy",
-        }
+        },
     }
     try:
         yield from build_test_client(_config(postgres_url, public_catalog=True, hosted_providers=hosted))
@@ -1080,3 +1078,15 @@ def test_a_hosted_provider_carries_its_policy_links_to_a_visitor(
     detail = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers/groq-eu")
     assert detail["terms_url"] == "https://groq.com/terms"
     assert [(model["id"], model["input_price"]) for model in detail["models"]] == [("z-ai/glm-5.3", 0.4)]
+
+
+def test_a_visitor_sees_tinfoil_without_its_private_models(
+    linked_hosted_client: TestClient, master_header: dict[str, str]
+) -> None:
+    bind_model_provider(linked_hosted_client, HostedModelProvider("tinfoil", models={"tinfoil": ["gpt-oss-120b"]}))
+    _price(linked_hosted_client, master_header, "tinfoil:gpt-oss-120b", 0.4, 1.6)
+    listed = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers")
+    assert {row["name"]: row["model_count"] for row in listed["providers"]} == {"groq-eu": 0, "tinfoil": 0}
+    detail = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers/tinfoil")
+    assert detail["models"] == []
+    assert detail["model_count"] == 0

@@ -384,6 +384,75 @@ async def test_a_provider_holding_the_copy_too_long_has_it_taken_back(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_usable_recorded_copy_is_reused_when_the_file_has_less_than_the_provider_minimum_life_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    staged = replace(_STAGED, expires_at=now + timedelta(minutes=20))
+    copies = _Copies(_confirmed(now + timedelta(minutes=15)))
+    client = _Client()
+
+    ids = await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), staged)
+
+    assert ids == {staged.file_id: "file_old"}
+    assert client.asked_held == ["file_old"]
+    assert client.uploads == []
+    assert copies.events == []
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_copy_too_short_to_replace_refuses_before_any_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    fresh = replace(_STAGED, file_id="file-0")
+    short = replace(_STAGED, expires_at=now + timedelta(minutes=20))
+    copies = _Copies(_confirmed(now + timedelta(minutes=15)))
+    client = _Client()
+    client.gone = {"file_old"}
+
+    with pytest.raises(AttachedFileExpiresTooSoonError):
+        await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), fresh, short)
+
+    assert client.uploads == []
+    assert copies.events == ["cancel"]
+
+
+class _DroppingClient(_Client):
+    """Drops the recorded copy while the first new copy is being uploaded."""
+
+    async def upload(self, data: bytes, *, filename: str, mime_type: str, expires_in: int) -> ProviderCopyReceipt:
+        self.gone.add("file_old")
+        return await super().upload(data, filename=filename, mime_type=mime_type, expires_in=expires_in)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_dropped_while_an_earlier_file_uploads_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh = replace(_STAGED, file_id="file-0")
+    copies = _Copies(_confirmed(datetime.now(UTC) + timedelta(hours=1)))
+    client = _DroppingClient()
+
+    ids = await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), fresh, _STAGED)
+
+    assert ids == {"file-0": "file_new_1", _STAGED.file_id: "file_new_2"}
+    assert len(client.uploads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_copy_too_short_to_replace_is_passed_on_after_an_earlier_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    fresh = replace(_STAGED, file_id="file-0")
+    short = replace(_STAGED, expires_at=now + timedelta(minutes=20))
+    copies = _Copies(_confirmed(now + timedelta(minutes=15)))
+    client = _DroppingClient()
+
+    ids = await _file_ids(_copies_service(monkeypatch, copies=copies, client=client), fresh, short)
+
+    assert ids == {"file-0": "file_new_1", short.file_id: "file_old"}
+    assert len(client.uploads) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_recorded_copy_is_checked_with_the_provider_before_it_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     copies = _Copies(_confirmed(datetime.now(UTC) + timedelta(hours=1)))
     client = _Client()

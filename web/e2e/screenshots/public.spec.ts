@@ -53,19 +53,19 @@ test("welcome page", async ({ page }) => {
 // hash paths rendered by `DeploymentRoot` ahead of the router, not routes, so
 // they are here rather than in the authenticated matrix.
 //
-// Four of them need this deployment to be able to send mail, and the E2E
-// gateway deliberately cannot: `e2e/otari.yml` configures no transport, and
-// `parity.bootstrap.spec.ts` asserts that `mail` is "none" as part of what this
-// fixture *is*. So the bootstrap is stubbed for those four captures rather than
-// the fixture being changed underneath a spec that depends on it. It is one
-// field, on the one response the shell reads before it mounts.
-async function withDeliveredMail(page: Page): Promise<void> {
+// One of them needs a deployment that cannot send mail, and this one does:
+// `e2e/otari.yml` points at the mail sink, and `parity.bootstrap.spec.ts`
+// asserts that `mail` is "delivers" as part of what this fixture *is*. So the
+// bootstrap is stubbed for that capture rather than the fixture being changed
+// underneath a spec that depends on it. It is one field, on the one response the
+// shell reads before it mounts.
+async function withoutMail(page: Page): Promise<void> {
   await page.route("**/v1/bootstrap", async (route) => {
     const response = await route.fetch()
     const bootstrap = await response.json()
     await route.fulfill({
       response,
-      json: { ...bootstrap, mail: "delivers" },
+      json: { ...bootstrap, mail: "none" },
     })
   })
 }
@@ -105,27 +105,26 @@ async function withGoogleConfigured(page: Page): Promise<void> {
   })
 }
 
-// The accept page's two routes, which the gateway would answer 404/400 for on
-// any token this suite can produce: nothing here has minted an invitation, and
-// the page's interesting state is the one after a successful accept.
+// The preview the accept page reads, which the gateway would answer 404 for on
+// any token this suite can produce: nothing here has minted an invitation.
 async function stubInvitation(page: Page): Promise<void> {
   await page.route("**/v1/invitations/validate", async (route) => {
     await route.fulfill({
       json: {
-        email: "ada@example.com",
+        invited_email: "ada@example.com",
         organization_name: "Acme",
         role: "admin",
+        inviter_name: null,
+        inviter_email: null,
+        workspace_names: [],
+        proven_domains: [],
         expires_at: "2025-01-22T12:00:00+00:00",
       },
     })
   })
-  await page.route("**/v1/invitations/accept", async (route) => {
-    await route.fulfill({ json: { organization_name: "Acme", role: "admin" } })
-  })
 }
 
 test("signup", async ({ page }) => {
-  await withDeliveredMail(page)
   await page.goto("/signup")
   await expect(
     page.getByRole("heading", { name: "Claim your account" }),
@@ -161,9 +160,10 @@ test("signup offering OAuth, address form folded and open", async ({
   await captureScreenshot(page, "signup-oauth-form-open")
 })
 
-test("signup on a gateway that cannot send mail", async ({ page }) => {
+test("signup on a deployment that cannot send mail", async ({ page }) => {
   // The hidden-rather-than-broken half of the same page: the sign-in screen
-  // offers no link to it here, and this is what a bookmark still reaches.
+  // offers no link to it there, and this is what a bookmark still reaches.
+  await withoutMail(page)
   await page.goto("/signup")
   await expect(
     page.getByRole("heading", { name: "Not available on this gateway" }),
@@ -174,29 +174,25 @@ test("signup on a gateway that cannot send mail", async ({ page }) => {
 test("signup prefilled from an accepted invitation", async ({ page }) => {
   // The other half of the handoff below: the address arrives read-only, because
   // the invitation is bound to it (otari#835).
-  await withDeliveredMail(page)
   await page.goto("/signup?email=ada%40example.com")
   await expect(page.getByLabel("Email")).toHaveValue("ada@example.com")
   await captureScreenshot(page, "signup-invited")
 })
 
-test("invitation accepted, ready to claim", async ({ page }) => {
-  // The accept page's own ending, and the first capture it has had. The two
-  // invitation routes are stubbed for the reason the bootstrap is above: a real
-  // pending token would have to be minted through the management API by a
-  // signed-in operator, and this project runs in front of a session.
-  await withDeliveredMail(page)
+test("invitation opened by someone holding no session", async ({ page }) => {
+  // What an invitee sees first. Accepting is bound to a session holding the
+  // invited address, so the states past this one need one and belong to the
+  // authenticated project. The preview is stubbed for the reason the bootstrap
+  // above is: a real token would have to be minted by a signed-in operator.
   await stubInvitation(page)
   await page.goto("/accept-invitation#token=not-a-real-token")
-  await page.getByRole("button", { name: "Accept invitation" }).click()
   await expect(
-    page.getByRole("button", { name: "Set your password" }),
+    page.getByRole("button", { name: "Sign in to accept" }),
   ).toBeVisible()
-  await captureScreenshot(page, "accept-invitation-accepted")
+  await captureScreenshot(page, "accept-invitation-signed-out")
 })
 
 test("check your email", async ({ page }) => {
-  await withDeliveredMail(page)
   await page.goto("/check-email?type=signup")
   await expect(
     page.getByRole("heading", { name: "Check your email" }),
@@ -205,7 +201,6 @@ test("check your email", async ({ page }) => {
 })
 
 test("resend verification", async ({ page }) => {
-  await withDeliveredMail(page)
   await page.goto("/resend-verification")
   await expect(
     page.getByRole("heading", { name: "Send a new verification link" }),
@@ -214,7 +209,6 @@ test("resend verification", async ({ page }) => {
 })
 
 test("recover password", async ({ page }) => {
-  await withDeliveredMail(page)
   await page.goto("/recover-password")
   await expect(
     page.getByRole("heading", { name: "Set or reset your password" }),

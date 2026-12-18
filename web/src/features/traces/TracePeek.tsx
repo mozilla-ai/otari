@@ -35,6 +35,7 @@ import { LogView } from "./LogView"
 import { NavHeader, type NavView } from "./NavHeader"
 import { NoInputNote } from "./NoInputNote"
 import { OBSERVATION_TYPES, type TypeKey, TypeMark } from "./observationTypes"
+import { readRememberedNavView, rememberNavView } from "./rememberedTraceView"
 import { SearchChargeCard, SearchChargeLinesCard } from "./SearchChargeCard"
 import type { SessionStats } from "./sessionStats"
 import { TraceTimelineView } from "./TraceTimelineView"
@@ -325,7 +326,7 @@ export function TracePeek({
   const [tab, setTab] = useState<PeekTab>("preview")
   const [format, setFormat] = useState<Format>("formatted")
   const [navFraction, setNavFraction] = useState(NAV_DEFAULT_FRACTION)
-  const [navView, setNavView] = useState<NavView>("tree")
+  const [navView, setNavView] = useState<NavView>(readRememberedNavView)
   const [navCollapsed, setNavCollapsed] = useState(false)
   const [navQuery, setNavQuery] = useState("")
   // The rows a person opened or closed, against the default below, so a tool
@@ -767,7 +768,10 @@ export function TracePeek({
                   )
                 }
                 view={navView}
-                onViewChange={setNavView}
+                onViewChange={(view) => {
+                  setNavView(view)
+                  rememberNavView(view)
+                }}
               />
               {navCollapsed ? null : navView === "tree" ? (
                 <div className="min-h-0 flex-1 overflow-auto">

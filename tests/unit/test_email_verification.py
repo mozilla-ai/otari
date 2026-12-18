@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
-from _roster_support import seed_member_for_the_operator
+from _roster_support import SeededMember, invited_identity_for_the_operator, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.services.tenancy import user_service
@@ -38,9 +38,9 @@ def _client(tmp_path: Path, **overrides: object) -> TestClient:
     return TestClient(create_app(_config(tmp_path, **overrides)))
 
 
-def _seed_member(client: TestClient, tmp_path: Path, *, email: str) -> None:
+def _seed_member(client: TestClient, tmp_path: Path, *, email: str) -> SeededMember:
     """Put a member in the operator's organization, holding the address and no way to sign in."""
-    seed_member_for_the_operator(
+    return seed_member_for_the_operator(
         client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'verification-test.db'}", email=email
     )
 
@@ -317,19 +317,21 @@ def _invite(client: TestClient, *, email: str) -> str:
         headers={"Otari-Key": MASTER_KEY},
     )
     assert response.status_code == 201, response.text
-    return str(response.json()["invitation_id"])
+    return str(response.json()["invitation"]["id"])
 
 
-def _revoke(client: TestClient, invitation_id: str) -> None:
+def _cancel(client: TestClient, invitation_id: str) -> None:
     response = client.delete(
         f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
 
 
-def _signed_up_invitee(client: TestClient, mail: RecordingTransport, *, email: str) -> tuple[str, str]:
-    """Invite the address and sign it up; return the invitation id and the verification token."""
-    invitation_id = _invite(client, email=email)
+def _signed_up_invitee(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> tuple[str, str]:
+    """Sign up an unclaimed identity an invitation wants; return the invitation id and the verification token."""
+    invitation_id = invited_identity_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'verification-test.db'}", email=email
+    )
     response, envelope = mail.sent_during(
         lambda: client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD})
     )
@@ -342,8 +344,8 @@ def test_a_link_stops_verifying_once_the_invitation_behind_it_is_revoked(
 ) -> None:
     """Closed signup's rule holds when the link is used, not only when it was mailed."""
     with _client(tmp_path) as client:
-        invitation_id, token = _signed_up_invitee(client, recorded_mail, email="eve@example.com")
-        _revoke(client, invitation_id)
+        invitation_id, token = _signed_up_invitee(client, tmp_path, recorded_mail, email="eve@example.com")
+        _cancel(client, invitation_id)
 
         response = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
 
@@ -354,8 +356,8 @@ def test_a_link_still_verifies_a_revoked_invitee_where_signup_is_open(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        invitation_id, token = _signed_up_invitee(client, recorded_mail, email="eve@example.com")
-        _revoke(client, invitation_id)
+        invitation_id, token = _signed_up_invitee(client, tmp_path, recorded_mail, email="eve@example.com")
+        _cancel(client, invitation_id)
 
         response = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
 
@@ -366,8 +368,8 @@ def test_resend_sends_nothing_once_the_invitation_behind_it_is_revoked(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        invitation_id, _ = _signed_up_invitee(client, recorded_mail, email="eve@example.com")
-        _revoke(client, invitation_id)
+        invitation_id, _ = _signed_up_invitee(client, tmp_path, recorded_mail, email="eve@example.com")
+        _cancel(client, invitation_id)
 
         status_code, sent = _resend(client, recorded_mail, email="eve@example.com")
 

@@ -9,10 +9,16 @@ from contextlib import aclosing
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from openai.types.responses import (
+    ResponseFileSearchCallCompletedEvent,
+    ResponseFileSearchCallInProgressEvent,
+    ResponseFileSearchCallSearchingEvent,
+)
 from openai.types.responses.response_output_item_added_event import ResponseOutputItemAddedEvent
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
+from gateway.core.usage import fold_code_sessions
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
@@ -44,6 +50,7 @@ from gateway.services.tools import (
     is_capped_call,
     native_rendering,
     owning_backend,
+    provider_code_containers,
     provider_web_searches,
     with_provider_web_searches,
 )
@@ -73,7 +80,7 @@ def _split_function_calls(
     for item in output:
         if getattr(item, "type", None) != "function_call":
             continue
-        if pool.owns_tool(item.name):
+        if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
         else:
             has_foreign = True
@@ -227,7 +234,7 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     """A final round reporting no usage stays none, so the missing-usage policy decides how to bill
     it instead of a synthesized report.
     """
-    if not any(acc[name] for name in _USAGE_COUNTS) and not acc["provider_web_searches"]:
+    if not any(acc[name] for name in _USAGE_COUNTS) and not acc["provider_web_searches"] and not acc["containers"]:
         return event
     response_obj = getattr(event, "response", None)
     usage = getattr(response_obj, "usage", None) if response_obj is not None else None
@@ -237,6 +244,8 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     new_usage = _with_usage(usage, {name: final[name] + acc[name] for name in _USAGE_COUNTS})
     if acc["provider_web_searches"]:
         new_usage = with_provider_web_searches(new_usage, final_searches + acc["provider_web_searches"])
+    if acc["containers"]:
+        fold_code_sessions(new_usage, acc["containers"] | provider_code_containers(response_obj))
     new_response = response_obj.model_copy(update={"usage": new_usage})
     return event.model_copy(update={"response": new_response})
 
@@ -354,6 +363,7 @@ class _ResponsesStreamState:
     def __init__(self) -> None:
         self.function_calls: dict[int, dict[str, Any]] = {}
         self.compaction_items: dict[int, Any] = {}
+        self.reasoning_items: dict[int, Any] = {}
         self.deferred_terminal: ResponseStreamEvent | None = None
         self.owned_specs: list[dict[str, Any]] = []
         self.native_items: list[Any] = []
@@ -400,6 +410,7 @@ class _ResponsesToolLoopStrategy:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
             "provider_web_searches": 0,
+            "containers": set(),
             "native_items": [],
             "compactions": [],
         }
@@ -411,17 +422,19 @@ class _ResponsesToolLoopStrategy:
         if result.usage:
             _add_round_usage(acc, result.usage)
         acc["provider_web_searches"] += provider_web_searches(result)
+        acc["containers"].update(provider_code_containers(result))
 
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
             result.usage = _with_usage(result.usage, acc)
-        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"]:
+        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"] or acc["containers"]:
             # A non-streamed result is settled from its usage alone, so a final round omitting usage
             # would bill the hidden rounds as nothing.
             result.usage = _usage_from_counts(acc)
         if result.usage is not None and acc["provider_web_searches"]:
             # Each round reports its own searches, so the final one alone undercounts.
             result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
+        fold_code_sessions(result.usage, acc["containers"])
         # The loop consumed the raw ``function_call`` items, so these native items are prepended for
         # the caller to know the call happened.
         hidden_output = list(acc["compactions"]) + list(acc["native_items"])
@@ -506,6 +519,7 @@ class _ResponsesToolLoopStrategy:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
             "provider_web_searches": 0,
+            "containers": set(),
             "started": 0,
             "next_sequence": 0,
             "next_output_index": 0,
@@ -537,6 +551,8 @@ class _ResponsesToolLoopStrategy:
                 # The done event replaces the added snapshot, so the replay uses the complete
                 # encrypted payload.
                 state.compaction_items[output_index] = item
+            if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
+                state.reasoning_items[output_index] = item
             if (
                 etype == "response.output_item.added"
                 and item is not None
@@ -545,11 +561,12 @@ class _ResponsesToolLoopStrategy:
             ):
                 name = getattr(item, "name", "")
                 state.function_calls[output_index] = {
+                    "id": getattr(item, "id", None),
                     "call_id": getattr(item, "call_id", ""),
                     "name": name,
                     "arguments": getattr(item, "arguments", "") or "",
                 }
-                if pool.owns_tool(name):
+                if not getattr(item, "namespace", None) and pool.owns_tool(name):
                     state.hidden_output_indices.add(output_index)
                     return StreamAction.DEFER, event
 
@@ -612,7 +629,7 @@ class _ResponsesToolLoopStrategy:
         has_foreign = False
         for idx in sorted(state.function_calls):
             spec = state.function_calls[idx]
-            if pool.owns_tool(spec["name"]):
+            if idx in state.hidden_output_indices and pool.owns_tool(spec["name"]):
                 owned_specs.append(spec)
             else:
                 has_foreign = True
@@ -659,6 +676,7 @@ class _ResponsesToolLoopStrategy:
             if iter_usage is not None:
                 _add_round_usage(acc, iter_usage)
             acc["provider_web_searches"] += provider_web_searches(iter_response)
+            acc["containers"].update(provider_code_containers(iter_response))
 
     def synthetic_events(self, state: _ResponsesStreamState, acc: dict[str, Any]) -> list[ResponseStreamEvent]:
         """The raw ``function_call`` events were swallowed, so each tool's native item takes their
@@ -672,20 +690,31 @@ class _ResponsesToolLoopStrategy:
             acc["next_output_index"] += 1
             acc["shown_items"][output_index] = item
             acc["rewritten"] = True
-            for event_cls, event_type in (
-                (ResponseOutputItemAddedEvent, "response.output_item.added"),
-                (ResponseOutputItemDoneEvent, "response.output_item.done"),
-            ):
-                sequence = acc["next_sequence"]
-                acc["next_sequence"] = sequence + 1
+            events.append(
+                ResponseOutputItemAddedEvent(
+                    type="response.output_item.added",
+                    item=_as_started(item),
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
+            for event_cls, event_type in _progress_events(item):
                 events.append(
                     event_cls(
-                        type=event_type,  # type: ignore[arg-type]
-                        item=item,
+                        type=event_type,
+                        item_id=item.id,
                         output_index=output_index,
-                        sequence_number=sequence,
+                        sequence_number=_take_sequence(acc),
                     )
                 )
+            events.append(
+                ResponseOutputItemDoneEvent(
+                    type="response.output_item.done",
+                    item=item,
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
         return events
 
     async def advance_stream_transcript(
@@ -697,23 +726,56 @@ class _ResponsesToolLoopStrategy:
     ) -> AsyncIterator[ResponseStreamEvent]:
         del acc
         replay_items: list[Any] = []
-        for output_index in sorted(set(state.compaction_items) | set(state.function_calls)):
+        kept = set(state.compaction_items) | set(state.reasoning_items) | set(state.function_calls)
+        for output_index in sorted(kept):
             if output_index in state.compaction_items:
                 replay_items.append(state.compaction_items[output_index])
+            if output_index in state.reasoning_items:
+                replay_items.append(state.reasoning_items[output_index])
             if output_index in state.function_calls:
                 spec = state.function_calls[output_index]
-                replay_items.append(
-                    {
-                        "type": "function_call",
-                        "call_id": spec["call_id"],
-                        "name": spec["name"],
-                        "arguments": spec["arguments"] or "{}",
-                    }
-                )
+                call = {
+                    "type": "function_call",
+                    "call_id": spec["call_id"],
+                    "name": spec["name"],
+                    "arguments": spec["arguments"] or "{}",
+                }
+                if spec["id"]:
+                    call["id"] = spec["id"]
+                replay_items.append(call)
         transcript.extend(_items_to_dicts(replay_items))
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
         return
         yield  # pragma: no cover - makes this a no-event async iterator
+
+
+def _take_sequence(acc: dict[str, Any]) -> int:
+    sequence: int = acc["next_sequence"]
+    acc["next_sequence"] = sequence + 1
+    return sequence
+
+
+# The events a native item's own type announces between its added and done events, as OpenAI streams them.
+_FILE_SEARCH_PROGRESS: tuple[tuple[Any, str], ...] = (
+    (ResponseFileSearchCallInProgressEvent, "response.file_search_call.in_progress"),
+    (ResponseFileSearchCallSearchingEvent, "response.file_search_call.searching"),
+)
+
+
+def _as_started(item: Any) -> Any:
+    """``item`` as ``output_item.added`` carries it: a file search still in progress, with no results yet."""
+    if getattr(item, "type", None) != "file_search_call":
+        return item
+    return item.model_copy(update={"status": "in_progress", "results": None})
+
+
+def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:
+    """The progress events ``item`` is streamed with: a file search's, ending in completed where it completed."""
+    if getattr(item, "type", None) != "file_search_call":
+        return ()
+    if getattr(item, "status", None) != "completed":
+        return _FILE_SEARCH_PROGRESS
+    return (*_FILE_SEARCH_PROGRESS, (ResponseFileSearchCallCompletedEvent, "response.file_search_call.completed"))
 
 
 _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()

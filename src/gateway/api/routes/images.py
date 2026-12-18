@@ -18,6 +18,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
     verify_api_key_or_master_key_for_upload,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._passthrough import PassthroughOutcome, run_passthrough
@@ -62,6 +63,7 @@ class ImageGenerationRequest(derive_request_base(ImageGenerationParams)):  # typ
 
 
 @router.post("/images/generations", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_image(
     raw_request: Request,
     response: Response,
@@ -226,6 +228,7 @@ async def _upload_part(upload: UploadFile, field: str) -> tuple[str, bytes, str 
         requestBody={"required": True, "content": {"multipart/form-data": {"schema": _EDIT_UPLOAD_SCHEMA}}},
     ),
 )
+@answers_in_openai_errors
 async def edit_image(
     raw_request: Request,
     response: Response,

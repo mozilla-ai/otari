@@ -24,6 +24,13 @@ class EmailBlocklist:
             found = await self._blocked_emails.patterns_among(wanted)
         return {email for email, email_keys in keys.items() if found.intersection(email_keys)}
 
+    async def hold(self) -> None:
+        """Taken before a caller reads the addresses it checks, so no entry is added between that read
+        and the caller's commit.
+        """
+        async with self._uow:
+            await self._blocked_emails.lock_shared()
+
 
 def _account_id_of(owner_id: str | None) -> uuid.UUID | None:
     """A member's key is owned by the string form of their identity's id; any other user id names no

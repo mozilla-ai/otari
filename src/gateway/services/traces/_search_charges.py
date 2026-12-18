@@ -35,7 +35,7 @@ def search_charges(
     shown = {
         span_id: charged
         for span_id, found in lines.items()
-        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0))
+        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0 or line.per == "session"))
     }
     # A request's gateway-run tools settle on one of its rows, whichever attempt ran them.
     by_request: dict[str, list[SearchChargeLine]] = {}

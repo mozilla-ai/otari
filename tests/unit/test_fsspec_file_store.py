@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -155,6 +156,69 @@ def test_build_file_storage_port_fsspec(tmp_path: Path) -> None:
         files_backend="fsspec", files_url=f"file://{tmp_path}", files_storage_options={"auto_mkdir": True}
     )
     assert isinstance(build_file_storage_port(cfg), FsspecFileStore)
+
+
+class _UploadingHandle:
+    """A handle whose close performs the object-store upload, as s3fs and gcsfs do."""
+
+    def __init__(self, fs: _CloseUploads, path: str) -> None:
+        self._fs = fs
+        self._path = path
+        self._data = bytearray()
+
+    def write(self, chunk: bytes) -> int:
+        self._data.extend(chunk)
+        return len(chunk)
+
+    def close(self) -> None:
+        self._fs.close_started.set()
+        self._fs.release_close.wait(timeout=5)
+        self._fs.blobs[self._path] = bytes(self._data)
+        self._fs.close_finished.set()
+
+
+class _CloseUploads:
+    def __init__(self) -> None:
+        self.blobs: dict[str, bytes] = {}
+        self.close_started = threading.Event()
+        self.release_close = threading.Event()
+        self.close_finished = threading.Event()
+        self.discarded = threading.Event()
+
+    def makedirs(self, path: str, exist_ok: bool = False) -> None:
+        del path, exist_ok
+
+    def open(self, path: str, mode: str) -> _UploadingHandle:
+        del mode
+        return _UploadingHandle(self, path)
+
+    def rm(self, path: str) -> None:
+        self.discarded.set()
+        self.blobs.pop(path, None)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_fsspec_upload_removes_the_blob_after_its_close_upload_finishes() -> None:
+    store = FsspecFileStore("memory://cancelled-close")
+    fs = _CloseUploads()
+    store._fs = fs
+    ref = await store.allocate("file-closecancel01")
+
+    async def _chunks() -> AsyncIterator[bytes]:
+        yield b"secret bytes"
+
+    task = asyncio.create_task(store.put_stream(ref, _chunks()))
+    assert await asyncio.to_thread(fs.close_started.wait, 5)
+
+    # Canceling detaches the wait on close. The upload thread keeps running.
+    task.cancel()
+    await asyncio.to_thread(fs.discarded.wait, 0.2)
+    fs.release_close.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.to_thread(fs.close_finished.wait, 5)
+    assert not fs.blobs
 
 
 def test_missing_fsspec_names_the_extra_to_install(monkeypatch: pytest.MonkeyPatch) -> None:

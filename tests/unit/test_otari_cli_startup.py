@@ -28,7 +28,9 @@ def _loaded_after(command: str) -> set[str]:
     return set(done.stdout.split())
 
 
-@pytest.mark.parametrize("command", ["status", "limit", "logout", "claude", "codex", "opencode", "pi", "routing"])
+@pytest.mark.parametrize(
+    "command", ["status", "limit", "logout", "claude", "codex", "opencode", "pi", "hermes", "models", "routing"]
+)
 def test_setup_commands_do_not_load_the_hook(command: str) -> None:
     assert "otari_agent.hook" not in _loaded_after(command)
 
@@ -54,7 +56,8 @@ def test_help_says_where_to_start_check_use_and_remove() -> None:
         "\n"
         "    Start here:  otari setup     connect this machine (approve once in the browser)\n"
         "    Check:       otari status    connection, key limit and spend\n"
-        "    Use:         otari claude | codex | opencode | pi\n"
+        "    Use:         otari claude | codex | opencode | pi | hermes\n"
+        "    Models:      otari models    browse coding models and add others\n"
         "    Remove:      otari logout    revoke the key and undo setup\n"
     ) in result.output
 
@@ -87,7 +90,8 @@ def test_a_bare_otari_with_a_key_names_the_url_and_a_tool(bare: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert result.output == (
-        f"Connected to {URL}. Start a tool: otari claude (or codex, opencode, pi).\nAll commands: otari --help\n"
+        f"Connected to {URL}. Start a tool: otari claude (or codex, opencode, pi, hermes).\n"
+        "All commands: otari --help\n"
     )
     assert "otk_v1_us_bare-secret-value" not in result.output
 

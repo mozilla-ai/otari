@@ -16,7 +16,8 @@ def country_codes(values: Iterable[object]) -> list[str]:
     for value in values:
         code = str(value).strip().upper()
         if code not in COUNTRY_CODES:
-            msg = f"{value!r} is not an ISO 3166-1 alpha-2 country code"
+            # The value is left out: it may be anything pasted into the field, a credential included.
+            msg = "not an ISO 3166-1 alpha-2 country code"
             raise ValueError(msg)
         if code not in codes:
             codes.append(code)

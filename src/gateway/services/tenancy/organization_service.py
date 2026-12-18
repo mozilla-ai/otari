@@ -79,6 +79,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipPublic,
     CallerOrganizationMembershipsPublic,
     CallerWorkspaceMembershipPublic,
+    CallerWorkspacePublic,
     Invitation,
     InvitationNextStep,
     InvitationPreviewPublic,
@@ -111,6 +112,9 @@ from gateway.models.tenancy import (
 from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import BootstrapMarkerRepository
+from gateway.repositories.organizations.organization_invitation_repository import (
+    OrganizationInvitationRepository,
+)
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationDomainRepository,
@@ -400,6 +404,7 @@ class OrganizationService:
         self.workspaces = WorkspaceMemberRepository(db)
         self.workspace_rows = WorkspaceRepository(db)
         self.invitations = InvitationRepository(db)
+        self.organization_invitations = OrganizationInvitationRepository(db)
         self.domains = OrganizationDomainRepository(db)
 
     def _deployment_access(self) -> "DeploymentAdministrationAccess":
@@ -431,6 +436,19 @@ class OrganizationService:
             is_linked=is_linked,
             role=role,
             user_id=user.id,
+        )
+
+    async def sso_refuses_membership(self, *, membership: OrganizationMember, is_linked: bool, user: User) -> bool:
+        """Settings are read here because a caller deciding under a lock resolved the organization
+        before taking it, so the instance holds stale state.
+        """
+        settings = await self.organizations.sso_settings(membership.organization_id)
+        if settings is None or not settings.required:
+            return False
+        return _sso_would_block(
+            is_deployment_operator=await self.is_deployment_operator(user),
+            is_linked=is_linked,
+            break_glass=_break_glass_holds(break_glass_user_id=settings.break_glass_user_id, membership=membership),
         )
 
     async def is_deployment_operator(self, user: User) -> bool:
@@ -606,13 +624,27 @@ class OrganizationService:
         )
         return WorkspacesPublic(data=[WorkspacePublic.model_validate(row) for row in rows], count=count)
 
-    async def has_live_membership(self, user_id: uuid.UUID) -> bool:
-        """A revoked, declined or lapsed invitation leaves its identity behind, so an identity alone
-        proves no one wants it; call inside the write's UoW.
+    async def is_invited_anywhere(self, address: str) -> bool:
+        """Whether any organization holds an invitation to this address that can still be accepted.
+
+        Asked by address, because an invitation names one and the person may hold no account yet.
+        Call inside the write's UoW: the invitation that answers is held until the transaction ends.
+
+        NOTE: An invitation another writer holds is passed over, not waited for, and False refuses.
+        Waiting would deadlock against a reader or an acceptance, which take the invitation first.
         """
-        if await self.members.get_first_active_for_user(user_id, lock=True) is not None:
+        return await self.organization_invitations.lock_live_addressed_to(address, now=datetime.now(UTC))
+
+    async def is_still_wanted(self, identity: User) -> bool:
+        """Whether an organization still wants this identity, as an active member or as an invitee.
+
+        A canceled, declined or lapsed invitation leaves its identity behind, so an identity alone
+        proves no one wants it. Call inside the write's UoW. ``is_invited_anywhere`` states what the
+        invitation half does not hold.
+        """
+        if await self.members.get_first_active_for_user(identity.id, lock=True) is not None:
             return True
-        return await self.invitations.lock_live_pending_for_user(user_id, now=datetime.now(UTC))
+        return identity.email is not None and await self.is_invited_anywhere(identity.email)
 
     async def has_organization(self, organization_id: uuid.UUID) -> bool:
         return await self.organizations.get(organization_id) is not None
@@ -630,8 +662,8 @@ class OrganizationService:
         await self.workspace_rows.lock(workspace_id)
 
     async def lock_identity(self, user_id: uuid.UUID) -> None:
-        """Take it before ``has_live_membership``: an invitation accepted with a password writes the
-        identity and then the membership, so the other lock order deadlocks.
+        """Take it before ``is_still_wanted``: signup writes the identity and then the membership,
+        so the other lock order deadlocks.
         """
         await self.users.lock(user_id)
 
@@ -684,48 +716,41 @@ class OrganizationService:
         user: User,
         membership: OrganizationMember,
         organization: Organization,
-        workspace_memberships: list[CallerWorkspaceMembershipPublic],
     ) -> OrganizationMembershipContextPublic:
+        """``membership`` decides which workspaces are listed, so it must be the caller's own active
+        membership of ``organization``."""
+        manages_organization = membership.role in MANAGEMENT_ROLES
+        workspaces = await self.workspace_rows.page_openable(
+            organization.id,
+            user_id=user.id,
+            every_workspace=manages_organization,
+            limit=CALLER_WORKSPACE_LIMIT,
+        )
         return OrganizationMembershipContextPublic(
             organization_member_id=membership.id,
             role=membership.role,
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
-            workspace_memberships=workspace_memberships,
+            workspace_memberships=[
+                CallerWorkspaceMembershipPublic(workspace_id=workspace_id, name=name, role=role)
+                for workspace_id, name, role in workspaces
+                if role is not None
+            ],
+            workspaces=[
+                CallerWorkspacePublic(
+                    workspace_id=workspace_id,
+                    name=name,
+                    # No role at all only happens to someone who manages the organization.
+                    role="admin" if role is None or (manages_organization and role not in MANAGEMENT_ROLES) else role,
+                    inherited=role is None,
+                )
+                for workspace_id, name, role in workspaces
+            ],
             caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
             max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
-
-    async def _caller_workspace_memberships(
-        self,
-        *,
-        user: User,
-        organization: Organization,
-    ) -> list[CallerWorkspaceMembershipPublic]:
-        # Explicit limit because the repository default is 100, and silently dropping the 101st
-        # workspace would hide it from every context the shell can select.
-        memberships, _ = await self.workspaces.get_workspaces_for_user(
-            user_id=user.id,
-            organization_id=organization.id,
-            limit=CALLER_WORKSPACE_LIMIT,
-        )
-        if not memberships:
-            return []
-        names = {
-            workspace.id: workspace.name
-            for workspace in await self.workspace_rows.get_by_ids([m.workspace_id for m in memberships])
-        }
-        return [
-            CallerWorkspaceMembershipPublic(
-                workspace_id=membership.workspace_id,
-                name=names[membership.workspace_id],
-                role=membership.role,
-            )
-            for membership in memberships
-            if membership.workspace_id in names
-        ]
 
     async def _resolve_active_organization(self, user: User, *, sso_enforcement: SsoEnforcement) -> Organization:
         """A pointer at a deleted organization is checked for imported databases; unlike the
@@ -753,7 +778,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def create_organization_for_user(
@@ -901,7 +925,7 @@ class OrganizationService:
             await self.users.lock(identity.id)
             if replaces_unproven:
                 await self._forget_unproven_name(identity, address=identity.email, full_name=full_name)
-            if not open_signup or not unproven or await self.has_live_membership(identity.id):
+            if not open_signup or not unproven or await self.is_still_wanted(identity):
                 return True
             name = _default_organization_name(identity.email, full_name or identity.full_name)
             organization = await self.organizations.create_organization(
@@ -1002,7 +1026,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def update_active_organization_for_user(
@@ -1024,7 +1047,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def set_private_inference_for_user(
@@ -1046,7 +1068,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
@@ -1132,7 +1153,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=destination,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=destination),
         )
 
     async def list_active_organization_members_for_user(
@@ -1545,7 +1565,7 @@ class OrganizationService:
         # ``can_deliver_links`` is false for a relative link or a transport that only shows the
         # operator the message; this is the degrading branch.
         if mailer.can_deliver_links:
-            mail_limited = not await mail_limit.admit(organization.id, email)
+            mail_limited = not await mail_limit.admit(email)
         if mailer.can_deliver_links and not mail_limited:
             delivery = await mailer.send(
                 to=email,
@@ -1661,20 +1681,16 @@ class OrganizationService:
         pending, _, organization, _ = await self._resolve_pending_invitation(token)
         if await blocked_addresses.blocked_among([pending.email]):
             raise BlockedEmailError(pending.email)
+        hashed_password = None if password is None else await hash_password_async(password)
         # Locked then re-resolved, or two concurrent accepts of one token would hit
         # ``uq_workspace_member_workspace_user`` as an uncaught ``IntegrityError``.
         await self.organizations.lock(organization.id)
         invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
         claimed_identity: User | None = None
-        if password is not None:
+        if hashed_password is not None:
             if not await self._invitee_is_claimable(invitee, organization.id):
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
-            if sso_blocks_membership(
-                organization=organization,
-                membership=membership,
-                is_linked=False,
-                is_deployment_operator=await self.is_deployment_operator(invitee),
-            ):
+            if await self.sso_refuses_membership(membership=membership, is_linked=False, user=invitee):
                 raise InvitationPasswordNotAcceptedError("sign in through this organization's own connection")
             now = datetime.now(UTC)
             values: dict[str, str | datetime | None] = {
@@ -1689,7 +1705,7 @@ class OrganizationService:
             # commit as the membership.
             claimed = await self.users.claim_first_password(
                 invitee.id,
-                hashed_password=await hash_password_async(password),
+                hashed_password=hashed_password,
                 require_unverified=True,
                 values=values,
             )
@@ -2443,11 +2459,15 @@ def sso_would_block_membership(
     return _sso_would_block(
         is_deployment_operator=is_deployment_operator,
         is_linked=is_linked,
-        break_glass=(
-            organization.sso_break_glass_user_id == membership.user_id
-            and membership.role == OWNER_ROLE
-            and membership.status == ACTIVE_MEMBERSHIP_STATUS
-        ),
+        break_glass=_break_glass_holds(break_glass_user_id=organization.sso_break_glass_user_id, membership=membership),
+    )
+
+
+def _break_glass_holds(*, break_glass_user_id: uuid.UUID | None, membership: OrganizationMember) -> bool:
+    return (
+        break_glass_user_id == membership.user_id
+        and membership.role == OWNER_ROLE
+        and membership.status == ACTIVE_MEMBERSHIP_STATUS
     )
 
 

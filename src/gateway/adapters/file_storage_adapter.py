@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
@@ -466,6 +466,7 @@ class FsspecFileStore(FileStoragePort):
 
         with _translate_fsspec_errors(storage_ref):
             handle = await asyncio.to_thread(_open)
+        close_task: asyncio.Task[None] | None = None
         try:
             try:
                 async for chunk in chunks:
@@ -473,18 +474,30 @@ class FsspecFileStore(FileStoragePort):
                     with _translate_fsspec_errors(storage_ref):
                         await asyncio.to_thread(handle.write, chunk)
             finally:
-                # Object-store handles upload on close, so the close is part of
-                # the write and its failure is a write failure. Shielded like the
-                # local backend's: this also runs while a cancellation unwinds.
+                # Object-store handles upload on close. Cancellation only stops
+                # the wait, so cleanup has to see the close finish before it deletes.
+                close_task = asyncio.ensure_future(asyncio.to_thread(handle.close))
                 with _translate_fsspec_errors(storage_ref):
-                    await asyncio.shield(asyncio.to_thread(handle.close))
+                    await asyncio.shield(close_task)
         except BaseException:
-            try:
-                await asyncio.shield(asyncio.to_thread(_discard_partial))
-            except Exception as cleanup_exc:  # noqa: BLE001
-                logger.warning("put_stream: failed to remove partial blob %s: %s", storage_ref, cleanup_exc)
+            await self._discard_after_close(close_task, _discard_partial, storage_ref)
             raise
         return total
+
+    async def _discard_after_close(
+        self, close_task: asyncio.Task[None] | None, discard: Callable[[], None], storage_ref: str
+    ) -> None:
+        """Delete the blob only after close finishes uploading it, or the delete misses it."""
+        if close_task is not None and not await _settle(close_task, _ORPHAN_CLEANUP_TIMEOUT_SECONDS):
+            logger.warning("put_stream: gave up waiting for the close of %s; the blob may remain", storage_ref)
+            return
+        if close_task is not None and not close_task.cancelled() and (exc := close_task.exception()) is not None:
+            logger.warning("put_stream: close of %s failed: %s", storage_ref, exc)
+        delete_task = asyncio.ensure_future(asyncio.to_thread(discard))
+        if not await _settle(delete_task, _ORPHAN_CLEANUP_TIMEOUT_SECONDS):
+            logger.warning("put_stream: gave up removing partial blob %s", storage_ref)
+        elif (exc := delete_task.exception()) is not None:
+            logger.warning("put_stream: failed to remove partial blob %s: %s", storage_ref, exc)
 
     async def get_stream(self, storage_ref: str) -> AsyncGenerator[bytes, None]:
         path = self._resolve(storage_ref)

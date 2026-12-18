@@ -41,6 +41,7 @@ from otari_agent._common import (
     log_path,
     pending_path,
     read_state,
+    recover_profiles,
     result_path,
     state_dir,
     write_private,
@@ -155,8 +156,12 @@ def _same_origin(first: str, second: str) -> bool:
     return (found := normal(first)) is not None and found == normal(second)
 
 
+def _whole_seconds(seconds: float) -> int:
+    return max(0, int(seconds + 0.999))
+
+
 def clock(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
+    whole = _whole_seconds(seconds)
     return f"{whole // 60}m {whole % 60:02d}s"
 
 
@@ -185,7 +190,7 @@ def wrapped(text: str, *, indent: int, style: Callable[[str], str] = lambda line
 
 
 def _countdown(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
+    whole = _whole_seconds(seconds)
     return f"{whole // 60}:{whole % 60:02d}"
 
 
@@ -319,8 +324,8 @@ def approve_key(
 
 
 def require_cli_app(client: httpx.Client, url: str) -> str:
-    """Returns the issuer approvals name, which can differ from `url`: otari.ai's US API is
-    api.otari.ai but approvals come from otari.ai.
+    """Returns the issuer approvals name, which can differ from `url` where a deployment's public
+    address is not its API's host.
     """
     response = client.get(
         f"{url}{API_ROOT}/oauth/apps/clients",
@@ -542,7 +547,12 @@ def state_lock() -> Any:
     state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
     handle = os.fdopen(descriptor, "w", encoding="utf-8")
-    flock_wait(handle.fileno())
+    try:
+        flock_wait(handle.fileno())
+        recover_profiles()
+    except BaseException:
+        handle.close()
+        raise
     return handle
 
 

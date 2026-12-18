@@ -3,12 +3,18 @@ import type {
   InFlightResponse,
   SummaryDimension,
   UsageBucket,
+  UsageCost,
   UsageCount,
   UsageEntry,
   UsageFilters,
   UsageSummary,
 } from "@/client"
-import { ApiError, apiFetch } from "@/shared/api/client"
+import {
+  ApiError,
+  apiFetch,
+  defaultQueryRetry,
+  isTimeout,
+} from "@/shared/api/client"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import { USAGE, workspaceMeta } from "@/shared/api/queryKeys"
 import { isoAgo } from "@/shared/helpers/timeRange"
@@ -268,6 +274,7 @@ export function useUnpricedUsage(
         priced: false,
         start_date: isoAgo(windowSeconds),
       })
+      params.set("include_series", "false")
       params.set("bucket", "hour")
       params.append("dimensions", "model")
       return apiFetch<UsageSummary>(
@@ -314,28 +321,45 @@ export function useRequestGroups(groupIds: readonly string[]) {
 
 // ---------- usage analytics summary ----------
 
-// Pass this as `dimensions` to read only `totals` / `series`. Named rather than a
-// bare `[]` at each call site so it is clear the omission is deliberate.
 export const NO_BREAKDOWNS: SummaryDimension[] = []
 
-// Aggregated spend/tokens/requests over a window. Shares the activity
-// filter serialization and adds the time-series bucket. `enabled` lets a caller
-// skip the request (e.g. the previous-period query when the range is unbounded,
-// so there is nothing to compare against). staleTime is longer than the live
-// Activity log's: an aggregate over days moves slowly and need not refetch on
-// every focus.
-//
-// `dimensions` names the breakdowns to compute. Each one costs the server a
-// separate GROUP BY over the window, and several callers here read only `totals`
-// or `series` (tiles, timeline context, the previous-period comparison), so they
-// pass `[]` and skip all of them. Omitting the argument keeps the server default
-// (every breakdown).
+// Database command timeouts surface as HTTP 500. Replaying a slow scan can exhaust the pool.
+function retryUsageRead(failureCount: number, error: unknown) {
+  if (
+    error instanceof ApiError &&
+    (error.status === 500 || error.status === 504 || isTimeout(error.cause))
+  )
+    return false
+  return defaultQueryRetry(failureCount, error)
+}
+
+export function useOrganizationUsageCost(
+  filters: Pick<
+    UsageFilters,
+    "start_date" | "end_date" | "workspace_id" | "user_id"
+  >,
+  enabled: boolean,
+) {
+  const scope = useUsageScope("organization")
+  return useQuery({
+    queryKey: [USAGE, "cost", scope.base, filters],
+    meta: workspaceMeta(filters.workspace_id),
+    queryFn: () =>
+      apiFetch<UsageCost>(`${scope.base}/cost?${usageParams(filters)}`),
+    enabled: enabled && scope.isReady,
+    retry: retryUsageRead,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+}
+
 export function useUsageSummary(
   filters: UsageFilters,
   bucket: UsageBucket,
   dimensions?: SummaryDimension[],
   enabled = true,
   usageScope: UsageScope = "caller",
+  { includeSeries = false }: { includeSeries?: boolean } = {},
 ) {
   const scope = useUsageScope(usageScope)
   return useQuery({
@@ -346,10 +370,12 @@ export function useUsageSummary(
       filters,
       bucket,
       dimensions ?? "all",
+      includeSeries,
     ],
     meta: workspaceMeta(filters.workspace_id),
     queryFn: () => {
       const params = usageParams(filters)
+      if (!includeSeries) params.set("include_series", "false")
       params.set("bucket", bucket)
       // A repeated query param has no empty-list form, so an empty selection goes
       // on the wire as the server's `none` sentinel.
@@ -363,6 +389,7 @@ export function useUsageSummary(
         `${scope.base}/summary?${params.toString()}`,
       )
     },
+    retry: retryUsageRead,
     enabled: enabled && scope.isReady,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
@@ -397,11 +424,13 @@ export function useRefusalsSince(
           start_date: start,
           status_code: "403",
           bucket: "day",
+          include_series: "false",
           dimensions: "user",
           ...(workspaceId ? { workspace_id: workspaceId } : {}),
           ...(userId ? { user_id: userId } : {}),
         })}`,
       ),
+    retry: retryUsageRead,
     enabled: scope.isReady && isEnabled,
     staleTime: 30_000,
   })
@@ -437,9 +466,11 @@ export function useWorkspaceSpendSummaries(
             start_date: start,
             ...(end ? { end_date: end } : {}),
             bucket: "day",
+            include_series: "false",
             dimensions: "model",
           })}`,
         ),
+      retry: retryUsageRead,
       enabled: isEnabled && scope.isReady,
       staleTime: 30_000,
     })),
@@ -519,12 +550,14 @@ export function useModelSummariesBy(
             start_date: start,
             ...(end ? { end_date: end } : {}),
             bucket: "day",
+            include_series: "false",
             dimensions: "model",
             [param]: value ?? "",
             ...(workspaceId ? { workspace_id: workspaceId } : {}),
             ...(userId ? { user_id: userId } : {}),
           })}`,
         ),
+      retry: retryUsageRead,
       enabled: scope.isReady && value !== null,
       staleTime: 30_000,
     })),
