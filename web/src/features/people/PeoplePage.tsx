@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { FiUserMinus, FiUserPlus, FiUserX } from "react-icons/fi"
+import { useState } from "react"
+import { FiUserMinus, FiUserPlus } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import {
   RowMenu,
@@ -17,18 +18,25 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { useIsOrganizationManager } from "@/features/organization/access"
+import {
+  INVITATIONS_PAGE_SIZE,
+  OrganizationInvitationsTable,
+} from "@/features/organization/OrganizationInvitationsTable"
 import {
   canManageWorkspace,
   membershipLabel,
 } from "@/features/organization/roles"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
 import {
+  INHERITED_ACCESS,
+  isInheritedMember,
   organizationManagerLabel,
   orgRoleNote,
 } from "@/features/people/addPeople"
-import { InvitationChip } from "@/features/people/InvitationChip"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
@@ -42,6 +50,7 @@ import {
 import { useTopModels } from "@/features/usage/useTopModels"
 import {
   useOrganizationContext,
+  useOrganizationInvitations,
   useOrganizationMembers,
 } from "@/shared/api/organizations"
 import { Band } from "@/shared/components/Band"
@@ -51,7 +60,8 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
  * The workspace role, as a select for whoever may change it and as text for
- * anyone else, and under it what their organization role changes about it.
+ * anyone else, and under it what their organization role changes about it, or
+ * that it is the only reason they are here.
  */
 function WorkspaceRoleCell({
   person,
@@ -83,6 +93,11 @@ function WorkspaceRoleCell({
           {note.short}
         </span>
       ) : null}
+      {workspace && isInheritedMember(person.member, workspace.workspace_id) ? (
+        <span className="text-caption whitespace-nowrap">
+          {INHERITED_ACCESS}
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -110,6 +125,22 @@ export function PeoplePage() {
   const roster = useOrganizationMembers().data
   const contextError = contextRead.error
   const canManage = canManageWorkspace(context, selected?.role)
+  const [view, setView] = useState<"members" | "invited">("members")
+  const invitationActions = useInvitationActions()
+  // The table's own first page, so the count and the rows are one read.
+  const invitations = useOrganizationInvitations(
+    {
+      skip: 0,
+      limit: INVITATIONS_PAGE_SIZE,
+      workspaceId: selected?.workspace_id ?? "",
+    },
+    canManage && selected !== null,
+  )
+  const invitedCount =
+    invitations.data && !invitations.isPlaceholderData
+      ? invitations.data.count
+      : undefined
+  const showsInvited = canManage && view === "invited"
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
@@ -137,7 +168,6 @@ export function PeoplePage() {
       member: person.member,
       workspaceId: selected?.workspace_id,
       canManageWorkspace: canManage,
-      callerOrgRole: context?.role,
       callerMemberId: context?.organization_member_id,
     })
     return [
@@ -148,18 +178,6 @@ export function PeoplePage() {
               label: "Remove from workspace…",
               hint: "They stay in the organization",
               icon: FiUserMinus,
-              isDestructive: true,
-              run: () => startRemoving(person),
-            },
-          ]
-        : []),
-      ...(actions.revoke
-        ? [
-            {
-              id: "revoke",
-              label: "Revoke invitation…",
-              hint: "Their invitation stops working",
-              icon: FiUserX,
               isDestructive: true,
               run: () => startRemoving(person),
             },
@@ -193,28 +211,20 @@ export function PeoplePage() {
     {
       id: "role",
       header: "Workspace role",
-      cell: (person) =>
-        person.isInvited ? (
-          <span className="flex items-center gap-2">
-            {organizationManagerLabel(person.role) ??
-              membershipLabel(person.workspaceRole ?? "")}
-            <InvitationChip isExpired={person.isInvitationExpired} />
-          </span>
-        ) : (
-          <WorkspaceRoleCell
-            person={person}
-            workspace={selected}
-            canChange={
-              personActions({
-                member: person.member,
-                workspaceId: selected?.workspace_id,
-                canManageWorkspace: canManage,
-                callerOrgRole: context?.role,
-                callerMemberId: context?.organization_member_id,
-              }).changeRole
-            }
-          />
-        ),
+      cell: (person) => (
+        <WorkspaceRoleCell
+          person={person}
+          workspace={selected}
+          canChange={
+            personActions({
+              member: person.member,
+              workspaceId: selected?.workspace_id,
+              canManageWorkspace: canManage,
+              callerMemberId: context?.organization_member_id,
+            }).changeRole
+          }
+        />
+      ),
     },
     {
       id: "keys",
@@ -381,43 +391,80 @@ export function PeoplePage() {
       <ErrorBanner error={people.error} />
       <Band
         title={selected?.name ?? "Workspace"}
-        count={people.isLoading ? undefined : people.rows.length}
-        description={`This month is ${window.label}. Refusals are requests the gateway refused: over a spend limit, blocked, or for a model the key may not use.${
-          canManage ? "" : " You see only your own usage in this workspace."
-        }${
-          people.rows.some((person) => person.apiKeys === undefined)
-            ? " Each person sees only their own API keys."
-            : ""
-        }`}
+        count={canManage || people.isLoading ? undefined : people.rows.length}
+        description={
+          showsInvited
+            ? `Addresses invited to this workspace that nobody has answered yet. ${
+                canManageOrganization
+                  ? "Send an invitation again or cancel it from its row."
+                  : "An organization owner or admin can send one again or cancel it."
+              }`
+            : `This month is ${window.label}. Refusals are requests the gateway refused: over a spend limit, blocked, or for a model the key may not use.${
+                canManage
+                  ? ""
+                  : " You see only your own usage in this workspace."
+              }${
+                people.rows.some((person) => person.apiKeys === undefined)
+                  ? " Each person sees only their own API keys."
+                  : ""
+              }`
+        }
         isLast
       >
-        <TableScrollFrame className="otari-spend-table">
-          <DataTable
-            ariaLabel="People"
-            columns={columns}
-            rows={people.isLoading ? [] : people.rows}
-            isLoading={people.isLoading}
-            // A row per person once the roster is in, before their figures.
-            // Before it, one: the caller's, which is nearly always listed.
-            loadingRows={roster ? people.rows.length : 1}
-            getRowKey={(person) => person.id}
-            onRowAction={(personId) =>
-              void navigate({
-                to: "/people/$personId",
-                params: { personId },
-              })
-            }
-            emptyContent={
-              // Not null, which the phone layout reads as "No rows."
-              people.error ? (
-                ""
-              ) : (
-                <EmptyMessage>Nobody is here yet.</EmptyMessage>
-              )
-            }
-            mobileLayout="cards"
+        {canManage ? (
+          <TabRow wraps>
+            <Tab isActive={!showsInvited} onPress={() => setView("members")}>
+              Members{" "}
+              {people.isLoading ? null : (
+                <span className="text-subtle tabular-nums">
+                  {people.rows.length}
+                </span>
+              )}
+            </Tab>
+            <Tab isActive={showsInvited} onPress={() => setView("invited")}>
+              Invited{" "}
+              {invitedCount === undefined ? null : (
+                <span className="text-subtle tabular-nums">{invitedCount}</span>
+              )}
+            </Tab>
+          </TabRow>
+        ) : null}
+        {showsInvited && selected ? (
+          <OrganizationInvitationsTable
+            key={selected.workspace_id}
+            actions={invitationActions}
+            workspaceId={selected.workspace_id}
+            canAct={canManageOrganization}
           />
-        </TableScrollFrame>
+        ) : (
+          <TableScrollFrame className="otari-spend-table">
+            <DataTable
+              ariaLabel="People"
+              columns={columns}
+              rows={people.isLoading ? [] : people.rows}
+              isLoading={people.isLoading}
+              // A row per person once the roster is in, before their figures.
+              // Before it, one: the caller's, which is nearly always listed.
+              loadingRows={roster ? people.rows.length : 1}
+              getRowKey={(person) => person.id}
+              onRowAction={(personId) =>
+                void navigate({
+                  to: "/people/$personId",
+                  params: { personId },
+                })
+              }
+              emptyContent={
+                // Not null, which the phone layout reads as "No rows."
+                people.error ? (
+                  ""
+                ) : (
+                  <EmptyMessage>Nobody is here yet.</EmptyMessage>
+                )
+              }
+              mobileLayout="cards"
+            />
+          </TableScrollFrame>
+        )}
         {canManageOrganization ? (
           <p className="text-caption">
             Organization roles are on{" "}
@@ -431,6 +478,7 @@ export function PeoplePage() {
           </p>
         ) : null}
       </Band>
+      {invitationActions.dialogs}
       {adding && roster ? (
         <AddPeopleDialog
           key={adding.workspaceId}

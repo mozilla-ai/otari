@@ -514,19 +514,16 @@ class AgentRecommender(Base):
 SUBAGENT_OUTCOME_NONE = "none"
 SUBAGENT_OUTCOME_ESTIMATED = "estimated"
 SUBAGENT_OUTCOME_MEASURED = "measured"
-SUBAGENT_OUTCOME_KINDS = (SUBAGENT_OUTCOME_NONE, SUBAGENT_OUTCOME_ESTIMATED, SUBAGENT_OUTCOME_MEASURED)
 """How much is known of what a routed subagent consumed: nothing, the harness's own count, or metered usage."""
 
 BASELINE_REQUESTED = "requested"
 BASELINE_PARENT = "parent"
-BASELINE_SOURCES = (BASELINE_REQUESTED, BASELINE_PARENT)
 """Where a decision's baseline model came from: the model the spawn asked for, or the parent's."""
 
 UNPRICED_BASELINE_UNRESOLVED = "baseline_unresolved"
 UNPRICED_BASELINE = "baseline_unpriced"
 UNPRICED_ACTUAL = "actual_unpriced"
 UNPRICED_PER_REQUEST = "per_request_rate"
-UNPRICED_REASONS = (UNPRICED_BASELINE_UNRESOLVED, UNPRICED_BASELINE, UNPRICED_ACTUAL, UNPRICED_PER_REQUEST)
 """Why a reported outcome carries no costs: the baseline names no priced model, or a rate is missing or flat."""
 
 
@@ -550,14 +547,14 @@ class SubagentDecision(Base):
     parent_model: Mapped[str] = mapped_column(String(256))
     baseline_model: Mapped[str] = mapped_column(String(256))
     baseline_source: Mapped[str] = mapped_column(String(16))
-    """One of ``BASELINE_SOURCES``."""
+    """One of ``requested``, ``parent``."""
     recommended_model: Mapped[str] = mapped_column(String(256))
     router_cost: Mapped[Decimal | None] = mapped_column(UsdCost)
     """What the decision call itself was charged."""
     outcome_kind: Mapped[str] = mapped_column(
         String(16), default=SUBAGENT_OUTCOME_NONE, server_default=SUBAGENT_OUTCOME_NONE
     )
-    """One of ``SUBAGENT_OUTCOME_KINDS``."""
+    """One of ``none``, ``estimated``, ``measured``."""
     outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ran_on: Mapped[str | None] = mapped_column(String(256))
     """The model the subagent ran on, as the harness reports it."""

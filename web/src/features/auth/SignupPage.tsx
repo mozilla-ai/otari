@@ -3,6 +3,7 @@ import { FiMail } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PublicAuthFields } from "@/features/auth/overlayPublicAuthFields"
+import { readInvitationToken } from "@/features/invitations/invitationHandoff"
 import { useSignup } from "@/shared/api/auth"
 import { ApiError, createSession } from "@/shared/api/client"
 import { navigateTo } from "@/shared/helpers/appLocation"
@@ -58,9 +59,10 @@ export function SignupPage({ route }: { route: string }) {
   // keyed on the whole route, so a second link pasted into an open tab remounts
   // this page instead of re-rendering it with the first link's address.
   const invitedEmail = emailFromRoute(route)
-  // An invitation a build mailed to `invitedEmail`: it proves the mailbox, so a
-  // sign-up carrying it is verified at once and signs straight in.
-  const invite = inviteFromRoute(route)
+  // An invitation to `invitedEmail` proves the mailbox, so a sign-up carrying it
+  // is verified at once. The accept page keeps the token in this browser because
+  // the accept link carries it in a fragment the server never sees.
+  const invite = inviteFromRoute(route) ?? (readInvitationToken() || null)
   // The page this sign-up finishes on, carried from an approval link the
   // sign-in screen was showing. Remembered for the verification link's own tab,
   // and cleared when this page names none, so an abandoned sign-up cannot steer

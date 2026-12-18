@@ -713,6 +713,7 @@ describe("a table is a region, not a card", () => {
     "otari-offered-models-table",
     "otari-provider-keys-table",
     "otari-providers-table",
+    "otari-receipt-detail",
     "otari-routing-table",
     "otari-sessions-table",
     "otari-workspaces-table",

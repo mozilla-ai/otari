@@ -56,6 +56,9 @@ export function LimitDialog({
   isPending,
   error,
   onSave,
+  notice = "",
+  submitLabel = "Save limit",
+  isSubmitBlocked = false,
 }: {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
@@ -68,6 +71,11 @@ export function LimitDialog({
   isPending: boolean
   error: unknown
   onSave: (amount: number) => void
+  /** What else saving changes, said above the field. */
+  notice?: string
+  submitLabel?: string
+  /** Saving waits on a read that says what else it changes. */
+  isSubmitBlocked?: boolean
 }) {
   const [value, setValue] = useState(initial)
   const amount = Number(value)
@@ -82,13 +90,14 @@ export function LimitDialog({
       }}
       title={title}
       description={description}
-      submitLabel="Save limit"
+      submitLabel={submitLabel}
       isPending={isPending}
       error={error}
       isDirty={value !== initial}
-      isSubmitDisabled={!isValid}
+      isSubmitDisabled={!isValid || isSubmitBlocked}
       onSubmit={() => onSave(amount)}
     >
+      {notice ? <p className="text-body text-warning">{notice}</p> : null}
       <Field
         label={copy.label}
         value={value}

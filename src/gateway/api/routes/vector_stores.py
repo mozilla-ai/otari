@@ -7,17 +7,21 @@ import uuid
 from dataclasses import replace
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     CallingKey,
     CurrentIdentity,
+    PortSessionDep,
     get_config,
+    get_log_writer,
     require_deployment_operator,
     verify_master_key,
 )
-from gateway.api.deps.vector_stores import VectorStoreServiceDep
+from gateway.api.deps.vector_stores import VectorStoreSearchDep, VectorStoreServiceDep
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.models.api_keys import APIKey
@@ -37,10 +41,15 @@ from gateway.schemas.vector_stores import (
     VectorStoreFileUpdateRequest,
     VectorStoreList,
     VectorStoreObject,
+    VectorStoreSearchContent,
+    VectorStoreSearchRequest,
+    VectorStoreSearchResult,
+    VectorStoreSearchResultsPage,
     VectorStoreUpdateRequest,
 )
 from gateway.services.inference import client_country
-from gateway.services.vector_stores import PageRequest, StoreCaller
+from gateway.services.log_writer import LogWriter
+from gateway.services.vector_stores import PageRequest, SearchOptions, StoreCaller
 from gateway.types.key_scope import KeyScope
 
 
@@ -181,6 +190,94 @@ async def delete_vector_store(
     stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
+
+
+@router.post(
+    "/{vector_store_id}/search",
+    openapi_extra=_READ,
+    responses={
+        400: {"description": "An option or filter Otari does not serve, or a query it refuses."},
+        403: {"description": "The key lacks files:read or inference:run, or the embeddings call was refused."},
+        404: {"description": "The key reaches no such vector store."},
+        409: {
+            "description": (
+                "The store is being deleted, its embedding model no longer resolves, or its collection or the "
+                "query's vector cannot serve this search (dimension or keyword index)."
+            )
+        },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+        502: {
+            "description": (
+                "The vector database is no longer configured or has changed, refused the request, could not be "
+                "reached or has lost the collection; or the embedding model returned no vector."
+            )
+        },
+        504: {"description": "The vector database part of the search ran past its deadline."},
+    },
+)
+async def search_vector_store(
+    api_key: CallingKey,
+    search: VectorStoreSearchDep,
+    vector_store_id: str,
+    body: VectorStoreSearchRequest,
+    raw_request: Request,
+    response: Response,
+    db: PortSessionDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
+) -> VectorStoreSearchResultsPage:
+    """Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
+
+    The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
+    and the query is embedded with the model the store is pinned to and billed as the key's own embeddings call,
+    under the same budgets and model rules. A key that reaches the store reads the text of every
+    file attached to it, whoever attached it, as long as the Files API still serves the file (a deleted or
+    expired file is not searched). Hybrid search runs
+    where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
+    ``eq`` and ``in``, joined by ``and`` and ``or``, on the
+    attributes each file has now; other operators answer 400. Only chunks of completed files
+    are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
+    answer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.
+    """
+    options = body.ranking_options
+    result = await search.search(
+        _caller(api_key),
+        vector_store_id,
+        body.query,
+        SearchOptions(
+            max_num_results=body.max_num_results,
+            filters=body.filters,
+            score_threshold=0.0 if options is None else options.score_threshold,
+            ranker="auto" if options is None else options.ranker,
+            rewrite_query=body.rewrite_query,
+            mode=body.search_mode,
+        ),
+        PassthroughQueryEmbedder(
+            raw_request=raw_request,
+            response=response,
+            api_key=api_key,
+            db=db,
+            config=config,
+            log_writer=log_writer,
+            budgets=budgets,
+        ),
+    )
+    return VectorStoreSearchResultsPage(
+        search_query=[body.query] if isinstance(body.query, str) else list(body.query),
+        data=[
+            VectorStoreSearchResult(
+                file_id=hit.file_id,
+                filename=hit.filename,
+                score=hit.score,
+                attributes=hit.attributes,
+                content=[VectorStoreSearchContent(text=hit.text)],
+            )
+            for hit in result.hits
+        ],
+        search_mode=result.mode,
+        incomplete=result.incomplete,
+    )
 
 
 @router.post("/{vector_store_id}/files", openapi_extra=_WRITE)

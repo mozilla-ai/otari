@@ -45,7 +45,7 @@ from gateway.services.runtime_settings_service import (
     stage_override,
 )
 from gateway.services.secret_box import secret_box_configured
-from gateway.services.url_safety import redact_url_secrets
+from gateway.services.url_safety import redact_chained_url_secrets, redact_url_secrets
 from gateway.version import __version__
 
 router = APIRouter(
@@ -175,6 +175,8 @@ def _field_value(config: GatewayConfig, name: str) -> bool | int | float | str |
     if name == "ui_base_url":
         return config.effective_ui_base_url or None
     value: bool | int | float | str | list[str] | None = getattr(config, name)
+    if name == "files_url" and isinstance(value, str):
+        return redact_chained_url_secrets(value)
     if name in _REDACTED_URL_FIELDS and isinstance(value, str):
         return redact_url_secrets(value)
     return value

@@ -253,7 +253,7 @@ async def execute_code(
         if claimed is None or containers is None:
             return
         try:
-            await containers.release(claimed.container_id)
+            await containers.release(claimed)
         except Exception:  # noqa: BLE001 - the claim expires on its own either way
             logger.warning("could not release container claim %s", claimed.container_id, exc_info=True)
 

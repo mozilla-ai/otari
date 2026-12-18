@@ -33,6 +33,7 @@ function gateCheck(gateId: string) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  window.localStorage.clear()
 })
 
 // Answers one route with a 500 and leaves every other read to `mockApi`. The
@@ -311,6 +312,7 @@ describe("SessionsPage", () => {
     })
     mockApi({
       members: [theo],
+      callerId: "someone-else",
       traces: [
         traceSummary({ trace_id: "t-theo", user_id: "theo" }),
         traceSummary({ trace_id: "t-svc", user_id: "svc-nightly-export" }),

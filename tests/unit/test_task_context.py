@@ -419,11 +419,11 @@ def test_receipts_on_adds_the_report_to_claude_code_and_off_removes_it(setup_hom
     assert document["env"] == {"ANTHROPIC_MODEL": "m", "OTARI_HOOK_REPORT_TASK": "setup"}
     assert sorted(document["hooks"]) == ["PostToolUse", "PostToolUseFailure", "PreToolUse", "UserPromptSubmit"]
     assert document["hooks"]["PostToolUseFailure"] == document["hooks"]["PostToolUse"]
-    assert document["hooks"]["PreToolUse"] == before["hooks"]["PreToolUse"]
     (ours,) = document["hooks"]["PostToolUse"]
-    assert ours["matcher"] == "Bash"
     assert ours["hooks"][0]["command"].endswith("hook --harness claude-code --task-only")
-    assert "matcher" not in document["hooks"]["UserPromptSubmit"][0]
+    for event in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure"):
+        assert "matcher" not in document["hooks"][event][0]
+    assert document["hooks"]["PreToolUse"] == [*before["hooks"]["PreToolUse"], ours]
     assert setup_cli.receipts_on() is True
     assert "Receipts are on." in runner.invoke(cli, ["receipts", "status"]).output
 
@@ -449,7 +449,7 @@ def test_receipts_off_takes_only_its_own_handler_out_of_a_shared_group(setup_hom
 
     assert runner.invoke(cli, ["receipts", "off"]).exit_code == 0
 
-    assert _claude_settings(setup_home)["hooks"] == {"PostToolUse": [{"matcher": "Bash", "hooks": theirs}]}
+    assert _claude_settings(setup_home)["hooks"] == {"PostToolUse": [{"hooks": theirs}]}
 
 
 def test_receipts_off_again_repairs_settings_an_earlier_run_left_reporting(setup_home: Path) -> None:

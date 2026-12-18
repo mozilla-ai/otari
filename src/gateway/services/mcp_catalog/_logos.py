@@ -238,6 +238,7 @@ _HOSTING_SUFFIXES = frozenset(
         "railway.app",
         "up.railway.app",
         "github.io",
+        "gitlab.io",
         "run.app",
         "deno.dev",
         "azurewebsites.net",

@@ -43,6 +43,9 @@ _DEFAULT_MAX_THREADS = 4
 # caller latency.
 _CHECK_TIMEOUT_SECONDS = 10.0
 
+# ``AnyGuardrail.evaluate``'s own parameters: a stored argument of the same name would collide with them.
+_EVALUATE_PARAMETERS = frozenset({"guardrail_name", "guardrail", "prompt"})
+
 # Longer, because `watsonx_guardian` validates its URL over the network inside the constructor.
 _BUILD_TIMEOUT_SECONDS = 20.0
 
@@ -100,13 +103,14 @@ class OrganizationGuardrailHandle:
             return None
         return f"definition:{self._definition_id}:{self._fingerprint.isoformat()}"
 
-    async def check(self, prompt: str, **validate_kwargs: Any) -> GuardrailCheck:
+    async def check(self, prompt: str, /, **validate_kwargs: Any) -> GuardrailCheck:
         """Every failure becomes `GuardrailsNotReachableError` so fail-open and fail-closed handling
         matches the remote path.
         """
+        arguments = {key: value for key, value in validate_kwargs.items() if key not in _EVALUATE_PARAMETERS}
         try:
             output = await _in_a_thread(
-                lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **validate_kwargs),
+                lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **arguments),
                 seconds=_CHECK_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 - see the module docstring: the message is never logged

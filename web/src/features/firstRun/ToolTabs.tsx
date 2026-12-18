@@ -5,11 +5,14 @@ import {
   useRef,
   useState,
 } from "react"
+import type { ModelObject } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { CopyField } from "@/design-system/actions/CopyField"
 import { CodeBlock } from "@/design-system/content/CodeBlock"
+import { Select } from "@/design-system/forms/Select"
 import { copyToClipboard } from "@/design-system/helpers/clipboard"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
+import { isChatModel, pickCodingModels } from "./codingModels"
 import {
   buildToolSetup,
   CODING_TOOLS,
@@ -19,6 +22,8 @@ import {
   type SetupStep,
   TOOL_REQUIREMENTS,
 } from "./codingToolSetup"
+import { OpenCodeModelSummary } from "./OpenCodeModelSummary"
+import { openCodeConfig } from "./openCode"
 
 export type ToolTab = CodingToolId | "other"
 
@@ -243,8 +248,9 @@ export function CodingToolSetup({
   baseUrl,
   shownKey,
   copyKey,
-  models,
-  names = {},
+  catalog: rows,
+  catalogStatus = "success",
+  retryCatalog,
   tab,
   onTabChange,
   title = "Your tool",
@@ -261,10 +267,9 @@ export function CodingToolSetup({
   shownKey: string
   /** What a copy carries; absent while no key is ready, which disables copying. */
   copyKey: string | undefined
-  /** The models to offer, the default first. */
-  models: readonly [string, ...string[]]
-  /** Display names by model id, for a tool whose picker shows one. */
-  names?: Readonly<Record<string, string>>
+  catalog: readonly ModelObject[]
+  catalogStatus?: "pending" | "error" | "success"
+  retryCatalog?: () => void
   tab: ToolTab
   onTabChange: (tab: ToolTab) => void
   /** "Your tool", or the welcome's "Set up your coding tool". */
@@ -288,22 +293,85 @@ export function CodingToolSetup({
   /** The panel's last row, the line waiting on the first request. */
   status?: ReactNode
 }) {
-  const shown = buildToolSetup({ baseUrl, apiKey: shownKey, models, names })
-  const copied =
-    copyKey === undefined
-      ? undefined
-      : buildToolSetup({ baseUrl, apiKey: copyKey, models, names })
-  const tool = CODING_TOOLS.find(({ id }) => id === tab)
   const urls = endpoints(baseUrl)
+  const [selected, setSelected] = useState("")
+  const [legacy, setLegacy] = useState(false)
+  const catalog = catalogStatus === "success" ? rows : []
+  const coding = pickCodingModels(catalog)
+  const options = coding.length
+    ? []
+    : [...new Set(catalog.filter(isChatModel).map((row) => row.id))]
+  const choice = options.includes(selected) ? selected : ""
+  const models = choice ? [choice] : coding
+  const picker =
+    tab !== "other" && options.length > 0 ? (
+      <Select
+        label="Chat model for this setup"
+        placeholder="Choose a model"
+        value={choice}
+        onChange={setSelected}
+        options={options.map((value) => ({ value, label: value }))}
+        description="No coding models are available. This choice applies only to the copied setup."
+      />
+    ) : null
+  const catalogNotice =
+    tab === "other" ? null : catalogStatus === "pending" ? (
+      <p role="status">Loading workspace models…</p>
+    ) : catalogStatus === "error" ? (
+      <div className="flex items-center gap-2">
+        <p role="alert">Could not load workspace models.</p>
+        <Button variant="ghost" onPress={retryCatalog}>
+          Try again
+        </Button>
+      </div>
+    ) : null
+  const openCode = openCodeConfig(urls.openai, catalog, models, legacy ? 1 : 2)
+  const versionChoice =
+    tab === "opencode" && openCode ? (
+      <Button
+        variant="ghost"
+        className="self-start"
+        onPress={() => setLegacy(!legacy)}
+      >
+        {legacy ? "Use OpenCode 2 config" : "Use OpenCode 1 config"}
+      </Button>
+    ) : null
+  const summary =
+    tab === "opencode" && openCode ? (
+      <OpenCodeModelSummary summary={openCode.summary} />
+    ) : undefined
+  const tool = CODING_TOOLS.find(({ id }) => id === tab)
+  const names = Object.fromEntries(
+    catalog.map((model) => [model.id, model.name ?? model.id]),
+  )
+  const stepsFor = (apiKey: string): SetupStep[] => {
+    if (!tool) return []
+    if (!models[0])
+      return options.length
+        ? []
+        : [
+            {
+              instruction:
+                "No coding models are available. Check workspace access on the Models page.",
+            },
+          ]
+    return buildToolSetup({
+      baseUrl,
+      apiKey,
+      models: [models[0], ...models.slice(1)],
+      names,
+      openCode,
+    })[tool.id]
+  }
+  const toolSteps = stepsFor(shownKey)
+  const copied = copyKey === undefined ? undefined : stepsFor(copyKey)
 
   if (arrangement === "panel") {
     const requirement = tool ? TOOL_REQUIREMENTS[tool.id] : undefined
-    const steps: SetupStep[] = tool
-      ? [
-          ...shown[tool.id],
-          ...(requirement ? [{ instruction: requirement }] : []),
-        ]
-      : []
+    const steps: SetupStep[] =
+      tool && !catalogNotice
+        ? [...toolSteps, ...(requirement ? [{ instruction: requirement }] : [])]
+        : []
     return (
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
@@ -340,6 +408,9 @@ export function CodingToolSetup({
             ) : null}
           </div>
         </div>
+        {picker}
+        {versionChoice}
+        {catalogNotice}
         {tool ? (
           <div className="border-code-border bg-code-surface text-code-foreground flex flex-col border">
             {steps.map((step, index) => (
@@ -347,7 +418,7 @@ export function CodingToolSetup({
                 key={`${tool.id} ${step.instruction}`}
                 step={step}
                 name={`${tool.label} step ${index + 1}`}
-                copyValue={copied?.[tool.id][index]?.code}
+                copyValue={copied?.[index]?.code}
                 isFirst={index === 0}
                 onCopied={() => onBlockCopied?.()}
               />
@@ -363,6 +434,7 @@ export function CodingToolSetup({
             <CopyField label="Anthropic base URL" value={urls.anthropic} />
           </div>
         )}
+        {summary}
       </div>
     )
   }
@@ -388,7 +460,11 @@ export function CodingToolSetup({
           </Tab>
         </TabRow>
       </div>
-      {tool ? (
+      {picker}
+      {versionChoice}
+      {catalogNotice ? (
+        catalogNotice
+      ) : tool ? (
         <>
           <div
             className={`flex flex-col ${stepsClassName}`}
@@ -400,14 +476,14 @@ export function CodingToolSetup({
                 : undefined
             }
           >
-            {shown[tool.id].map((step, index) => (
+            {toolSteps.map((step, index) => (
               <div key={step.instruction} className="flex flex-col gap-2">
                 <p className="text-caption">{step.instruction}</p>
                 {step.code !== undefined ? (
                   <SetupBlock
                     label={`${tool.label} step ${index + 1}`}
                     shown={step.code}
-                    copyValue={copied?.[tool.id][index]?.code}
+                    copyValue={copied?.[index]?.code}
                   />
                 ) : null}
               </div>
@@ -426,6 +502,7 @@ export function CodingToolSetup({
               {tool.label} guide
             </a>
           </p>
+          {summary}
         </>
       ) : (
         <div className="flex flex-col gap-2">

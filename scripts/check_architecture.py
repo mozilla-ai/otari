@@ -1672,6 +1672,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/identity/personal_access_token_repository.py",
         "baseline": (),
     },
+    "gateway.models.identity.RetiredMcpRefreshToken": {
+        "repository": "gateway/repositories/identity/personal_access_token_repository.py",
+        "baseline": (),
+    },
     "gateway.models.identity.OIDCConnection": {
         "repository": "gateway/repositories/identity/oidc_connection_repository.py",
         "baseline": (),
@@ -2090,6 +2094,18 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/tenancy/workspace_activation_service.py",
             "gateway/services/usage_admin_service.py",
         ),
+    },
+    "gateway.models.usage.UsageHourly": {
+        "repository": "gateway/repositories/usage_and_telemetry/usage_rollup_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.usage.UsageHourlyCoverage": {
+        "repository": "gateway/repositories/usage_and_telemetry/usage_rollup_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.usage.UsageTaskBudget": {
+        "repository": "gateway/repositories/usage_and_telemetry/task_budget_repository.py",
+        "baseline": (),
     },
     "gateway.models.usage.UsageTaskContext": {
         "repository": "gateway/repositories/usage_and_telemetry/task_context_repository.py",

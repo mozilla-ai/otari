@@ -615,15 +615,22 @@ class DirectToolService:
                 # Named by its type alone, since an adapter's exception text could carry the query
                 # or the URL.
                 failed, row_status, failure_headers = type(exc).__name__, HTTPStatus.BAD_GATEWAY, None
-            await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
-            await self._ledger.refund(hold)
+            try:
+                await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
+            except Exception as record_exc:
+                # Named by its type alone, since the error's text can carry the row's values.
+                logger.error(
+                    "Failed to record the failed %s for tool '%s': %s", kind, tool.name, type(record_exc).__name__
+                )
+            finally:
+                await run_to_completion(self._ledger.refund(hold))
             log = logger.warning if isinstance(exc, DirectToolFailedError) and not exc.internal else logger.error
             log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc
         except BaseException:
-            await self._ledger.refund(hold)
+            await run_to_completion(self._ledger.refund(hold))
             raise
 
         # Rounded once, here, so the row and the settled spend agree.

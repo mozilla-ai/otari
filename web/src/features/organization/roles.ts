@@ -88,7 +88,7 @@ export function grantableRoleOptions(callerRole: string | undefined): readonly {
   label: string
   description: string
 }[] {
-  if (callerRole !== "owner" && callerRole !== "admin") return []
+  if (!isManagementRole(callerRole)) return []
   return GRANT_ORDER.filter(
     (role) => callerRole === "owner" || role !== "owner",
   ).map((role) => ({
@@ -120,9 +120,25 @@ export function isPromotionToManager(
   return isManagementRole(to) && rank(to) < rank(from)
 }
 
+/**
+ * Whether giving someone holding `from` the role `to` takes away managing the
+ * organization, and with it every workspace they were not added to by name.
+ */
+export function isDemotionFromManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  return isManagementRole(from) && !isManagementRole(to)
+}
+
+const NAMES = new Intl.ListFormat("en-US", { type: "conjunction" })
+
+/** "Design, Research, and Sales". */
+export const listNames = (names: readonly string[]) => NAMES.format(names)
+
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
-  return context !== undefined && MANAGEMENT_ROLES.includes(context.role)
+  return context !== undefined && isManagementRole(context.role)
 }
 
 /**
@@ -137,10 +153,7 @@ export function canManageWorkspace(
   context: OrganizationContext | undefined,
   workspaceRole: string | undefined,
 ): boolean {
-  return (
-    canManage(context) ||
-    (workspaceRole !== undefined && MANAGEMENT_ROLES.includes(workspaceRole))
-  )
+  return canManage(context) || isManagementRole(workspaceRole)
 }
 
 /** Whether the caller owns their organization, which is what deleting it takes. */
@@ -169,7 +182,7 @@ function rowChangeBlockedReason({
     return "Only organization owners and admins can change memberships."
   }
   if (!member.organization_member_id) {
-    return "This row is a pending invitation, which has no membership to change yet."
+    return "This row has no membership to change."
   }
   if (member.role === "owner" && !isOwner(context)) {
     return "Only an owner can change another owner's membership."
@@ -259,9 +272,6 @@ export function restoreBlockedReason(input: {
   if (member.status === "active") {
     return "They are still in the organization."
   }
-  if (member.status === "invited") {
-    return "This member has an invitation to accept, which is theirs to answer."
-  }
   if (member.ended_reason !== "removed_by_admin") {
     return "No owner or admin removed this member, so inviting them again is the way back."
   }
@@ -270,16 +280,11 @@ export function restoreBlockedReason(input: {
 
 /**
  * The key a roster row is listed under: its own membership id, falling back to
- * the identity or the address a pending invitation names, since that row has no
- * membership yet.
+ * the identity or the address for a row the server sent without one.
  */
 export function memberRowKey(member: OrganizationMember): string {
   return (
-    member.organization_member_id ??
-    member.invitation_id ??
-    member.user_id ??
-    member.email ??
-    "unknown"
+    member.organization_member_id ?? member.user_id ?? member.email ?? "unknown"
   )
 }
 

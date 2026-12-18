@@ -8,9 +8,9 @@ from typing import Any
 import httpx
 from langchain_core.callbacks import Callbacks
 from langchain_core.documents import BaseDocumentCompressor, Document
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field
 
-from ._config import gateway_settings
+from ._config import _GatewayEndpoint
 
 
 class _Result(BaseModel):
@@ -22,31 +22,27 @@ class _Response(BaseModel):
     results: list[_Result]
 
 
-class OtariRerank(BaseDocumentCompressor):
+class OtariRerank(_GatewayEndpoint, BaseDocumentCompressor):
     """Rank documents by relevance, keeping up to top_n results (all by default)."""
 
     model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
 
     model: str = Field(min_length=1)
     top_n: int | None = Field(default=None, gt=0, strict=True)
-    base_url: str
-    api_key: SecretStr = Field(exclude=True, repr=False)
+    # Saved reranker configurations retain their gateway across environments.
+    base_url: str = Field(repr=False)
+    _endpoint = "rerank"
 
     def __init__(self, *, model: str, top_n: int | None = None, **settings: Any) -> None:
-        super().__init__(**gateway_settings({"model": model, "top_n": top_n, **settings}))
+        super().__init__(model=model, top_n=top_n, **settings)
 
-    def _request(
+    def _rerank_request(
         self, client: httpx.Client | httpx.AsyncClient, documents: Sequence[Document], query: str
     ) -> httpx.Request:
         body: dict[str, Any] = {"model": self.model, "query": query, "documents": [d.page_content for d in documents]}
         if self.top_n is not None:
             body["top_n"] = min(self.top_n, len(documents))
-        return client.build_request(
-            "POST",
-            f"{self.base_url.rstrip('/')}/rerank",
-            headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}"},
-            json=body,
-        )
+        return self._request(client, body)
 
     def _ranked(self, documents: Sequence[Document], response: httpx.Response) -> list[Document]:
         response.raise_for_status()
@@ -70,7 +66,7 @@ class OtariRerank(BaseDocumentCompressor):
         if not documents:
             return []
         with httpx.Client(timeout=60) as client:
-            response = client.send(self._request(client, documents, query))
+            response = client.send(self._rerank_request(client, documents, query))
         return self._ranked(documents, response)
 
     async def acompress_documents(
@@ -81,5 +77,5 @@ class OtariRerank(BaseDocumentCompressor):
         if not documents:
             return []
         async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.send(self._request(client, documents, query))
+            response = await client.send(self._rerank_request(client, documents, query))
         return self._ranked(documents, response)

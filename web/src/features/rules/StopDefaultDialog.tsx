@@ -23,7 +23,7 @@ export function StopDefaultDialog({
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
-      heading="Stop giving this limit to people who join later?"
+      heading="Stop giving this limit to people added later?"
       body={stopDefaultWords(peopleCount)}
       confirmLabel="Stop giving this limit"
       isPending={remove.isPending}

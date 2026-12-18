@@ -4,11 +4,14 @@ from datetime import datetime
 from typing import Never
 
 from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.identity import PersonalAccessToken
+from gateway.models.identity import PersonalAccessToken, RetiredMcpRefreshToken
 from gateway.repositories.base_repository import BaseRepository
 
 _DELETE_CHUNK = 1000
@@ -96,6 +99,25 @@ class PersonalAccessTokenRepository(BaseRepository[PersonalAccessToken, Never, N
             .with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def retire_refresh_hashes(self, token_id: uuid.UUID, *refresh_hashes: str | None) -> None:
+        """Skips a hash already stored: SQLite takes no row lock, so two renewals may both get here."""
+        rows = [{"refresh_token_hash": value, "token_id": token_id} for value in refresh_hashes if value]
+        if not rows:
+            return
+        insert = postgresql_insert if dialect_name(self.db) == "postgresql" else sqlite_insert
+        await self.db.execute(
+            insert(RetiredMcpRefreshToken).on_conflict_do_nothing(
+                index_elements=[RetiredMcpRefreshToken.refresh_token_hash]
+            ),
+            rows,
+        )
+
+    async def delete_sign_in_for_retired_refresh(self, refresh_token_hash: str) -> None:
+        retired_by = select(col(RetiredMcpRefreshToken.token_id)).where(
+            col(RetiredMcpRefreshToken.refresh_token_hash) == refresh_token_hash
+        )
+        await self.db.execute(delete(PersonalAccessToken).where(col(PersonalAccessToken.id).in_(retired_by)))
 
     async def delete_by_previous_refresh_hash(self, refresh_token_hash: str) -> bool:
         result = await self.db.execute(

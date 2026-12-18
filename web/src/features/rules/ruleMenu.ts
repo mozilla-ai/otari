@@ -24,12 +24,14 @@ const ITEM: Record<RuleAction, (rule: Rule) => MenuItem> = {
     isDestructive: true,
   }),
   "change-default": (rule) => ({
-    label: `Change the limit for everyone in ${rule.teamDefault?.team ?? "team"}…`,
-    hint: "Applies to people who join later too",
+    label: "Change default limit…",
+    hint: rule.teamDefault
+      ? `For each person added to ${rule.teamDefault.team}, now or later`
+      : undefined,
     icon: FiUsers,
   }),
   "stop-default": (rule) => ({
-    label: "Stop giving this limit to people who join later…",
+    label: "Stop giving this limit to people added later…",
     hint: stopDefaultWords(rule.people?.length ?? 0),
     icon: FiTrash2,
     isDestructive: true,

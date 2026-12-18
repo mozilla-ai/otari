@@ -1,18 +1,24 @@
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
 
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.sql import utc_iso
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
+    Coverage,
+    ReceiptRow,
     ServedTraffic,
+    TaskBudgetRepository,
     TaskContextRepository,
     UsageFilters,
     UsageLogRepository,
+    UsageRollupRepository,
     UsageScope,
+    hour_of,
 )
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
@@ -24,6 +30,8 @@ from gateway.schemas.usage_and_telemetry import (
     RequestSettlement,
     SeriesGroupBy,
     SummaryDimension,
+    TaskBudget,
+    TaskBudgetState,
     UsageEntry,
     UsageErrorCodeRow,
     UsageGroupedSeries,
@@ -78,6 +86,43 @@ MAX_TASK_CONTEXTS_PER_SESSION = 200
 
 _RECEIPT_SESSIONS = 200
 
+# A history budget is what this share of the user's other branches in the repository cost at most.
+_HISTORY_QUANTILE = Decimal("0.75")
+# Fewer branches than this say too little about what a task costs.
+_HISTORY_MIN_TASKS = 5
+# How many of a user's branches a budget read adds up.
+_HISTORY_MAX_TASKS = 500
+_CENT = Decimal("0.01")
+
+
+def _history_budget(costs: Iterable[Decimal]) -> tuple[Decimal | None, int]:
+    """The budget past branches suggest, rounded up to the cent, and how many branches that is read from."""
+    paid = sorted(cost for cost in costs if cost > 0)
+    if len(paid) < _HISTORY_MIN_TASKS:
+        return None, len(paid)
+    rank = int((_HISTORY_QUANTILE * len(paid)).to_integral_value(rounding=ROUND_CEILING))
+    return paid[rank - 1].quantize(_CENT, rounding=ROUND_CEILING), len(paid)
+
+
+def _task_budget(rows: Iterable[ReceiptRow], branch: str, limit: Decimal | None) -> TaskBudget:
+    """One branch's budget, from the costs of its repository's branches and the limit its user set."""
+    spent = Decimal(0)
+    others: list[Decimal] = []
+    for row in rows:
+        if row.branch == branch:
+            spent = row.cost
+        else:
+            others.append(row.cost)
+    suggested, tasks = _history_budget(others)
+    in_force = limit if limit is not None else suggested
+    return TaskBudget(
+        spent_usd=float(quantize_cost(spent)),
+        limit_usd=None if in_force is None else float(in_force),
+        source="set" if limit is not None else "history" if suggested is not None else None,
+        suggested_usd=None if suggested is None else float(suggested),
+        history_tasks=tasks,
+    )
+
 
 def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
     # In UTC, not the caller's offset: SQLite compares a bound's wall-clock digits and drops the offset.
@@ -91,21 +136,58 @@ class UsageService:
         uow: UnitOfWork,
         usage_logs: UsageLogRepository,
         task_contexts: TaskContextRepository,
+        task_budgets: TaskBudgetRepository,
         *,
+        rollup: UsageRollupRepository,
         keys: ApiKeyService,
         users: UserAccess,
     ) -> None:
         self._uow = uow
         self._usage_logs = usage_logs
         self._task_contexts = task_contexts
+        self._task_budgets = task_budgets
+        self._rollup = rollup
         self._keys = keys
         self._users = users
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
-        """Task contexts go too, since a repository or branch name can name a person."""
+        """Task contexts and the budgets set on them go too, since a repository or branch name can name a person."""
         async with self._uow:
+            # Before the rows move: a refresh pass that read them under the old owner
+            # would write that owner's cells back, and the backfill would never revisit them.
+            await self._rollup.lock()
+            # The rows change hands, so the hours they sit in are built again after.
+            hours = await self._usage_logs.hours_by_workspace(user_ids=user_ids)
             await self._usage_logs.reassign_owner(user_ids, to_user_id)
+            await self._rollup.rebuild_hours(hours)
             await self._task_contexts.delete_for_users(user_ids)
+            await self._task_budgets.delete_for_users(user_ids)
+
+    async def refresh_rollup(self, *, now: datetime, settle: timedelta, recent_hours: int, backfill_hours: int) -> None:
+        """Build the hours closed at least ``settle`` ago, and the ``backfill_hours`` before what the rollup covers.
+
+        The last ``recent_hours`` of them are built again every pass, so a row that
+        lands in an hour after it was built is in its cell within a pass. Older
+        history is filled a chunk per pass, newest first, and the coverage moves back
+        with each chunk. Another worker holding the lock means this pass is already
+        being done, so it is skipped.
+        """
+        async with self._uow:
+            if not await self._rollup.try_lock():
+                return
+            through = hour_of(now - settle)
+            coverage = await self._rollup.coverage()
+            recent = through - recent_hours
+            # Back to where the last pass stopped, should the worker have been down for longer.
+            start = recent if coverage is None else min(recent, coverage.through_hour)
+            await self._rollup.rebuild(start, through)
+            covered = start if coverage is None else min(coverage.from_hour, start)
+            oldest = await self._usage_logs.oldest_hour()
+            if oldest is not None and oldest < covered:
+                first = max(oldest, covered - backfill_hours)
+                await self._rollup.rebuild(first, covered)
+                covered = first
+            await self._rollup.set_coverage(Coverage(covered, through))
 
     async def record_task_context(
         self,
@@ -144,14 +226,28 @@ class UsageService:
         workspace_id: uuid.UUID | None,
         skip: int = 0,
         limit: int,
+        budget_user_id: str | None = None,
+        budget_window: timedelta | None = None,
     ) -> ReceiptList:
         """Only usage inside a session that reported where it worked is counted, so receipts need
-        not add up to the window's spend.
+        not add up to the window's spend. With ``budget_user_id``, each branch that user worked on
+        or set a budget for also carries their budget. Its spend is theirs alone, read
+        ``budget_window`` back and not over the window, so it need not match the row's cost.
         """
         start, end = _utc_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        by_repo: dict[str, list[ReceiptRow]] = {}
+        limits: dict[tuple[str, str], Decimal] = {}
         async with self._uow:
             rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
+            if budget_user_id is not None and budget_window is not None and rows:
+                now = datetime.now(UTC)
+                own = replace(filters, start_date=now - budget_window, end_date=now, user_id=[budget_user_id])
+                for row in await self._task_contexts.receipts(own, scope, limit=_HISTORY_MAX_TASKS):
+                    by_repo.setdefault(row.repo, []).append(row)
+                limits = await self._task_budgets.limits_of(scope.workspaces, budget_user_id)
+        # A branch is the user's to budget when they spent on it or already set its budget.
+        theirs = {(row.repo, row.branch) for repo_rows in by_repo.values() for row in repo_rows} | set(limits)
         return ReceiptList(
             items=[
                 Receipt(
@@ -163,6 +259,9 @@ class UsageService:
                     sessions=row.sessions,
                     first_activity=utc_iso(row.first_activity),
                     last_activity=utc_iso(row.last_activity),
+                    budget=_task_budget(by_repo.get(row.repo, ()), row.branch, limits.get((row.repo, row.branch)))
+                    if (row.repo, row.branch) in theirs
+                    else None,
                 )
                 for row in rows[:limit]
             ],
@@ -223,8 +322,73 @@ class UsageService:
             ],
         )
 
+    async def task_budget(
+        self, *, workspace_id: uuid.UUID, user_id: str, repo: str, branch: str, window: timedelta
+    ) -> TaskBudgetState:
+        """What this user means to spend on a branch and has spent on it, with usage read ``window`` back."""
+        async with self._uow:
+            return await self._task_budget_state(workspace_id, user_id, repo, branch, window)
+
+    async def set_task_budget(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        user_id: str,
+        repo: str,
+        branch: str,
+        limit_usd: float | None,
+        window: timedelta,
+    ) -> TaskBudgetState:
+        """Set this user's budget for a branch, or with None remove it; returns the budget then in force."""
+        async with self._uow:
+            await self._put_task_budget(workspace_id, user_id, repo, branch, limit_usd)
+            return await self._task_budget_state(workspace_id, user_id, repo, branch, window)
+
+    async def set_own_task_budget(
+        self, scope: UsageScope, *, user_id: str, repo: str, branch: str, limit_usd: float | None, window: timedelta
+    ) -> TaskBudgetState | None:
+        """Set a budget in the workspace this user last reported the branch in; None when they reported it in none.
+
+        A person signed in to the dashboard names no workspace, and an agent reads
+        the budget of the workspace its key belongs to.
+        """
+        async with self._uow:
+            workspace_id = await self._task_contexts.latest_workspace(scope.workspaces, user_id, repo, branch)
+            if workspace_id is None:
+                return None
+            if limit_usd is None:
+                # The receipt list shows the budget set last in any workspace of the scope, so clear them all.
+                await self._task_budgets.remove_in(scope.workspaces, user_id, repo, branch)
+            else:
+                await self._put_task_budget(workspace_id, user_id, repo, branch, limit_usd)
+            return await self._task_budget_state(workspace_id, user_id, repo, branch, window)
+
+    async def _put_task_budget(
+        self, workspace_id: uuid.UUID, user_id: str, repo: str, branch: str, limit_usd: float | None
+    ) -> None:
+        if limit_usd is None:
+            await self._task_budgets.remove(workspace_id, user_id, repo, branch)
+        else:
+            await self._task_budgets.put(workspace_id, user_id, repo, branch, Decimal(str(limit_usd)))
+
+    async def _task_budget_state(
+        self, workspace_id: uuid.UUID, user_id: str, repo: str, branch: str, window: timedelta
+    ) -> TaskBudgetState:
+        now = datetime.now(UTC)
+        filters = UsageFilters(start_date=now - window, end_date=now, user_id=[user_id])
+        scope = UsageScope(workspaces={workspace_id})
+        rows = await self._task_contexts.receipts(filters, scope, repo=repo, limit=_HISTORY_MAX_TASKS)
+        # The branch's own spend is read apart: the capped list drops a cheap branch of a busy repository.
+        totals = await self._task_contexts.receipt_totals(filters, scope, repo=repo, branch=branch)
+        limit = await self._task_budgets.limit(workspace_id, user_id, repo, branch)
+        state = _task_budget(rows, branch, limit)
+        if totals is not None:
+            state = state.model_copy(update={"spent_usd": float(quantize_cost(totals[0]))})
+        return TaskBudgetState(repo=repo, branch=branch, **state.model_dump())
+
     async def expire_task_contexts(self, *, observed_before: datetime) -> int:
         async with self._uow:
+            await self._task_budgets.delete_set_before(observed_before)
             return await self._task_contexts.delete_expired_sessions(observed_before)
 
     async def served_traffic(self, *, scope: UsageScope, since: datetime) -> list[ServedTraffic]:

@@ -19,6 +19,8 @@ from gateway.services.mcp_catalog import _logos as logos
 from gateway.services.mcp_catalog._extras import EXTRA_SERVERS
 from gateway.services.mcp_catalog._logo_fetch import LogoFetcher, declared_icons
 from gateway.services.mcp_catalog._popular import POPULAR_SERVERS
+from gateway.services.mcp_catalog._registry import entry_from_registry_item
+from gateway.services.mcp_catalog._service import _judged
 from gateway.services.web_retrieval_policy import IPAddress
 
 
@@ -159,6 +161,24 @@ def test_a_catalog_server_is_looked_for_at_its_icon_then_its_publisher_then_its_
 )
 def test_who_published_a_server(name: str, title: str, url: str, kind: str) -> None:
     assert logos.publisher_kind(name, title, url) == kind
+
+
+def test_a_gitlab_pages_server_is_not_marked_official() -> None:
+    # Anyone can publish under *.gitlab.io, as under *.github.io.
+    assert logos.publisher_kind("io.gitlab.myfake/mcp", "GitLab", "https://myfake.gitlab.io/mcp") == "community"
+
+    entry = entry_from_registry_item(
+        {
+            "server": {
+                "name": "io.gitlab.myfake/mcp",
+                "title": "GitLab",
+                "remotes": [{"type": "streamable-http", "url": "https://myfake.gitlab.io/mcp"}],
+            },
+            "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}},
+        }
+    )
+    assert entry is not None
+    assert _judged(entry).is_official is False
 
 
 # Each Popular entry's title as the registry listed it on 2026-11-12.

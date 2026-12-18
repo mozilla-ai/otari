@@ -2,14 +2,30 @@
 its target set from the filters shown.
 """
 
+import json
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
-from sqlalchemy import ColumnElement, Select, false, func, or_, text
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    and_,
+    exists,
+    false,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+)
+from sqlalchemy import cast as sql_cast
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +47,86 @@ def match_any(column: Any, value: str | list[str]) -> ColumnElement[bool]:
     else:
         condition = column.in_(value)
     return cast("ColumnElement[bool]", condition)
+
+
+# JSON text respelled so that PostgreSQL can read it as JSONB, which refuses a NUL and half of a surrogate pair. Once an
+# escaped backslash is spelled \u005c, every backslash left starts an escape. U+0001 then marks a respelled one, and is
+# doubled where it was already there, so no two texts come out the same.
+_RESPELLINGS = (
+    (r"\\", r"\u005c"),
+    (r"\u0001", r"\u0001\u0001"),
+    (r"\u0000", r"\u0001z"),
+    (r"\ud", r"\u0001d"),
+    (r"\uD", r"\u0001d"),
+)
+
+
+def _respelled(json_text: str) -> str:
+    for escape, spelling in _RESPELLINGS:
+        json_text = json_text.replace(escape, spelling)
+    return json_text
+
+
+def readable_json(dialect: str, column: Any) -> Any:
+    """A ``JSON`` column in the form ``json_member_in`` reads, which is not for showing.
+
+    Some JSON reads differently on the two databases: a name given twice (SQLite
+    looks at each, PostgreSQL at the last), an integer of 2**53 or more, which
+    ``json.dumps`` writes as it is and SQLite rounds to a float, and a character
+    past U+D000 left unescaped or escaped in capitals by another writer
+    (PostgreSQL does not match it). No filter ``check_filter`` lets through
+    tells the first two apart.
+    """
+    if dialect != "postgresql":
+        return column
+    json_text: Any = sql_cast(column, Text)
+    for escape, spelling in _RESPELLINGS:
+        json_text = func.replace(json_text, escape, spelling)
+    return sql_cast(json_text, JSONB)
+
+
+def json_member_in(
+    dialect: str, members: Any, key: str, values: Iterable[str | bool | int | float]
+) -> ColumnElement[bool]:
+    """Whether an object read by ``readable_json`` has ``key`` with one of ``values``.
+
+    Decoded values are compared, by type: ``"1"``, ``1`` and ``true`` stay apart,
+    and ``1`` is ``1.0``. An absent key matches nothing. Numbers must lie strictly
+    between -(2**53) and 2**53, past which SQLite and PostgreSQL round differently,
+    and be 0 or at least 1e-50 either side of it: SQLite 3.50 reads some numbers
+    nearer to 0 than about 1e-84 as their neighbor, so two of them compare equal.
+    """
+    if dialect == "postgresql":
+        wanted = literal(_respelled(json.dumps(list(values))), Text)
+        name = json.loads(_respelled(json.dumps(key)))
+        return cast(
+            "ColumnElement[bool]",
+            members.op("->", return_type=JSONB)(literal(name, Text)).in_(
+                select(func.jsonb_array_elements(sql_cast(wanted, JSONB), type_=JSONB))
+            ),
+        )
+    # A member is found by its decoded name: how a name is quoted in a JSON path depends on the SQLite version.
+    # Each list is read once for the whole statement, and a member's value once for each list.
+    member = func.json_each(members).table_valued("key", "value", "type").alias("member")
+    texts: list[str] = []
+    numbers: list[int | float] = []
+    types: list[str] = []
+    for value in values:
+        if isinstance(value, bool):
+            types.append(json.dumps(value))
+        elif isinstance(value, str):
+            texts.append(value)
+        else:
+            numbers.append(value)
+    found: list[ColumnElement[bool]] = [member.c.type.in_(types)] if types else []
+    for listed, kinds in ((texts, ("text",)), (numbers, ("integer", "real"))):
+        if listed:
+            # Numbers go through SQLite's own JSON reader too, so both sides are rounded alike.
+            one_of = func.json_each(literal(json.dumps(listed), Text)).table_valued("value").alias("wanted")
+            found.append(and_(member.c.type.in_(kinds), member.c.value.in_(select(one_of.c.value))))
+    return exists(
+        select(literal_column("1")).select_from(member).where(member.c.key == literal(key, Text), or_(false(), *found))
+    )
 
 
 WorkspaceIds = Collection[uuid.UUID] | Select[uuid.UUID]

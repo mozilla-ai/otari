@@ -71,14 +71,28 @@ async def has_workspace_management_access(
     workspace: Workspace,
     organizations: OrganizationService,
 ) -> bool:
-    organization_membership = await organizations.members.get_active_by_organization_and_user(
-        workspace.organization_id,
-        user.id,
+    return await _manages_workspace(
+        db,
+        user_id=user.id,
+        workspace_id=workspace.id,
+        organization_id=workspace.organization_id,
+        organizations=organizations,
     )
+
+
+async def _manages_workspace(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    organizations: OrganizationService,
+) -> bool:
+    organization_membership = await organizations.members.get_active_by_organization_and_user(organization_id, user_id)
     if organization_membership is not None and organization_membership.role in MANAGEMENT_ROLES:
         return True
 
-    membership = await WorkspaceMemberRepository(db).get_active_by_workspace_and_user(workspace.id, user.id)
+    membership = await WorkspaceMemberRepository(db).get_active_by_workspace_and_user(workspace_id, user_id)
     return membership is not None and membership.role in MANAGEMENT_ROLES
 
 
@@ -157,11 +171,27 @@ class WorkspaceAccess:
             self._db, user=user, workspace=workspace, organizations=self._organizations
         )
 
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+        """The same rule as ``has_workspace_management_access``, for a caller holding ids only. A
+        workspace that does not exist is managed by nobody.
+        """
+        organization_id = await WorkspaceRepository(self._db).get_organization_id(workspace_id)
+        if organization_id is None:
+            return False
+        return await _manages_workspace(
+            self._db,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            organization_id=organization_id,
+            organizations=self._organizations,
+        )
+
     async def lock_and_recheck_management(
         self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
     ) -> None:
         """Locks organization, identity, workspace in the order account deletion takes them, so a
-        credential write and a deletion run one after the other.
+        credential write and a deletion run one after the other. An inactive organization
+        membership is refused outright: suspension leaves the workspace row active.
         """
         await self._organizations.organizations.lock(organization_id)
         await self._organizations.users.lock(user_id)
@@ -171,7 +201,10 @@ class WorkspaceAccess:
             raise WorkspaceNotFoundError(workspace_id)
         if user_id not in await self._organizations.users.get_active_ids([user_id]):
             raise NotAuthorizedError
-        if await self._organizations.members.active_role(organization_id, user_id) in MANAGEMENT_ROLES:
+        organization_role = await self._organizations.members.active_role(organization_id, user_id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role in MANAGEMENT_ROLES:
             return
         membership = await WorkspaceMemberRepository(self._db).get_active_by_workspace_and_user(workspace_id, user_id)
         if membership is None or membership.role not in MANAGEMENT_ROLES:

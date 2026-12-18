@@ -147,6 +147,7 @@ _RATE_LIMITED_DETAIL = "Tinfoil is rate limiting requests; retry with backoff"
 _UNREACHABLE_DETAIL = "Could not reach the Tinfoil enclave"
 _UNVERIFIED_DETAIL = "Could not verify the Tinfoil enclave's attestation, so nothing was sent to it"
 _ANSWER_LOST_DETAIL = "Tinfoil received the request, and its answer never arrived; it was charged its reservation"
+_ABANDONED_DETAIL = "The request ended after Tinfoil received it; it was charged its reservation"
 _ATTESTATION_UNAVAILABLE_DETAIL = "Could not fetch the Tinfoil attestation bundle"
 
 
@@ -592,6 +593,7 @@ async def tinfoil_relay(
         with anyio.CancelScope(shield=True):
             if getattr(exc, "tinfoil_delivered", False):
                 await settlement.charge_hold()
+                await settlement.record(usage_row("error", cost=estimate, error_message=_ABANDONED_DETAIL))
             else:
                 await settlement.refund()
         raise

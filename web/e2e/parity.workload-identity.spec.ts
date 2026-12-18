@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
-import { authHeaders, expectOk, gotoRoute, pressRowAction } from "./helpers"
+import {
+  authHeaders,
+  expectOk,
+  gotoRoute,
+  invitationTokenFor,
+  joinFromInvitation,
+  pressRowAction,
+} from "./helpers"
 
 // An organization admin, not the operator: federation_member_rules (on in
 // e2e/otari.yml) is what lets an owner or admin give their own key a rule
@@ -19,6 +26,9 @@ test("an organization admin gives their own key a federation rule and reads its 
   await expectOk(workspaces, "list workspaces")
   const [workspace] = ((await workspaces.json()) as { data: { id: string }[] })
     .data
+  // Read before the invite is issued, so a token from an earlier run against the
+  // same mail sink is not mistaken for this one.
+  const since = Date.now()
   const invited = await page.request.post(
     `${API_ROOT}/organizations/me/member-invitations`,
     {
@@ -31,14 +41,8 @@ test("an organization admin gives their own key a federation rule and reads its 
     },
   )
   await expectOk(invited, "invite the member")
-  const { accept_link } = (await invited.json()) as { accept_link: string }
-  const token = new URL(accept_link, "http://x").hash.split("token=")[1]
-  await expectOk(
-    await page.request.post(`${API_ROOT}/invitations/accept`, {
-      data: { token, password },
-    }),
-    "accept the invitation",
-  )
+  const token = await invitationTokenFor(page.request, email, since)
+  await joinFromInvitation(browser, { email, password, token })
 
   const member = await browser.newContext()
   const memberPage = await member.newPage()
