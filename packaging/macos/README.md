@@ -27,7 +27,7 @@ The script:
 
 1. Freezes the `otari` CLI from `cli/` with PyInstaller, so the app needs no Python.
 2. Compiles the Swift sources.
-3. Draws the app icon from the dashboard's icon.
+3. Draws the app icon from the dashboard's icon, with a relay badge (⇆) that sets it apart from Otari's own app.
 4. Signs the app ad hoc and writes `packaging/macos/build/OtariRunner-<version>-arm64.dmg`.
 
 ## Install
@@ -37,14 +37,17 @@ signed with a Developer ID, so macOS blocks a copy that was downloaded. Open it
 once from **System Settings > Privacy & Security > Open Anyway**. A copy built on
 the same Mac opens directly.
 
-The app lives in the menu bar, not the Dock. Its icon is the Otari mark:
+The app lives in the menu bar, not the Dock. Its icon is the Otari mark with a
+relay badge:
 
 - **Whole:** the runner is running.
 - **Dimmed:** the runner is stopped.
-- **Dimmed with a dot:** something the runner needs is missing.
+- **Dimmed, with `!` in the badge:** something the runner needs is missing.
 
 ## Advanced settings
 
 **Otari folder** points the app at another `otari setup` state than your home
 folder, as `OTARI_SETUP_HOME` does for the CLI. **Extra PATH** adds folders
 searched before your login shell's `PATH`, for agents installed somewhere else.
+Both are under **Settings**. An agent the app cannot find shows as **Not found**
+until you install it or add its folder.
