@@ -80,10 +80,6 @@ def text_only_decline(facts: InvocationFacts) -> SponsorshipDecline | None:
     return None
 
 
-def servable_as_text(facts: InvocationFacts) -> bool:
-    return text_only_decline(facts) is None
-
-
 async def offered_terms(
     *,
     billing: BillingPort | None,
