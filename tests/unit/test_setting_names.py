@@ -69,6 +69,8 @@ _SETTING_NAMES = frozenset(
         "federation_member_rules",
         "feedback_enabled",
         "fetch_tools",
+        "file_search_call_timeout",
+        "file_search_max_calls",
         "files_api_enabled",
         "files_backend",
         "files_gemini_inline_max_bytes",

@@ -27,8 +27,10 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.deps.vector_stores import VectorStoreServiceDep, get_vector_database_opener
 from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._file_search_tool import RouteFileSearch, file_search_request_fields
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
@@ -109,6 +111,7 @@ from gateway.services.tools import (
     responses_search_defaults,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
+from gateway.services.vector_stores import VectorDatabaseOpener
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -477,11 +480,13 @@ async def create_response(
     tool_ports: ToolPortsDep,
     idempotency: IdempotencyGuardDep,
     tags_header: RequestTagsHeader,
+    vector_stores: VectorStoreServiceDep,
+    vector_databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
 ) -> dict[str, Any] | FastAPIResponse:
     """OpenAI-compatible Responses endpoint.
 
-    Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-    web_search.
+    Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+    over the vector stores the calling key reaches (``file_search`` or ``otari_file_search``).
     """
     if getattr(request_body, "background", None):
         # The provider bills a queued response later with no usage and nothing here can fetch it, so
@@ -651,6 +656,17 @@ async def create_response(
                 inputs=sandbox_inputs,
             ),
             billing=billing,
+            file_search=RouteFileSearch(
+                stores=vector_stores,
+                include=getattr(request_body, "include", None),
+                raw_request=raw_request,
+                config=config,
+                log_writer=log_writer,
+                databases=vector_databases,
+                # The end user the request is billed to, and the id it answers under, for the tool's embeddings.
+                user=request_body.user,
+                request_id=ctx.request_id,
+            ),
         ),
     )
 
@@ -665,6 +681,8 @@ async def create_response(
         )
         if tools.omitted_search:
             adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
+        if tools.file_search is not None:
+            file_search_request_fields(request_fields)
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal

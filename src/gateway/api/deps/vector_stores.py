@@ -21,10 +21,13 @@ from gateway.repositories.vector_stores.vector_database_connection_repository im
     VectorDatabaseConnectionRepository,
 )
 from gateway.services.files import FileBackends, FileService, LiveFiles
+from gateway.services.tools import VectorStoreFileSearch
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
     Embedder,
     IngestedFiles,
+    QueryEmbedder,
+    StoreCaller,
     VectorDatabaseOpener,
     VectorStoreCreators,
     VectorStoreIngestion,
@@ -138,3 +141,19 @@ def get_vector_store_search(
 
 
 VectorStoreSearchDep = Annotated[VectorStoreSearch, Depends(get_vector_store_search)]
+
+
+def build_file_search(
+    uow: UnitOfWork,
+    config: GatewayConfig,
+    databases: VectorDatabaseOpener,
+    embedder: QueryEmbedder,
+    caller: StoreCaller,
+) -> VectorStoreFileSearch:
+    """Build one file search tool call's store search on ``uow``, embedding through ``embedder`` as ``caller``."""
+    return VectorStoreFileSearch(
+        get_vector_store_search(uow, config, databases),
+        embedder,
+        caller,
+        deadline=config.file_search_call_timeout,
+    )

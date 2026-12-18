@@ -155,6 +155,17 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.scalar_one_or_none()
 
+    async def reachable_among(self, store_ids: Collection[str], audience: StoreAudience) -> dict[str, bool]:
+        """Which of ``store_ids`` name a store ``audience`` reaches, each with whether a delete of it has started."""
+        if not store_ids:
+            return {}
+        result = await self.db.execute(
+            select(VectorStore.id, VectorStore.removing_at.is_not(None)).where(
+                VectorStore.id.in_(list(store_ids)), audience.predicate()
+            )
+        )
+        return {store_id: bool(removing) for store_id, removing in result.all()}
+
     async def reachable_locked(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
         """The hold lets one of two forgets find the store gone, and makes a change of visibility and a
         read that depends on it take turns; on SQLite a no-match write takes the one write lock.

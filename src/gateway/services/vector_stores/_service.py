@@ -8,7 +8,7 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -724,6 +724,14 @@ class VectorStoreService:
             last_id=data[-1].id if data else None,
             has_more=has_more,
         )
+
+    async def reachable_store_ids(self, caller: StoreCaller, store_ids: Collection[str]) -> dict[str, bool]:
+        """Which of ``store_ids`` name a store the caller reaches, each with whether a delete of it has started.
+
+        A private store of another member is not reached.
+        """
+        async with self._uow:
+            return await self._repos.stores.reachable_among(store_ids, caller.audience)
 
     async def get_store(self, caller: StoreCaller, store_id: str) -> VectorStoreObject:
         async with self._uow:

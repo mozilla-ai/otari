@@ -7231,8 +7231,8 @@ export interface paths {
          * Create Response
          * @description OpenAI-compatible Responses endpoint.
          *
-         *     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-         *     web_search.
+         *     Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+         *     over the vector stores the calling key reaches (``file_search`` or ``otari_file_search``).
          */
         post: operations["responses-create_response"];
         delete?: never;
@@ -8226,7 +8226,9 @@ export interface paths {
          *     unavailable, and so is a tool that runs on the deployment's account while
          *     the key's organization has no funds. Every other `tools[]` entry, including
          *     provider-native keywords not listed here, is forwarded to the upstream
-         *     provider untouched. Web search and web fetch also say whether their direct
+         *     provider untouched, except file search (`otari_file_search`, and OpenAI's
+         *     `file_search` naming the caller's vector stores), which the Responses API
+         *     runs here without listing it. Web search and web fetch also say whether their direct
          *     endpoints would run a call from this caller.
          */
         get: operations["tools-list_tools"];
@@ -23150,14 +23152,17 @@ export interface components {
          *     A routed request writes a row per attempt and a vision-normalized one a row for
          *     the describe call, all sharing the ``Otari-Request-ID`` the caller was sent as
          *     their ``request_group_id``, so this is the request's whole bill rather than one
-         *     attempt's. ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
+         *     attempt's. A Responses request's file search embeddings write rows of their
+         *     own in the group too; their cost is added in, and their status is not read.
+         *     ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
          *     when no row was priced. ``tool_cost_usd`` is the part of it that is per-call
          *     tool charges, in the same format, for a completion (Chat Completions,
          *     Messages, Responses); it is null where ``cost_usd`` is, for any other kind
          *     of request, and where a priced row does not record it (written before the
          *     gateway did, or where looking up its tools' prices failed). ``status`` is
-         *     ``error`` if any row is an error, and ``incomplete`` for a stream the client
-         *     abandoned before the provider reported any usage.
+         *     ``error`` if any of the request's own rows is an error (a failed file search
+         *     embedding does not make a successful request read as one), and ``incomplete``
+         *     for a stream the client abandoned before the provider reported any usage.
          */
         RequestSettlement: {
             /** Completion Tokens */

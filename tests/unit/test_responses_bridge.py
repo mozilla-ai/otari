@@ -27,6 +27,8 @@ from gateway.services.inference import (
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
 from gateway.services.tools import ToolUseBudget, provider_web_searches
+from gateway.services.tools._file_search_responses import FILE_SEARCH_CALL_ID_PREFIX
+from gateway.services.tools._web_search_responses import WEB_SEARCH_CALL_ID_PREFIX
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -453,6 +455,20 @@ def test_echoed_bridge_reasoning_is_stripped_but_a_providers_own_survives() -> N
     result = strip_gateway_minted_items([message, minted, minted_reference, own, own_reference])
 
     assert result == [message, own, own_reference]
+
+
+@pytest.mark.parametrize("prefix", [FILE_SEARCH_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX])
+def test_a_reference_to_a_gateway_run_search_is_stripped_with_the_item(prefix: str) -> None:
+    # No provider stored the gateway's own search items, so a reference to one would name nothing.
+    kind = "file_search_call" if prefix == FILE_SEARCH_CALL_ID_PREFIX else "web_search_call"
+    minted = {"type": kind, "id": f"{prefix}abc", "status": "completed"}
+    minted_reference = {"type": "item_reference", "id": f"{prefix}abc"}
+    own_reference = {"type": "item_reference", "id": "fs_68a1b2c3"}
+    message = {"role": "user", "content": "hi"}
+
+    result = strip_gateway_minted_items([message, minted, minted_reference, own_reference])
+
+    assert result == [message, own_reference]
 
 
 @pytest.mark.asyncio

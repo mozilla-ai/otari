@@ -26135,7 +26135,7 @@
         "type": "object"
       },
       "RequestSettlement": {
-        "description": "What one request settled at, summed over every usage row it wrote.\n\nA routed request writes a row per attempt and a vision-normalized one a row for\nthe describe call, all sharing the ``Otari-Request-ID`` the caller was sent as\ntheir ``request_group_id``, so this is the request's whole bill rather than one\nattempt's. ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null\nwhen no row was priced. ``tool_cost_usd`` is the part of it that is per-call\ntool charges, in the same format, for a completion (Chat Completions,\nMessages, Responses); it is null where ``cost_usd`` is, for any other kind\nof request, and where a priced row does not record it (written before the\ngateway did, or where looking up its tools' prices failed). ``status`` is\n``error`` if any row is an error, and ``incomplete`` for a stream the client\nabandoned before the provider reported any usage.",
+        "description": "What one request settled at, summed over every usage row it wrote.\n\nA routed request writes a row per attempt and a vision-normalized one a row for\nthe describe call, all sharing the ``Otari-Request-ID`` the caller was sent as\ntheir ``request_group_id``, so this is the request's whole bill rather than one\nattempt's. A Responses request's file search embeddings write rows of their\nown in the group too; their cost is added in, and their status is not read.\n``cost_usd`` uses the inline ``usage.cost_usd`` format and is null\nwhen no row was priced. ``tool_cost_usd`` is the part of it that is per-call\ntool charges, in the same format, for a completion (Chat Completions,\nMessages, Responses); it is null where ``cost_usd`` is, for any other kind\nof request, and where a priced row does not record it (written before the\ngateway did, or where looking up its tools' prices failed). ``status`` is\n``error`` if any of the request's own rows is an error (a failed file search\nembedding does not make a successful request read as one), and ``incomplete``\nfor a stream the client abandoned before the provider reported any usage.",
         "properties": {
           "completion_tokens": {
             "title": "Completion Tokens",
@@ -64158,7 +64158,7 @@
     },
     "/api/v1/responses": {
       "post": {
-        "description": "OpenAI-compatible Responses endpoint.\n\nSupports MCP tool-use loops, sandboxed code execution, and SearXNG\nweb_search.",
+        "description": "OpenAI-compatible Responses endpoint.\n\nSupports MCP tool-use loops, sandboxed code execution, web search, and file search\nover the vector stores the calling key reaches (``file_search`` or ``otari_file_search``).",
         "operationId": "responses-create_response",
         "parameters": [
           {
@@ -66580,7 +66580,7 @@
     },
     "/api/v1/tools": {
       "get": {
-        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
+        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched, except file search (`otari_file_search`, and OpenAI's\n`file_search` naming the caller's vector stores), which the Responses API\nruns here without listing it. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
         "operationId": "tools-list_tools",
         "responses": {
           "200": {

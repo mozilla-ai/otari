@@ -1,11 +1,13 @@
-"""How the vector store search route embeds its query: through the embeddings route's own scaffold.
+"""How a vector store search embeds its query: through the embeddings route's own scaffold.
 
-The query is embedded by ``run_passthrough`` on the search request itself, as
-the key's own ``/v1/embeddings`` call would be: the same billed user, rate
-limit, model allowlist, country gate, pricing, budget reservation, usage row
-and settlement, under the embeddings route's usage label. A refusal there
-(a budget, a balance, a model the key may not use) is the search's answer.
-The usage row records the model and tokens, never the query.
+The query is embedded by ``run_passthrough`` on the incoming request, as the
+key's own ``/v1/embeddings`` call would be: the same billed user, rate limit,
+model allowlist, country gate, pricing, budget reservation, usage row and
+settlement. A refusal there (a budget, a balance, a model the key may not use)
+is the search's answer. The usage row records the model and tokens, never the
+query. The search route's rows carry the embeddings route's usage label; a
+search a gateway tool runs for a model request is a side call of that request,
+under the tool's own label.
 """
 
 import asyncio
@@ -45,18 +47,27 @@ def _reached(resolved: ResolvedProvider) -> str:
 
 
 class PassthroughQueryEmbedder:
-    """Embeds a search query as the calling key's own embeddings request."""
+    """Embeds a search query as the calling key's own embeddings request.
+
+    ``within_request`` makes each embedding a side call of that request (a gateway
+    tool's): rows join its group under ``endpoint``, billed to ``user``, and the
+    rate limit it was counted against when it arrived is not counted again.
+    ``response`` is None where the answer's headers may already be sent.
+    """
 
     def __init__(
         self,
         *,
         raw_request: Request,
-        response: Response,
+        response: Response | None,
         api_key: APIKey,
         db: PortSessionDep,
         config: GatewayConfig,
         log_writer: LogWriter,
         budgets: BudgetService,
+        endpoint: str = USAGE_ENDPOINT,
+        user: str | None = None,
+        within_request: str | None = None,
     ) -> None:
         self._raw_request = raw_request
         self._response = response
@@ -65,8 +76,13 @@ class PassthroughQueryEmbedder:
         self._config = config
         self._log_writer = log_writer
         self._budgets = budgets
+        self._endpoint = endpoint
+        self._user = user
+        self._within_request = within_request
 
     async def admit(self) -> None:
+        if self._within_request is not None:
+            return
         await admit_passthrough(raw_request=self._raw_request, response=self._response, api_key=self._api_key)
 
     async def resolves(self, target: str) -> bool:
@@ -93,7 +109,7 @@ class PassthroughQueryEmbedder:
 
         try:
             outcome = await run_passthrough(
-                endpoint=USAGE_ENDPOINT,
+                endpoint=self._endpoint,
                 raw_request=self._raw_request,
                 response=self._response,
                 auth_result=(self._api_key, False),
@@ -101,7 +117,7 @@ class PassthroughQueryEmbedder:
                 config=self._config,
                 log_writer=self._log_writer,
                 model=target,
-                user=None,
+                user=self._user,
                 budgets=self._budgets,
                 call_provider=call,
                 refuse_model=partial(refuse_non_embedding, target),
@@ -109,6 +125,7 @@ class PassthroughQueryEmbedder:
                 enforce_require_pricing=True,
                 billing=EMBEDDINGS_BILLING,
                 rate_limit_checked=True,
+                within_request=self._within_request,
             )
         except _TargetMoved:
             raise EmbeddingTargetMovedError from None

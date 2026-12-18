@@ -1725,6 +1725,15 @@ file or environment, then to the built-in default.
   together. Default 10. Once it is reached, later rounds no longer offer either
   tool, and a call past it within one round gets a tool error the model can
   recover from.
+- `file_search_call_timeout`: how many seconds one call of the
+  [file search tool](vector-stores.md#the-file-search-tool) may take over all
+  the vector stores it searches, above 0 and at most 600. Default 60. When it
+  runs out, the model gets what the stores already searched found.
+- `file_search_max_calls`: how many file search calls one request may make, at
+  least 1. Default 10. It is separate from `web_search_max_calls`: changing one
+  does not change the other. Once it is reached, later rounds no longer offer
+  the tool, and a call past it within one round gets a tool error the model can
+  recover from.
 
 A default that names no instance, set in the file or earlier at runtime, is treated
 as unset, with a warning at startup, or from the refresh that first finds it so.

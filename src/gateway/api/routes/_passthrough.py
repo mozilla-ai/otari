@@ -344,7 +344,7 @@ class PassthroughOutcome(Generic[ResultT]):
     """The name ``held`` is held under, which ends it."""
 
 
-async def admit_passthrough(*, raw_request: Request, response: Response, api_key: APIKey) -> None:
+async def admit_passthrough(*, raw_request: Request, response: Response | None, api_key: APIKey) -> None:
     """Count a key's own request against its rate limit, ahead of ``run_passthrough(rate_limit_checked=True)``.
 
     A key with no user has no limit to count against, and ``run_passthrough`` refuses it.
@@ -352,7 +352,7 @@ async def admit_passthrough(*, raw_request: Request, response: Response, api_key
     if api_key.user_id is None:
         return
     info = await check_rate_limit(raw_request, str(api_key.user_id))
-    if info is not None:
+    if info is not None and response is not None:
         response.headers.update(rate_limit_headers(info))
 
 
@@ -388,15 +388,21 @@ async def run_passthrough(
     keep_hold: timedelta | None = None,
     on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
     rate_limit_checked: bool = False,
+    within_request: str | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """``enforce_require_pricing`` is honored only on the resolve-first path; a
     ``reserve_before_resolve`` route skips the gate and serves unpriced.
 
     ``rate_limit_checked`` is for a route that counted the request and set its
     headers with ``admit_passthrough`` before work of its own.
+
+    ``within_request`` is the id of the request this call is a side call of (a
+    gateway tool's): its rows join that request's group, and it neither answers
+    under an id of its own nor registers as in flight, since that request does both.
     """
-    request_id = str(uuid.uuid4())
-    set_request_id(raw_request, response, request_id)
+    request_id = within_request or str(uuid.uuid4())
+    if within_request is None:
+        set_request_id(raw_request, response, request_id)
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
     started_at = time.monotonic()
     api_key, is_master_key = auth_result
@@ -486,6 +492,9 @@ async def run_passthrough(
                 organization_id=organization_id,
                 # A rate free for text that prices this request on another slot is held to the dollar budget.
                 model_is_free=False if estimated_cost > ZERO else None,
+                # A call made inside a request pays its cost; the request it serves was counted once.
+                requests=0 if within_request is not None else 1,
+                new_request=within_request is None,
             )
         except HTTPException as exc:
             if exc.status_code != status.HTTP_404_NOT_FOUND:
@@ -971,14 +980,15 @@ async def run_passthrough(
         await _end_hold()
         raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
-    track_request(
-        raw_request,
-        endpoint=endpoint,
-        model=resolved.model,
-        provider=resolved.instance,
-        user_id=user_id,
-        api_key_id=api_key_id,
-    )
+    if within_request is None:
+        track_request(
+            raw_request,
+            endpoint=endpoint,
+            model=resolved.model,
+            provider=resolved.instance,
+            user_id=user_id,
+            api_key_id=api_key_id,
+        )
 
     served = False
     cost: Decimal | None = None

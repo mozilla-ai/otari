@@ -228,7 +228,9 @@ async def list_tools(
     unavailable, and so is a tool that runs on the deployment's account while
     the key's organization has no funds. Every other `tools[]` entry, including
     provider-native keywords not listed here, is forwarded to the upstream
-    provider untouched. Web search and web fetch also say whether their direct
+    provider untouched, except file search (`otari_file_search`, and OpenAI's
+    `file_search` naming the caller's vector stores), which the Responses API
+    runs here without listing it. Web search and web fetch also say whether their direct
     endpoints would run a call from this caller.
     """
     api_key, _ = auth
