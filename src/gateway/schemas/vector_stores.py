@@ -7,6 +7,7 @@ workspace reaches it. The connection and management shapes are Otari's own, and
 never carry the database's key.
 """
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
@@ -35,11 +36,14 @@ from gateway.models.vector_stores import (
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
 _MAX_KEY_LENGTH = 64
-_MAX_VALUE_LENGTH = 512
+_MAX_VALUE_LENGTH = MAX_ATTRIBUTE_VALUE_CHARS = 512
 
 # The chunking a file gets when its request asks for ``auto`` or names none: about 400 tokens, 15% overlap.
 DEFAULT_MAX_CHUNK_SIZE_TOKENS = 400
 DEFAULT_CHUNK_OVERLAP_TOKENS = 60
+
+
+_HALF_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -67,19 +71,24 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
     return values
 
 
-def _without_nul[T](value: T) -> T:
-    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. The message
-    # is fixed and never quotes the value, which may be a key.
-    if isinstance(value, str) and "\x00" in value:
-        msg = "must not contain a NUL character"
-        raise ValueError(msg)
+def _storable[T](value: T) -> T:
+    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. It stores half a
+    # surrogate pair in JSON and then fails every read inside that JSON. The messages are fixed and never quote the
+    # value, which may be a key.
+    if isinstance(value, str):
+        if "\x00" in value:
+            msg = "must not contain a NUL character"
+            raise ValueError(msg)
+        if _HALF_SURROGATE.search(value):
+            msg = "must not contain half of a surrogate pair"
+            raise ValueError(msg)
     return value
 
 
 # Every string a request of this domain stores or looks up: a name, a key, a model, an address, an id, and the
 # keys and values of metadata and attributes.
-Text = Annotated[str, AfterValidator(_without_nul)]
-_StrictText = Annotated[StrictStr, AfterValidator(_without_nul)]
+Text = Annotated[str, AfterValidator(_storable)]
+_StrictText = Annotated[StrictStr, AfterValidator(_storable)]
 
 Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
 
@@ -87,6 +96,18 @@ Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
 DatabaseKey = Annotated[Text | None, BeforeValidator(lambda value: None if value == "" else value)]
 # Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
 Attributes = dict[Text, _StrictText | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
+
+
+def _encodable[T](value: T) -> T | str:
+    return _HALF_SURROGATE.sub("\ufffd", value) if isinstance(value, str) else value
+
+
+# Text an answer carries from a row or a database that may predate ``_storable``: half a surrogate pair has no UTF-8
+# form, so encoding it would fail the whole answer.
+ShownText = Annotated[str, BeforeValidator(_encodable)]
+ShownAttributes = dict[
+    ShownText, Annotated[StrictStr, BeforeValidator(_encodable)] | StrictInt | StrictFloat | StrictBool
+]
 
 
 class ExpiresAfter(BaseModel):
@@ -211,7 +232,7 @@ class VectorStoreObject(BaseModel):
     expires_after: ExpiresAfter | None
     expires_at: int | None
     last_active_at: int | None
-    metadata: dict[str, str]
+    metadata: dict[ShownText, ShownText]
     embedding_model: str
     embedding_dimension: int | None
     visibility: Visibility
@@ -300,7 +321,7 @@ class VectorStoreFileObject(BaseModel):
     status: Literal["in_progress", "completed", "failed", "cancelled"]
     last_error: LastError | None
     chunking_strategy: StaticChunkingStrategy
-    attributes: Attributes | None
+    attributes: ShownAttributes | None
 
     @classmethod
     def of(cls, row: VectorStoreFile) -> Self:
@@ -504,3 +525,102 @@ class ManagedVectorStoreList(BaseModel):
     first_id: str | None
     last_id: str | None
     has_more: bool
+
+
+# Search, in OpenAI's shapes. ``search_mode`` on the request and the page is Otari's own.
+
+_FilterNumber = StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+ComparisonValue = _StrictText | StrictBool | _FilterNumber | list[_StrictText | _FilterNumber]
+
+
+class ComparisonFilter(BaseModel):
+    """OpenAI's comparison filter: one attribute ``key`` compared with ``value`` by ``type``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: Text = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
+    type: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"] = Field(
+        default="eq", description="Only eq and in are supported; the others are refused with 400."
+    )
+    value: ComparisonValue
+
+
+class CompoundFilter(BaseModel):
+    """OpenAI's compound filter: ``filters`` joined by ``and`` or ``or``, each a comparison or another compound."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["and", "or"]
+    filters: list["ComparisonFilter | CompoundFilter"] = Field(min_length=1)
+
+
+SearchFilter = ComparisonFilter | CompoundFilter
+
+
+class RankingOptions(BaseModel):
+    """OpenAI's ranking options. Otari has no re-ranker, so every ``ranker`` means the database's own order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ranker: Literal["auto", "none", "default-2024-11-15"] = "auto"
+    score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class VectorStoreSearchRequest(BaseModel):
+    """OpenAI's vector store search request, with Otari's ``search_mode``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: Text | list[Text] = Field(
+        description="The text to search for, at most 8000 characters. A list may hold one string only."
+    )
+    max_num_results: int = Field(default=10, ge=1, le=50)
+    filters: SearchFilter | None = Field(
+        default=None, description="A filter on the files' attributes, as they are now."
+    )
+    ranking_options: RankingOptions | None = None
+    rewrite_query: bool = Field(default=False, description="Not supported: true is refused with 400.")
+    search_mode: Literal["auto", "hybrid", "vector"] = Field(
+        default="auto",
+        description=(
+            "Otari's own. auto runs hybrid search where the database supports it and no positive score_threshold "
+            "is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 "
+            "where the database cannot run it or a positive score_threshold is set."
+        ),
+    )
+
+
+class VectorStoreSearchContent(BaseModel):
+    type: Literal["text"] = "text"
+    text: ShownText
+
+
+class VectorStoreSearchResult(BaseModel):
+    """One matching chunk. A file with several matching chunks appears once per chunk."""
+
+    file_id: str
+    filename: ShownText
+    score: float = Field(description="Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.")
+    attributes: ShownAttributes | None
+    content: list[VectorStoreSearchContent]
+
+
+class VectorStoreSearchResultsPage(BaseModel):
+    object: Literal["vector_store.search_results.page"] = "vector_store.search_results.page"
+    search_query: list[str]
+    data: list[VectorStoreSearchResult]
+    has_more: bool = False
+    next_page: str | None = None
+    search_mode: Literal["hybrid", "vector"] | None = Field(
+        description="Otari's own: the search that ran, or null where none ran because the store had nothing to search."
+    )
+    incomplete: bool = Field(
+        default=False,
+        description=(
+            "Otari's own: true when more chunks may match than are returned, because the search reached the 200 "
+            "chunks it looks at before finding max_num_results, a file the filter still selects was ingested again "
+            "while it ran (except in a store past the file limits, where the files are not named to the database), "
+            "or checking the hits reached its one-second limit before max_num_results were found while the "
+            "database could have had more."
+        ),
+    )

@@ -16,6 +16,9 @@ from gateway.exceptions import (
 
 
 class VectorStoreNotFoundError(TenancyNotFoundError):
+    # What a search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
+
     def __init__(self) -> None:
         super().__init__("Vector store not found")
 
@@ -41,6 +44,9 @@ class VectorStoreFileAlreadyAttachedError(TenancyConflictError):
 
 class VectorStoreBeingRemovedError(TenancyConflictError):
     """A delete of the store, or a removal of the file, started and has not finished."""
+
+    # What a search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
 
     def __init__(self) -> None:
         super().__init__("This is being deleted: make the same delete request again to finish it")
@@ -84,15 +90,17 @@ class ConnectionInUseError(TenancyConflictError):
 
 
 class FileReadingRequiredError(TenancyForbiddenError):
-    def __init__(self) -> None:
-        super().__init__("Attaching a file to a vector store needs a key with the files:read scope.")
+    """The key may not read files, so it may not attach one where search hands its text back, or search for it."""
+
+    def __init__(self, action: str = "Attaching a file to a vector store") -> None:
+        super().__init__(f"{action} needs a key with the files:read scope.")
 
 
 class InferenceRequiredError(TenancyForbiddenError):
-    """The key may not call models, so it may not have a file embedded on its behalf."""
+    """The key may not call models, so it may not have a file or a query embedded on its behalf."""
 
-    def __init__(self) -> None:
-        super().__init__("Attaching a file to a vector store needs a key with the inference:run scope.")
+    def __init__(self, action: str = "Attaching a file to a vector store") -> None:
+        super().__init__(f"{action} needs a key with the inference:run scope.")
 
 
 class ConnectionChangedError(TenancyConflictError):
@@ -122,6 +130,8 @@ class VectorDatabaseUnavailableError(TenancyError):
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
+    # What a search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
 
     def __init__(self, reason: str) -> None:
         super().__init__(
@@ -186,3 +196,53 @@ class PrivateStoreOwnerRequiredError(TenancyValidationError):
             "This API key belongs to no user, so a store it creates cannot be private to anyone: send "
             'visibility "workspace" to create one shared with the workspace'
         )
+
+
+class VectorStoreSearchRefusedError(TenancyValidationError):
+    """A search option Otari does not serve, or a filter it cannot express. The message names which."""
+
+    # What the search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+
+
+class VectorStoreModelUnavailableError(TenancyConflictError):
+    """The model the store's chunks were embedded with no longer resolves, so no query can be compared with them."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            f"The store's embedding model {model}, which its chunks were embedded with, no longer resolves on this "
+            "deployment, so the store cannot be searched. Restore its configuration, or create a new store."
+        )
+
+
+class VectorStoreIndexMismatchError(TenancyConflictError):
+    """The store's collection cannot take the query as asked: another dimension or distance, or no keyword index."""
+
+    # What the search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"The vector store's collection cannot serve this search: {reason}.")
+
+
+class VectorDatabaseTimeoutError(VectorDatabaseUnavailableError):
+    """The tenant's vector database did not answer in time. A 504, with no text of the database's own."""
+
+    status_code = status.HTTP_504_GATEWAY_TIMEOUT
+
+    def __init__(self) -> None:
+        super().__init__("the database did not answer in time")
+
+
+class QueryEmbeddingEmptyError(TenancyError):
+    """The embedding model answered the search query with no vector. A 502: the upstream failed."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    # What the query's embedding was charged, though it gave no vector.
+    charged: object | None = None
+
+    def __init__(self) -> None:
+        super().__init__("The embedding model returned no vector for the query.")

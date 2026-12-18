@@ -15,11 +15,12 @@ from gateway.api.deps.organizations import WorkspaceAccessDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
+from gateway.repositories.files import FileRepositories
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
-from gateway.services.files import FileBackends, FileService
+from gateway.services.files import FileBackends, FileService, LiveFiles
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
     Embedder,
@@ -27,6 +28,7 @@ from gateway.services.vector_stores import (
     VectorDatabaseOpener,
     VectorStoreCreators,
     VectorStoreIngestion,
+    VectorStoreSearch,
     VectorStoreService,
 )
 
@@ -118,3 +120,21 @@ def build_vector_store_ingestion(
         worker=worker or _worker_name(),
         **({"clock": clock} if clock is not None else {}),
     )
+
+
+def get_vector_store_search(
+    uow: UnitOfWorkDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
+) -> VectorStoreSearch:
+    """Build the request's vector store search on the request's Unit of Work."""
+    return VectorStoreSearch(
+        uow,
+        VectorStoreRepositories.on(uow),
+        config=config,
+        databases=databases,
+        files=LiveFiles(FileRepositories.on(uow)),
+    )
+
+
+VectorStoreSearchDep = Annotated[VectorStoreSearch, Depends(get_vector_store_search)]

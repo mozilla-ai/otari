@@ -175,6 +175,22 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         result = await self.db.execute(select(FileObject.id).where(FileObject.id.in_(usable)))
         return set(result.scalars())
 
+    async def live_ids(self, file_ids: Collection[str], *, workspace_id: uuid.UUID) -> set[str]:
+        """Which IDs name stored files of the workspace that are neither deleted nor expired, whoever owns them."""
+        usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
+        if not usable:
+            return set()
+        result = await self.db.execute(
+            select(FileObject.id).where(
+                FileObject.id.in_(usable),
+                FileObject.workspace_id == workspace_id,
+                FileObject.pending_since.is_(None),
+                FileObject.deleted_at.is_(None),
+                or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+            )
+        )
+        return set(result.scalars())
+
     async def available_ids(self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID) -> set[str]:
         usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
         if not usable:

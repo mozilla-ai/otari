@@ -8,6 +8,7 @@ from gateway.repositories.vector_stores.vector_store_chunk_repository import Vec
 from gateway.repositories.vector_stores.vector_store_file_repository import (
     FileAlreadyAttached,
     FileTally,
+    PublishedFile,
     StoreGone,
     VectorStoreFileRepository,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "FileTally",
     "ForgottenVectorStoreRepository",
     "PageCut",
+    "PublishedFile",
     "StoreAudience",
     "StoreGone",
     "VectorDatabaseConnectionRepository",
