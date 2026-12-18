@@ -1198,7 +1198,7 @@ describe("People", () => {
     if (resend === "fails") {
       expect(
         await within(result).findByText(
-          "This invitation cannot be sent again yet.",
+          "lee@example.com was not sent again. This invitation cannot be sent again yet.",
         ),
       ).toBeVisible()
       return
@@ -1209,7 +1209,7 @@ describe("People", () => {
     ).toBeVisible()
   })
 
-  it("keeps a refused address's actions on its result when its chip was removed during Invite", async () => {
+  it("locks the addresses while Invite is on its way", async () => {
     const user = userEvent.setup()
     const mock = await renderPeople("owner", "ws-platform", {
       invitedMeanwhile: ["lee@example.com"],
@@ -1227,9 +1227,9 @@ describe("People", () => {
       ).toHaveTextContent("lee@example.com· To be invited"),
     )
     await user.click(within(dialog).getByRole("button", { name: "Invite" }))
-    await user.click(
+    expect(
       within(dialog).getByRole("button", { name: "Remove lee@example.com" }),
-    )
+    ).toBeDisabled()
 
     await act(async () => mock.releaseInvite())
     const result = await screen.findByRole("dialog", {
@@ -1275,7 +1275,7 @@ describe("People", () => {
     ).toHaveTextContent("/accept-invitation#token=0")
   })
 
-  it("says so when a cancel fails after its confirmation was put away", async () => {
+  it("keeps a cancel's confirmation open until it answers, and shows its failure there", async () => {
     const user = userEvent.setup()
     const mock = await renderPeople("owner", "ws-platform", {
       cancel: "held-fails",
@@ -1305,19 +1305,15 @@ describe("People", () => {
       within(confirm).getByRole("button", { name: "Cancel invitation" }),
     )
     await user.keyboard("{Escape}")
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("alertdialog", { name: "Cancel this invitation?" }),
-      ).toBeNull(),
-    )
+    expect(confirm).toBeVisible()
 
     await act(async () => mock.releaseCancel())
     expect(
-      await screen.findByText("li@example.com was not canceled"),
+      await within(confirm).findByText("This invitation was already answered."),
     ).toBeVisible()
   })
 
-  it("keeps a Send again on its way through edits to the addresses, then shows its link", async () => {
+  it("locks the addresses while a Send again is on its way, then shows its link", async () => {
     const user = userEvent.setup()
     const mock = await renderPeople("owner", "ws-platform", {
       mail: "none" as MailReadiness,
@@ -1342,10 +1338,12 @@ describe("People", () => {
       }),
     )
 
-    await addEntry(user, dialog, "bob@example.com")
-    await user.click(
-      within(dialog).getByRole("button", { name: "Remove bob@example.com" }),
-    )
+    expect(
+      within(dialog).getByRole("button", { name: "Remove li@example.com" }),
+    ).toBeDisabled()
+    expect(
+      within(dialog).getByRole("combobox", { name: "People" }),
+    ).toBeDisabled()
     await user.keyboard("{Escape}")
     expect(
       screen.getByRole("dialog", { name: "Add people to Platform" }),
@@ -1378,7 +1376,8 @@ describe("People", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Add people to Platform",
     })
-    const failure = "This invitation cannot be sent again yet."
+    const failure =
+      "li@example.com was not sent again. This invitation cannot be sent again yet."
     await addEntry(user, dialog, "li@example.com")
     await user.click(
       await within(dialog).findByRole("button", {

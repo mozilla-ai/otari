@@ -1,10 +1,14 @@
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { type ReactNode, useState } from "react"
 import { FiSend, FiXCircle } from "react-icons/fi"
 
-import type { OrganizationInvitation, ResendRefusal } from "@/client"
+import type {
+  IssuedInvitation,
+  OrganizationInvitation,
+  ResendRefusal,
+} from "@/client"
 import type { RowMenuAction } from "@/design-system/actions/RowMenu"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
-import { useShowIssuedInvitation } from "@/features/organization/InvitationLinks"
+import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
 import {
   useCancelOrganizationMemberInvitation,
   useOrganizationContext,
@@ -55,48 +59,41 @@ export function cancelRefusal(
 export interface InvitationActions {
   actionsFor: (invitation: OrganizationInvitation) => RowMenuAction[]
   dialogs: ReactNode
+  /** A Send again that failed, naming the address it was for. */
   error: Error | null
-  /** A resend is on its way, and a failure would show beside this caller. */
+  /**
+   * A Send again or a cancel is on its way. Its answer opens a dialog from
+   * `dialogs`, so the caller stays on screen until it lands.
+   */
   isPending: boolean
-  /** Forgets a resend that failed, and leaves one still on its way alone. */
+  /** Forgets a Send again that failed, and leaves one on its way alone. */
   clearError: () => void
 }
 
 /**
- * Send again and Cancel invitation for any invitation. A resend's link opens
- * from `InvitationLinksProvider`, so it lands even if this caller is gone;
- * `dialogs` is the confirmation before a link stops working, rendered once
- * beside whatever lists the actions.
+ * Send again and Cancel invitation for any invitation, with the dialogs they
+ * open: the new link when nobody was emailed, and a confirmation before a link
+ * stops working. Owned by the surface that lists the actions, which renders
+ * `dialogs` once beside them; both go when that surface goes.
  */
 export function useInvitationActions(): InvitationActions {
   const [canceling, setCanceling] = useState<OrganizationInvitation>()
-  // Read from a failure that can land after this caller re-rendered or
-  // unmounted: which confirmation is on screen, and who each cancel was for.
-  const shownId = useRef("")
-  const addresses = useRef(new Map<string, string>())
-  useEffect(
-    () => () => {
-      shownId.current = ""
-    },
-    [],
-  )
-  const show = (one: OrganizationInvitation | undefined) => {
-    shownId.current = one?.id ?? ""
-    setCanceling(one)
-  }
+  const [resending, setResending] = useState({ email: "", organizationId: "" })
+  const [resent, setResent] = useState<{
+    issued: IssuedInvitation
+    organizationId: string
+  }>()
   const toast = useToast()
-  const callerRole = useOrganizationContext().data?.role
-  const cancel = useCancelOrganizationMemberInvitation((error, id) => {
-    // An open confirmation for it shows the error itself.
-    if (shownId.current === id) return
-    toast.show({
-      title: `${addresses.current.get(id) ?? "An invitation"} was not canceled`,
-      description: error.message,
-    })
-  })
-  const resend = useResendOrganizationMemberInvitation(
-    useShowIssuedInvitation(),
-  )
+  const organization = useOrganizationContext().data
+  const callerRole = organization?.role
+  const organizationId = organization?.organization.id ?? ""
+  // Switching organization keeps the page mounted, so an answer from the one
+  // left behind is dropped rather than shown under the new one.
+  if (resent && resent.organizationId !== organizationId) setResent(undefined)
+  const cancel = useCancelOrganizationMemberInvitation()
+  const resend = useResendOrganizationMemberInvitation()
+  // One request at a time, so an answer cannot land on another's dialog.
+  const isPending = resend.isPending || cancel.isPending
 
   const actionsFor = (one: OrganizationInvitation): RowMenuAction[] => {
     const cannotCancel = cancelRefusal(one, callerRole)
@@ -105,26 +102,41 @@ export function useInvitationActions(): InvitationActions {
         id: "resend",
         label: "Send again",
         icon: FiSend,
-        isDisabled: one.resend.refusal !== null || resend.isPending,
+        isDisabled: one.resend.refusal !== null || isPending,
         hint:
           one.resend.refusal === null
             ? undefined
             : resendRefusal(one.resend.refusal, one.resend.available_at),
-        run: () => resend.mutate(one.id),
+        run: () => {
+          const askedIn = organizationId
+          setResending({ email: one.email, organizationId: askedIn })
+          resend.mutate(one.id, {
+            onSuccess: (issued) => {
+              if (issued.accept_link === null) {
+                // Nothing to hand over, so the only sign it worked is this.
+                toast.show({
+                  title: "Invitation sent again",
+                  description: issued.email,
+                })
+                return
+              }
+              setResent({ issued, organizationId: askedIn })
+            },
+          })
+        },
       },
       {
         id: "cancel",
         label: "Cancel invitation",
         icon: FiXCircle,
         isDestructive: true,
-        isDisabled: cannotCancel !== undefined,
+        isDisabled: cannotCancel !== undefined || isPending,
         hint: cannotCancel,
         run: () => {
           // The dialog shows this mutation's error, which until now belonged
-          // to whichever invitation was answered before it. A cancel still on
-          // its way is left alone, so its answer still lands.
-          if (!cancel.isPending) cancel.reset()
-          show(one)
+          // to whichever invitation was answered before it.
+          cancel.reset()
+          setCanceling(one)
         },
       },
     ]
@@ -132,26 +144,31 @@ export function useInvitationActions(): InvitationActions {
 
   const dialogs = (
     <>
+      {resent?.issued.accept_link ? (
+        <InvitationLinkDialog
+          email={resent.issued.email}
+          acceptLink={resent.issued.accept_link}
+          expiresAt={resent.issued.invitation.expires_at}
+          isOpen
+          onClose={() => setResent(undefined)}
+          title="Share the new link"
+        />
+      ) : null}
       <ConfirmDialog
         isOpen={canceling !== undefined}
         onOpenChange={(open) => {
-          if (!open) show(undefined)
+          // Held open until the cancel answers, so its failure shows here.
+          if (!open && !cancel.isPending) setCanceling(undefined)
         }}
         heading="Cancel this invitation?"
         body={`The link stops working, and ${canceling?.email ?? "this address"} leaves this list. The same address can be invited again.`}
         confirmLabel="Cancel invitation"
-        isPending={cancel.isPending && cancel.variables === canceling?.id}
-        error={cancel.variables === canceling?.id ? cancel.error : null}
+        isPending={cancel.isPending}
+        error={cancel.error}
         onConfirm={() => {
           if (canceling) {
-            const answered = canceling.id
-            addresses.current.set(answered, canceling.email)
-            cancel.mutate(answered, {
-              // The dialog is dismissable while the request is in flight, so
-              // this closes only the invitation it was opened for.
-              onSuccess: () => {
-                if (shownId.current === answered) show(undefined)
-              },
+            cancel.mutate(canceling.id, {
+              onSuccess: () => setCanceling(undefined),
             })
           }
         }}
@@ -162,8 +179,13 @@ export function useInvitationActions(): InvitationActions {
   return {
     actionsFor,
     dialogs,
-    error: resend.error,
-    isPending: resend.isPending,
+    error:
+      resend.error && resending.organizationId === organizationId
+        ? new Error(
+            `${resending.email} was not sent again. ${resend.error.message}`,
+          )
+        : null,
+    isPending,
     clearError: () => {
       if (resend.isError) resend.reset()
     },

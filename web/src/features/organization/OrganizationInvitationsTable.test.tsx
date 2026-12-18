@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -8,11 +8,12 @@ import type {
   OrganizationInvitation,
   Workspace,
 } from "@/client"
-import { InvitationLinksProvider } from "@/features/organization/InvitationLinks"
 import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { API_ROOT } from "@/shared/api/client"
 import { ToastProvider } from "@/shared/hooks/useToast"
 import {
+  organization,
   organizationContext,
   organizationInvitation,
   workspace,
@@ -35,8 +36,12 @@ function mockApi(opts: {
   invitations?: OrganizationInvitation[]
   workspaces?: Workspace[]
   resendResult?: unknown
+  /** Holds the resend until the returned function is called. */
+  isResendHeld?: boolean
   callerRole?: MembershipRole
 }) {
+  let release = () => {}
+  let organizationId = organization().id
   const invitations = opts.invitations ?? []
   const requests: Request[] = []
   vi.stubGlobal(
@@ -48,14 +53,20 @@ function mockApi(opts: {
       const path = url.replace(API_ROOT, "")
       if (path === "/organizations/me") {
         return jsonResponse(
-          organizationContext({ role: opts.callerRole ?? "owner" }),
+          organizationContext({
+            role: opts.callerRole ?? "owner",
+            organization: organization({ id: organizationId }),
+          }),
         )
       }
       if (path.startsWith("/workspaces")) {
         return jsonResponse({ data: opts.workspaces ?? [], count: 0 })
       }
       if (path.includes("/member-invitations/") && method === "POST") {
-        return jsonResponse(opts.resendResult ?? {})
+        if (!opts.isResendHeld) return jsonResponse(opts.resendResult ?? {})
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(jsonResponse(opts.resendResult ?? {}))
+        })
       }
       if (path.includes("/member-invitations/") && method === "DELETE") {
         return new Response(null, { status: 204 })
@@ -66,19 +77,33 @@ function mockApi(opts: {
       return jsonResponse({})
     }),
   )
-  return requests
+  return Object.assign(requests, {
+    release: () => release(),
+    switchOrganization: (id: string) => {
+      organizationId = id
+    },
+  })
 }
 
-function renderTable(props: { workspaceId?: string; canAct?: boolean } = {}) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+// The page owns the actions and renders their dialogs beside the table.
+function WithActions(props: { workspaceId?: string; canAct?: boolean }) {
+  const actions = useInvitationActions()
+  return (
+    <>
+      <OrganizationInvitationsTable actions={actions} {...props} />
+      {actions.dialogs}
+    </>
+  )
+}
+
+function renderTable(
+  props: { workspaceId?: string; canAct?: boolean } = {},
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <InvitationLinksProvider>
-          <OrganizationInvitationsTable {...props} />
-        </InvitationLinksProvider>
+        <WithActions {...props} />
       </ToastProvider>
     </QueryClientProvider>,
   )
@@ -190,6 +215,40 @@ describe("OrganizationInvitationsTable", () => {
     expect(
       await screen.findByText("https://otari.example/accept?token=abc123"),
     ).toBeInTheDocument()
+  })
+
+  it("drops a resend's link that lands after switching organization", async () => {
+    const actor = userEvent.setup()
+    const api = mockApi({
+      isResendHeld: true,
+      invitations: [
+        organizationInvitation({ id: "inv-1", email: "ada@example.com" }),
+      ],
+      resendResult: {
+        email: "ada@example.com",
+        accept_link: "https://otari.example/accept?token=abc123",
+        invitation: organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+        }),
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderTable({}, client)
+    await screen.findByText("ada@example.com")
+    await pressRowAction(actor, /^Send again/)
+
+    api.switchOrganization("org-elsewhere")
+    await act(() => client.invalidateQueries())
+    await act(async () => api.release())
+    await waitFor(() =>
+      expect(api.filter((one) => one.method === "POST")).toHaveLength(1),
+    )
+    expect(
+      screen.queryByText("https://otari.example/accept?token=abc123"),
+    ).toBeNull()
   })
 
   it("confirms a resend the deployment delivered, where no link comes back", async () => {

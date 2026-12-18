@@ -29,6 +29,7 @@ import {
   canManageWorkspace,
   membershipLabel,
 } from "@/features/organization/roles"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
 import {
   INHERITED_ACCESS,
@@ -125,6 +126,7 @@ export function PeoplePage() {
   const contextError = contextRead.error
   const canManage = canManageWorkspace(context, selected?.role)
   const [view, setView] = useState<"members" | "invited">("members")
+  const invitationActions = useInvitationActions()
   // The table's own first page, so the count and the rows are one read.
   const invitations = useOrganizationInvitations(
     {
@@ -430,6 +432,7 @@ export function PeoplePage() {
         {showsInvited && selected ? (
           <OrganizationInvitationsTable
             key={selected.workspace_id}
+            actions={invitationActions}
             workspaceId={selected.workspace_id}
             canAct={canManageOrganization}
           />
@@ -475,6 +478,7 @@ export function PeoplePage() {
           </p>
         ) : null}
       </Band>
+      {invitationActions.dialogs}
       {adding && roster ? (
         <AddPeopleDialog
           key={adding.workspaceId}

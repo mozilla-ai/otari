@@ -8,7 +8,6 @@ import {
 } from "@tanstack/react-router"
 import { act, render } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react"
-import { InvitationLinksProvider } from "@/features/organization/InvitationLinks"
 import {
   parseSearch,
   stringifySearch,
@@ -96,9 +95,7 @@ export function withRouter({
     // action with a toast can be rendered on its own.
     return (
       <ToastProvider>
-        <InvitationLinksProvider>
-          <RouterProvider router={router} />
-        </InvitationLinksProvider>
+        <RouterProvider router={router} />
       </ToastProvider>
     )
   }

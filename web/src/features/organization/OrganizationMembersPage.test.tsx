@@ -14,7 +14,6 @@ import type {
   WorkspaceBudgetDefault,
   WorkspaceMember,
 } from "@/client"
-import { InvitationLinksProvider } from "@/features/organization/InvitationLinks"
 import { OrganizationMembersPage } from "@/features/organization/OrganizationMembersPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -319,9 +318,7 @@ function renderPage(
   return render(
     <DeploymentProvider value={bootstrap(bootstrapOverrides)}>
       <QueryClientProvider client={client}>
-        <ToastProvider>
-          <InvitationLinksProvider>{ui}</InvitationLinksProvider>
-        </ToastProvider>
+        <ToastProvider>{ui}</ToastProvider>
       </QueryClientProvider>
     </DeploymentProvider>,
   )

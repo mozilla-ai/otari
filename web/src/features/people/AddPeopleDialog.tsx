@@ -147,9 +147,6 @@ export function AddPeopleDialog({
   const [isPending, setPending] = useState(false)
   const [isChecked, setChecked] = useState(false)
   const [results, setResults] = useState<AdditionResult[]>()
-  // The addresses an Invite sent. The chips stay editable while it runs, and
-  // its result rows look their invitations up by these, not by the chips.
-  const [submitted, setSubmitted] = useState<string[]>()
   // What the last change to the chips did, for a screen reader.
   const [announcement, setAnnouncement] = useState("")
   // What is typed in the field and not yet a chip.
@@ -196,7 +193,7 @@ export function AddPeopleDialog({
   // Someone who may not invite reads only the invitations into this workspace,
   // which are the ones that change what they can do here.
   const lookup = useOrganizationInvitationsTo(
-    (submitted ?? addresses).filter(
+    addresses.filter(
       (one) => looksLikeAddress(one) && !activeAddresses.has(one.toLowerCase()),
     ),
     canInvite ? "" : workspaceId,
@@ -247,7 +244,10 @@ export function AddPeopleDialog({
       names,
     })
   const plan = planFor()
-  const isChecking = plan.some((step) => step.kind === "checking")
+  // A lookup still refreshing, after a cancel for one, can plan from an
+  // invitation that is already gone.
+  const isChecking =
+    lookup.isFetching || plan.some((step) => step.kind === "checking")
   const labelOf = (entry: string) => {
     if (!entry.startsWith(MEMBER_PREFIX)) return entry
     const member = byUser.get(entry.slice(MEMBER_PREFIX.length))
@@ -333,7 +333,6 @@ export function AddPeopleDialog({
     setRole("member")
     setChecked(false)
     setResults(undefined)
-    setSubmitted(undefined)
     setAnnouncement("")
   }
 
@@ -343,7 +342,6 @@ export function AddPeopleDialog({
     setChecked(true)
     if (problem || isChecking) return
     actions.clearError()
-    setSubmitted(addresses)
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],
     )
@@ -496,7 +494,12 @@ export function AddPeopleDialog({
         footerNotice={notice}
         onSubmit={() => void submit()}
       >
-        <div className="grid gap-4">
+        {/* Locked while anything is on its way, so its answer still matches
+            what the dialog shows. */}
+        <fieldset
+          disabled={isPending || actions.isPending}
+          className="grid min-w-0 gap-4"
+        >
           <MultiSelect
             label="People"
             options={candidates.map((member) => ({
@@ -579,7 +582,7 @@ export function AddPeopleDialog({
           <span aria-live="polite" className="sr-only">
             {announcement}
           </span>
-        </div>
+        </fieldset>
       </FormDialog>
       {actions.dialogs}
     </>

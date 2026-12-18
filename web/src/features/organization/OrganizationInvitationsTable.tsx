@@ -11,7 +11,7 @@ import {
   isManagementRole,
   membershipLabel,
 } from "@/features/organization/roles"
-import { useInvitationActions } from "@/features/organization/useInvitationActions"
+import type { InvitationActions } from "@/features/organization/useInvitationActions"
 import { useOrganizationInvitations } from "@/shared/api/organizations"
 import { useWorkspaces } from "@/shared/api/workspaces"
 import { formatDateTime } from "@/shared/helpers/format"
@@ -70,11 +70,17 @@ export function roleInWorkspace(
  * organization: a caller passes it only for an organization owner or admin.
  * Anyone else who may read the list, an owner or admin of the workspace, reads
  * it without them.
+ *
+ * `actions` belong to the page, which renders their dialogs, so an answer on
+ * its way still lands when the page swaps this table for another view or
+ * another workspace's list.
  */
 export function OrganizationInvitationsTable({
+  actions,
   workspaceId = "",
   canAct = true,
 }: {
+  actions: InvitationActions
   workspaceId?: string
   canAct?: boolean
 }) {
@@ -85,7 +91,6 @@ export function OrganizationInvitationsTable({
     limit: pageSize,
     workspaceId,
   })
-  const actions = useInvitationActions()
   const rows = invitations.data?.data ?? []
   const isScoped = workspaceId !== ""
 
@@ -215,8 +220,6 @@ export function OrganizationInvitationsTable({
         }}
         isFetching={invitations.isFetching}
       />
-
-      {actions.dialogs}
     </>
   )
 }
