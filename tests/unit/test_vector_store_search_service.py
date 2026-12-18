@@ -214,8 +214,9 @@ class _World:
     # Each file's attributes as Otari records them now; ``{"team": "docs"}`` for a file not named.
     attributes: dict[str, dict[str, Any]] = field(default_factory=dict)
     store: dict[str, Any] = field(default_factory=dict)
-    # How many pages of files a search read.
+    # How many pages of files a search read, and how many times it checked what the database returned.
     pages: int = 0
+    checks: int = 0
 
     def repositories(self) -> Any:
         fields = {
@@ -261,6 +262,7 @@ class _World:
         async def published_among(
             store_id: str, file_ids: Any, index_version: int, *, matching: SearchFilter | None
         ) -> dict[str, Any]:
+            self.checks += 1
             found = rows(store_id, index_version, matching)
             return {row.file_id: row for row in found if row.file_id in file_ids and row.matches}
 
@@ -911,14 +913,16 @@ async def test_an_unexpected_error_from_the_database_client_names_only_its_kind(
 
 
 class _Clock:
-    """Moves on only while Otari's records are read: ``per_page`` seconds for each page of files."""
+    """Moves on only while Otari's records are read: ``per_page`` for each page of files, ``per_check`` for each
+    check of what the database returned."""
 
-    def __init__(self, world: _World, per_page: float) -> None:
+    def __init__(self, world: _World, per_page: float, per_check: float = 0.0) -> None:
         self._world = world
         self._per_page = per_page
+        self._per_check = per_check
 
     def __call__(self) -> float:
-        return self._world.pages * self._per_page
+        return self._world.pages * self._per_page + self._world.checks * self._per_check
 
 
 @pytest.mark.parametrize(("per_page", "named", "pages"), [(0.33, True, 4), (0.34, False, 3)])
@@ -951,3 +955,41 @@ async def test_a_store_read_within_its_time_is_searched_as_before() -> None:
     assert client.filters[0] is not None
     assert len(result.hits) == 5
     assert world.pages == 1
+
+
+@pytest.mark.parametrize(("per_check", "rounds"), [(0.49, 3), (0.5, 2)])
+@pytest.mark.asyncio
+async def test_checking_what_the_database_returned_stops_asking_for_more_once_its_time_is_spent(
+    per_check: float, rounds: int
+) -> None:
+    """Each round finds only chunks of files Otari does not serve, so without a bound it would run all three."""
+    world = _World()
+    ghosts = [_hit(f"ghost-{n:03}", score=0.9) for n in range(300)]
+    client = _Client(hits=[*ghosts, _hit("file-1", score=0.1)])
+    result = await _search(client, world, clock=_Clock(world, 0.0, per_check)).search(
+        _caller(), _STORE, "q", SearchOptions(mode="vector", max_num_results=1), _Embedder()
+    )
+    assert world.checks == rounds
+    assert result.hits == []
+    assert result.incomplete is True
+
+
+@pytest.mark.asyncio
+async def test_a_page_counts_only_the_time_spent_inside_its_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting for a connection is not reading: here the clock moves only while a block is being opened."""
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    world, client = _many(6)
+    waited = [0.0]
+
+    class Unit:
+        async def __aenter__(self) -> None:
+            waited[0] += 10.0
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    search = _search(client, world, clock=lambda: waited[0])
+    monkeypatch.setattr(search, "_uow", Unit())
+    await search.search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert client.filters[0] is not None
+    assert world.pages == 4

@@ -199,12 +199,25 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         """These files where a search may serve them and ``matching`` selects them, by file id."""
         if not file_ids:
             return {}
+        named = list(file_ids)
         query = select(VectorStoreFile).where(
-            *_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(list(file_ids))
+            *_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(named)
         )
         if matching is not None:
             dialect = dialect_name(self.db)
-            query = query.where(attributes_match(dialect, readable_json(dialect, VectorStoreFile.attributes), matching))
+            # The LIMIT keeps PostgreSQL from folding the subquery into the outer one, so each file's attributes
+            # are read once rather than once per comparison.
+            read = (
+                select(VectorStoreFile.file_id, readable_json(dialect, VectorStoreFile.attributes).label("attributes"))
+                .where(VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id.in_(named))
+                .limit(len(named))
+                .subquery()
+            )
+            query = query.where(
+                VectorStoreFile.file_id.in_(
+                    select(read.c.file_id).where(attributes_match(dialect, read.c.attributes, matching))
+                )
+            )
         result = await self.db.execute(query.execution_options(populate_existing=True))
         return {row.file_id: row for row in result.scalars()}
 

@@ -241,6 +241,7 @@ def test_a_stored_number_no_filter_may_name_matches_nothing_on_either_database(d
         1152921504606847000,
         2**63 - 1,
         2**63 + 1,
+        10**30,
         10**400,
     ]
     rows = {f"{sign * value}": {"k": sign * value} for value in beyond for sign in (1, -1)}

@@ -70,10 +70,12 @@ def _respelled(json_text: str) -> str:
 def readable_json(dialect: str, column: Any) -> Any:
     """A ``JSON`` column in the form ``json_member_in`` reads, which is not for showing.
 
-    Three things read differently on the two databases, none of which ``json.dumps``
-    writes: a name given twice (SQLite looks at each, PostgreSQL at the last), a
-    number with more digits than a float holds (SQLite rounds it), and a character
-    past U+D000 left unescaped or escaped in capitals (PostgreSQL does not match it).
+    Some JSON reads differently on the two databases: a name given twice (SQLite
+    looks at each, PostgreSQL at the last), an integer of 2**53 or more, which
+    ``json.dumps`` writes as it is and SQLite rounds to a float, and a character
+    past U+D000 left unescaped or escaped in capitals by another writer
+    (PostgreSQL does not match it). No filter ``check_filter`` lets through
+    tells the first two apart.
     """
     if dialect != "postgresql":
         return column

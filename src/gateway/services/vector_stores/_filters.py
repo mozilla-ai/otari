@@ -7,7 +7,7 @@ refused with a message naming the operator and where it sits.
 """
 
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
-from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
+from gateway.schemas.vector_stores import MAX_ATTRIBUTE_VALUE_CHARS, ComparisonFilter, CompoundFilter, SearchFilter
 
 # How many ``and`` and ``or`` may sit one inside another, how many comparisons one filter may hold, and the most
 # values one ``in`` takes.
@@ -57,5 +57,9 @@ def _check_comparison(node: ComparisonFilter, path: str) -> None:
             "joined by and or or"
         )
     values = node.value if isinstance(node.value, list) else [node.value]
+    if any(isinstance(value, str) and len(value) > MAX_ATTRIBUTE_VALUE_CHARS for value in values):
+        raise VectorStoreSearchRefusedError(
+            f"{path}: a string is at most {MAX_ATTRIBUTE_VALUE_CHARS} characters, as no attribute holds a longer one"
+        )
     if any(isinstance(value, int | float) and abs(value) >= _NUMBER_BOUND for value in values):
         raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^53 either side of 0")

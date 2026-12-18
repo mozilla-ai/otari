@@ -181,3 +181,9 @@ def test_every_openai_ranker_reads_as_the_databases_order(ranker: str) -> None:
     _search._check_options(_search.SearchOptions(ranker=ranker))
     with pytest.raises(VectorStoreSearchRefusedError, match="ranker"):
         _search._check_options(_search.SearchOptions(ranker="something-else"))
+
+
+def test_a_string_longer_than_any_attribute_holds_is_refused() -> None:
+    _check({"type": "eq", "key": "a", "value": "x" * 512})
+    assert "512" in _refusal({"type": "eq", "key": "a", "value": "x" * 513})
+    assert "512" in _refusal({"type": "in", "key": "a", "value": ["b", "x" * 513]})

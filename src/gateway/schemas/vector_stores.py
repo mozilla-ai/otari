@@ -36,7 +36,7 @@ from gateway.models.vector_stores import (
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
 _MAX_KEY_LENGTH = 64
-_MAX_VALUE_LENGTH = 512
+_MAX_VALUE_LENGTH = MAX_ATTRIBUTE_VALUE_CHARS = 512
 
 # The chunking a file gets when its request asks for ``auto`` or names none: about 400 tokens, 15% overlap.
 DEFAULT_MAX_CHUNK_SIZE_TOKENS = 400

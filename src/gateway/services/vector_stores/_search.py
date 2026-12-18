@@ -106,6 +106,9 @@ MAX_GENERATIONS = 1000
 # ``MAX_GENERATIONS``. A store of small attributes is read whole in a tenth of the time.
 MAX_FILES_EXAMINED = 10_000
 MAX_WALK_SECONDS = 1.0
+# How much database time checking what the vector database returned may take across rounds before no more rounds are
+# asked for; the hits already checked are served, and the answer is ``incomplete``.
+MAX_CHECK_SECONDS = 1.0
 _FILES_PAGE = 500
 
 SearchMode = Literal["hybrid", "vector"]
@@ -605,8 +608,8 @@ class VectorStoreSearch:
         spent = 0.0
         after: str | None = None
         while True:
-            started = self._clock()
             async with self._uow:
+                started = self._clock()
                 store = await self._reached(caller, store_id)
                 # The pin is written before the first chunk is, so a store without one holds none.
                 if not store.collection_created or store.embedding_target is None:
@@ -619,6 +622,7 @@ class VectorStoreSearch:
                 if last and not generations:
                     return None
                 spent += self._clock() - started
+                # A page is not cut short, so the walk can run past its budget by the page it is reading.
                 if too_many or last or examined >= MAX_FILES_EXAMINED or spent >= MAX_WALK_SECONDS:
                     named = tuple(generations) if last and not too_many else None
                     return await self._target_of(store, store.embedding_target, named, matching)
@@ -692,6 +696,7 @@ class VectorStoreSearch:
         incomplete = True
         replaced = False
         database_seconds = 0.0
+        checking = 0.0
         try:
             for limit in _fetch_limits(wanted):
                 started = time.monotonic()
@@ -707,13 +712,16 @@ class VectorStoreSearch:
                     raw = await self._ask(client, deadline, target, embedded.vector, text, mode, limit, search_filter)
                 finally:
                     database_seconds += time.monotonic() - started
-                served, replaced = await self._served(caller, target, raw)
+                served, replaced, took = await self._served(caller, target, raw)
+                checking += took
                 served_count = len(served)
                 kept = [hit for hit in served if mode == "hybrid" or hit.score >= threshold]
                 # Hits come best first, so once the last scores below the threshold, asking for more finds nothing.
                 below = threshold > 0 and bool(raw) and _score(raw[-1]) < threshold
                 if len(kept) >= wanted or len(raw) < limit or below:
                     incomplete = False
+                    break
+                if checking >= MAX_CHECK_SECONDS:
                     break
         finally:
             SEARCH_SECONDS.labels(mode=mode).observe(database_seconds)
@@ -750,11 +758,12 @@ class VectorStoreSearch:
 
     async def _served(
         self, caller: StoreCaller, target: _Target, hits: Sequence[Hit]
-    ) -> tuple[list[StoreSearchHit], bool]:
+    ) -> tuple[list[StoreSearchHit], bool, float]:
         """The live hits, in order, as Otari's records stand now that the database has answered.
 
         The second value says a file was ingested again since the search picked its
-        generations, so its new chunks were not looked for.
+        generations, so its new chunks were not looked for. The third is the database
+        time the check took.
         """
         claimed = [
             (hit, file_id, hit.metadata.get(GENERATION_KEY))
@@ -762,6 +771,7 @@ class VectorStoreSearch:
             if isinstance(file_id := hit.metadata.get(FILE_ID_KEY), str)
         ]
         async with self._uow:
+            started = self._clock()
             store = await self._reached(caller, target.store_id)
             files = await self._repos.files.published_among(
                 target.store_id,
@@ -775,6 +785,7 @@ class VectorStoreSearch:
                 for file_id, row in files.items()
                 if file_id in live
             }
+            took = self._clock() - started
         served: list[StoreSearchHit] = []
         replaced = False
         for hit, file_id, generation in claimed:
@@ -797,4 +808,4 @@ class VectorStoreSearch:
                     chunk_index=chunk_index if isinstance(chunk_index, int) else None,
                 )
             )
-        return served, replaced
+        return served, replaced, took
