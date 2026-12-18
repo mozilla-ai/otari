@@ -1,0 +1,147 @@
+{
+  "name": "otari-remote",
+  "displayName": "Otari Remote",
+  "description": "Start, follow and steer Otari Remote agent sessions from VS Code.",
+  "version": "0.1.0",
+  "publisher": "mozilla-ai",
+  "license": "Apache-2.0",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mozilla-ai/otari"
+  },
+  "packageManager": "pnpm@12.4.0",
+  "engines": {
+    "vscode": "^1.140.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Otari Remote",
+      "properties": {
+        "otariRemote.url": {
+          "type": "string",
+          "default": "http://localhost:8000",
+          "markdownDescription": "Base URL of the Otari gateway."
+        },
+        "otariRemote.allowHttp": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Send the key over plain HTTP to a gateway on another machine. Leave it off unless the network between you and the gateway is your own."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "otariRemote.signIn",
+        "title": "Sign In",
+        "category": "Otari Remote"
+      },
+      {
+        "command": "otariRemote.signOut",
+        "title": "Sign Out",
+        "category": "Otari Remote"
+      },
+      {
+        "command": "otariRemote.startSession",
+        "title": "Start Session",
+        "category": "Otari Remote",
+        "icon": "$(add)"
+      },
+      {
+        "command": "otariRemote.refresh",
+        "title": "Refresh Sessions",
+        "category": "Otari Remote",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "otariRemote.openSession",
+        "title": "Open Session",
+        "category": "Otari Remote"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "otariRemote",
+          "title": "Otari Remote",
+          "icon": "media/otari.svg"
+        }
+      ]
+    },
+    "views": {
+      "otariRemote": [
+        {
+          "id": "otariRemote.sessions",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "otariRemote.sessions",
+        "contents": "Sign in with an Otari API key that has the remote:control scope to see your sessions.\n[Sign In](command:otariRemote.signIn)",
+        "when": "!otariRemote.signedIn"
+      },
+      {
+        "view": "otariRemote.sessions",
+        "contents": "No sessions yet.\n[Start Session](command:otariRemote.startSession)",
+        "when": "otariRemote.signedIn"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "otariRemote.startSession",
+          "when": "view == otariRemote.sessions && otariRemote.signedIn",
+          "group": "navigation"
+        },
+        {
+          "command": "otariRemote.refresh",
+          "when": "view == otariRemote.sessions && otariRemote.signedIn",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "otariRemote.openSession",
+          "when": "otariRemote.signedIn"
+        },
+        {
+          "command": "otariRemote.startSession",
+          "when": "otariRemote.signedIn"
+        },
+        {
+          "command": "otariRemote.refresh",
+          "when": "otariRemote.signedIn"
+        },
+        {
+          "command": "otariRemote.signOut",
+          "when": "otariRemote.signedIn"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package": "node esbuild.mjs --production && mkdir -p build && vsce package --no-dependencies --skip-license --out build/otari-remote.vsix",
+    "lint": "biome check",
+    "lint:fix": "biome check --write"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.6",
+    "@types/node": "^22.20.8",
+    "@types/vscode": "1.140.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.2.0",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,8 @@
+# The same install policy as web/pnpm-workspace.yaml: only esbuild may run its
+# install script, and a version is not installed until it is 7 days old.
+# vsce-sign only signs Marketplace uploads, which this package never makes.
+allowBuilds:
+  '@vscode/vsce-sign': false
+  esbuild: true
+
+minimumReleaseAge: 10080

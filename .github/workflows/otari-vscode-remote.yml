@@ -1,0 +1,53 @@
+name: Otari Remote VS Code extension
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'integrations/vscode-remote/**'
+      - '.github/workflows/otari-vscode-remote.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'integrations/vscode-remote/**'
+      - '.github/workflows/otari-vscode-remote.yml'
+  workflow_dispatch:
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: integrations/vscode-remote
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: integrations/vscode-remote/package.json
+
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 'lts/*'
+        cache: pnpm
+        cache-dependency-path: integrations/vscode-remote/pnpm-lock.yaml
+
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+
+    - name: Lint
+      run: pnpm lint
+
+    - name: Type-check
+      run: pnpm typecheck
+
+    - name: Test
+      run: pnpm test
+
+    - name: Package
+      run: pnpm package
