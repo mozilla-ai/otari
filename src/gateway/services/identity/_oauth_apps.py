@@ -297,6 +297,8 @@ class OAuthAppService:
             if credential == APP_CREDENTIAL_ACCESS_TOKEN:
                 if lifetime is None or grant.organization_id is None:
                     raise OAuthAppGrantError("invalid_grant", "Invalid or expired authorization grant")
+                if await self.access_tokens.owner_blocked(grant.user_id):
+                    raise AppKeyOwnerInactiveError
                 await self.organizations.lock_identity(grant.user_id)
                 if not await self.grants.consume(grant.code_hash, now):
                     raise OAuthAppGrantError("invalid_grant", "Authorization grant was already consumed")

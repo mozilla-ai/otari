@@ -2,6 +2,7 @@
 package, so a name from that ring breaks imports.
 """
 
+from gateway.services.tenancy.authorization import VisibleWorkspaces, resolve_visible_workspace_scope
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_domain_service import (
     DomainAutoJoinListener,
@@ -36,6 +37,7 @@ __all__ = [
     "OrganizationDomainService",
     "OrganizationService",
     "VerifiedDomainLookup",
+    "VisibleWorkspaces",
     "WorkspaceService",
     "describe_caller",
     "ensure_bootstrap_identity",
@@ -44,6 +46,7 @@ __all__ = [
     "render_password_reset_email",
     "report_new_account",
     "report_sign_in",
+    "resolve_visible_workspace_scope",
     "sso_blocks_membership",
     "sso_would_block_membership",
     "unverified_identity_is_claimable",

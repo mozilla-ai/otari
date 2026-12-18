@@ -32,6 +32,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.files import FileObject
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.services.providers import _hosted_name_index
 from gateway.services.providers._owned_endpoint_network import OwnedEndpointHttpx2Transport
 from gateway.services.secret_box import generate_secret_key
 
@@ -196,6 +197,13 @@ def test_refused_endpoints(client: TestClient, fields: dict[str, Any], reason: s
     resp = _create(client, **fields)
     assert resp.status_code == 400, resp.text
     assert reason in resp.json()["detail"]
+
+
+def test_a_hosted_providers_name_is_refused(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_hosted_name_index, "_names", {"acme": "openai"})
+    resp = _create(client, name="acme")
+    assert resp.status_code == 400, resp.text
+    assert "names a hosted provider" in resp.json()["detail"]
 
 
 def test_an_unknown_owner_is_a_404(client: TestClient) -> None:

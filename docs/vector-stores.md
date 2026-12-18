@@ -11,9 +11,9 @@ Its bytes go only when the file sweep next runs after that, and with the sweep
 turned off they stay until an operator removes them (see
 [Files](files.md#configuration)).
 
-This page is the reference for the management API and for how attached files
-are ingested. Searching a store and the `file_search` tool are not available
-yet. File batches (`vector_stores.file_batches` and its helpers) are not
+This page is the reference for the management API, for how attached files are
+ingested, for searching a store, and for the [file search tool](#the-file-search-tool)
+that lets a model search them during a Responses request. File batches (`vector_stores.file_batches` and its helpers) are not
 served: attach files one at a time.
 
 ## Supported databases
@@ -139,6 +139,7 @@ The master key is refused because it names no workspace.
 | `GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:read` |
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
+| `POST /api/v1/vector_stores/{vector_store_id}/search` | `vector-stores:read`, `files:read` and `inference:run` |
 
 The example below uploads a file and attaches it, so its key needs four scopes:
 `vector-stores:write`, `files:write` to upload, and `files:read` and
@@ -157,6 +158,13 @@ The routes need the [Files API](files.md); a deployment with `files_api_enabled`
 off answers 404 on all of them. Errors come back as `{"detail": "..."}`, as on
 the Files and Batches routes, rather than OpenAI's `{"error": {...}}`; OpenAI's
 SDKs still raise the matching exception from the status code.
+
+Text that cannot be stored is refused (422) wherever a request carries it: a
+store's `name`, the keys and values of its `metadata`, and the keys and values
+of a file's `attributes`, on create, attach and update alike. That is a NUL
+character, or half of a surrogate pair (what is left of an emoji cut in two, as
+`"\ud83d"`). Versions up to 0.76 took the half pair. Where one is already
+stored, answers show the replacement character (U+FFFD) in its place.
 
 ### Who reaches a store
 
@@ -177,8 +185,8 @@ client.vector_stores.update(store.id, extra_body={"visibility": "private"})
 A shared store works for every key of the workspace that holds the scopes: it
 can read the store, rename it, attach its own files, remove any file and delete
 the store. Attaching a file to a shared store shares that file's text with the
-workspace: search, once it is available, will hand its chunks back to anyone who
-reaches the store.
+workspace: [search](#search) hands its chunks back to anyone who reaches the
+store.
 
 Rules that go with it:
 
@@ -303,7 +311,7 @@ embedded a first batch of the right dimension, before anything is written. A
 name that first reaches a model that cannot embed (a chat model, say) fails the
 file and pins nothing, so once it is fixed the next file uses it. Every
 embedding call after the pin uses the pinned model, so a store never holds
-vectors of two models, and search will embed its queries with it too. The
+vectors of two models, and search embeds its queries with it too. The
 store's name for the model is not read again: pointing an alias elsewhere
 changes nothing for a store that is pinned. What is checked, at the start of
 each attempt and at each embedding call, is that the pinned provider instance
@@ -362,8 +370,8 @@ it left and its workspace:
 
 Attaching a file needs a store the key reaches, a file the Files API serves to
 the same key, in the same workspace, and a key that also holds `files:read`,
-since searching a store will
-hand the file's text back, and `inference:run`, since the file is embedded on
+since searching a store
+hands the file's text back, and `inference:run`, since the file is embedded on
 its behalf (403 without either). The same goes for `file_ids` when creating a
 store. The file is recorded as `in_progress` and queued for ingestion, and
 turns `completed` or `failed` once a worker has read it (see
@@ -372,14 +380,15 @@ turns `completed` or `failed` once a worker has read it (see
 return. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
 them. An attribute value that is `NaN` or infinite is refused (422).
 
-Replacing a file's attributes changes Otari's record of the file, not its
-chunks. Each chunk in your database carries the attributes the file had when
-the attempt that wrote it started. Replaced while the file waits in the queue,
-the new ones are used. Replaced during an attempt, or once the file is
-`completed`, they stay out of the chunks. Replaced between two tries, or before
-a failed file is resumed, they make the next attempt start over from the first
-chunk, embedding and billing every chunk again. To put new attributes on the
-chunks of a completed file, remove it from the store and attach it again.
+Replacing a file's attributes changes Otari's record of the file, which is what
+[search filters](#filters) match and what results show, so the next search uses
+the new ones. The copy on each chunk in your database does not change: it is
+the attributes the file had when the attempt that wrote the chunk started, and
+Otari does not read it back. Replaced between two tries, or before a failed
+file is resumed, they make the next attempt start over from the first chunk,
+embedding and billing every chunk again. To put new attributes on the chunks of
+a completed file, for something else that reads your database, remove it from
+the store and attach it again.
 
 Deleting a file through the Files API, letting it expire, or deleting the
 account that uploaded it does not yet remove its chunks from your vector
@@ -409,9 +418,9 @@ its chunk ids where the database cannot delete by filter, or the store's
 collection names. **Nothing acts on that record yet.** The pass that will
 delete those chunks again is not part of this version, and repeating the delete
 does not do it: the file is no longer in the store, so the request answers 404.
-Until that pass ships, such a chunk stays in your database. Search, once it is
-available, will not return it: only the chunks of a file's published generation
-will count, and a removed file has none.
+Until that pass ships, such a chunk stays in your database. Search does not
+return it: only the chunks of a file's published generation count, and a removed
+file has none.
 
 If the database cannot be reached, or answers without confirming the delete
 went through, the request answers 502 and Otari's records are kept, still
@@ -641,7 +650,7 @@ The file is completed whether or not that works: chunks it could not delete
 stay in your database, and on record, until the file is removed. Kept chunks, a
 superseded attempt's chunks and a write that lands late all look like any other
 chunk in your database until then, and a late write can land after that delete.
-Search, once it is available, will therefore count a hit only when its
+[Search](#search) therefore counts a hit only when its
 `ingestion_id` is the published generation of a completed file in the store.
 Anything else that reads your collections must do the same.
 
@@ -718,3 +727,363 @@ workers that claim at the very same moment do not see each other's claims, so N
 of them can each take a workspace's last place under its cap and go over it by
 up to N - 1 until those files are done. On SQLite claims take turns, and the
 order is exact.
+
+## Search
+
+`POST /api/v1/vector_stores/{vector_store_id}/search` finds the chunks of a
+store's files most relevant to a query. It takes OpenAI's request and answers
+OpenAI's results page, so `client.vector_stores.search` works unchanged:
+
+```python
+results = client.vector_stores.search(
+    vector_store_id=store.id,
+    query="How long is parental leave?",
+    max_num_results=5,
+    filters={"type": "eq", "key": "team", "value": "people"},
+)
+for result in results:
+    print(result.score, result.filename, result.content[0].text)
+```
+
+The key needs `files:read` and `inference:run` as well as `vector-stores:read`
+(403 otherwise): results carry the files' text, and the query is embedded. A
+key searches the stores it [reaches](#who-reaches-a-store): the ones shared
+with its workspace, and its user's private ones. Any other store answers 404,
+exactly as one that does not exist. In a store it reaches, search reads every
+file attached, including files another user attached. **The query's embedding
+is billed** to the key as the same request to `POST /api/v1/embeddings` would
+be, with the model the store is [pinned to](#the-embedding-model), and at the
+`embedding_dimension` the store was created with where one was asked for: the
+key's rate limit, budgets, model allowlist and the provider's country list apply, a refusal
+there is the search's answer with the same status, and one usage row is written
+under the `/v1/embeddings` label. A search refused for what it asks or for
+the key's scopes does not count against the rate limit: the 422s, the 403s, and
+the 400s for the query, `rewrite_query`, `ranking_options` and the filter.
+Any other counts once, before the store is read, so one that finds nothing to
+search, names an unknown store, or asks `search_mode: hybrid` of a database
+without hybrid search (a 400 found only once the database is opened) counts too. The budget is checked before your database is
+contacted. A search refused before the query is embedded
+costs nothing: the 400s and 403s on this page, an unknown store, a database
+that is no longer configured, a missing collection found before the query is
+embedded, a store with no completed file, and a filter that matches no file
+(except in a [very large store](#which-chunks-count), where that is found out
+only after the query is embedded and billed).
+Once the query is embedded it is billed, whatever the database answers next, a 400 included: a database that
+reported hybrid search and then refuses it during a search with `search_mode:
+hybrid` answers 400 after the embedding.
+
+**Results are one per chunk**, best first, so a file with several matching
+chunks appears several times, each with one text part in `content`. `score` is
+between 0 and 1, higher is better. `attributes` are the file's as Otari records
+them now, and `filename` is the file's name when it was ingested. `has_more` is
+always false and `next_page` null: there is no paging. The chunk text comes from
+your database and is passed to the caller; Otari does not keep or log it, or
+the query.
+
+### Hybrid or vector search
+
+Where your database can run hybrid search (Qdrant 1.20 or later), Otari runs it:
+vector and keyword search fused by your database. Otherwise it runs vector
+search. The page says which in `search_mode` (`hybrid` or `vector`, or `null`
+when the store had nothing to search), an Otari addition. A request can choose
+with `search_mode` in the body:
+
+| `search_mode` | What runs |
+| --- | --- |
+| `auto` (default) | Hybrid where the database supports it and no positive `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, or the database refuses hybrid search during the search, it falls back to vector search. |
+| `hybrid` | Hybrid, or 400 where the database cannot run it; 409 when the collection's keyword index cannot serve. |
+| `vector` | Vector search only. |
+
+A hybrid score is a rank fusion's, small and not a similarity, which is why
+a positive `ranking_options.score_threshold` turns `auto` into vector search
+and is refused (400) with `hybrid`. A vector score is your database's similarity.
+
+### Filters
+
+`filters` take OpenAI's shape and pick files by their attributes as Otari
+records them now, before your database is searched. Change a file's attributes
+and the next search filters on the new ones; what a result shows in
+`attributes` is always what the filter matched. A filter only narrows the files
+a search would read without it.
+
+| Operator | Supported |
+| --- | --- |
+| `eq` | Yes: a string, a number or a boolean. |
+| `in` | Yes: a list of up to 100 strings and numbers. |
+| `and`, `or` | Yes: up to 7 of them one inside another, and 64 comparisons in all. |
+| `ne`, `gt`, `gte`, `lt`, `lte`, `nin` | No: 400, naming the operator. |
+
+Values are compared by type: the string `"1"`, the number `1` and `true` are
+three different values, and strings match exactly, case included. Numbers match
+by what they are worth, so `1` matches `1.0`. A number of 2^53 or more
+(9,007,199,254,740,992), either side of zero, is refused (400), and one stored
+on a file matches nothing: send a large id as a string. A number nearer to 0
+than 1e-50, other than 0, is refused too (400): SQLite reads some of them as
+the number next to them, so two different values would match. A number too
+small for a 64-bit float, such as `1e-324`, is read as 0 and matches 0. A
+filter string longer than 512 characters is refused (400), since no attribute
+holds one; OpenAI documents no such limit on a filter. A file without the attribute
+matches no comparison on it, under `eq` and `in` alike: inside `or` it can still
+match another comparison, inside `and` it cannot match. A filter that matches no
+file answers an empty page, and the query is neither embedded nor billed, except
+in a [very large store](#which-chunks-count), where the query is embedded and
+billed before Otari finds that no file matches.
+
+### What is refused
+
+| Request | Answer |
+| --- | --- |
+| `query` as an empty list or a list of more than one string | 400. A list of one is searched as that string. |
+| `query` longer than 8000 characters | 400. About 2,000 tokens of English, inside what OpenAI's embedding models take; a model with a smaller limit can still refuse a shorter query. |
+| `rewrite_query: true` | 400. Otari does not rewrite queries. |
+| `max_num_results` outside 1 to 50, `score_threshold` outside 0 to 1 | 422, as OpenAI's bounds. |
+| `query` holding a NUL character or half of a surrogate pair | 422. |
+| Any other field, in the body, in `ranking_options` or in a filter | 422. OpenAI's search takes none either; `hybrid_search` weights belong to its `file_search` tool. |
+
+`ranking_options.ranker` takes OpenAI's values (`auto`, `none`,
+`default-2024-11-15`) and each means the same: Otari does not re-rank, so
+results keep your database's order.
+
+### Which chunks count
+
+Only chunks of a file's published generation are returned (see
+[Ingestion](#ingestion)), and only while the file is `completed`, is not being
+removed from the store, and is still served by the Files API: a file deleted or
+expired there is not searched, even while its chunks remain in your database.
+Chunks of a failed file, of a file still being ingested, of an earlier or
+late attempt, and anything in the collection Otari did not write are skipped.
+
+Otari asks your database for the live generations of the files the filter
+matches, then checks each hit against its own records again, since a file can be
+removed or changed, or a store turned private, while the query is being
+embedded. A store turned private, or a file removed, after that last check
+does not change the answer of a search that passed it: the search answers as
+it stood then. It first makes sure the collection indexes `ingestion_id`, which a
+Qdrant collection in strict mode needs before it filters on it. Search creates no
+index for your attributes.
+
+**A search of more than 1,000 files is looser.** That many live files, after the
+filter, are too many to name in one request, so your database is asked without
+naming them and only the second check applies. The same goes for a store with
+10,000 completed files or more, filter or not, and for one whose files take
+Otari more than a second to read: it reads its records of a store's files, 500
+at a time, to find the ones that match, and stops at either. A second is about
+ten times what 10,000 files of ordinary attributes take, so only a very large
+store, or one whose files carry attributes near their size limits, answers this
+way. A filter no file matches is then found out only after the query is embedded
+and billed. To still return `max_num_results` when some chunks are skipped, Otari
+asks your database for twice as many, then eight times as many, then 200,
+stopping as soon as it has enough or the database has no more. Results ranked
+below the first 200 are not reached, so such a search can return fewer than
+asked when many skipped chunks rank above the good ones. The page then says
+`incomplete: true`, an Otari addition: more chunks may match than it returned.
+Those it returned are still the best-ranked ones. In a store of fewer than
+10,000 files that Otari reads within its second, a narrower filter that matches
+1,000 files or fewer avoids this.
+
+`incomplete` is also true when a file the filter still selects was ingested
+again while the search ran: its old chunks are dropped and its new ones were not
+looked for. Searching again finds them. A file whose new attributes no longer
+match has nothing to add, so it does not make the page incomplete. A search
+past the limits above, which does not name the matching files to your database,
+cannot tell such a file from chunks an earlier ingestion left behind, so there
+`incomplete` does not cover a file ingested again while the search ran.
+
+`incomplete` is true as well when checking the hits against Otari's records has
+taken a second in all before `max_num_results` were found and your database
+could have had more: Otari asks it for no more and returns what it has checked.
+A round in which your database returned fewer chunks than asked is complete
+however long the check took.
+
+### Empty stores and errors
+
+A store with no completed file the Files API still serves, whose collection
+Otari has not created yet, or none of whose files the filter matches, answers an
+empty page without embedding the query. In a [very large store](#which-chunks-count)
+a filter that matches no file, or a store none of whose files the Files API
+still serves, is found out only after the query is embedded and billed: the
+bounded walk of the store's files can stop before it finds that out.
+Errors answer without your database's own text. The query's embedding is billed
+even when the search then fails, and the usage row carries the `Otari-Request-ID` the error
+response does:
+
+| Answer | Status | Billed |
+| --- | --- | --- |
+| An option, filter or query Otari refuses (see above) | 400 | No |
+| The key lacks `files:read` or `inference:run` | 403 | No |
+| The key reaches no such store | 404 | No |
+| The store is being deleted | 409 | No |
+| The model the store is pinned to no longer resolves on the deployment | 409 | No |
+| The key is over its rate limit | 429 | No |
+| The embeddings call is refused (budget, model allowlist, country) | As `POST /api/v1/embeddings` answers | No |
+| The deployment's vector database is no longer configured or is another one now, or the database's key cannot be decrypted | 502 | No |
+| Your database is unreachable, refused the key, or no longer has the collection, found out before the query is embedded | 502 | No |
+| The embedding model answered with no vector | 502 | Yes |
+| The query's vector has another dimension than the store's, or the collection has another dimension or distance | 409 | Yes |
+| Your database is unreachable, rate limited, lost the collection, or failed during the search | 502 | Yes |
+| The database part of the search ran past `vector_store_search_timeout_sec` (30 seconds by default) | 504 | Only once the query is embedded |
+| The store was deleted or turned private, or its deletion started, while the query was being embedded | 404 or 409 | Yes |
+
+The deadline covers every call the search makes to your database together,
+not each call. Time Otari spends on its own records is not counted.
+
+## The file search tool
+
+A Responses request can let the model search the caller's vector stores on its
+own, as OpenAI's `file_search` tool does. Declare the tool with the stores to
+search:
+
+```bash
+curl http://localhost:8000/api/v1/responses \
+  -H "Authorization: Bearer $OTARI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "anthropic:claude-sonnet-4-5",
+    "input": "What is our refund window?",
+    "tools": [{
+      "type": "otari_file_search",
+      "vector_store_ids": ["vs_..."],
+      "max_num_results": 5,
+      "filters": {"type": "eq", "key": "team", "value": "sales"}
+    }],
+    "include": ["file_search_call.results"]
+  }'
+```
+
+Otari runs `otari_file_search` itself on every provider, OpenAI included,
+because the stores are Otari's and no provider holds them. It is served on
+`POST /api/v1/responses` only for now; declaring it on Chat Completions or
+Messages answers 400.
+
+**OpenAI's `file_search`.** The same declaration with OpenAI's type is decided
+by the ids it lists, looked up in one query among the stores the calling key
+[reaches](#who-reaches-a-store):
+
+| The listed ids are | What happens |
+| --- | --- |
+| all stores the key reaches | Otari runs the tool, as for `otari_file_search` |
+| none of them | the declaration goes to the provider untouched, as for any provider tool, and the key needs none of the vector store scopes |
+| some of each | 400: one declaration searches Otari's stores or OpenAI's, not both |
+
+So a request that searches stores hosted at OpenAI keeps working through Otari.
+OpenAI's type always goes to the provider on Chat Completions and Messages, with
+a master key, with a key that lacks `vector-stores:read` (its ids are never
+looked up, so it cannot learn which ones exist), and on a deployment with the
+Files API off. An id that is not printable ASCII names no Otari store, so it is
+never looked up either.
+
+One request searches Otari's stores or OpenAI's: declaring the tool for this
+workspace's stores and also an OpenAI `file_search` for OpenAI's answers 400.
+
+**What the request controls.** `vector_store_ids` (1 to 10 stores),
+`max_num_results` (1 to 50, default 10), `filters` on file attributes and
+`ranking_options.score_threshold` come from the declaration. Filters and
+ranking options follow the same rules as [search](#search): `eq` and `in`
+joined by `and` and `or`, and every OpenAI ranker name, none of which re-ranks.
+A declaration search would refuse answers 400 before the model runs, and so do
+`ranking_options.hybrid_search` weights. The model is offered a
+function, `otari_file_search`, whose only argument is `query`, so it cannot
+name another store or change the filter; any other argument it sends is
+ignored. `tool_choice: {"type": "file_search"}` forces that function, and an
+`allowed_tools` choice that lists file search lists the function instead. A
+function tool of the caller's own named `otari_file_search` answers 400.
+
+**Checked before the model runs.** Every store must be one the calling key
+[reaches](#who-reaches-a-store): an unknown id, another workspace's store and
+another member's private store all answer 404, and the model is never called.
+A store the key reaches whose deletion has started answers 409, as search does;
+that is checked only once every id is known to be reached, so it never tells of
+a store the key cannot reach. The key needs `vector-stores:read`, `files:read`
+(the tool hands the model the files' text) and `inference:run`, or the request
+answers 403; for `otari_file_search` that is checked before any budget is held.
+A master key cannot use the tool, since a store belongs to a key's workspace.
+With the Files API off (`files_api_enabled: false`) the tool answers 404, as
+every vector store route does.
+
+**What the model reads.** Each call searches every declared store with the
+model's query and merges their hits by rank, taking one from each store in turn. The model
+reads numbered passages under a notice that the text is untrusted data. Each
+passage opens and closes with a marker line carrying a random value chosen per
+call, so text inside a file cannot pass for the end of its passage or the start
+of another; a file name loses any angle brackets and is cut at 200 characters.
+One request may call the tool `file_search_max_calls` times (10 by default,
+separate from the web tools' limit), and once it has, the tool is
+withdrawn from the model. A query over 8,000 characters is refused to the model
+with a short error, without searching or using up a call.
+
+**How much the model reads.** At most 50 KiB per search, and at most 4,000
+characters of each passage: a longer one is cut and ends in "…". Passages are
+added until the next would pass 50 KiB, and the text then tells the model how
+many more were left out. So with large chunks, a high `max_num_results` can
+find more than the model reads. `results` still lists every passage found, in
+full, including those the model did not read, and nothing in the response marks
+which they are.
+
+**Files still being indexed.** Only the chunks [search counts](#which-chunks-count)
+are read: files still `in_progress`, and files that `failed`, are skipped, and
+neither the model nor the client is told. When nothing else matches, the model reads that no passages
+matched the query, and may answer that the files do not cover the question. Wait
+until a file's status is `completed` before asking about it.
+
+When some stores fail and others answer, the model reads the passages that were
+found, after a note saying how many stores could not be searched and why. One
+call may take `file_search_call_timeout` seconds over all its stores (60 by
+default); stores it has not reached by then count as failed with `timeout`.
+Work already under way when the deadline passes finishes first, so a call can
+run past it by the longest of these waits, plus up to 5 seconds to close the
+store's database connection:
+
+- an embedding already sent, which `provider_request_timeout_seconds` bounds.
+  It is charged when the provider answers; one the provider fails or that times
+  out takes the usual error path, with a failed usage row and its hold given
+  back.
+- readying the store's database before the embedding is sent, which
+  `vector_store_search_timeout_sec` bounds. Nothing is then sent or charged,
+  and the hold is given back.
+
+A store whose deletion starts after the request was admitted, or whose embedding
+model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
+deadline) does the model get a short tool error such as
+`[tool error] file search failed (<reason>)`. Either way the request goes on.
+
+**What the client receives.** One `file_search_call` output item per call,
+with `queries` and a `status`: `completed` when every store was searched,
+`incomplete` when some stores failed and others answered, or a store
+[may hold more matches](#which-chunks-count) than it returned, so passages may be
+missing, and `failed` when no store was searched: every store
+failed, or the call was refused. Its `results` (each
+hit's `file_id`, `filename`, `score`, `text` and `attributes`) are filled only
+when `include` lists `file_search_call.results`; that value is never sent to the
+provider. When a guardrail on `tool_results` withholds a call's passages from the model,
+the item is `failed` and carries no `results`, so the client never gets what the
+model was kept from. A stream announces each call with `response.output_item.added` (the item
+`in_progress`, without results),
+`response.file_search_call.in_progress`, `response.file_search_call.searching`,
+`response.file_search_call.completed` (only when the status is `completed`) and
+`response.output_item.done` (the finished item, whatever its status), once the
+search has run. Otari does not add `file_citation` annotations yet: the answer's
+`annotations` list is present and gets none from this tool, and citations placed
+where the answer uses a passage are planned.
+
+**Billing.** A call embeds the query at most once per embedding model and
+requested dimensions among the stores it searches (a call whose stores are all
+empty embeds nothing), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
+billed as the request's own `POST /api/v1/embeddings` call would be: to the
+request's end user when a service key names one in `user`, otherwise to the
+calling key, under the same budgets, model allowlist and country rules. The
+request counted once against the rate limit and a budget's `request_limit` when
+it arrived, and its embeddings are not counted again on either: the budget pays
+the cost of each one, and `file_search_max_calls` bounds how many calls make them. Each embedding writes one usage row in the request's group, labeled
+`/v1/embeddings/file_search`, and the response keeps its own `Otari-Request-ID`.
+`GET /api/v1/usage/requests/{id}` adds those rows' cost to the request's but
+reads the request's status from its own rows alone, so a poll mid-stream does
+not find it settled and a refused embedding does not make it an error. A refusal there fails that model's
+stores for that call only.
+A search that fails after its query was embedded is still billed for that
+embedding, once. The tool's call is counted on the request's
+usage row under `otari_file_search`, at no cost of its own. Neither the query
+nor a passage is logged or kept in a trace.
+
+A conversation continued by sending the previous `output` back as `input` may
+include the gateway's `file_search_call` items: Otari takes them back off
+before the provider sees them.

@@ -3,13 +3,13 @@ can desync a budget or touch the spend ledger.
 """
 
 import uuid
+from collections import defaultdict
 from collections.abc import Collection
 from datetime import datetime
-from typing import Annotated, Any, cast
+from typing import Annotated
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import ColumnElement, Select, delete, select
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,12 @@ from gateway.core.sql import MAX_FILTER_VALUES, match_any, utc_bound
 from gateway.log_config import logger
 from gateway.models.pricing import ModelPricing
 from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
+from gateway.repositories.usage_and_telemetry import (
+    UsageLogRepository,
+    UsageRollupRepository,
+    group_hours,
+    hour_of,
+)
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 
 # Page selections drive the id path and the UI's largest page is 500; 1000 leaves headroom without
@@ -176,14 +182,17 @@ async def delete_usage(
 ) -> UsageDeleteResult:
     """Nothing references usage_logs, so a plain bulk delete leaves no orphans."""
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
+    rollup = UsageRollupRepository(db)
     try:
-        result = cast("CursorResult[Any]", await db.execute(delete(UsageLog).where(*conditions)))
+        await rollup.lock()
+        deleted_rows = await UsageLogRepository(db).delete_rows(conditions)
+        await rollup.rebuild_hours(group_hours(deleted_rows))
         await db.commit()
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.error("usage delete failed: %s", describe_database_error(exc))
         raise
-    deleted = result.rowcount or 0
+    deleted = len(deleted_rows)
     logger.info("usage delete: removed=%d by_filter=%s", deleted, request.by_filter)
     return UsageDeleteResult(deleted=deleted)
 
@@ -234,8 +243,13 @@ async def set_usage_price(
     """
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
     result = UsageSetPriceResult()
+    rollup = UsageRollupRepository(db)
 
     try:
+        await rollup.lock()
+        # Gathered from the rows each page actually reprices: a row that arrives
+        # between two pages is repriced here, so its hour has to be rebuilt too.
+        hours: dict[uuid.UUID, list[int]] = defaultdict(list)
         last_id = ""
         while True:
             rows = (
@@ -258,6 +272,7 @@ async def set_usage_price(
                 if cost == row.cost:
                     result.unchanged += 1
                     continue
+                hours[row.workspace_id].append(hour_of(row.timestamp))
                 row.cost = cost
                 row.billing_meters = meters
                 row.pricing_breakdown = breakdown
@@ -274,6 +289,7 @@ async def set_usage_price(
             # the whole matched set.
             await db.flush()
             db.expunge_all()
+        await rollup.rebuild_hours(hours)
         await db.commit()
     except SQLAlchemyError as exc:
         await db.rollback()

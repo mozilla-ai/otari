@@ -57,9 +57,6 @@ def web_search_configured(settings: ToolSettings) -> bool:
 
 
 def search_default_to_pin(settings: ToolSettings, new_name: str) -> ToolInstance | None:
-    """Adding a second search instance would turn in-loop search off, so the write that adds it
-    names the first as default.
-    """
     instances = effective_search_instances(settings)
     if new_name in instances or len(instances) != 1:
         return None

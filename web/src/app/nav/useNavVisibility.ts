@@ -178,7 +178,7 @@ export interface Caller {
   context: OrganizationContext | undefined
   /** How the context read went, as `useDeploymentOperator` reports it. */
   answer: DeploymentOperatorAnswer
-  /** The caller's role in the selected workspace: null in none, undefined while unknown. */
+  /** The caller's role in the selected workspace: null without a membership in it, undefined while unknown. */
   selectedWorkspaceRole: string | null | undefined
 }
 

@@ -712,7 +712,10 @@ async def _provider_summaries(
 ) -> dict[str, tuple[CatalogProviderSummary, _Instance]]:
     profiles = await hosted_providers.profiles()
     summaries: dict[str, tuple[CatalogProviderSummary, _Instance]] = {}
-    for name, instance in _instances(grouped).items():
+    instances = _instances(grouped)
+    for name, hosted in profiles.items():
+        instances.setdefault(name, _Instance(hosted.implementation, {}))
+    for name, instance in instances.items():
         profile = profiles.get(name)
         provider_type = profile.implementation if profile else instance.provider_type
         summaries[name] = (
@@ -741,15 +744,14 @@ async def list_catalog_providers(
     organizations: OrganizationServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
-        Query(description="For a signed-in caller, only the providers a request billed to this workspace may call."),
+        Query(description="For a signed-in caller, only count models a request billed to this workspace may call."),
     ] = None,
     skip: Annotated[int, Query(ge=0, description="Number of providers to skip.")] = 0,
     limit: Annotated[int, Query(ge=1, le=1000, description="Maximum number of providers to return.")] = 100,
 ) -> CatalogProvidersResponse:
-    """The provider instances offering a model this caller may use, with each one's policy links.
+    """List all hosted providers and any other providers with models visible to the caller.
 
-    Read from the same grouped catalog as ``GET /catalog/models``, so a provider
-    is listed exactly when that listing shows one of its models.
+    Model counts include only models visible in ``GET /catalog/models`` and may be zero.
     """
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
@@ -790,8 +792,7 @@ async def get_catalog_provider(
 ) -> CatalogProviderDetail:
     """One provider instance and a page of the models it offers this caller, at the caller's rates.
 
-    An instance offering the caller nothing answers 404, the same as one that
-    does not exist, so the route cannot be used to probe for a restricted provider.
+    A hosted provider with no visible models returns an empty list.
     """
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(

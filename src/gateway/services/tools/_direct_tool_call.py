@@ -99,6 +99,8 @@ class DirectToolCall(Generic[ResultT]):
     prices count and the organization's funds are charged.
     """
 
+    # What serves the call, written on the usage row of a call its provider served or failed.
+    name: str
     provider: str
     label: str | None
     rate_keys: tuple[RateKey, ...]
@@ -303,6 +305,7 @@ class DirectToolService:
             else:
                 search = resolve_direct_search(config, tool, policy, request, named=tool_name is not None)
             return DirectToolCall(
+                name=search.served_as,
                 provider=search.resolved.provider,
                 label=search.resolved.label,
                 rate_keys=search.resolved.rate_keys,
@@ -335,6 +338,7 @@ class DirectToolService:
             # that names no tool, so its own account pays.
             fetch = resolve_direct_fetch(config, tool, policy, request, named=tool_name is not None)
             return DirectToolCall(
+                name=fetch.served_as,
                 provider=fetch.resolved.provider,
                 label=fetch.resolved.label,
                 rate_keys=fetch.resolved.rate_keys,
@@ -539,8 +543,6 @@ class DirectToolService:
                 deployment_paid=deployment_paid,
             )
 
-        # Refused when require_pricing is on and no row prices the call, even if the provider
-        # reports its own cost; a zero rate is a price.
         if rate is None and self._config.require_pricing and not budget_exempt and call.rate_keys:
             raise await refused_after_hold(
                 call.unpriced_detail, HTTPStatus.PAYMENT_REQUIRED, error_headers(PRICING_REQUIRED)
@@ -576,8 +578,8 @@ class DirectToolService:
                 workspace_id=workspace_id,
                 api_key_id=api_key_id,
                 user_id=user_id,
-                model=tool.name,
-                provider=tool.provider,
+                model=call.name,
+                provider=call.provider,
                 endpoint=endpoint,
                 latency_ms=_elapsed_ms(started_at),
                 counts_toward_budget=not budget_exempt,
@@ -587,7 +589,7 @@ class DirectToolService:
             )
 
         self._gates.track(
-            endpoint=endpoint, model=tool.name, provider=tool.provider, user_id=user_id, api_key_id=api_key_id
+            endpoint=endpoint, model=call.name, provider=call.provider, user_id=user_id, api_key_id=api_key_id
         )
         # The commit also lands any credit the funding gate granted, so a call whose admission did
         # not commit is not served on it.
@@ -617,15 +619,22 @@ class DirectToolService:
                 # Named by its type alone, since an adapter's exception text could carry the query
                 # or the URL.
                 failed, row_status, failure_headers = type(exc).__name__, HTTPStatus.BAD_GATEWAY, None
-            await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
-            await self._ledger.refund(hold)
+            try:
+                await self._gates.record(usage(status="error", error_message=failed, status_code=row_status))
+            except Exception as record_exc:
+                # Named by its type alone, since the error's text can carry the row's values.
+                logger.error(
+                    "Failed to record the failed %s for tool '%s': %s", kind, tool.name, type(record_exc).__name__
+                )
+            finally:
+                await run_to_completion(self._ledger.refund(hold))
             log = logger.warning if isinstance(exc, DirectToolFailedError) and not exc.internal else logger.error
             log("%s failed for tool '%s' (%s): %s", kind.capitalize(), tool.name, call.provider, failed)
             raise DirectToolCallError(
                 PASSTHROUGH_PROVIDER_ERROR_DETAIL, status_code=HTTPStatus.BAD_GATEWAY, headers=failure_headers
             ) from exc
         except BaseException:
-            await self._ledger.refund(hold)
+            await run_to_completion(self._ledger.refund(hold))
             raise
 
         # Rounded once, here, so the row and the settled spend agree.

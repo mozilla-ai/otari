@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 
 import { traceDetail, traceSpan, traceSummary } from "@/tests/traceFixtures"
@@ -13,6 +14,8 @@ const LINE = {
   units: 2,
   cost: 0.02,
   per: "search" as const,
+  rate_priced: true,
+  estimate: false,
 }
 const CHARGE = {
   amount: 0.01,
@@ -147,7 +150,14 @@ describe("search charges", () => {
       <SearchChargeLinesCard
         lines={[
           LINE,
-          { label: "gemini:web_search", units: 1, cost: 0.035, per: "request" },
+          {
+            label: "gemini:web_search",
+            units: 1,
+            cost: 0.035,
+            per: "request",
+            rate_priced: true,
+            estimate: false,
+          },
         ]}
       />,
     )
@@ -155,5 +165,80 @@ describe("search charges", () => {
     expect(screen.getByText("2 searches")).toBeInTheDocument()
     expect(screen.getByText("once per request")).toBeInTheDocument()
     expect(screen.getByText("$0.035")).toBeInTheDocument()
+  })
+
+  it("explains estimated session costs on keyboard focus", async () => {
+    const user = userEvent.setup()
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          LINE,
+          {
+            label: "anthropic:code_execution",
+            units: 1,
+            cost: 0.004167,
+            rate_priced: true,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByRole("heading", { name: "Tool charges" }),
+    ).toBeInTheDocument()
+    await user.tab()
+    expect(screen.getByText("1 container session, estimated")).toHaveFocus()
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "container size, duration, and reuse",
+    )
+  })
+
+  it("shows only the count and cost for a configured zero session rate", () => {
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          {
+            label: "anthropic:code_execution",
+            units: 1,
+            cost: 0,
+            rate_priced: true,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    expect(screen.getByText("1 container session")).toBeInTheDocument()
+    expect(screen.getByText("$0.00")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
+  it("explains how to price Anthropic sessions on keyboard focus", async () => {
+    const user = userEvent.setup()
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          {
+            label: "anthropic:code_execution",
+            units: 2,
+            cost: 0,
+            rate_priced: false,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    await user.tab()
+    expect(screen.getByText("2 container sessions, not priced")).toHaveFocus()
+    const tooltip = await screen.findByRole("tooltip")
+    expect(tooltip).toHaveTextContent("monthly free allowance")
+    expect(tooltip).toHaveTextContent(
+      "custom rate for anthropic:code_execution",
+    )
   })
 })

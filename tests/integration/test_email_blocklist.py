@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeedMember
+from _roster_support import SeedMember, session_from_an_invitation, write_invitation_row
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, OAuthIdentityLink, oidc_identity_provider
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
@@ -339,24 +339,31 @@ def test_a_blocked_address_cannot_be_invited(client: TestClient, master_key_head
     assert apex.status_code == 400, apex.text
     assert subdomain.status_code == 400, subdomain.text
     assert bulk.status_code == 200, bulk.text
-    assert [failure["email"] for failure in bulk.json()["failed"]] == ["bob@spam.example"]
+    assert [refusal["email"] for refusal in bulk.json()["refused"]] == ["bob@spam.example"]
 
 
-def test_an_invitation_sent_before_the_block_cannot_be_accepted(
-    client: TestClient, master_key_header: dict[str, str]
+def test_an_invitation_sent_before_the_block_cannot_be_used(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    organization_id: uuid.UUID,
+    mail: None,
 ) -> None:
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": "ada@spam.example", "role": "member"},
-        headers=master_key_header,
-    )
-    assert invited.status_code == 201, invited.text
-    token = invited.json()["accept_link"].split("token=")[1]
+    """The block lands between the account being made and the invitation being answered.
+
+    Both doors refuse: the invitation reads as no longer valid, and the account's session is over.
+    """
+    token = write_invitation_row(db_session, organization_id=organization_id, email="ada@spam.example")
+    cookie = session_from_an_invitation(client, email="ada@spam.example", password=PASSWORD, token=token)
     _block(client, master_key_header, "spam.example")
 
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
+    previewed = client.post(f"{API_ROOT}/invitations/validate", json={"token": token})
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept", json={"token": token}, cookies={SESSION_COOKIE_NAME: cookie}
+    )
 
-    assert accepted.status_code == 400, accepted.text
+    assert previewed.status_code == 404, previewed.text
+    assert accepted.status_code == 401, accepted.text
 
 
 def test_a_verification_link_mailed_before_the_block_verifies_nothing(

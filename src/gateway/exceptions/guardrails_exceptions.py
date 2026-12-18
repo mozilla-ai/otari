@@ -45,8 +45,8 @@ class OrganizationGuardrailCredentialNeedsUrlError(TenancyValidationError):
 
 
 class OrganizationGuardrailArgumentsNotDeclaredError(TenancyValidationError):
-    """The guardrails service holds the operator's provider keys, so an organization sends only
-    arguments its catalog declares for the profile.
+    """A mandate with no endpoint of its own uses the operator's guardrails service, which holds
+    provider keys, so it sends only catalog-declared arguments.
     """
 
     def __init__(self, profile: str, refused: list[str]) -> None:

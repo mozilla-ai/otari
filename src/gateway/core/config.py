@@ -7,6 +7,7 @@ import secrets
 import types
 import typing
 from collections.abc import Callable, Container, Mapping
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, Self
 from urllib.parse import urlsplit
@@ -1627,10 +1628,6 @@ class GatewayConfig(
             msg = f"aliases.{name} target '{target}' must be of the form 'instance:model' or 'provider:model'."
             raise ValueError(msg)
         prefix = target[:cut]
-        # Alias names span every workspace, so another workspace's alias may share a key's prefix here.
-        if prefix in known_aliases and prefix not in own_prefixes:
-            msg = f"aliases.{name} target '{target}' points at another alias; alias chaining is not supported."
-            raise ValueError(msg)
         if prefix in self.providers or prefix in own_prefixes:
             return
         # The caller passes in a hosted provider's name because configuration is validated before
@@ -1642,6 +1639,11 @@ class GatewayConfig(
         try:
             LLMProvider(prefix)
         except ValueError as exc:
+            # An alias resolves by its whole name, so one named like a provider never captures that
+            # provider's selectors, whichever workspace it is in.
+            if prefix in known_aliases:
+                msg = f"aliases.{name} target '{target}' points at another alias; alias chaining is not supported."
+                raise ValueError(msg) from exc
             msg = (
                 f"aliases.{name} target '{target}' prefix '{prefix}' is neither a configured "
                 "provider instance nor a known provider implementation."
@@ -1667,9 +1669,13 @@ class GatewayConfig(
             )
             raise ValueError(msg)
 
+    def _hosted_implementations(self) -> dict[str, str]:
+        return {name: entry.provider for name, entry in self.hosted_provider_entries().items()}
+
     def validate_aliases(self) -> None:
+        hosted = self._hosted_implementations()
         for name, target in self.aliases.items():
-            self.validate_alias(name, target)
+            self.validate_alias(name, target, hosted_implementation=hosted.get)
 
     def validate_routing_policies(self) -> None:
         """Validation runs even when routing.enabled is false, since a disabled block is config
@@ -1677,6 +1683,7 @@ class GatewayConfig(
         """
         alias_names = set(self.aliases)
         policy_names = set(self.routing.policies)
+        hosted = self._hosted_implementations()
 
         for name, spec in self.routing.policies.items():
             where = f"routing.policies.{name}"
@@ -1703,7 +1710,12 @@ class GatewayConfig(
             chainable = alias_names | policy_names
             for selector in spec.static_selectors():
                 try:
-                    self.validate_alias(name, selector, alias_names=chainable)
+                    self.validate_alias(
+                        name,
+                        selector,
+                        alias_names=chainable,
+                        hosted_implementation=hosted.get,
+                    )
                 except ValueError as exc:
                     detail = str(exc).replace(f"aliases.{name}", f"{where}", 1)
                     raise ValueError(detail) from exc
@@ -2309,8 +2321,12 @@ def _coerce_scalar_env(value: str, annotation: Any) -> Any:
             raise _NonScalarField
         annotation = non_none[0]
         origin = typing.get_origin(annotation)
+    if origin is typing.Literal and all(isinstance(arg, str) for arg in typing.get_args(annotation)):
+        return value
     if origin is not None:
         raise _NonScalarField
+    if isinstance(annotation, type) and issubclass(annotation, StrEnum):
+        return value
     if annotation is bool:
         return parse_bool_env(value)
     if annotation is int:

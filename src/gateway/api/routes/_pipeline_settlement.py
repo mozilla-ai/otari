@@ -114,6 +114,7 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    provider_code_executions_of,
     provider_latency_ms_of,
     provider_reported_cost_of,
     provider_web_searches_of,
@@ -217,7 +218,7 @@ from gateway.streaming import (
 )
 from gateway.types.attempt import Attempt
 from gateway.types.provider_file import ProviderFile
-from gateway.types.tool_charges import describe_rate_key
+from gateway.types.tool_charges import describe_rate_key, is_provider_code_execution_key
 
 
 async def _missing_usage_settlement(
@@ -438,15 +439,21 @@ async def record_usage(
             pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
-    if provider_searches and provider:
-        # On a copy, so a settlement retried after a failure does not count the provider's searches twice.
+    provider_code_sessions = provider_code_executions_of(usage_data) if usage_data else 0
+    if (provider_searches or provider_code_sessions) and provider:
+        # On a copy, so a settlement retried after a failure does not count the provider's work twice.
         tool_tally = tool_tally.copy() if tool_tally is not None else ToolUsageTally()
+        tool_provider = provider_type or provider_key(provider)
         tool_tally.record_provider_searches(
-            provider_type or provider_key(provider),
+            tool_provider,
             billed_provider_searches(model, provider_searches),
             deployment_paid=deployment_paid,
             per_request=bills_searches_per_request(model),
         )
+        if not (tool_provider == "anthropic" and tool_tally.provider_code_execution_free):
+            tool_tally.record_provider_code_executions(
+                tool_provider, provider_code_sessions, deployment_paid=deployment_paid
+            )
 
     # Tool calls are a separate charge, folded in after the token branch and after cost_override,
     # which replaces only the token cost.
@@ -627,6 +634,9 @@ async def _apply_tool_charges(
     if charges.total:
         usage_log.cost = (usage_log.cost or Decimal(0)) + charges.total
     for unpriced in charges.unpriced:
+        # Unpriced by design: no list price fits a provider whose free allowance the response does not show.
+        if is_provider_code_execution_key(unpriced.label):
+            continue
         logger.warning(
             "Gateway tool '%s' ran %d time(s) as '%s' with no reported cost and no pricing; recorded without cost. "
             "Price it with POST /api/v1/pricing using %s.",
@@ -1321,6 +1331,35 @@ def build_streaming_response(
         if isinstance(exc, AnswerRefused) and exc.usage is not None:
             # The provider answered in full and a guardrail refused it; the answer is owed.
             billed_usage = exc.usage
+        # A refused answer the provider reported no usage for still owes for it, as it does unstreamed.
+        missing_usage = (
+            await _missing_usage_settlement(
+                uow=uow,
+                db=db,
+                config=config,
+                provider=provider,
+                model=model,
+                estimate_inputs=estimate_inputs,
+                prices=prices,
+                organization_id=organization_id,
+                deployment_paid=deployment_paid,
+                provider_type=provider_type,
+            )
+            if isinstance(exc, AnswerRefused)
+            and billed_usage is None
+            and reservation is not None
+            and uow is not None
+            and not await _facade_attr("bills_per_request", bills_per_request, _orig_bills_per_request)(
+                db,
+                provider=provider,
+                model=model,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                prices=prices,
+                deployment_paid=deployment_paid,
+            )
+            else None
+        )
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(billed_usage))
         failure = UpstreamFailure(exc)
@@ -1332,9 +1371,11 @@ def build_streaming_response(
             api_key_id=api_key_id,
             model=model,
             provider=provider,
+            provider_type=provider_type,
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=billed_usage,
+            cost_override=missing_usage.cost_override if missing_usage is not None else None,
             native_capture=native_capture,
             error=failure.logged_message,
             status_code=failure.logged_status,
@@ -1360,7 +1401,11 @@ def build_streaming_response(
             # refund would release the hold without recording spend.
             await _charge(logged, expects_cost=billed_usage is not None)
             # Tokens settle even at no cost, so a free model's tokens still reach the token ceiling.
-            failed_tokens = _settled_tokens(billed_usage)
+            failed_tokens = (
+                missing_usage.settled_tokens
+                if missing_usage is not None and not missing_usage.allow_free
+                else _settled_tokens(billed_usage)
+            )
             if logged.cost or failed_tokens:
                 await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
                     db, reservation, logged.cost or Decimal(0), actual_tokens=failed_tokens
@@ -1426,6 +1471,7 @@ def build_streaming_response(
                 model=model,
                 provider=provider,
                 endpoint=adapter.endpoint,
+                provider_type=provider_type,
                 user_id=user_id,
                 usage_override=row.usage,
                 native_capture=native_capture,

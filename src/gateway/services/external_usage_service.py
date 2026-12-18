@@ -32,6 +32,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import MODEL_KIND, ModelPricing
 from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
 from gateway.models.users import User
+from gateway.repositories.usage_and_telemetry import UsageRollupRepository
 from gateway.services.pricing import AppliedRate, PriceFacts, apply_rules
 from gateway.services.pricing_service import (
     OverridePeriod,
@@ -535,11 +536,14 @@ async def _insert_rows(
     insert = functools.partial(
         insert_ignoring_duplicates,
         conflict=(UsageLog.source, UsageLog.source_event_id),
-        returning=UsageLog.source_event_id,
+        returning=UsageLog.id,
         lock_timeout_ms=INGEST_LOCK_TIMEOUT_MS,
     )
+    # A bulk insert is no ORM flush, so the rows it wrote are added to their hours here.
+    rollup = UsageRollupRepository(db)
     try:
         inserted = await insert(db, rows)
+        await rollup.add_rows(inserted)
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -552,6 +556,7 @@ async def _insert_rows(
     for row in rows:
         try:
             inserted = await insert(db, [row])
+            await rollup.add_rows(inserted)
             await db.commit()
         except IntegrityError:
             await db.rollback()

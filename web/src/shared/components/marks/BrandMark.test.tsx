@@ -173,7 +173,7 @@ describe("HarnessMark", () => {
     ["otari-python", "python"],
     ["otari-ts", "javascript"],
     ["otari-go", "go"],
-    [" Otari-Elixir ", undefined],
+    [" Otari-VSCode ", undefined],
   ])("draws the Otari mark for %s", async (harness, language) => {
     const { container } = render(
       <HarnessMark harness={harness} language={language} />,
@@ -221,6 +221,8 @@ describe("HarnessMark", () => {
     ["my-agent", "m"],
     ["otari-", "o"],
     ["my-otari-rust", "m"],
+    // A relay can call itself anything; only Otari's own clients wear its mark.
+    ["otari-shim", "o"],
   ])("tiles %s when it has no mark or language", (harness, initial) => {
     render(<HarnessMark harness={harness} />)
 

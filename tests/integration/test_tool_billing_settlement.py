@@ -1780,3 +1780,103 @@ async def test_the_search_charge_flags_on_a_line_change_no_amount(async_db: Asyn
     assert row.tool_cost == Decimal("0.084")
     assert row.cost == Decimal("0.084")
     assert row.deployment_paid_cost == Decimal("0.04")
+
+
+async def _settle_provider_code(async_db: AsyncSession, provider: str, sessions: int) -> UsageLog:
+    writer = _Writer()
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5" if provider == "anthropic" else "gpt-5",
+        provider=provider,
+        provider_type=provider,
+        endpoint="/v1/messages" if provider == "anthropic" else "/v1/responses",
+        usage_override=GatewayUsage(
+            prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=sessions
+        ),
+    )
+    [row] = writer.logs
+    return row
+
+
+def _code_line(row: UsageLog, provider: str) -> dict[str, Any]:
+    [line] = [entry for entry in row.pricing_breakdown or [] if entry.get("label") == f"{provider}:code_execution"]
+    return line
+
+
+@pytest.mark.asyncio
+async def test_code_openai_ran_is_billed_per_session_at_its_minimum_charge(async_db: AsyncSession) -> None:
+    """$0.03 per 20-minute 1 GB session, billed by the minute at its 5-minute minimum."""
+    configure_default_pricing(True)
+    unit_rate = 0.03 * 5 / 20
+
+    row = await _settle_provider_code(async_db, "openai", 2)
+
+    line = _code_line(row, "openai")
+    assert line["meter"] == "code_execution_calls"
+    assert (line["units"], line["per"], line["estimate"]) == (2, "session", True)
+    assert line["unit_rate"] == pytest.approx(unit_rate)
+    assert line["cost"] == pytest.approx(2 * unit_rate)
+    assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["code_execution"]["billed"] == 2
+    assert row.tool_cost == Decimal(str(round(2 * unit_rate, 6)))
+
+
+@pytest.mark.asyncio
+async def test_code_anthropic_ran_is_counted_but_not_priced_by_default(
+    async_db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Anthropic's first 1,550 container hours a month are free, which Otari cannot see, so no list price applies."""
+    configure_default_pricing(True)
+
+    with caplog.at_level("WARNING"):
+        row = await _settle_provider_code(async_db, "anthropic", 2)
+
+    line = _code_line(row, "anthropic")
+    assert (line["units"], line["cost"], line["per"], line["estimate"]) == (2, 0.0, "session", True)
+    assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["code_execution"]["billed"] == 2
+    assert row.tool_cost == Decimal(0)
+    assert "anthropic:code_execution" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_operator_rate_prices_anthropic_code_sessions(async_db: AsyncSession) -> None:
+    configure_default_pricing(True)
+    async_db.add(
+        ModelPricing(
+            model_key="anthropic:code_execution", input_price_per_million=5_000.0, output_price_per_million=0.0
+        )
+    )
+    await async_db.commit()
+
+    row = await _settle_provider_code(async_db, "anthropic", 2)
+
+    line = _code_line(row, "anthropic")
+    assert line["unit_rate"] == pytest.approx(0.005)
+    assert line["cost"] == pytest.approx(0.01)
+    assert row.tool_cost == Decimal("0.01")
+
+
+@pytest.mark.asyncio
+async def test_code_anthropic_ran_beside_its_newer_web_tools_is_not_billed(async_db: AsyncSession) -> None:
+    """Anthropic charges no code execution in a request that carries web_search_20260209 or web_fetch_20260209."""
+    configure_default_pricing(True)
+    tally = ToolUsageTally()
+    tally.provider_code_execution_free = True
+    writer = _Writer()
+
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5",
+        provider="anthropic",
+        provider_type="anthropic",
+        endpoint="/v1/messages",
+        usage_override=GatewayUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=1),
+        tool_tally=tally,
+    )
+
+    [row] = writer.logs
+    assert not [entry for entry in row.pricing_breakdown or [] if entry.get("label") == "anthropic:code_execution"]
+    assert not row.tool_cost

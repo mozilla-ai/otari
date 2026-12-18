@@ -57,6 +57,12 @@ export interface FormDialogProps {
   submitLabel: string
   onSubmit: () => void
   isPending: boolean
+  /**
+   * Work started from the body (not the submit) whose answer the dialog has to
+   * stay open for. Every way to close it is refused, Discard included, and so
+   * is the submit, which can close it too.
+   */
+  isCloseBlocked?: boolean
   /** The caught value. Rendered by `ErrorBanner` at the top of the body. */
   error?: unknown
   /**
@@ -136,6 +142,7 @@ export function FormDialog({
   submitLabel,
   onSubmit,
   isPending,
+  isCloseBlocked = false,
   error,
   isDirty = false,
   isDismissable = true,
@@ -153,8 +160,10 @@ export function FormDialog({
     onOpenChange,
     isDirty,
     isPending,
+    isCloseBlocked,
     isDismissable,
   })
+  const isHeld = isPending || isCloseBlocked
   // Whether the body has been scrolled away from its top, which is what puts a
   // rule between the pinned header and the content passing under it. The footer
   // keeps its rule in every state, so only this end of the body is conditional.
@@ -197,7 +206,7 @@ export function FormDialog({
       </Modal.Trigger>
       {/* No `bg-backdrop/50`: an unlayered globals.css rule dims
           `.modal__backdrop--opaque` and outranks the utility. */}
-      <Modal.Backdrop isDismissable={isDismissable && !isPending}>
+      <Modal.Backdrop isDismissable={isDismissable && !isHeld}>
         <Modal.Container
           placement="top"
           // 120px from the top on a desktop viewport: a dialog optically
@@ -250,7 +259,7 @@ export function FormDialog({
                   isIconOnly
                   size="sm"
                   className="relative -top-1 shrink-0 before:absolute before:-inset-1.5 before:content-['']"
-                  isDisabled={isPending}
+                  isDisabled={isHeld}
                   onPress={requestClose}
                 >
                   <FiX aria-hidden className="text-muted size-3.5" />
@@ -274,7 +283,7 @@ export function FormDialog({
                 // control is not even on screen; `isSubmitDisabled` renders it
                 // disabled, which stops a click and a plain Enter but is not
                 // consulted by `requestSubmit`.
-                if (!isPending && !isGuarding && !isSubmitDisabled) onSubmit()
+                if (!isHeld && !isGuarding && !isSubmitDisabled) onSubmit()
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return
@@ -288,7 +297,7 @@ export function FormDialog({
                 // Gated here as well as in `onSubmit`, where every path funnels,
                 // because `requestSubmit` validates before it submits and would
                 // focus an invalid field to answer a gesture that is refused.
-                if (!isPending && !isGuarding && !isSubmitDisabled)
+                if (!isHeld && !isGuarding && !isSubmitDisabled)
                   event.currentTarget.requestSubmit()
               }}
               aria-busy={isPending}
@@ -331,7 +340,11 @@ export function FormDialog({
                     <p className="text-caption">Unsaved changes</p>
                     <div className="otari-form-dialog__actions flex items-center gap-2">
                       <Button onPress={keepEditing}>Keep editing</Button>
-                      <Button variant="danger" onPress={discard}>
+                      <Button
+                        variant="danger"
+                        isDisabled={isHeld}
+                        onPress={discard}
+                      >
                         Discard
                       </Button>
                     </div>
@@ -344,7 +357,7 @@ export function FormDialog({
                           that cannot be dismissed has one way out and the
                           primary is it. */}
                       {isDismissable && !hideCancel ? (
-                        <Button isDisabled={isPending} onPress={requestClose}>
+                        <Button isDisabled={isHeld} onPress={requestClose}>
                           Cancel
                         </Button>
                       ) : null}
@@ -370,7 +383,7 @@ export function FormDialog({
                       <Button
                         type="submit"
                         variant="primary"
-                        isDisabled={isSubmitDisabled}
+                        isDisabled={isSubmitDisabled || isCloseBlocked}
                         className={`relative ${isPending ? "pointer-events-none" : ""}`}
                       >
                         <span className={isPending ? "opacity-0" : undefined}>

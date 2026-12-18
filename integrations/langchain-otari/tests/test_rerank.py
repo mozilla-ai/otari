@@ -88,3 +88,12 @@ def test_explicit_settings_and_gateway_error() -> None:
     assert request.url == "https://custom.example/v1/rerank"
     assert request.headers["Authorization"] == "Bearer explicit"
     assert "top_n" not in json.loads(request.content)
+
+
+def test_saved_reranker_keeps_gateway_without_credentials_or_identity() -> None:
+    reranker = OtariRerank(
+        model="alias", top_n=2, base_url="https://custom.example/v1", user="trusted", end_user_budget_id="budget"
+    )
+    saved = json.loads(reranker.model_dump_json())
+    assert saved == {"model": "alias", "top_n": 2, "base_url": "https://custom.example/v1"}
+    assert OtariRerank(**saved, api_key="replacement").base_url == reranker.base_url

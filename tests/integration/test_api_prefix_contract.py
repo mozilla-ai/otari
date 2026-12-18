@@ -56,7 +56,7 @@ from gateway.main import (
 from gateway.main import (
     _under as _main_under,
 )
-from gateway.models.usage import DECISIONS_ENDPOINT, PLAYGROUND_USAGE_ENDPOINT
+from gateway.models.usage import DECISIONS_ENDPOINT, FILE_SEARCH_EMBEDDING_ENDPOINT, PLAYGROUND_USAGE_ENDPOINT
 from gateway.services.providers import TinfoilRelay
 
 # App-level paths that deliberately stay at the origin root. Each has a reason
@@ -273,6 +273,7 @@ FROZEN_LABELS = frozenset(
         code_execution.CODE_EXECUTE_ENDPOINT,
         DECISIONS_ENDPOINT,
         embeddings.USAGE_ENDPOINT,
+        FILE_SEARCH_EMBEDDING_ENDPOINT,
         fetch.FETCH_ENDPOINT,
         images.USAGE_ENDPOINT,
         images.USAGE_ENDPOINT_EDITS,

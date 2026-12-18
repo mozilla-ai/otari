@@ -40,6 +40,34 @@ def test_budget_name_roundtrips_and_clears(client: TestClient, master_key_header
     assert cleared["max_budget"] == 25.0
 
 
+def test_patch_with_a_null_max_budget_clears_the_dollar_cap(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    budget_id = _make_budget(client, master_key_header, max_budget=25.0)
+
+    cleared = client.patch(f"{API_ROOT}/budgets/{budget_id}", json={"max_budget": None}, headers=master_key_header)
+
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["max_budget"] is None
+
+
+def test_patch_with_an_overlong_period_is_refused_with_422(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    created = client.post(
+        f"{API_ROOT}/budgets", json={"max_budget": 10.0, "budget_duration_sec": 86_400}, headers=master_key_header
+    )
+    assert created.status_code == 200, created.text
+
+    patched = client.patch(
+        f"{API_ROOT}/budgets/{created.json()['budget_id']}",
+        json={"budget_duration_sec": 10**14},
+        headers=master_key_header,
+    )
+
+    assert patched.status_code == 422, patched.text
+
+
 def test_new_budget_reports_zero_rollup(client: TestClient, master_key_header: dict[str, str]) -> None:
     """A budget with no assigned users reports zeros, not nulls or an error."""
     budget_id = _make_budget(client, master_key_header)

@@ -132,6 +132,28 @@ class ReservationRepository(BaseRepository[BudgetReservation, Never, Never]):
             return False
         return True
 
+    async def fence_unless_landed(self, reservation_id: str, *, user_id: str) -> bool:
+        """True when the row a commit reported failing landed. A fence is inserted released with no
+        hold, while a recorded row is inserted active and always holds the user or a line, so a
+        fence an earlier confirmation committed is never taken for the recorded row.
+        """
+        if await self.add_released_unless_exists(reservation_id, user_id=user_id):
+            return False
+        row = await self.db.execute(
+            select(BudgetReservation.status, BudgetReservation.user_reserved).where(
+                BudgetReservation.id == reservation_id
+            )
+        )
+        found = row.one_or_none()
+        if found is None or found.status != RESERVATION_RELEASED or found.user_reserved:
+            return True
+        lines = await self.db.execute(
+            select(BudgetReservationScope.scoped_budget_id)
+            .where(BudgetReservationScope.reservation_id == reservation_id)
+            .limit(1)
+        )
+        return lines.scalar_one_or_none() is not None
+
     async def delete_by_ids(self, reservation_ids: Sequence[str]) -> None:
         await self.db.execute(
             delete(BudgetReservation)

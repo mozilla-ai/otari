@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ipaddress
+import re
+import socket
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -15,6 +17,8 @@ MAX_WEB_URL_LENGTH = 8192
 # One allow- or block-list, from a workspace's policy or a request; the same bound the hosted
 # WorkspaceWebSearchConfigUpdate uses.
 MAX_WEB_SEARCH_DOMAINS = 100
+# inet_aton stops at the first space and ignores the rest, so only a whole shorthand is handed to it.
+_IPV4_SHORTHAND = re.compile(r"[0-9a-fA-FxX.]+")
 
 
 class WebURLValidationError(ValueError): ...
@@ -34,6 +38,13 @@ class CanonicalHost:
     @property
     def is_ip(self) -> bool:
         return self.ip is not None
+
+    @property
+    def address(self) -> IPAddress | None:
+        """A numeric shorthand stays a name, so stored rules, proxy exclusions and the URL keep its
+        spelling, but it still names the address a resolver reads it as.
+        """
+        return self.ip if self.ip is not None else _ipv4_shorthand(self.value)
 
     @property
     def url_host(self) -> str:
@@ -77,6 +88,16 @@ class CanonicalWebURL:
 
 def _contains_control_character(value: str) -> bool:
     return any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
+
+
+def _ipv4_shorthand(value: str) -> ipaddress.IPv4Address | None:
+    """The address a resolver reads a numeric name such as ``127.1`` or ``0x7f000001`` as."""
+    if not _IPV4_SHORTHAND.fullmatch(value):
+        return None
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(value))
+    except OSError:
+        return None
 
 
 def canonicalize_host(value: str, *, error_type: type[ValueError] = WebURLValidationError) -> CanonicalHost:
@@ -227,6 +248,14 @@ def domain_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
     return host.value == rule.value or host.value.endswith(f".{rule.value}")
 
 
+def _block_rule_matches(rule: CanonicalHost, host: CanonicalHost) -> bool:
+    """A block rule also refuses every IPv4 spelling of its address. Only blocks read spellings as one
+    address: an allow rule doing so would grant hosts the rule as written never named.
+    """
+    address = rule.address
+    return domain_rule_matches(rule, host) or (address is not None and address == host.address)
+
+
 def canonicalize_domain_rules(values: list[str] | tuple[str, ...]) -> tuple[CanonicalHost, ...]:
     result: list[CanonicalHost] = []
     seen: set[tuple[str, bool]] = set()
@@ -294,6 +323,6 @@ class DomainPolicy:
     blocked: tuple[CanonicalHost, ...] = ()
 
     def permits(self, host: CanonicalHost) -> bool:
-        if any(domain_rule_matches(rule, host) for rule in self.blocked):
+        if any(_block_rule_matches(rule, host) for rule in self.blocked):
             return False
         return not self.allowed or any(domain_rule_matches(rule, host) for rule in self.allowed)

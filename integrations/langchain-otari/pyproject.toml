@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "langchain-otari"
 # Bumped by hand in a PR, then published by otari-integrations-release.yml (RELEASE.md).
-version = "0.2.0"
+version = "0.3.0"
 description = "LangChain chat and embedding models served through an Otari gateway"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,10 @@ dependencies = [
     "langchain-core>=1.2.5",
     "langchain-openai>=1.0.0",
 ]
+
+[project.optional-dependencies]
+middleware = ["langchain>=1.3.0"]
+sandbox = ["deepagents>=0.7.48,<0.8"]
 
 [project.urls]
 Homepage = "https://github.com/mozilla-ai/otari/tree/main/integrations/langchain-otari"

@@ -3,9 +3,12 @@ import { expect, type Locator, type Page, test } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 import {
   authHeaders,
+  invitationTokenFor,
+  joinFromInvitation,
   login,
   nav,
   openOrganization,
+  organizationMemberId,
   pickOption,
   pressRowAction,
   rowMenuItem,
@@ -13,7 +16,7 @@ import {
 } from "./helpers"
 
 // The tenancy pages against a real gateway: the organization a first boot
-// provisions, its roster, and the workspaces under it. Each flow creates what it
+// provisions, its members, and the workspaces under it. Each flow creates what it
 // acts on and removes it again, so the file runs against a warm database and
 // leaves the default organization and its default workspace as it found them.
 test.describe.configure({ mode: "serial" })
@@ -60,6 +63,12 @@ async function rename(page: Page, to: string): Promise<void> {
 
 function memberRow(page: Page, name: string | RegExp): Locator {
   return tableRows(page, "Organization members").filter({
+    has: page.getByRole("rowheader", { name }),
+  })
+}
+
+function invitationRow(page: Page, name: string | RegExp): Locator {
+  return tableRows(page, "Invitations").filter({
     has: page.getByRole("rowheader", { name }),
   })
 }
@@ -133,14 +142,16 @@ test.describe("tenancy", () => {
     await expect(operator.getByText("Active")).toBeVisible()
   })
 
-  test("invites a member, hands back a link that lets them in, gives them a role, and removes them", async ({
+  test("invites a member, emails a link that lets them in, gives them a role, and removes them", async ({
     browser,
     page,
   }) => {
-    // Fresh per run: accepting sets the address's password, and a second run
-    // against the same gateway would otherwise find an account that can
-    // already sign in and get no password form.
+    // Fresh per run: the invitee signs up against the invitation, and a second
+    // run against the same gateway would find the account already registered.
     const email = `parity-member-${Date.now()}@example.com`
+    // Read before the invite is issued, so a token from an earlier run against
+    // the same mail sink is not mistaken for this one.
+    const since = Date.now()
     await login(page)
     await openOrganization(page)
     await openPage(page, "Members & roles", "Members")
@@ -152,40 +163,19 @@ test.describe("tenancy", () => {
     // Scoped: the heading's trigger and the dialog's submit share the label.
     await inviteDialog.getByRole("button", { name: "Invite member" }).click()
 
-    // This environment sends no mail, so the link comes back to the operator,
-    // absolute even though the gateway knows no public address of its own.
+    // Mail carries the link, so there is nothing to hand over and the only sign
+    // it worked is the toast. The address then waits on its own list.
     await expect(
-      inviteDialog.getByText(/Otari did not send the email/),
+      page.getByText("Invitation sent", { exact: true }),
     ).toBeVisible()
-    const link = await inviteDialog
-      .getByText(/^http:\/\/.+\/accept-invitation#token=/)
-      .textContent()
-    expect(link).toBeTruthy()
-    await inviteDialog.getByRole("button", { name: "Done" }).click()
-    await expect(memberRow(page, email).getByText(/^invited$/i)).toBeVisible()
+    await page.getByRole("button", { name: "Invited" }).click()
+    await expect(invitationRow(page, email)).toBeVisible()
 
-    // The invitee holds no session: a separate context, as a forwarded link
-    // would arrive in someone else's browser.
-    const invitee = await browser.newContext()
-    const inviteePage = await invitee.newPage()
-    await inviteePage.goto(link ?? "")
-    await inviteePage
-      .getByLabel("Password", { exact: true })
-      .fill("parity-password")
-    await inviteePage.getByLabel("Confirm password").fill("parity-password")
-    await inviteePage
-      .getByRole("button", { name: "Accept and set password" })
-      .click()
-    await expect(inviteePage.getByText(/Your password is set/)).toBeVisible()
-    const origin = new URL(link ?? "").origin
-    const signedIn = await invitee.request.post(
-      `${origin}${API_ROOT}/auth/session`,
-      {
-        data: { email, password: "parity-password" },
-      },
-    )
-    expect(signedIn.status()).toBe(200)
-    await invitee.close()
+    await joinFromInvitation(browser, {
+      email,
+      password: "parity-password",
+      token: await invitationTokenFor(page.request, email, since),
+    })
 
     await page.reload()
     const member = memberRow(page, email)
@@ -203,27 +193,32 @@ test.describe("tenancy", () => {
     ).toHaveText(/Admin/)
 
     // Removal suspends rather than deletes, and a suspended membership is not
-    // listable, so the row leaves the roster while the attribution behind it
+    // listable, so the row leaves the members while the attribution behind it
     // survives.
     await pressRowAction(memberRow(page, email), "Remove")
     await page.getByRole("button", { name: "Remove member" }).click()
     await expect(memberRow(page, email)).toHaveCount(0)
 
     // Re-inviting the same address revives that membership rather than
-    // starting a second one.
+    // starting a second one. It waits on the invited list until it is answered,
+    // so the members table stays empty of it.
     await page.getByRole("button", { name: "Invite member" }).click()
     const reinviteDialog = page.getByRole("dialog")
     await reinviteDialog.getByLabel("Email address").fill(email)
     await reinviteDialog.getByRole("button", { name: "Invite member" }).click()
-    await reinviteDialog.getByRole("button", { name: "Done" }).click()
-    await expect(memberRow(page, email)).toHaveCount(1)
-
-    // Leave the roster as this spec found it. The invitee's identity keeps its
-    // password, so later specs see a sign-in screen offering both credentials,
-    // which `login` handles.
-    await pressRowAction(memberRow(page, email), "Revoke")
-    await page.getByRole("button", { name: "Revoke invitation" }).click()
+    await expect(
+      page.getByText("Invitation sent", { exact: true }),
+    ).toBeVisible()
     await expect(memberRow(page, email)).toHaveCount(0)
+    await page.getByRole("button", { name: "Invited" }).click()
+    await expect(invitationRow(page, email)).toHaveCount(1)
+
+    // Leave the organization as this spec found it. The invitee's identity keeps
+    // its password, so later specs see a sign-in screen offering both
+    // credentials, which `login` handles.
+    await pressRowAction(invitationRow(page, email), "Cancel invitation")
+    await page.getByRole("button", { name: "Cancel invitation" }).click()
+    await expect(invitationRow(page, email)).toHaveCount(0)
   })
 
   test("creates a workspace, renames it, and removes it", async ({ page }) => {
@@ -272,6 +267,9 @@ test.describe("tenancy", () => {
     // An active member of the organization who is in no workspace: invited
     // with none, then accepted. Fresh per run, as the invite flow above is.
     const email = `parity-people-${Date.now()}@example.com`
+    // Read before the invite is issued, so a token from an earlier run against
+    // the same mail sink is not mistaken for this one.
+    const since = Date.now()
     const invited = await page.request.post(
       `${API_ROOT}/organizations/me/member-invitations/bulk`,
       {
@@ -280,24 +278,15 @@ test.describe("tenancy", () => {
       },
     )
     expect(invited.status()).toBe(200)
-    const [{ accept_link: link, organization_member_id: memberId }] = (
-      await invited.json()
-    ).invited
+    await joinFromInvitation(browser, {
+      email,
+      password: "parity-password",
+      token: await invitationTokenFor(page.request, email, since),
+    })
+    // An invitation writes no membership, so the id to remove them by is read
+    // from the organization once they have joined.
+    const memberId = await organizationMemberId(page.request, email)
     try {
-      expect(link).toBeTruthy()
-      const invitee = await browser.newContext()
-      const inviteePage = await invitee.newPage()
-      await inviteePage.goto(link)
-      await inviteePage
-        .getByLabel("Password", { exact: true })
-        .fill("parity-password")
-      await inviteePage.getByLabel("Confirm password").fill("parity-password")
-      await inviteePage
-        .getByRole("button", { name: "Accept and set password" })
-        .click()
-      await expect(inviteePage.getByText(/Your password is set/)).toBeVisible()
-      await invitee.close()
-
       await login(page)
       await openPage(page, "People", "People")
       await page.getByRole("button", { name: "Add people" }).click()
@@ -338,11 +327,193 @@ test.describe("tenancy", () => {
         tableRows(page, "People").filter({ hasText: email }),
       ).toHaveCount(0)
     } finally {
-      // Leave the roster as this spec found it.
+      // Leave the organization as this spec found it.
       await page.request.delete(
         `${API_ROOT}/organizations/me/members/${memberId}`,
         { headers: authHeaders },
       )
+    }
+  })
+
+  test("invites an address from People, lists it under Invited, and cancels it from Add people", async ({
+    page,
+  }) => {
+    const email = `parity-invited-${Date.now()}@example.com`
+    try {
+      await login(page)
+      await openPage(page, "People", "People")
+      await page.getByRole("button", { name: "Add people" }).click()
+      const dialog = page.getByRole("dialog", { name: /^Add people to / })
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("To be invited")
+      await dialog.getByRole("button", { name: "Invite", exact: true }).click()
+      const result = page.getByRole("dialog", { name: /^Added to / })
+      await expect(result.getByText("Invited", { exact: true })).toBeVisible()
+      await result.getByRole("button", { name: "Done" }).click()
+
+      // Not a person until they accept: the address waits under Invited.
+      await expect(
+        tableRows(page, "People").filter({ hasText: email }),
+      ).toHaveCount(0)
+      await page.getByRole("button", { name: /^Invited \d+$/ }).click()
+      await expect(invitationRow(page, email)).toBeVisible()
+
+      // A second try says so before anything is sent, and can cancel it there.
+      await page.getByRole("button", { name: "Add people" }).click()
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("Already invited")
+      await dialog
+        .getByRole("button", { name: `Cancel invitation for ${email}` })
+        .click()
+      await page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Cancel invitation" })
+        .click()
+      await expect(page.getByRole("alertdialog")).toBeHidden()
+      // Checked again against the server: nothing holds the address now.
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("To be invited")
+    } finally {
+      // Leave the organization as this spec found it, whatever step failed.
+      const listed = await page.request.get(
+        `${API_ROOT}/organizations/me/member-invitations?email=${encodeURIComponent(email)}`,
+        { headers: authHeaders },
+      )
+      if (listed.ok()) {
+        for (const one of (await listed.json()).data as { id: string }[]) {
+          await page.request.delete(
+            `${API_ROOT}/organizations/me/member-invitations/${one.id}`,
+            { headers: authHeaders },
+          )
+        }
+      }
+    }
+  })
+
+  test("an organization owner is a member of a workspace they were never added to", async ({
+    browser,
+    page,
+  }) => {
+    const stamp = Date.now()
+    const workspace = `parity-unplaced-${stamp}`
+    const ownerEmail = `parity-owner-${stamp}@example.com`
+    const memberEmail = `parity-joiner-${stamp}@example.com`
+    // Read before the invites are issued, so a token from an earlier run against
+    // the same mail sink is not mistaken for one of these.
+    const since = Date.now()
+    const created = await page.request.post(`${API_ROOT}/workspaces`, {
+      headers: authHeaders,
+      data: { name: workspace },
+    })
+    expect(created.status()).toBe(201)
+    const { id: workspaceId } = await created.json()
+    const memberIds: string[] = []
+    try {
+      for (const [email, role] of [
+        [ownerEmail, "owner"],
+        [memberEmail, "member"],
+      ]) {
+        const invited = await page.request.post(
+          `${API_ROOT}/organizations/me/member-invitations/bulk`,
+          {
+            headers: authHeaders,
+            data: { emails: [email], role, workspace_assignments: [] },
+          },
+        )
+        expect(invited.status()).toBe(200)
+        await joinFromInvitation(browser, {
+          email,
+          password: "parity-password",
+          token: await invitationTokenFor(page.request, email, since),
+        })
+        memberIds.push(await organizationMemberId(page.request, email))
+      }
+
+      const context = await browser.newContext()
+      const ownerPage = await context.newPage()
+      await ownerPage.addInitScript(() =>
+        localStorage.setItem("otari.welcome.answered", "e2e"),
+      )
+      await ownerPage.goto("/")
+      await ownerPage.getByLabel("Email").fill(ownerEmail)
+      await ownerPage.locator('input[type="password"]').fill("parity-password")
+      await ownerPage
+        .getByRole("button", { name: "Sign in", exact: true })
+        .click()
+
+      await ownerPage.getByRole("button", { name: /^Switch workspace/ }).click()
+      const menu = ownerPage.getByRole("dialog", {
+        name: "Switch workspace or organization",
+      })
+      await expect(menu.getByText(/^Workspaces \(\d+\)$/)).toBeVisible()
+      await menu.getByRole("button", { name: workspace, exact: true }).click()
+      await expect(
+        ownerPage.getByRole("button", {
+          name: new RegExp(`^Switch workspace, currently ${workspace} `),
+        }),
+      ).toBeVisible()
+
+      const told = await ownerPage.request.get(`${API_ROOT}/organizations/me`)
+      expect(
+        (await told.json()).workspaces.find(
+          (one: { workspace_id: string }) => one.workspace_id === workspaceId,
+        ),
+      ).toMatchObject({ role: "admin", inherited: true })
+
+      await openPage(ownerPage, "People", "People")
+      await ownerPage.getByRole("button", { name: "Add people" }).click()
+      const dialog = ownerPage.getByRole("dialog", {
+        name: `Add people to ${workspace}`,
+      })
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(memberEmail)
+      await field.press("Enter")
+      await dialog.getByRole("button", { name: "Add", exact: true }).click()
+      const result = ownerPage.getByRole("dialog", { name: /^Added to / })
+      await expect(result.getByText("Added", { exact: true })).toBeVisible()
+      await result.getByRole("button", { name: "Done" }).click()
+      await expect(
+        tableRows(ownerPage, "People").filter({ hasText: memberEmail }),
+      ).toHaveCount(1)
+      await expect(
+        tableRows(ownerPage, "People").filter({ hasText: ownerEmail }),
+      ).toContainText("Organization owner")
+
+      // The guide needs a model to call and an organization that has sent
+      // nothing; this deployment has no provider and seeded requests.
+      await ownerPage.route(/\/usage\/count(\?|$)/, (route) =>
+        route.fulfill({ json: { total: 0 } }),
+      )
+      await ownerPage.route(/\/v1\/models\?/, (route) =>
+        route.fulfill({
+          json: { data: [{ id: "openai:gpt-4o-mini", object: "model" }] },
+        }),
+      )
+      await ownerPage.goto("/")
+      await expect(
+        ownerPage.getByRole("heading", {
+          name: "What will you use Otari for?",
+        }),
+      ).toBeVisible()
+      await context.close()
+    } finally {
+      for (const memberId of memberIds) {
+        await page.request.delete(
+          `${API_ROOT}/organizations/me/members/${memberId}`,
+          { headers: authHeaders },
+        )
+      }
+      await page.request.delete(`${API_ROOT}/workspaces/${workspaceId}`, {
+        headers: authHeaders,
+      })
     }
   })
 

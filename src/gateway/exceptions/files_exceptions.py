@@ -1,5 +1,6 @@
 from fastapi import status
 
+from gateway.core.error_codes import USER_NOT_FOUND
 from gateway.exceptions import TenancyError, TenancyNotFoundError, TenancyValidationError
 
 
@@ -17,6 +18,13 @@ class FileNotServedError(TenancyNotFoundError):
 
     def __init__(self) -> None:
         super().__init__("File not found")
+
+
+class FileOwnerNotFoundError(TenancyNotFoundError):
+    error_code = USER_NOT_FOUND
+
+    def __init__(self, user_id: str) -> None:
+        super().__init__(f"User '{user_id}' not found")
 
 
 class EmptyUploadError(TenancyValidationError):

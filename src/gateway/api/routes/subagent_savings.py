@@ -45,7 +45,7 @@ async def read_subagent_savings(
     never reported or could not be priced. The figures are estimates unless
     counted under `measured`. With no dates, the last 30 days.
     """
-    workspaces = await access.readable_workspaces(user=identity, workspace_id=workspace_id)
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     return await decisions.savings(
-        workspaces=workspaces, start_date=start_date, end_date=end_date, user_ids=user_id, bucket=bucket
+        scope=scope, start_date=start_date, end_date=end_date, user_ids=user_id, bucket=bucket
     )
