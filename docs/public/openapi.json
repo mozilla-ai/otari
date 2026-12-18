@@ -26549,7 +26549,8 @@
                   "turn.completed": "#/components/schemas/TurnCompleted",
                   "turn.failed": "#/components/schemas/TurnFailed",
                   "turn.interrupted": "#/components/schemas/TurnInterrupted",
-                  "turn.started": "#/components/schemas/TurnStarted"
+                  "turn.started": "#/components/schemas/TurnStarted",
+                  "workspace.reviewed": "#/components/schemas/WorkspaceReviewed"
                 },
                 "propertyName": "type"
               },
@@ -26601,6 +26602,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ToolCompleted"
+                },
+                {
+                  "$ref": "#/components/schemas/WorkspaceReviewed"
                 }
               ]
             },
@@ -26637,7 +26641,8 @@
           "agent.message.delta",
           "agent.message",
           "tool.started",
-          "tool.completed"
+          "tool.completed",
+          "workspace.reviewed"
         ],
         "title": "RemoteEventType",
         "type": "string"
@@ -27758,6 +27763,99 @@
         "title": "ResponsesRequest",
         "type": "object"
       },
+      "ReviewCommand": {
+        "additionalProperties": false,
+        "description": "Asks the runner for the project's Git status and diff, which arrive as ``workspace.reviewed``.\nRefused while another review of the session is on its way.",
+        "properties": {
+          "command_id": {
+            "description": "Chosen by the client. Sending the same id again returns the first result instead of a new turn.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "review",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "kind"
+        ],
+        "title": "ReviewCommand",
+        "type": "object"
+      },
+      "ReviewedFile": {
+        "additionalProperties": false,
+        "properties": {
+          "deletions": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletions"
+          },
+          "insertions": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unset for a binary or untracked file.",
+            "title": "Insertions"
+          },
+          "path": {
+            "description": "From the project's directory.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "previous_path": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where a renamed or copied file came from.",
+            "title": "Previous Path"
+          },
+          "status": {
+            "enum": [
+              "modified",
+              "added",
+              "deleted",
+              "renamed",
+              "copied",
+              "type_changed",
+              "conflicted",
+              "untracked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status"
+        ],
+        "title": "ReviewedFile",
+        "type": "object"
+      },
       "RotateMasterKeyRequest": {
         "description": "The proof a session-authenticated master-key rotation has to supply.\n\nOnly read when the caller authenticated with the dashboard session cookie. A request\ncarrying the master key is the deployment credential already, so it needs no further proof.",
         "properties": {
@@ -27965,7 +28063,8 @@
           "close",
           "approve",
           "deny",
-          "set_mode"
+          "set_mode",
+          "review"
         ],
         "title": "RunnerCommandKind",
         "type": "string"
@@ -40176,6 +40275,151 @@
           "created_at"
         ],
         "title": "WorkspacePublic",
+        "type": "object"
+      },
+      "WorkspaceReviewed": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "description": "Chosen by whoever emits the event; a resent event keeps its id.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/WorkspaceReviewedPayload"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "description": "Gapless and increasing within a session; the replay cursor.",
+            "minimum": 1.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "type": {
+            "const": "workspace.reviewed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "session_id",
+          "sequence",
+          "occurred_at",
+          "type",
+          "payload"
+        ],
+        "title": "WorkspaceReviewed",
+        "type": "object"
+      },
+      "WorkspaceReviewedPayload": {
+        "additionalProperties": false,
+        "description": "The project's Git status and its diff against ``HEAD``, as the runner read them. The paths\nand the diff are the project's content, as untrusted as agent text.",
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "command_id": {
+            "description": "The ``review`` command this answers.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "diff": {
+            "default": "",
+            "description": "Unified, without untracked files.",
+            "maxLength": 64000,
+            "title": "Diff",
+            "type": "string"
+          },
+          "diff_truncated": {
+            "default": false,
+            "title": "Diff Truncated",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "description": "A failure tag, never a message.",
+                "pattern": "^[a-z][a-z0-9_.]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the runner could not read the changes, such as ``not_a_repository``.",
+            "title": "Error"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedFile"
+            },
+            "maxItems": 200,
+            "title": "Files",
+            "type": "array"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{40,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
+          "more_files": {
+            "default": 0,
+            "description": "Changed files left out of ``files``.",
+            "minimum": 0.0,
+            "title": "More Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command_id"
+        ],
+        "title": "WorkspaceReviewedPayload",
         "type": "object"
       },
       "WorkspaceUpdate": {
@@ -65944,7 +66188,7 @@
     },
     "/api/v1/remote/sessions/{session_id}/commands": {
       "post": {
-        "description": "Queue a message, an interrupt, a close, a decision on a waiting tool call, or a mode switch for\nthe session's runner.\n\nA message is refused with 409 while a turn is running or queued, and an interrupt while none\nis. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and\neach approval takes one decision. Sending the same `command_id` again returns the first\ncommand's receipt.",
+        "description": "Queue a message, an interrupt, a close, a decision on a waiting tool call, a mode switch, or a\nreview of the project's changes for the session's runner.\n\nA message is refused with 409 while a turn is running or queued, and an interrupt while none\nis. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and\neach approval takes one decision. A `review` is refused with 409 while another is on its way;\nits answer arrives as a `workspace.reviewed` event. Sending the same `command_id` again returns\nthe first command's receipt.",
         "operationId": "remote-send_remote_command",
         "parameters": [
           {
@@ -65980,6 +66224,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SetModeCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReviewCommand"
                   }
                 ],
                 "title": "Command"

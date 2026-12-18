@@ -26,6 +26,8 @@ MAX_EVENTS_PER_BATCH = 100
 MAX_EVENTS_PER_READ = 500
 MAX_ADVERTISED = 100
 MAX_POLL_WAIT_S = 25
+MAX_REVIEWED_FILES = 200
+MAX_REVIEWED_PATH_CHARS = 1024
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 CommandId = Annotated[
@@ -106,6 +108,33 @@ class ToolStartedPayload(_Payload):
 class ToolCompletedPayload(_Payload):
     call_id: Identifier
     is_error: bool
+
+
+class ReviewedFile(_Payload):
+    path: str = Field(min_length=1, max_length=MAX_REVIEWED_PATH_CHARS, description="From the project's directory.")
+    status: Literal["modified", "added", "deleted", "renamed", "copied", "type_changed", "conflicted", "untracked"]
+    previous_path: str | None = Field(
+        default=None, max_length=MAX_REVIEWED_PATH_CHARS, description="Where a renamed or copied file came from."
+    )
+    insertions: int | None = Field(default=None, ge=0, description="Unset for a binary or untracked file.")
+    deletions: int | None = Field(default=None, ge=0)
+
+
+class WorkspaceReviewedPayload(_Payload):
+    """The project's Git status and its diff against ``HEAD``, as the runner read them. The paths
+    and the diff are the project's content, as untrusted as agent text.
+    """
+
+    command_id: CommandId = Field(description="The ``review`` command this answers.")
+    error: ErrorCode | None = Field(
+        default=None, description="Why the runner could not read the changes, such as ``not_a_repository``."
+    )
+    branch: str | None = Field(default=None, max_length=256)
+    head: str | None = Field(default=None, pattern=r"^[0-9a-f]{40,64}$")
+    files: list[ReviewedFile] = Field(default_factory=list, max_length=MAX_REVIEWED_FILES)
+    more_files: int = Field(default=0, ge=0, description="Changed files left out of ``files``.")
+    diff: str = Field(default="", max_length=MAX_TEXT_CHARS, description="Unified, without untracked files.")
+    diff_truncated: bool = False
 
 
 class _RemoteEvent(BaseModel):
@@ -209,6 +238,11 @@ class ToolCompleted(_RemoteEvent):
     payload: ToolCompletedPayload
 
 
+class WorkspaceReviewed(_RemoteEvent):
+    type: Literal[RemoteEventType.WORKSPACE_REVIEWED]
+    payload: WorkspaceReviewedPayload
+
+
 RemoteEvent = Annotated[
     SessionCreated
     | SessionReady
@@ -225,7 +259,8 @@ RemoteEvent = Annotated[
     | AgentMessageDelta
     | AgentMessage
     | ToolStarted
-    | ToolCompleted,
+    | ToolCompleted
+    | WorkspaceReviewed,
     Field(discriminator="type"),
 ]
 
@@ -272,8 +307,16 @@ class SetModeCommand(_Command):
     mode: RemoteSessionMode
 
 
+class ReviewCommand(_Command):
+    """Asks the runner for the project's Git status and diff, which arrive as ``workspace.reviewed``.
+    Refused while another review of the session is on its way.
+    """
+
+    kind: Literal[RemoteCommandKind.REVIEW]
+
+
 RemoteCommand = Annotated[
-    MessageCommand | InterruptCommand | CloseCommand | ApproveCommand | DenyCommand | SetModeCommand,
+    MessageCommand | InterruptCommand | CloseCommand | ApproveCommand | DenyCommand | SetModeCommand | ReviewCommand,
     Field(discriminator="kind"),
 ]
 

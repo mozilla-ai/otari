@@ -163,8 +163,9 @@ async def test_a_decision_from_the_gateway_answers_the_waiting_call_once(project
                 _command("approve", "cmd_approve", approval_id=approval_id),
                 _command("deny", "cmd_deny", approval_id=approval_id),
                 _command("set_mode", "cmd_plan", mode="plan"),
+                _command("review", "cmd_review"),
             ]
-        return {"cmd_approve", "cmd_deny", "cmd_plan"} <= set(gateway.acks()) and any(
+        return {"cmd_approve", "cmd_deny", "cmd_plan", "cmd_review"} <= set(gateway.acks()) and any(
             event["type"] == "turn.completed" for event in gateway.events
         )
 
@@ -174,9 +175,12 @@ async def test_a_decision_from_the_gateway_answers_the_waiting_call_once(project
     assert acks["cmd_approve"] == {"status": "done"}
     assert acks["cmd_deny"] == {"status": "failed", "error": "approval_not_pending"}
     assert acks["cmd_plan"] == {"status": "done"}
+    assert acks["cmd_review"] == {"status": "failed", "error": "not_a_repository"}
     types = [event["type"] for event in gateway.events]
     assert types.index("approval.resolved") < types.index("tool.started")
     assert "session.mode_changed" in types
+    reviewed = next(event for event in gateway.events if event["type"] == "workspace.reviewed")
+    assert reviewed["payload"] == {"command_id": "cmd_review", "error": "not_a_repository"}
 
 
 @pytest.mark.asyncio

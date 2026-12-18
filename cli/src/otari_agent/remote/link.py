@@ -189,6 +189,8 @@ class GatewayLink:
                 await self.runner.decide(session_id, command["approval_id"], approved=kind == "approve")
             elif kind == "set_mode":
                 await self.runner.set_mode(session_id, command["mode"])
+            elif kind == "review":
+                await self.runner.review(session_id, command_id=command["command_id"])
             else:
                 return "unsupported"
         except RunnerError as exc:

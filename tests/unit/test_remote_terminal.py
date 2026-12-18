@@ -32,6 +32,7 @@ class _Gateway:
         self.turn: asyncio.Task[None] | None = None
         self.decisions: dict[str, asyncio.Future[str]] = {}
         self.decided: list[dict[str, Any]] = []
+        self.review: dict[str, Any] = {"error": "not_a_repository"}
         self._record("session.created", {"agent": "fake", "project_id": "demo", "mode": "approval"})
         self._record("session.ready", {})
 
@@ -86,6 +87,8 @@ class _Gateway:
                 self.turn.cancel()
             elif body["kind"] == "close":
                 await self.record("session.closed", {})
+            elif body["kind"] == "review":
+                await self.record("workspace.reviewed", {"command_id": body["command_id"], **self.review})
             elif body["kind"] in ("approve", "deny", "set_mode"):
                 self.decided.append(body)
                 decision = self.decisions.get(body.get("approval_id", ""))
@@ -235,6 +238,56 @@ async def test_following_a_session_that_is_not_yours_stops_with_the_gateways_rea
     with pytest.raises(ClientError, match="Session not found"):
         async for _ in _client(gateway).follow("rs_other"):
             pass
+
+
+_REVIEW = {
+    "branch": "main",
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "files": [
+        {"path": "app.py", "status": "modified", "insertions": 1, "deletions": 1},
+        {"path": "new\x1b[2J.py", "status": "renamed", "previous_path": "old.py", "insertions": 0, "deletions": 0},
+        {"path": "notes.txt", "status": "untracked"},
+    ],
+    "more_files": 2,
+    "diff": "--- a/app.py\n+++ b/app.py\n-x = 1\n+x = 2\x1b]52;c;cGF5bG9hZA==\x07\n",
+    "diff_truncated": True,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_review_shows_the_files_and_the_diff_it_asked_for() -> None:
+    gateway = _Gateway()
+    gateway.review = _REVIEW
+
+    screen = await _attached(gateway, _typed("/review"))
+
+    assert screen.endswith(
+        "[review: 5 files changed on main at 0123456789ab]\n"
+        "  M app.py +1 -1\n"
+        "  R old.py -> new[2J.py +0 -0\n"
+        "  ? notes.txt\n"
+        "[and 2 more files]\n"
+        "--- a/app.py\n+++ b/app.py\n-x = 1\n+x = 2]52;c;cGF5bG9hZA==\n"
+        "[the diff stops here: it is longer than a review carries]\n"
+    )
+    assert [kind for kind, _, _ in gateway.commands] == ["review"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("review", "shown"),
+    [
+        (_REVIEW, "[review: 5 files changed on main at 0123456789ab. /review shows them]\n"),
+        ({"branch": "main", "files": [], "diff": ""}, "[review: no changes on main]\n"),
+        ({"error": "not_a_repository"}, "[the review failed: not_a_repository]\n"),
+    ],
+)
+async def test_a_review_another_client_asked_for_shows_as_one_line(review: dict[str, Any], shown: str) -> None:
+    screen = _Screen()
+
+    Transcript(screen).show({"type": "workspace.reviewed", "payload": {"command_id": "cmd_other_01", **review}})
+
+    assert screen.text == shown
 
 
 def test_agent_text_cannot_drive_the_terminal() -> None:

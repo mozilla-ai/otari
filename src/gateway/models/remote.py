@@ -80,6 +80,7 @@ class RemoteEventType(StrEnum):
     AGENT_MESSAGE = "agent.message"
     TOOL_STARTED = "tool.started"
     TOOL_COMPLETED = "tool.completed"
+    WORKSPACE_REVIEWED = "workspace.reviewed"
 
 
 class RemoteCommandKind(StrEnum):
@@ -89,6 +90,7 @@ class RemoteCommandKind(StrEnum):
     APPROVE = "approve"
     DENY = "deny"
     SET_MODE = "set_mode"
+    REVIEW = "review"
 
 
 class RunnerCommandKind(StrEnum):
@@ -103,6 +105,7 @@ class RunnerCommandKind(StrEnum):
     APPROVE = "approve"
     DENY = "deny"
     SET_MODE = "set_mode"
+    REVIEW = "review"
 
 
 class RemoteCommandStatus(StrEnum):

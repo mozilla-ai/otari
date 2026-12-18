@@ -11,12 +11,14 @@ import functools
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from otari_agent.remote import contract
 from otari_agent.remote.adapters import AgentAdapter, AgentSession
 from otari_agent.remote.process import AgentProcessError
 from otari_agent.remote.projects import Project
+from otari_agent.remote.review import ReviewError, review
 
 Sink = Callable[[str, dict[str, Any]], Awaitable[None]]
 """Takes a session id and one of its runner events, in order."""
@@ -42,6 +44,7 @@ class _Session:
     id: str
     adapter: AgentAdapter
     mode: str
+    project: Path
     agent: AgentSession | None = None
     turn_id: str | None = None
     closing: bool = False
@@ -94,7 +97,7 @@ class Runner:
         if mode is None:
             mode = contract.MODE_APPROVAL if adapter.capabilities.approvals else contract.MODE_AUTO
         _check_mode(adapter, mode)
-        session = _Session(session_id, adapter, mode)
+        session = _Session(session_id, adapter, mode, project.path)
         session.idle.set()
         self._sessions[session_id] = session
         try:
@@ -153,6 +156,23 @@ class Runner:
             await self._settle(session, contract.APPROVED)
         elif mode == contract.MODE_PLAN:
             await self._settle(session, contract.DENIED)
+
+    async def review(self, session_id: str, *, command_id: str) -> None:
+        """Reports what changed in the session's project, or why it could not, as ``workspace.reviewed``."""
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise RunnerError("unknown_session", f"session {session_id} is not running on this runner")
+        try:
+            payload = await review(session.project)
+        except ReviewError as exc:
+            await self._sink(
+                session_id,
+                contract.runner_event(contract.WORKSPACE_REVIEWED, {"command_id": command_id, "error": exc.code}),
+            )
+            raise RunnerError(exc.code, "the project's changes could not be read") from None
+        await self._sink(
+            session_id, contract.runner_event(contract.WORKSPACE_REVIEWED, {"command_id": command_id, **payload})
+        )
 
     def hosts(self, session_id: str) -> bool:
         return session_id in self._sessions

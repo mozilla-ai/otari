@@ -28,6 +28,10 @@
       "command_id": "cmd_client_0006",
       "kind": "set_mode",
       "mode": "plan"
+    },
+    {
+      "command_id": "cmd_client_0007",
+      "kind": "review"
     }
   ]
 }
