@@ -1,6 +1,7 @@
+import math
 import uuid
-from collections.abc import Collection, Iterable
-from dataclasses import replace
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 
@@ -9,6 +10,9 @@ from gateway.core.sql import utc_iso
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
+    CELL_DIMENSIONS,
+    HOUR_S,
+    CellWindow,
     Coverage,
     ReceiptRow,
     ServedTraffic,
@@ -19,6 +23,7 @@ from gateway.repositories.usage_and_telemetry import (
     UsageRollupRepository,
     UsageScope,
     hour_of,
+    reads_cells,
 )
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
@@ -36,6 +41,7 @@ from gateway.schemas.usage_and_telemetry import (
     UsageErrorCodeRow,
     UsageGroupedSeries,
     UsageGroupRow,
+    UsageSeriesPoint,
     UsageSummary,
     UsageTotals,
 )
@@ -122,6 +128,16 @@ def _task_budget(rows: Iterable[ReceiptRow], branch: str, limit: Decimal | None)
         suggested_usd=None if suggested is None else float(suggested),
         history_tasks=tasks,
     )
+
+
+@dataclass(frozen=True)
+class _SummaryParts:
+    """A summary's reads before labeling: the breakdowns capped, the series sparse."""
+
+    totals: UsageTotals
+    groups: Mapping[str, list[UsageGroupRow]]
+    errors_by_status_code: list[tuple[int | None, int]]
+    points: list[UsageSeriesPoint]
 
 
 def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
@@ -478,30 +494,28 @@ class UsageService:
         start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
         requested = _ALL_SUMMARY_DIMENSIONS if dimensions is None else {d for d in dimensions if d != "none"}
+        caps = {name: cap for name, cap in _SUMMARY_DIMENSIONS.items() if name in requested}
+        with_errors = _ERROR_TAXONOMY_DIMENSION in requested
         async with self._uow:
-            aggregates = await self._usage_logs.summary_aggregates(
-                filters,
-                scope,
-                dimensions={name: cap for name, cap in _SUMMARY_DIMENSIONS.items() if name in requested},
-            )
-            totals = aggregates.totals
+            window = await self._cell_window(filters, scope, caps)
+            if window is not None:
+                parts = await self._parts_from_cells(
+                    window, caps, bucket=bucket, with_errors=with_errors, with_series=include_series
+                )
+            else:
+                parts = await self._parts_from_rows(
+                    filters, scope, caps, bucket=bucket, with_errors=with_errors, with_series=include_series
+                )
+            totals = parts.totals
             breakdowns = {
-                name: await self._labeled(aggregates.groups.get(name, []), totals, dimension=name)
-                for name in _SUMMARY_DIMENSIONS
-                if name in requested
+                name: await self._labeled(parts.groups.get(name, []), totals, dimension=name) for name in caps
             }
             # No window reaches the status code cap, so unlike the cost breakdowns there is no fold
             # row.
-            errors_by_status_code = (
-                [
-                    UsageErrorCodeRow(status_code=code, error_class=error_class_for(code), requests=requests)
-                    for code, requests in await self._usage_logs.errors_by_status_code(
-                        filters, scope, limit=_BREAKDOWN_TOP_N
-                    )
-                ]
-                if _ERROR_TAXONOMY_DIMENSION in requested
-                else []
-            )
+            errors_by_status_code = [
+                UsageErrorCodeRow(status_code=code, error_class=error_class_for(code), requests=requests)
+                for code, requests in parts.errors_by_status_code
+            ]
             by_tool = await self._usage_logs.tool_usage(filters, scope) if _TOOL_DIMENSION in requested else []
             by_tag = (
                 _with_fold(
@@ -511,10 +525,11 @@ class UsageService:
                 if group_by_tag
                 else []
             )
-            series = []
-            if include_series:
-                points = await self._usage_logs.series(filters, scope, bucket=bucket)
-                series = dense_series(start, end, bucket, {point.bucket_start: point for point in points})
+        series = (
+            dense_series(start, end, bucket, {point.bucket_start: point for point in parts.points})
+            if include_series
+            else []
+        )
         return UsageSummary(
             start_date=start.isoformat(),
             end_date=end.isoformat(),
@@ -532,6 +547,94 @@ class UsageService:
             errors_by_status_code=errors_by_status_code,
             series=series,
         )
+
+    async def _parts_from_rows(
+        self,
+        filters: UsageFilters,
+        scope: UsageScope,
+        caps: Mapping[str, int],
+        *,
+        bucket: Bucket,
+        with_errors: bool,
+        with_series: bool,
+    ) -> _SummaryParts:
+        # The totals and every requested breakdown come back from one read (see
+        # UsageLogRepository.summary_aggregates).
+        aggregates = await self._usage_logs.summary_aggregates(filters, scope, dimensions=caps)
+        return _SummaryParts(
+            totals=aggregates.totals,
+            groups=aggregates.groups,
+            errors_by_status_code=(
+                await self._usage_logs.errors_by_status_code(filters, scope, limit=_BREAKDOWN_TOP_N)
+                if with_errors
+                else []
+            ),
+            points=await self._usage_logs.series(filters, scope, bucket=bucket) if with_series else [],
+        )
+
+    async def _parts_from_cells(
+        self, window: CellWindow, caps: Mapping[str, int], *, bucket: Bucket, with_errors: bool, with_series: bool
+    ) -> _SummaryParts:
+        groups: dict[str, list[UsageGroupRow]] = {}
+        for name, cap in caps.items():
+            rows = await self._rollup.groups(window, dimension=name)
+            if name in ("user", "api_key"):
+                rows = await self._gone_as_none(rows, dimension=name)
+            groups[name] = rows[:cap]
+        return _SummaryParts(
+            totals=await self._rollup.totals(window),
+            groups=groups,
+            errors_by_status_code=(
+                await self._rollup.errors_by_status_code(window, limit=_BREAKDOWN_TOP_N) if with_errors else []
+            ),
+            points=await self._rollup.series(window, bucket=bucket) if with_series else [],
+        )
+
+    async def _cell_window(
+        self, filters: UsageFilters, scope: UsageScope, caps: Mapping[str, int]
+    ) -> CellWindow | None:
+        """The window as cells, or None where the rollup cannot answer it as the usage log would.
+
+        The rollup keeps a user's or key's id after it is deleted, where the usage
+        log's rows lose it, so a filter or scope naming one that is gone reads the rows.
+        """
+        start, end = filters.start_date, filters.end_date
+        if start is None or end is None or not reads_cells(filters) or not caps.keys() <= CELL_DIMENSIONS.keys():
+            return None
+        coverage = await self._rollup.coverage()
+        first_hour = math.ceil(start.timestamp() / HOUR_S)
+        # The hours the rollup has not built yet are summed from the rows, as the partial hours are.
+        last_hour = min(math.floor(end.timestamp() / HOUR_S), coverage.through_hour if coverage else 0)
+        if coverage is None or coverage.from_hour > first_hour or first_hour >= last_hour:
+            return None
+        keys = [*(filters.api_key_id or []), *([scope.api_key_id] if scope.api_key_id else [])]
+        for ids, dimension in ((filters.user_id, "user"), (keys, "api_key")):
+            if ids and not set(ids) <= await self._existing(set(ids), dimension=dimension):
+                return None
+        return CellWindow(
+            filters=filters, scope=scope, start=start, end=end, first_hour=first_hour, last_hour=last_hour
+        )
+
+    async def _existing(self, ids: set[str], *, dimension: str) -> set[str]:
+        if dimension == "user":
+            return set(await self._users.aliases(ids))
+        return set(await self._keys.key_names(ids, workspace_ids=None))
+
+    async def _gone_as_none(self, rows: list[UsageGroupRow], *, dimension: str) -> list[UsageGroupRow]:
+        """Fold the groups of deleted users or keys into the group with none, as their usage rows were."""
+        existing = await self._existing({row.key for row in rows if row.key is not None}, dimension=dimension)
+        kept = [row for row in rows if row.key in existing]
+        if len(kept) == len(rows):
+            return rows
+        nobody = [row for row in rows if row.key not in existing]
+        folded = UsageGroupRow(
+            key=None,
+            # Summed as decimals, as the usage log sums them, so the fold carries no float error.
+            cost=float(sum((Decimal(str(row.cost)) for row in nobody), Decimal(0))),
+            tokens=sum(row.tokens for row in nobody),
+            requests=sum(row.requests for row in nobody),
+        )
+        return sorted([*kept, folded], key=lambda row: row.cost, reverse=True)
 
     async def grouped_series(
         self, filters: UsageFilters, scope: UsageScope, *, bucket: Bucket, group_by: SeriesGroupBy
