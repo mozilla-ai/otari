@@ -2,9 +2,58 @@ import { describe, expect, it } from "vitest"
 
 import { answeredTurn, remoteEvents } from "@/tests/remoteFixtures"
 
-import { runningTurnOf, transcriptOf } from "./sessionEvents"
+import {
+  isReviewAnswered,
+  runningTurnOf,
+  transcriptOf,
+  visible,
+} from "./sessionEvents"
 
 describe("transcriptOf", () => {
+  it("shows a review where it arrived, and a failed one as a failure", () => {
+    const events = remoteEvents([
+      { type: "session.created" },
+      { type: "session.ready" },
+      {
+        type: "workspace.reviewed",
+        payload: {
+          command_id: "cmd_review_1",
+          branch: "main",
+          files: [
+            { path: "a.py", status: "added", insertions: 3, deletions: 0 },
+          ],
+          diff: "+x = 1\n",
+        },
+      },
+      {
+        type: "workspace.reviewed",
+        payload: { command_id: "cmd_review_2", error: "not_a_repository" },
+      },
+    ])
+
+    expect(transcriptOf(events)).toEqual([
+      {
+        kind: "review",
+        key: "review-3",
+        commandId: "cmd_review_1",
+        branch: "main",
+        head: null,
+        files: [{ path: "a.py", status: "added", insertions: 3, deletions: 0 }],
+        moreFiles: 0,
+        diff: "+x = 1\n",
+        isDiffTruncated: false,
+      },
+      {
+        kind: "note",
+        key: "note-4",
+        text: "The review failed: not_a_repository",
+        isFailure: true,
+      },
+    ])
+    expect(isReviewAnswered(events, "cmd_review_2")).toBe(true)
+    expect(isReviewAnswered(events, "cmd_review_3")).toBe(false)
+  })
+
   it("shows each prompt and the agent's whole reply once", () => {
     const entries = transcriptOf(
       remoteEvents([
@@ -200,5 +249,13 @@ describe("runningTurnOf", () => {
         remoteEvents([started, { type: "turn.interrupted", turn: "turn_2" }]),
       ),
     ).toBeUndefined()
+  })
+})
+
+describe("visible", () => {
+  it("marks control characters and direction overrides, and keeps tabs and newlines", () => {
+    expect(visible("a\u202eb\u2066c\u001b[2Jd\te\nf")).toBe(
+      "a\ufffdb\ufffdc\ufffd[2Jd\te\nf",
+    )
   })
 })

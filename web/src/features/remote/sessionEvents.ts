@@ -2,6 +2,7 @@ import type {
   RemoteEvent,
   RemoteSessionMode,
   RemoteSessionState,
+  ReviewedFile,
 } from "@/client"
 
 export type ApprovalOutcome = "approved" | "denied" | "expired"
@@ -25,6 +26,17 @@ export type TranscriptEntry =
       summary: string
       /** Undefined while the call waits for a decision. */
       outcome?: ApprovalOutcome
+    }
+  | {
+      kind: "review"
+      key: string
+      commandId: string
+      branch: string | null
+      head: string | null
+      files: readonly ReviewedFile[]
+      moreFiles: number
+      diff: string
+      isDiffTruncated: boolean
     }
   | { kind: "note"; key: string; text: string; isFailure: boolean }
 
@@ -140,6 +152,25 @@ export function transcriptOf(
         settle()
         note(event, "Session closed")
         break
+      case "workspace.reviewed": {
+        const review = event.payload
+        if (review.error) {
+          note(event, `The review failed: ${review.error}`, true)
+          break
+        }
+        add({
+          kind: "review",
+          key: `review-${event.sequence}`,
+          commandId: review.command_id,
+          branch: review.branch ?? null,
+          head: review.head ?? null,
+          files: review.files ?? [],
+          moreFiles: review.more_files ?? 0,
+          diff: review.diff ?? "",
+          isDiffTruncated: review.diff_truncated ?? false,
+        })
+        break
+      }
       default:
         break
     }
@@ -169,6 +200,29 @@ const TURN_ENDS = new Set<RemoteEvent["type"]>([
   "session.failed",
   "session.closed",
 ])
+
+// Control characters and bidirectional overrides can make a file name or a
+// line of code read as something else, so a review shows each as a mark.
+const HIDDEN =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is what this pattern is for
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/** `text` with every character that could disguise it replaced by U+FFFD. */
+export function visible(text: string): string {
+  return text.replace(HIDDEN, "\ufffd")
+}
+
+/** Whether `events` hold the answer to the review sent as `commandId`. */
+export function isReviewAnswered(
+  events: readonly RemoteEvent[],
+  commandId: string,
+): boolean {
+  return events.some(
+    (event) =>
+      event.type === "workspace.reviewed" &&
+      event.payload.command_id === commandId,
+  )
+}
 
 export const STATE_LABELS: Record<RemoteSessionState, string> = {
   created: "Starting",
