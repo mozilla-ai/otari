@@ -228,10 +228,11 @@ pnpm package
 code --install-extension build/otari-remote.vsix
 ```
 
-Set **Otari Remote: Url** to your gateway, then run **Otari Remote: Sign In**
-and paste a `remote:control` key. VS Code keeps the key in its secret storage.
-As in the terminal, the key goes over plain HTTP only to the same machine:
-use https for a gateway elsewhere, or turn on **Otari Remote: Allow Http**.
+Run **Otari Remote: Connect to Gateway**. It asks for the gateway's URL and a
+`remote:control` key, checks them against the gateway, and keeps the key in VS
+Code's secret storage. As in the terminal, the key goes over plain HTTP only to
+the same machine: for a plain HTTP gateway elsewhere, Connect to Gateway asks
+before it turns on **Otari Remote: Allow Http**. Prefer https.
 
 The Otari icon in the activity bar lists your sessions. **Start Session** asks
 for the runner, project, agent, mode and model, and puts a project named like

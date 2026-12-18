@@ -1,6 +1,6 @@
 import * as vscode from "vscode"
 
-import { ApiError, encryptedOrLocal, RemoteApi } from "./api"
+import { encryptedOrLocal, gatewayUrlProblem, RemoteApi } from "./api"
 import { SessionPanel } from "./panel"
 import { MODE_DESCRIPTIONS, MODE_LABELS, STATE_LABELS, visible } from "./transcript"
 import type { Runner, Session, SessionMode, SessionState } from "./types"
@@ -32,6 +32,7 @@ class Remote implements vscode.Disposable {
   private key: string | undefined
   private sessions: Session[] = []
   private readonly tree = new SessionTree()
+  private readonly view = vscode.window.createTreeView("otariRemote.sessions", { treeDataProvider: this.tree })
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50)
   private readonly reviews = new Map<string, string>()
   private readonly reviewChanged = new vscode.EventEmitter<vscode.Uri>()
@@ -43,13 +44,14 @@ class Remote implements vscode.Disposable {
     this.disposables.push(
       this.status,
       this.reviewChanged,
-      vscode.window.registerTreeDataProvider("otariRemote.sessions", this.tree),
+      this.view,
       vscode.workspace.registerTextDocumentContentProvider(REVIEW_SCHEME, {
         onDidChange: this.reviewChanged.event,
         provideTextDocumentContent: (uri) => this.reviews.get(uri.toString()) ?? "",
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("otariRemote")) {
+          if (this.key !== undefined) this.view.description = gatewayName()
           SessionPanel.closeAll()
           void this.refresh()
         }
@@ -68,6 +70,7 @@ class Remote implements vscode.Disposable {
   async load(): Promise<void> {
     this.key = await this.context.secrets.get(KEY_SECRET)
     await vscode.commands.executeCommand("setContext", "otariRemote.signedIn", this.key !== undefined)
+    this.view.description = this.key === undefined ? undefined : gatewayName()
     clearInterval(this.timer)
     if (this.key === undefined) {
       SessionPanel.closeAll()
@@ -101,28 +104,49 @@ class Remote implements vscode.Disposable {
     return new RemoteApi(url, this.key)
   }
 
+  /** Asks for the gateway and a key, checks them against the gateway, then keeps both. */
   async signIn(): Promise<void> {
-    const key = await vscode.window.showInputBox({
-      title: "Otari Remote: Sign In",
-      prompt: "An Otari API key with the remote:control scope. It is kept in VS Code's secret storage.",
+    const config = vscode.workspace.getConfiguration("otariRemote")
+    const entered = await vscode.window.showInputBox({
+      title: "Otari Remote: Connect to Gateway (1/2)",
+      prompt: "The URL of your Otari gateway.",
+      value: config.get<string>("url", "http://localhost:8000"),
+      ignoreFocusOut: true,
+      validateInput: gatewayUrlProblem,
+    })
+    if (!entered) return
+    const url = entered.trim().replace(/\/+$/, "")
+    let allowHttp = config.get<boolean>("allowHttp", false)
+    if (!allowHttp && !encryptedOrLocal(url)) {
+      const choice = await vscode.window.showWarningMessage(
+        `${url} is plain HTTP on another machine, so your key would cross the network unencrypted.`,
+        { modal: true, detail: "Allow it only on a network you trust, such as your own Wi-Fi. Prefer https." },
+        "Allow Plain HTTP",
+      )
+      if (choice !== "Allow Plain HTTP") return
+      allowHttp = true
+    }
+    const entry = await vscode.window.showInputBox({
+      title: "Otari Remote: Connect to Gateway (2/2)",
+      prompt: `An API key with the remote:control scope on ${url}. It is kept in VS Code's secret storage.`,
       password: true,
       ignoreFocusOut: true,
     })
-    if (!key?.trim()) return
-    this.key = key.trim()
-    const api = this.api()
-    if (!api) {
-      this.key = undefined
-      return
-    }
+    const key = entry?.trim()
+    if (!key) return
     try {
-      await api.sessions()
+      await new RemoteApi(url, key).sessions()
     } catch (error) {
-      this.key = undefined
-      void vscode.window.showErrorMessage(`Could not sign in: ${messageOf(error)}`)
+      void vscode.window.showErrorMessage(`Could not connect to ${url}: ${messageOf(error)}`)
       return
     }
-    await this.context.secrets.store(KEY_SECRET, this.key)
+    // The settings first: each change refreshes with the key in hand, so it must already be this one.
+    this.key = key
+    if (allowHttp !== config.get<boolean>("allowHttp", false)) {
+      await config.update("allowHttp", allowHttp, vscode.ConfigurationTarget.Global)
+    }
+    await config.update("url", url, vscode.ConfigurationTarget.Global)
+    await this.context.secrets.store(KEY_SECRET, key)
     await this.load()
   }
 
@@ -140,7 +164,6 @@ class Remote implements vscode.Disposable {
       this.updateStatus()
     } catch (error) {
       if (!quiet) void vscode.window.showErrorMessage(`Could not read your sessions: ${messageOf(error)}`)
-      if (error instanceof ApiError && error.status === 401) await this.signOut()
     }
   }
 
@@ -299,6 +322,16 @@ class Remote implements vscode.Disposable {
 async function pick<T>(items: (vscode.QuickPickItem & { value: T })[], title: string): Promise<T | undefined> {
   if (items.length === 1) return items[0].value
   return (await vscode.window.showQuickPick(items, { title, ignoreFocusOut: true }))?.value
+}
+
+/** The configured gateway as the sessions view names it. */
+function gatewayName(): string {
+  const url = vscode.workspace.getConfiguration("otariRemote").get<string>("url", "http://localhost:8000")
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
 }
 
 function messageOf(error: unknown): string {

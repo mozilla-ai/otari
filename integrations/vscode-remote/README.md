@@ -15,12 +15,16 @@ pnpm package
 code --install-extension build/otari-remote.vsix
 ```
 
-## Sign in
+## Connect
 
-1. Set **Otari Remote: Url** to your gateway, for example `https://otari.example.com`. The default is `http://localhost:8000`.
-2. Run **Otari Remote: Sign In** and paste an API key with the `remote:control` scope. VS Code keeps it in its secret storage.
+Run **Otari Remote: Connect to Gateway**, from the Otari view or the Command Palette. It asks for:
 
-The extension sends the key over plain HTTP only to this machine. For a gateway on another machine, use https, or turn on **Otari Remote: Allow Http** if the network between you is your own.
+1. the gateway's URL, for example `https://otari.example.com` (the default is `http://localhost:8000`);
+2. an API key with the `remote:control` scope, which VS Code keeps in its secret storage.
+
+The extension checks both against the gateway before it keeps them. The Otari view shows the gateway it is connected to; run **Connect to Gateway** again from the view's `...` menu to change it, or **Disconnect** to forget the key.
+
+The key goes over plain HTTP only to this machine. For a gateway elsewhere on plain HTTP, such as one on your own Wi-Fi, Connect to Gateway asks first and then turns on **Otari Remote: Allow Http**. Prefer https.
 
 ## Use it
 

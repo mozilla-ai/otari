@@ -23,6 +23,19 @@ export function encryptedOrLocal(url: string): boolean {
   return parsed.protocol === "https:" || (parsed.protocol === "http:" && LOCAL_HOSTS.has(parsed.hostname))
 }
 
+/** Why `url` cannot be a gateway's base URL, or undefined when it can. */
+export function gatewayUrlProblem(url: string): string | undefined {
+  try {
+    const parsed = new URL(url.trim())
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password) {
+      return undefined
+    }
+  } catch {
+    // Reported below.
+  }
+  return "Enter the gateway's http or https URL, such as https://otari.example.com."
+}
+
 /** The Remote API at `baseUrl`, called with a key that has the remote:control scope. */
 export class RemoteApi {
   private readonly root: string

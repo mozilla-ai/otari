@@ -26,7 +26,7 @@
         "otariRemote.url": {
           "type": "string",
           "default": "http://localhost:8000",
-          "markdownDescription": "Base URL of the Otari gateway."
+          "markdownDescription": "Base URL of the Otari gateway. **Otari Remote: Connect to Gateway** sets it, together with your key."
         },
         "otariRemote.allowHttp": {
           "type": "boolean",
@@ -38,12 +38,12 @@
     "commands": [
       {
         "command": "otariRemote.signIn",
-        "title": "Sign In",
+        "title": "Connect to Gateway",
         "category": "Otari Remote"
       },
       {
         "command": "otariRemote.signOut",
-        "title": "Sign Out",
+        "title": "Disconnect",
         "category": "Otari Remote"
       },
       {
@@ -84,7 +84,7 @@
     "viewsWelcome": [
       {
         "view": "otariRemote.sessions",
-        "contents": "Sign in with an Otari API key that has the remote:control scope to see your sessions.\n[Sign In](command:otariRemote.signIn)",
+        "contents": "Connect to your Otari gateway with an API key that has the remote:control scope to see and start sessions.\n[Connect to Gateway](command:otariRemote.signIn)",
         "when": "!otariRemote.signedIn"
       },
       {
@@ -104,6 +104,16 @@
           "command": "otariRemote.refresh",
           "when": "view == otariRemote.sessions && otariRemote.signedIn",
           "group": "navigation"
+        },
+        {
+          "command": "otariRemote.signIn",
+          "when": "view == otariRemote.sessions && otariRemote.signedIn",
+          "group": "settings@1"
+        },
+        {
+          "command": "otariRemote.signOut",
+          "when": "view == otariRemote.sessions && otariRemote.signedIn",
+          "group": "settings@2"
         }
       ],
       "commandPalette": [

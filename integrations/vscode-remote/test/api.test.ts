@@ -1,8 +1,18 @@
 import { describe, expect, it, vi } from "vitest"
 
-import { ApiError, encryptedOrLocal, RemoteApi } from "../src/api"
+import { ApiError, encryptedOrLocal, gatewayUrlProblem, RemoteApi } from "../src/api"
 import { SessionFeed } from "../src/feed"
 import type { RemoteEvent, Session } from "../src/types"
+
+describe("gatewayUrlProblem", () => {
+  it("takes an http or https URL without credentials", () => {
+    expect(gatewayUrlProblem("https://otari.example.com")).toBeUndefined()
+    expect(gatewayUrlProblem(" http://192.168.1.20:8000/ ")).toBeUndefined()
+    expect(gatewayUrlProblem("otari.example.com")).toBeDefined()
+    expect(gatewayUrlProblem("ftp://otari.example.com")).toBeDefined()
+    expect(gatewayUrlProblem("https://user:secret@otari.example.com")).toBeDefined()
+  })
+})
 
 describe("encryptedOrLocal", () => {
   it("allows https anywhere and http only on this machine", () => {
