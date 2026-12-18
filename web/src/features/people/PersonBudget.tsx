@@ -154,7 +154,7 @@ export function PersonBudget({
       title="Spend limit"
       description="The spend limit that applies to this person."
       action={
-        target && !person.isInvited && !isReadFailed ? (
+        target && !isReadFailed ? (
           <Button onPress={() => setEditing(target)}>
             {limits.own ? "Change spend limit" : "Set spend limit"}
           </Button>
