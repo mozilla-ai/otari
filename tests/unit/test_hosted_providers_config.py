@@ -191,6 +191,14 @@ def test_a_refusal_never_quotes_a_value(entry: dict[str, Any]) -> None:
     assert KEY not in str(refused.value)
 
 
+def test_a_refused_supported_country_never_quotes_the_value() -> None:
+    with pytest.raises(ValueError) as refused:
+        parse_hosted_providers({"openai": {"api_key": KEY, "supported_countries": [KEY]}})
+
+    assert "supported_countries" in str(refused.value)
+    assert KEY not in str(refused.value)
+
+
 def test_the_key_appears_in_no_rendering_of_the_config_or_the_settings_view() -> None:
     config = _validated({"openai": {"api_key": KEY}})
 
@@ -329,3 +337,20 @@ def test_an_entry_normalizes_its_supported_countries() -> None:
 def test_an_entry_with_a_value_that_is_no_country_code_is_refused() -> None:
     with pytest.raises(ValueError, match=r"hosted_providers\.openai\.supported_countries"):
         _validated({"openai": {"api_key": KEY, "supported_countries": ["USA"]}})
+
+
+_HOSTED_EU = "hosted_providers:\n  openai-eu:\n    provider: openai\n    api_key: sk-config\n"
+
+
+def test_a_config_alias_may_target_a_configured_hosted_provider(tmp_path: Path) -> None:
+    config = _load(tmp_path, _HOSTED_EU + "aliases:\n  fast: openai-eu:gpt-4o\n")
+
+    assert config.aliases == {"fast": "openai-eu:gpt-4o"}
+
+
+def test_a_config_routing_policy_may_target_a_configured_hosted_provider(tmp_path: Path) -> None:
+    config = _load(
+        tmp_path, _HOSTED_EU + "routing:\n  policies:\n    fast:\n      select:\n        - default: openai-eu:gpt-4o\n"
+    )
+
+    assert config.routing.policies["fast"].default_target == "openai-eu:gpt-4o"

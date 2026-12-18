@@ -103,27 +103,40 @@ class NativeToolState:
         )
         self.rows[identity] = replace(previous, outcome=outcome, error_code=error_code)
 
+    def _retained(self, identity: object, *, keep: bool) -> str | None:
+        if not keep or not isinstance(identity, str) or identity not in self.rows:
+            return None
+        return identity
+
+    def _encoded(
+        self, identity: object, value: object, fields: tuple[str, ...], *, keep: bool
+    ) -> tuple[str, str] | None:
+        retained = self._retained(identity, keep=keep)
+        if retained is None:
+            return None
+        encoded = _encode_within_limit(_project(value, fields))
+        return None if encoded is None else (retained, encoded)
+
     def input(self, identity: object, value: object) -> None:
-        if self.limits.keep_input and isinstance(identity, str) and identity in self.rows and isinstance(value, str):
-            self.rows[identity] = replace(self.rows[identity], input=value[:SPAN_CONTENT_MAX_LENGTH])
+        retained = self._retained(identity, keep=self.limits.keep_input)
+        if retained is not None and isinstance(value, str):
+            self.rows[retained] = replace(self.rows[retained], input=value[:SPAN_CONTENT_MAX_LENGTH])
 
     def arguments(self, identity: object, value: object, fields: tuple[str, ...]) -> None:
-        if not self.limits.keep_input or not isinstance(identity, str) or identity not in self.rows:
-            return
-        encoded = _encode_within_limit(_project(value, fields))
+        encoded = self._encoded(identity, value, fields, keep=self.limits.keep_input)
         if encoded is not None:
-            self.input(identity, encoded)
+            self.input(*encoded)
 
     def record(self, identity: object, value: object, fields: tuple[str, ...]) -> None:
         """Keep one result as a JSON object whose trailing fields are cut to fit, so a long one is never dropped."""
-        if not self.limits.keep_output or not isinstance(identity, str) or identity not in self.rows:
-            return
-        encoded = _encode_within_limit(_project(value, fields))
+        encoded = self._encoded(identity, value, fields, keep=self.limits.keep_output)
         if encoded is not None:
-            self.rows[identity] = replace(self.rows[identity], output=encoded)
+            retained, text = encoded
+            self.rows[retained] = replace(self.rows[retained], output=text)
 
     def output(self, identity: object, records: list[object], fields: tuple[str, ...]) -> None:
-        if not self.limits.keep_output or not isinstance(identity, str) or identity not in self.rows:
+        retained = self._retained(identity, keep=self.limits.keep_output)
+        if retained is None:
             return
         parts: list[str] = []
         size = 2
@@ -143,7 +156,7 @@ class NativeToolState:
         if records and not parts:
             # "[]" would read as a search that found nothing.
             return
-        self.rows[identity] = replace(self.rows[identity], output="[" + ",".join(parts) + "]")
+        self.rows[retained] = replace(self.rows[retained], output="[" + ",".join(parts) + "]")
 
     def finalize(self) -> tuple[NativeToolObservation, ...]:
         observations = tuple(self.rows.values())

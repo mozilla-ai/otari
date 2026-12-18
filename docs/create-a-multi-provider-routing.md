@@ -167,8 +167,8 @@ When you're done, remove the `fallback-test` key. If the workspace was pinned to
 **Routing** lists each policy with its main model, its backups in order, and who
 it applies to. A policy's **Test** section shows the models a request would try,
 in order, and any left out with the reason, without sending one; see
-[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists every model your
-organization sent requests to in the last 30 days, most requested first, by
+[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists models from the
+requests you can see in the last 30 days, most requested first, by
 catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row shows:
 
 - its request count;
@@ -179,9 +179,9 @@ catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row show
 
 That order is a baseline: automatic routing can reorder it per request, and a
 key's allow-list or a missing credential can leave a provider out. A row whose
-requests named a provider or a policy opens on the API keys that sent them. An
-owner or admin sees every workspace in the organization; anyone else, the
-workspaces they belong to.
+requests named a provider or a policy opens on the API keys that sent them. The
+[key names and request counts](review-usage-and-requests.md#requests) cover
+your own requests and all requests in workspaces you manage.
 
 ## A good first production pattern
 

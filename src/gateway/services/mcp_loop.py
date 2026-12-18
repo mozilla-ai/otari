@@ -11,6 +11,7 @@ from any_llm.types.completion import (
     ChoiceDelta,
     ChunkChoice,
     CompletionTokensDetails,
+    CompletionUsage,
     PromptTokensDetails,
     ServerToolUsage,
 )
@@ -59,7 +60,7 @@ from gateway.services.tools import (
 )
 
 if TYPE_CHECKING:
-    from any_llm.types.completion import ChatCompletion, CompletionUsage
+    from any_llm.types.completion import ChatCompletion
 
     from gateway.services.traces import NativeToolCapture
 
@@ -451,6 +452,10 @@ class _ChatToolLoopStrategy:
         return acc.completion
 
     def fold_usage(self, result: ChatCompletion, acc: _ChatTotals) -> None:
+        if result.usage is None and (acc.prompt or acc.completion or acc.web_searches):
+            # A non-streamed result is settled from its usage alone, so a final round omitting usage
+            # would bill the hidden rounds as nothing.
+            result.usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
         _fold_usage(result, acc)
         if acc.tool_calls:
             setattr(result, OTARI_TOOL_CALLS_FIELD, list(acc.tool_calls))

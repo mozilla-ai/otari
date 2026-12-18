@@ -16,6 +16,7 @@ from gateway.api.deps import (
     get_log_writer,
     verify_api_key_or_master_key,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes._pipeline import record_inline_cost_settlement
@@ -98,6 +99,7 @@ async def call_embedding_provider(
 
 
 @router.post("/embeddings", openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_embedding(
     raw_request: Request,
     response: Response,

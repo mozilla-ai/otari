@@ -3,10 +3,11 @@ from typing import Annotated
 from fastapi import Depends
 
 from gateway.api.deps._base import ContainerDep, UnitOfWorkDep, get_config
-from gateway.api.deps.identity import OIDCConnectionServiceDep
+from gateway.api.deps.identity import CurrentIdentity, OIDCConnectionServiceDep
 from gateway.api.deps.organizations import MembershipOrganizationServiceDep, invitation_policy_of
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.organizations_exceptions import NoActiveOrganizationError
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
 from gateway.repositories.identity import BlockedEmailRepository
 from gateway.repositories.organizations import OrganizationRepositories
@@ -19,6 +20,7 @@ from gateway.repositories.tenancy import (
 from gateway.services.identity import EmailBlocklist
 from gateway.services.mail import Mailer
 from gateway.services.organizations import (
+    ActingMember,
     DeliveryRule,
     InvitationAcceptance,
     InvitationFactsReader,
@@ -26,6 +28,22 @@ from gateway.services.organizations import (
     Invitations,
     OrganizationClaimedDomains,
 )
+
+
+def get_acting_member(identity: CurrentIdentity) -> ActingMember:
+    """Name the caller and the organization they are acting in.
+
+    Refuses a caller whose pointer names no organization, so no handler below
+    has to answer what an invitation in no organization would mean. Whether the
+    caller holds a membership there, and one that may manage it, is the
+    invitation service's question and is asked under its own transaction.
+    """
+    if identity.active_organization_id is None:
+        raise NoActiveOrganizationError
+    return ActingMember(organization_id=identity.active_organization_id, user_id=identity.id)
+
+
+ActingMemberDep = Annotated[ActingMember, Depends(get_acting_member)]
 
 
 def build_invitation_link(uow: UnitOfWork, *, config: GatewayConfig) -> InvitationLink:
@@ -52,6 +70,7 @@ def get_invitations(
     return Invitations(
         uow,
         OrganizationRepositories.on(uow),
+        blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
         domains=OrganizationClaimedDomains(OrganizationDomainRepository(uow)),
         mailer=Mailer(config),
         policy=invitation_policy_of(config),

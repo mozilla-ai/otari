@@ -201,7 +201,7 @@ class InProcessGuardrail(Protocol):
     so it shares ``mode``/``on_unavailable`` handling.
     """
 
-    async def check(self, prompt: str, **validate_kwargs: Any) -> InProcessVerdict: ...
+    async def check(self, prompt: str, /, **validate_kwargs: Any) -> InProcessVerdict: ...
 
 
 def _tenant_endpoint_client() -> httpx.AsyncClient:

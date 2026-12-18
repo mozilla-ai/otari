@@ -277,6 +277,7 @@ __all__ = [
     "OAuthIdentityLink",
     "OIDCConnection",
     "PersonalAccessToken",
+    "RetiredMcpRefreshToken",
     "ProviderIdentity",
     "ProviderSignInRefusal",
     "is_organization_connection_provider",
@@ -332,6 +333,19 @@ class PersonalAccessToken(Base):
     # The refresh token just rotated out. Presented again, it ends the sign-in, since only a
     # copy someone else kept would still be in use.
     previous_refresh_token_hash: Mapped[str | None] = mapped_column(String(64), index=True, default=None)
+
+
+class RetiredMcpRefreshToken(Base):
+    """A refresh token an MCP sign-in already rotated out.
+
+    Presenting any of them ends that sign-in. The sign-in row keeps only the latest.
+    """
+
+    __tablename__ = "retired_mcp_refresh_token"
+    refresh_token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("personal_access_token.id", ondelete="CASCADE"), index=True
+    )
 
 
 class OAuthDynamicClient(Base):

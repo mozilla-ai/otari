@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
+from anthropic.types.beta import BetaServerToolUseBlock
 from anthropic.types.beta.beta_container import BetaContainer
 from anthropic.types.cache_creation import CacheCreation
 from anthropic.types.container import Container
@@ -1071,6 +1072,17 @@ def _tool_use_block_start(index: int, tool_id: str, name: str) -> ContentBlockSt
         type="content_block_start",
         index=index,
         content_block=cast(Any, ToolUseBlock(type="tool_use", id=tool_id, name=name, input={})),
+    )
+
+
+def _web_search_block_start(index: int, tool_id: str) -> ContentBlockStartEvent:
+    return ContentBlockStartEvent(
+        type="content_block_start",
+        index=index,
+        content_block=cast(
+            Any,
+            BetaServerToolUseBlock(type="server_tool_use", id=tool_id, name="web_search", input={}, caller=None),
+        ),
     )
 
 
@@ -2531,6 +2543,59 @@ async def test_stream_input_json_delta_accumulates_across_chunks(monkeypatch: py
     ):
         pass
     assert pool.calls == [("fetch_url", {"u": "x", "n": 3})]
+
+
+@pytest.mark.asyncio
+async def test_stream_replays_a_server_tool_input_that_arrived_as_json_deltas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider server tool's input is streamed as deltas, and the next round must see the object they built."""
+    iter_streams = iter(
+        [
+            _async_iter(
+                _msg_start_event(),
+                _web_search_block_start(0, "srvtoolu_1"),
+                _input_json_delta(0, '{"query": '),
+                _input_json_delta(0, '"otari"}'),
+                _content_block_stop(0),
+                _tool_use_block_start(1, "tu_1", "fetch_url"),
+                _input_json_delta(1, "{}"),
+                _content_block_stop(1),
+                _msg_delta_event("tool_use", output_tokens=5),
+                _msg_stop_event(),
+            ),
+            _async_iter(
+                _msg_start_event(),
+                _text_block_start(0),
+                _text_delta(0, "done"),
+                _content_block_stop(0),
+                _msg_delta_event("end_turn", output_tokens=3),
+                _msg_stop_event(),
+            ),
+        ]
+    )
+    captured_messages: list[list[dict[str, Any]]] = []
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        captured_messages.append(list(kwargs["messages"]))
+        return next(iter_streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert events
+    assistant = captured_messages[1][1]
+    assert assistant["role"] == "assistant"
+    replayed = next(block for block in assistant["content"] if block.get("type") == "server_tool_use")
+    assert replayed["input"] == {"query": "otari"}
 
 
 @pytest.mark.asyncio

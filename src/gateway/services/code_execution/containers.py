@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -134,6 +134,8 @@ class ContainerLease:
     expires_at: datetime
     hard_expires_at: datetime
     image: str | None = None
+    # The claim a resume took; releasing compares it so a lapsed claim never clears a successor's.
+    claimed_until: datetime | None = None
 
 
 class SandboxContainers(Protocol):
@@ -145,7 +147,7 @@ class SandboxContainers(Protocol):
 
     async def record(self, lease: ContainerLease) -> None: ...
 
-    async def release(self, container_id: str) -> None: ...
+    async def release(self, lease: ContainerLease) -> None: ...
 
 
 class SandboxContainerRegistry:
@@ -205,6 +207,7 @@ class SandboxContainerRegistry:
         if not self._may_read_stored_files:
             raise KeyScopeMissingError(KeyScope.FILES_READ, "resuming a held container")
         now = datetime.now(UTC)
+        until = now + timedelta(seconds=CONTAINER_CLAIM_TTL_S)
         async with self._uow:
             row = await get_container_row(self._uow, container_id)
             expired = row is not None and (row.expires_at <= now or row.hard_expires_at <= now)
@@ -217,17 +220,12 @@ class SandboxContainerRegistry:
                 and row.workspace_id == self._workspace_id
                 and row.provider == self._provider
             )
-            claimed = resumable and await claim_container_row(
-                self._uow,
-                container_id,
-                now=now,
-                until=now + timedelta(seconds=CONTAINER_CLAIM_TTL_S),
-            )
+            claimed = resumable and await claim_container_row(self._uow, container_id, now=now, until=until)
         if row is None or not resumable:
             raise ContainerNotFoundError(container_id)
         if not claimed:
             raise ContainerBusyError(container_id)
-        return _lease_from_row(row)
+        return replace(_lease_from_row(row), claimed_until=until)
 
     async def record(self, lease: ContainerLease) -> None:
         now = datetime.now(UTC)
@@ -252,9 +250,11 @@ class SandboxContainerRegistry:
         async with self._uow:
             await delete_container_rows(self._uow, [container_id])
 
-    async def release(self, container_id: str) -> None:
+    async def release(self, lease: ContainerLease) -> None:
+        if lease.claimed_until is None:
+            return
         async with self._uow:
-            await release_container_claim(self._uow, container_id)
+            await release_container_claim(self._uow, lease.container_id, claimed_until=lease.claimed_until)
 
 
 def _lease_from_row(row: SandboxContainerRow) -> ContainerLease:

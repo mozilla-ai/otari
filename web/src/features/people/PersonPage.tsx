@@ -93,9 +93,13 @@ export function PersonPage({ personId }: { personId: string }) {
   const viewerLimit = person.isInvited
     ? undefined
     : orgRoleNote(person.role, workspaceRole)
-  // Usage and sessions reach a member or viewer for their own workspaces only.
+  const managedUsageOnly =
+    !person.isOutsideView &&
+    !person.isInvited &&
+    !isManagementRole(context?.role) &&
+    person.member.organization_member_id !== context?.organization_member_id
   const hidden = person.isOutsideView ? "—" : undefined
-  const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
+  const hiddenWhy = person.isOutsideView ? "Private" : undefined
   const teams =
     !person.isInvited && isManagementRole(person.role)
       ? "Every workspace"
@@ -170,6 +174,11 @@ export function PersonPage({ personId }: { personId: string }) {
       />
       <ErrorBanner error={people.error} />
 
+      {managedUsageOnly ? (
+        <p className="text-body text-muted">
+          Usage includes only the workspaces you manage.
+        </p>
+      ) : null}
       <KpiStrip isEmpty={false} columns={hasSessions ? 5 : 4}>
         <KpiCell
           label="Spent this month"
@@ -268,9 +277,7 @@ export function PersonPage({ personId }: { personId: string }) {
       ) : (
         <p className="text-body text-muted">
           {person.isOutsideView
-            ? hasSessions
-              ? "Their models and sessions are in workspaces you are not in."
-              : "Their models are in workspaces you are not in."
+            ? "You can only see another person’s usage in workspaces you manage."
             : hasSessions
               ? "No sessions yet."
               : "No requests yet."}

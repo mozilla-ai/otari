@@ -45,6 +45,7 @@ from gateway.api.routes._pipeline import (
     HOSTED_CREDENTIAL_UNUSABLE_DETAIL,
     _elapsed_ms,
     _raise_for_unresolvable_model,
+    _unoffered_model_detail,
     log_gateway_rejection,
     request_started,
     throttle_early_rejection,
@@ -56,6 +57,7 @@ from gateway.core.error_codes import (
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    PROVIDER_NOT_CONFIGURED,
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
@@ -140,7 +142,9 @@ from gateway.services.provider_kwargs import (
     MissingCredential,
     ResolvedProvider,
     get_provider_kwargs,
+    hosted_lookup,
     missing_credential,
+    missing_declared_credential,
     org_key_slug_provider,
     require_declared_credential,
     resolve_provider_selector,
@@ -473,7 +477,9 @@ async def run_passthrough(
                 db,
                 user_id,
                 estimated_cost,
-                model=model,
+                # Freeness is priced on the resolved target once there is one, as the request is billed.
+                model=model if row_provider is None else row_model,
+                pricing_provider=row_provider,
                 strategy=config.budget_strategy,
                 counts_toward_budget=not budget_exempt,
                 scope=BudgetScopeRequest(api_key=api_key, provider_instance=row_provider),
@@ -859,6 +865,34 @@ async def run_passthrough(
         raise await _refuse(
             reservation, resolved, refused_rate.status_code, str(refused_rate.detail), **(refused_rate.headers or {})
         )
+
+    if (
+        hosted is None
+        and missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is not None
+        and not hosted_lookup(resolved.provider).own_name_only
+    ):
+        try:
+            unoffered = await _unoffered_model_detail(
+                model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
+            )
+        except asyncio.CancelledError:
+            # The disconnect can interrupt the listing's own rollback, leaving the session unusable.
+            async def recover_and_refund() -> None:
+                await db.rollback()
+                await refund_reservation(db, reservation)
+
+            await run_to_completion(recover_and_refund())
+            raise
+        if unoffered is not None:
+            raise await run_to_completion(
+                _refuse(
+                    reservation,
+                    resolved,
+                    status.HTTP_424_FAILED_DEPENDENCY,
+                    unoffered,
+                    **error_headers(PROVIDER_NOT_CONFIGURED),
+                )
+            )
 
     # The estimate is held on the organization's funds so concurrent calls cannot all pass the
     # deposit gate on the same money.
@@ -1433,6 +1467,8 @@ class DecisionQuote:
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    provider_type: str | None = None
+    """The type ``provider`` is an instance of, where its name need not say it."""
 
 
 @dataclass(frozen=True)
@@ -1524,7 +1560,7 @@ class SelectorDecision:
             self._provider, self._model = resolve_decision_provider(self._config, self._request.model)
         except UnknownDecisionProviderError as exc:
             raise DecisionUnavailableError(str(exc)) from exc
-        return DecisionQuote(provider=self._provider.name, model=self._model)
+        return DecisionQuote(provider=self._provider.name, model=self._model, provider_type=self._provider.provider)
 
     async def dispatch(self) -> DecisionOutcome[DecisionResponse]:
         if self._provider is None:
@@ -1655,7 +1691,13 @@ async def run_decision(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
     try:
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
-        ensure_provider_country(config, gate, quote.served_by or provider_name)
+        ensure_provider_country(
+            config,
+            gate,
+            quote.served_by or provider_name,
+            quote.provider_type,
+            type_decides=quote.provider_type is not None,
+        )
     except CountryNotServedError as exc:
         refused = country_not_supported(exc, quoted)
         await log_rejection(str(refused.detail), row_model=model, row_provider=provider_name, status_code=403)

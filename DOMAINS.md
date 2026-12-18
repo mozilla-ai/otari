@@ -134,6 +134,8 @@ It also keeps where each coding-agent session was working (a repository and a
 branch, as the session's hook reported them), so usage can be added up by branch.
 A context is keyed by the session's trace id and joined to usage rows when read;
 it is never written onto one.
+A branch can also carry a budget its user set: advice an agent reads to plan its
+work, which no request is checked against.
 
 ### traces
 

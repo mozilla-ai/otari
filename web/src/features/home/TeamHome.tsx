@@ -82,6 +82,7 @@ import {
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
 /** Rows shown before the rest folds behind "Show all". */
 const TOP_ROWS = 5
@@ -275,12 +276,22 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
+  const isPeopleHeld =
+    spend.reads.roster === "loading" ||
+    (!isTeam && spend.reads.usage === "loading")
+  const hasPeople =
+    isTeam ||
+    spend.reads.roster === "failed" ||
+    spend.reads.usage === "failed" ||
+    spend.hasOtherSpenders
   const hasSurface = useSurfaces()
   const cuts = CUTS.filter(
     (one) =>
+      (one.value !== "people" || hasPeople || isPeopleHeld) &&
       (one.value !== "workspaces" || hasWorkspaces) &&
       (one.value !== "tasks" || hasSurface("receipts")),
   )
+  const offered = cuts.filter((one) => one.value !== "people" || hasPeople)
   const shownCut = breakdownCut({
     chosen: cuts.find((one) => one.value === get("by"))?.value,
     roster: spend.reads.roster,
@@ -318,6 +329,7 @@ export function TeamHome({
               : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
+  const isCutHeld = isPeopleHeld && cut.value === "people"
   // A workspace's own total is the whole organization's when none is picked.
   const tableTotal =
     cut.value === "workspaces"
@@ -382,6 +394,7 @@ export function TeamHome({
           ...usageRange(window),
           bucket: "day",
           dimensions: "none",
+          include_series: "false",
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)
@@ -632,6 +645,7 @@ export function TeamHome({
               value={period}
               onChange={(next) => {
                 refreshClock()
+                rememberPeriod(next)
                 patch({ period: next })
               }}
             />
@@ -818,19 +832,19 @@ export function TeamHome({
             <h2 className="text-title">Where it went</h2>
             {/* A segmented track holds five choices at most, and a phone
               fits three at a larger text size. */}
-            {cuts.length > (isMobile ? 3 : 5) ? (
+            {offered.length > (isMobile ? 3 : 5) ? (
               <FilterSelect
                 ariaLabel="Break down by"
                 value={cut.value}
                 onChange={pickCut}
-                options={cuts}
+                options={offered}
               />
             ) : (
               <Segmented
                 label="Break down by"
                 size="md"
-                options={cuts}
-                value={shownCut ?? ""}
+                options={offered}
+                value={isCutHeld ? "" : (shownCut ?? "")}
                 onChange={pickCut}
               />
             )}
@@ -854,9 +868,13 @@ export function TeamHome({
                 key={cut.value}
                 ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
                 columns={columns}
-                rows={isLoading || shownCut === undefined ? [] : visible}
+                rows={
+                  isLoading || isCutHeld || shownCut === undefined
+                    ? []
+                    : visible
+                }
                 getRowKey={(row) => row.id}
-                isLoading={isLoading || shownCut === undefined}
+                isLoading={isLoading || isCutHeld || shownCut === undefined}
                 loadingRows={loadingRows}
                 emptyContent={
                   <EmptyMessage>

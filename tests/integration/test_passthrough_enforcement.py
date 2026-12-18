@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
@@ -243,3 +244,38 @@ def test_billable_route_unresolvable_model_returns_400(
 
     assert response.status_code == 400
     assert _UNRESOLVABLE_MODEL in response.json()["detail"]
+
+
+def test_a_free_model_through_an_alias_is_not_refused_by_a_zero_dollar_budget(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    model = "openai:text-embedding-3-small"
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.0}, headers=master_key_header)
+    assert budget.status_code == 200, budget.text
+    user = client.post(
+        f"{API_ROOT}/users",
+        json={"user_id": "alias-free-user", "budget_id": budget.json()["budget_id"]},
+        headers=master_key_header,
+    )
+    assert user.status_code == 200, user.text
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": model, "input_price_per_million": 0.0, "output_price_per_million": 0.0},
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    alias = client.post(f"{API_ROOT}/aliases", json={"name": "fast", "target": model}, headers=master_key_header)
+    assert alias.status_code == 200, alias.text
+    embedded = CreateEmbeddingResponse(
+        data=[Embedding(embedding=[0.1, 0.2], index=0, object="embedding")],
+        model="text-embedding-3-small",
+        object="list",
+        usage=Usage(prompt_tokens=10, total_tokens=10),
+    )
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock(return_value=embedded)):
+        direct = _send_embeddings(client, master_key_header, "alias-free-user")
+        aliased = _send_embeddings(client, master_key_header, "alias-free-user", model="fast")
+
+    assert direct.status_code == 200, direct.text
+    assert aliased.status_code == 200, aliased.text

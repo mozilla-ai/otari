@@ -10,6 +10,7 @@ from any_llm import LLMProvider
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
+from gateway.services import provider_kwargs
 from gateway.services.provider_kwargs import ResolvedProvider, apply_endpoint_defaults, resolve_provider_selector
 from gateway.services.providers import (
     OwnedEndpoint,
@@ -99,6 +100,15 @@ def test_a_provider_name_keeps_its_meaning_over_an_endpoint_of_that_name(monkeyp
     assert resolved.instance == "openai"
 
 
+def test_a_hosted_provider_keeps_its_name_over_an_endpoint_of_that_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_provider_endpoint_cache, "_shared", {WORKSPACE: {"acme": _endpoint()}})
+    monkeypatch.setattr(provider_kwargs, "_hosted_names", lambda name: "openai" if name == "acme" else None)
+    resolved = _resolve("acme:gpt-4o", user_id=None)
+    assert resolved.owned_endpoint is None
+    assert resolved.instance == "acme"
+    assert resolved.dispatch_model == "openai:gpt-4o"
+
+
 def test_a_keyless_endpoint_gets_the_placeholder_even_with_the_operators_env_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -175,6 +185,19 @@ def test_the_transport_refuses_a_private_destination_before_connecting() -> None
                 await transport.handle_async_request(httpx.Request("POST", "http://10.0.0.5/v1/chat/completions"))
         finally:
             await transport.aclose()
+
+    asyncio.run(go())
+
+
+def test_the_transport_serves_an_endpoint_written_as_ipv4_shorthand() -> None:
+    async def go() -> None:
+        seen: list[httpx.Request] = []
+        transport = _streaming_transport([b"{}"], seen)
+        async with httpx.AsyncClient(transport=transport) as client:
+            response = await client.post("https://16843009/v1/chat/completions", json={})
+        assert response.status_code == 200
+        assert [request.url.host for request in seen] == ["1.1.1.1"]
+        assert seen[0].headers["Host"] == "16843009"
 
     asyncio.run(go())
 

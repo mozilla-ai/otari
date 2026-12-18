@@ -43,6 +43,7 @@ from gateway.repositories.identity import (
     BlockedEmailRepository,
     DashboardSessionRepository,
     IdentityRepositories,
+    OAuthIdentityLinkRepository,
     PersonalAccessTokenRepository,
 )
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
@@ -384,6 +385,7 @@ def build_personal_access_token_service(uow: UnitOfWork) -> PersonalAccessTokenS
         DashboardSessionRepository(uow),
         OrganizationMemberRepository(uow),
         EmailBlocklist(uow, BlockedEmailRepository(uow)),
+        OAuthIdentityLinkRepository(uow),
     )
 
 

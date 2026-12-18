@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.files import FileObject
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.users_repository import UserAccessRepository
 
 
 def could_name_a_file(value: str) -> bool:
@@ -66,6 +67,10 @@ def _expired(record: FileObject, now: datetime) -> bool:
 class FileRepository(BaseRepository[FileObject, Never, Never]):
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, FileObject)
+        self._users = UserAccessRepository(uow)
+
+    async def owner_exists(self, user_id: str) -> bool:
+        return await self._users.is_live(user_id)
 
     async def add(self, record: FileObject) -> None:
         self.db.add(record)

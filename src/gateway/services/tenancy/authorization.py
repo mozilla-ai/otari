@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.core.sql import WorkspaceIds
+from gateway.core.sql import UsageScope
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.models.tenancy import MANAGEMENT_ROLES, Organization, User, Workspace
 from gateway.repositories.tenancy import (
@@ -93,6 +93,13 @@ async def require_workspace_management_access(
         raise NotAuthorizedError
 
 
+@dataclass(frozen=True)
+class VisibleWorkspaces:
+    organization_id: uuid.UUID
+    workspace_ids: frozenset[uuid.UUID]
+    whole_organization: bool = False
+
+
 class WorkspaceAccess:
     def __init__(self, db: AsyncSession, organizations: OrganizationService) -> None:
         self._db = db
@@ -103,25 +110,42 @@ class WorkspaceAccess:
             self._db, user=user, workspace_id=workspace_id, organizations=self._organizations
         )
 
-    async def readable_workspaces(self, *, user: User, workspace_id: uuid.UUID | None) -> WorkspaceIds:
-        """``workspace_id`` narrows the scope and cannot widen it; resolved per call because a
-        cached scope goes stale in the unsafe direction.
-        """
-        if workspace_id is not None:
-            organization = await self._organizations.get_active_organization_for_user(user)
-            await resolve_workspace_in_organization(
-                self._db,
-                user=user,
-                workspace_id=workspace_id,
-                organization=organization,
-                organizations=self._organizations,
-            )
-            return [workspace_id]
+    async def readable_usage(self, *, user: User, workspace_id: uuid.UUID | None) -> UsageScope:
+        visible = await resolve_visible_workspace_scope(self._db, user=user, organizations=self._organizations)
+        organization_id = visible.organization.id
+        if visible.workspace_ids is None:
+            if workspace_id is None:
+                return UsageScope(workspaces=ids_in_organization(organization_id))
+            if await WorkspaceRepository(self._db).get_organization_id(workspace_id) != organization_id:
+                raise WorkspaceNotFoundError(workspace_id)
+            return UsageScope(workspaces=[workspace_id])
 
-        scope = await resolve_visible_workspace_scope(self._db, user=user, organizations=self._organizations)
-        if scope.sees_every_workspace:
-            return ids_in_organization(scope.organization.id)
-        return scope.workspace_ids or []
+        workspaces = visible.workspace_ids
+        if workspace_id is not None:
+            if workspace_id not in workspaces:
+                raise WorkspaceNotFoundError(workspace_id)
+            workspaces = [workspace_id]
+        return await self._member_usage(user_id=user.id, organization_id=organization_id, workspaces=workspaces)
+
+    async def usage_for_visible_workspaces(self, *, user_id: uuid.UUID, visible: VisibleWorkspaces) -> UsageScope:
+        if visible.whole_organization:
+            return UsageScope(workspaces=visible.workspace_ids)
+        return await self._member_usage(
+            user_id=user_id, organization_id=visible.organization_id, workspaces=visible.workspace_ids
+        )
+
+    async def _member_usage(
+        self, *, user_id: uuid.UUID, organization_id: uuid.UUID, workspaces: Collection[uuid.UUID]
+    ) -> UsageScope:
+        """Only pass workspaces the caller's active membership grants."""
+        managed = await WorkspaceMemberRepository(self._db).get_workspace_ids_for_user(
+            user_id=user_id, organization_id=organization_id, roles=MANAGEMENT_ROLES
+        )
+        return UsageScope(
+            workspaces=workspaces,
+            reader_id=str(user_id),
+            managed_workspaces=frozenset(managed).intersection(workspaces),
+        )
 
     async def require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None:
         await require_workspace_management_access(
@@ -137,7 +161,8 @@ class WorkspaceAccess:
         self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
     ) -> None:
         """Locks organization, identity, workspace in the order account deletion takes them, so a
-        credential write and a deletion run one after the other.
+        credential write and a deletion run one after the other. An inactive organization
+        membership is refused outright: suspension leaves the workspace row active.
         """
         await self._organizations.organizations.lock(organization_id)
         await self._organizations.users.lock(user_id)
@@ -147,7 +172,10 @@ class WorkspaceAccess:
             raise WorkspaceNotFoundError(workspace_id)
         if user_id not in await self._organizations.users.get_active_ids([user_id]):
             raise NotAuthorizedError
-        if await self._organizations.members.active_role(organization_id, user_id) in MANAGEMENT_ROLES:
+        organization_role = await self._organizations.members.active_role(organization_id, user_id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role in MANAGEMENT_ROLES:
             return
         membership = await WorkspaceMemberRepository(self._db).get_active_by_workspace_and_user(workspace_id, user_id)
         if membership is None or membership.role not in MANAGEMENT_ROLES:

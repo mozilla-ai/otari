@@ -235,6 +235,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-tasks/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Task Budget
+         * @description What the calling key's user means to spend on a branch, and what they have spent on it.
+         *
+         *     `otari hook` shows the answer to the agent working on the branch, so it can
+         *     plan inside the budget. The budget is the one the user set, else what three
+         *     of four of their other branches in the repository cost at most, once five
+         *     of them have a cost. It is advice: no request is refused for it. It takes an
+         *     API key, never the master key, which has no user to own a budget.
+         */
+        get: operations["receipts-read_task_budget"];
+        /**
+         * Set Task Budget
+         * @description Set what the calling key's user means to spend on a branch, or remove it with a null `limit_usd`.
+         *
+         *     Answers the budget then in force. A branch needs no session yet: the budget
+         *     can be set before the work starts.
+         */
+        put: operations["receipts-set_task_budget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-telemetry": {
         parameters: {
             query?: never;
@@ -2790,12 +2823,43 @@ export interface paths {
         put?: never;
         /**
          * Accept Invitation
-         * @description Accept a pending invitation, resolving it to an active membership and optionally setting a first password.
+         * @description Join the organization this invitation offers, as the signed-in caller.
          *
-         *     Setting a first password makes the account usable for the first time, so it
-         *     is reported to ``GrowthSignalPort`` as a signup.
+         *     The link works once. Answers 403 where the caller does not hold the invited
+         *     address, and where the organization admits members only through its own
+         *     connection. Answers 404 for a link that opens nothing.
+         *
+         *     Not throttled with the two public routes: a caller with no session is
+         *     refused before anything here is read, so this is no token oracle, and the
+         *     sign-in budget is not the one to spend on an authenticated request.
          */
         post: operations["invitations-accept_invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invitations/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline Invitation
+         * @description Decline an invitation, which stops its link working.
+         *
+         *     The inviting organization is not told. Its admins go on seeing the
+         *     invitation as pending until its deadline passes, and may give it a fresh
+         *     link, which the invitee is free to decline again.
+         *
+         *     Answers 404 for a link that opens nothing, on the terms the preview does.
+         */
+        post: operations["invitations-decline_invitation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2813,11 +2877,11 @@ export interface paths {
         put?: never;
         /**
          * Validate Invitation
-         * @description Look up a pending invitation by its token, for the accept page to render before committing.
+         * @description Read what an invitation offers, for the page to render before its holder decides.
          *
-         *     A ``POST`` with the token in the body, not a ``GET`` with it in the URL:
-         *     the token is a bearer credential, and a URL path is what an access log or
-         *     an intermediate proxy routinely retains.
+         *     Answers 404 for a link that opens nothing, which is the one answer a link
+         *     that was never valid, has lapsed, was canceled or was declined all get, so
+         *     its holder learns which from none of them.
          */
         post: operations["invitations-validate_invitation"];
         delete?: never;
@@ -3945,9 +4009,8 @@ export interface paths {
          *     such a request tries them before automatic selection reorders it, each with
          *     its input price for this organization and who runs the built-in tools on it,
          *     beside its traffic: how many requests a backup served, and how many named one
-         *     offering or a policy instead, by API key and provider. The traffic is the
-         *     workspaces the caller may see in their active organization, by the rule the
-         *     organization's usage reads use.
+         *     offering or a policy instead, by API key and provider. The counts and keys
+         *     cover the caller's own requests and all requests in workspaces they manage.
          */
         get: operations["routing-list_automatic_fallbacks"];
         put?: never;
@@ -4786,22 +4849,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Active Organization Member Invitations
+         * @description List the unanswered invitations of the caller's active organization, oldest first.
+         *
+         *     Organization owners and admins only. An invitation stays listed once its
+         *     deadline has passed, so an admin can see what lapsed and give it a fresh
+         *     link.
+         *
+         *     ``resend`` answers this caller rather than the organization: the owner-only
+         *     rule reads the caller's role, so one answer does not serve two callers.
+         */
+        get: operations["organizations-list_active_organization_member_invitations"];
         put?: never;
         /**
          * Invite Active Organization Member
-         * @description Invite an address to the caller's active organization by email.
+         * @description Invite an address to the caller's active organization. Organization owners and admins only.
          *
-         *     Organization owners and admins only. The membership lands ``invited``
-         *     rather than ``active``: it becomes active once the recipient accepts
-         *     (``POST /api/v1/invitations/accept``). When the email did not go out
-         *     (``mail_sent`` is false: mail is not configured, the send failed, or the
-         *     invitation mail limit was reached), the response carries the accept link so
-         *     the caller can share it themselves, except under
-         *     ``open_signup`` to a caller who is not a deployment operator, whose invitee
-         *     accepts from their pending invitations once signed in. An address whose
-         *     invitation is still pending is refused; reissue that invitation to send a
-         *     new link.
+         *     Nothing is recorded against the address until it answers: the invitation is
+         *     the whole record, and the membership is written when the invitee joins
+         *     (``POST /api/v1/invitations/accept``).
+         *
+         *     ``accept_link`` is carried only where this deployment cannot send the link
+         *     to the invitee, for the caller to hand over themselves. The response says
+         *     nothing about whether a message arrived, because no sender can.
+         *
+         *     An address this organization has already invited is refused. Send that
+         *     invitation again instead.
          */
         post: operations["organizations-invite_active_organization_member"];
         delete?: never;
@@ -4823,13 +4897,10 @@ export interface paths {
          * Bulk Invite Active Organization Members
          * @description Invite several addresses to the caller's active organization at once.
          *
-         *     Organization owners and admins only. Every address gets the same role and
-         *     workspace assignments. Each one is checked as ``POST /me/member-invitations``
-         *     would check it, and an address that is refused lands in ``failed`` with the
-         *     reason rather than failing the request, so the answer is 200 even when some
-         *     or all were refused. Each invited entry carries its own ``mail_sent``, and
-         *     its accept link when that is false, on the terms ``POST /me/member-invitations``
-         *     returns one.
+         *     Organization owners and admins only. Every address is offered the same role
+         *     and the same workspaces. An address that is refused lands in ``refused``
+         *     with its reason rather than failing the request, so the answer is 200 even
+         *     where every one of them was refused.
          */
         post: operations["organizations-bulk_invite_active_organization_members"];
         delete?: never;
@@ -4849,19 +4920,19 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Revoke Active Organization Member Invitation
-         * @description Revoke an unaccepted invitation, pending or expired. Organization owners and admins only.
+         * Cancel Active Organization Member Invitation
+         * @description Cancel an unanswered invitation, within its deadline or past it. Organization owners and admins only.
          *
-         *     Suspends the paired membership rather than deleting it, the same as
-         *     removing an active member: re-inviting the same address later revives it.
+         *     The link stops working. Nothing is left behind, so the same address can be
+         *     invited again.
          */
-        delete: operations["organizations-revoke_active_organization_member_invitation"];
+        delete: operations["organizations-cancel_active_organization_member_invitation"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/organizations/me/member-invitations/{invitation_id}/reissue": {
+    "/api/v1/organizations/me/member-invitations/{invitation_id}/resend": {
         parameters: {
             query?: never;
             header?: never;
@@ -4871,15 +4942,15 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Reissue Active Organization Member Invitation
-         * @description Give a pending or expired invitation a new accept link. Organization owners and admins only.
+         * Resend Active Organization Member Invitation
+         * @description Send an invitation again, with a fresh link and a fresh deadline. Organization owners and admins only.
          *
-         *     The old link stops working. The new one is emailed as an invitation is, and
-         *     returned in ``accept_link`` when it was not, on the terms
-         *     ``POST /me/member-invitations`` returns one. Where the link was neither emailed
-         *     nor returned, the invitee accepts from their pending invitations once signed in.
+         *     The old link stops working. How many times an invitation may be sent again,
+         *     and how long the caller waits between sends, are the organization's own
+         *     limits, and the list says which of them stops a resend before the caller
+         *     asks for one.
          */
-        post: operations["organizations-reissue_active_organization_member_invitation"];
+        post: operations["organizations-resend_active_organization_member_invitation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5007,100 +5078,6 @@ export interface paths {
          * @description Drop the organization's override of a model. Organization owners and admins only.
          */
         delete: operations["model-overrides-clear_organization_model_override"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/organizations/me/pending-memberships": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Caller Pending Memberships
-         * @description List the organization invitations still awaiting the caller.
-         *
-         *     The invitee's side of the invitation flow, where ``/me/member-invitations``
-         *     is the admin's. Not to be confused with ``GET /me/memberships``, which
-         *     lists the organizations the caller is already an active member of and
-         *     deliberately omits an ``invited`` one.
-         *
-         *     Takes no token, unlike ``/api/v1/invitations/*``: those are public because the
-         *     recipient of an emailed link holds nothing else to prove anything with,
-         *     while this caller is authenticated as the addressee and the membership's
-         *     own ``user_id`` is what scopes the answer. An invitation whose deadline has
-         *     passed is omitted rather than listed as unactionable.
-         */
-        get: operations["organizations-list_caller_pending_memberships"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/organizations/me/pending-memberships/{organization_member_id}/accept": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Accept Caller Pending Membership
-         * @description Accept an invitation addressed to the caller, resolving it to an active membership.
-         *
-         *     Does the same work as ``POST /api/v1/invitations/accept``, including the
-         *     workspace assignments parked at invite time. Addressed by membership id
-         *     rather than by token: the caller is already the addressee, so a token would
-         *     add nothing their session does not carry. It answers the membership alone,
-         *     because the next step that route carries is for a visitor whose only
-         *     credential is a link.
-         *
-         *     Idempotent for any membership the caller already holds ``active``, which is
-         *     what two clicks before the list refreshes produces: it answers that
-         *     membership's organization and role rather than a 404 for an action that
-         *     worked. Deliberately not narrowed to memberships that got there by
-         *     accepting, which would cost a lookup to tell the two apart and answer a
-         *     caller nothing they cannot already read from ``GET /me/memberships``.
-         *
-         *     Answers 404 for a membership that is not the caller's own, whether or not
-         *     it exists, and for one of theirs that is neither ``active`` nor holding an
-         *     invitation. An invitation that has lapsed answers 400.
-         */
-        post: operations["organizations-accept_caller_pending_membership"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/organizations/me/pending-memberships/{organization_member_id}/decline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Decline Caller Pending Membership
-         * @description Decline an invitation addressed to the caller.
-         *
-         *     Lands the pair where a revoke does: the invitation cancelled and the
-         *     membership suspended rather than deleted, which is what stops the emailed
-         *     link from later reviving a declined invitation. A future invite to the same
-         *     address revives the membership.
-         */
-        post: operations["organizations-decline_caller_pending_membership"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5506,9 +5483,38 @@ export interface paths {
          *     session, usage imported from elsewhere, and sessions that reported nothing
          *     are in no receipt, so the receipts need not add up to the spend. With no
          *     dates, the last 30 days. `has_more` says a further page follows this one.
+         *
+         *     `with_budget` adds the caller's own budget to each branch they worked on or
+         *     set a budget for, whoever else the row counts. A budget counts the caller's
+         *     spend on the branch as far back as reports are kept, so it need not match
+         *     the row's cost.
          */
         get: operations["receipts-list_receipts"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/receipts/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Own Task Budget
+         * @description Set what the caller means to spend on one of their own branches, or remove it with a null `limit_usd`.
+         *
+         *     The budget is the caller's alone: nobody sets one for someone else. It is
+         *     kept in the workspace the caller last reported the branch in, which is
+         *     where their agent reads it.
+         */
+        put: operations["receipts-set_own_task_budget"];
         post?: never;
         delete?: never;
         options?: never;
@@ -6152,6 +6158,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/usage/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Usage Cost
+         * @description Total cost over the same bounded window and visible requests as the organization summary.
+         */
+        get: operations["organization-usage-organization_usage_cost"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/usage/count": {
         parameters: {
             query?: never;
@@ -6215,11 +6241,11 @@ export interface paths {
          * Organization Usage Summary
          * @description Aggregate spend, tokens and request volume for the caller's organization.
          *
-         *     The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-         *     aggregation over a narrower row set: the same bounded window, the same
-         *     breakdowns, the same ``dimensions`` selector for paying only for the passes a
-         *     caller reads. The breakdown by user names the people inside the caller's own
-         *     scope, which is the roster they can already read.
+         *     Organization owners and admins see all usage in the organization. Everyone
+         *     else sees their own usage across their workspaces plus all other usage in
+         *     workspaces where they are an owner or admin. Members and viewers see only
+         *     their own usage in each workspace they do not manage. The same scope applies
+         *     to the log, count, series and user and API key breakdowns.
          */
         get: operations["organization-usage-organization_usage_summary"];
         put?: never;
@@ -10604,61 +10630,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** AcceptInvitationRequest */
-        AcceptInvitationRequest: {
-            /**
-             * Full Name
-             * @description Filled in only if not already set.
-             */
-            full_name?: string | null;
-            /**
-             * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
-             * @default false
-             */
-            ip_consent: boolean;
-            /**
-             * Password
-             * @description Sets the invited identity's password in the same step, where the preview answered a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was emailed or an admin handed it over.
-             */
-            password?: string | null;
-            /**
-             * Terms Accepted
-             * @description Whether the caller accepted this deployment's terms.
-             * @default false
-             */
-            terms_accepted: boolean;
-            /** Token */
-            token: string;
-        };
         /**
-         * AcceptInvitationResultPublic
-         * @description What accepting through the link produced, and what it leaves the invitee to do.
-         *
-         *     No session and no token: ``next_step`` is the whole of what comes next.
+         * AcceptedInvitationPublic
+         * @description What an invitee joined, for the page that confirmed it.
          */
-        AcceptInvitationResultPublic: {
-            /** @description What the invited address does now that it has accepted. */
-            next_step: components["schemas"]["InvitationNextStep"];
-            /** Organization Name */
-            organization_name: string;
-            /** Role */
-            role: string;
+        AcceptedInvitationPublic: {
             /**
-             * Ways In
-             * @description What this deployment offers instead, where next_step names them, as the preview's ways_in says.
+             * Organization Id
+             * Format: uuid
+             * @description The organization they joined.
              */
-            ways_in: ("provider" | "password_reset")[];
-        };
-        /**
-         * AcceptedMembershipPublic
-         * @description The membership an accepted invitation produced.
-         */
-        AcceptedMembershipPublic: {
-            /** Organization Name */
+            organization_id: string;
+            /**
+             * Organization Name
+             * @description Its name.
+             */
             organization_name: string;
-            /** Role */
-            role: string;
+            /**
+             * Role
+             * @description The role they hold in it.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member" | "viewer";
         };
         /**
          * AcceptedSnapshotResponse
@@ -12347,16 +12340,22 @@ export interface components {
             vendor: string;
         };
         /**
-         * BulkInvitationFailurePublic
-         * @description An address the bulk invite could not invite, and why.
+         * BulkInvitationsPublic
+         * @description What inviting several addresses produced: every address submitted, in one of the two lists.
+         *
+         *     Both lists keep the order the addresses were given in.
          */
-        BulkInvitationFailurePublic: {
-            /** Code */
-            code?: string | null;
-            /** Detail */
-            detail: string;
-            /** Email */
-            email: string;
+        BulkInvitationsPublic: {
+            /**
+             * Issued
+             * @description The addresses that were invited.
+             */
+            issued: components["schemas"]["IssuedInvitationPublic"][];
+            /**
+             * Refused
+             * @description The addresses that were not, each with its reason.
+             */
+            refused: components["schemas"]["RefusedAddressPublic"][];
         };
         /**
          * BulkInviteOrganizationMembersRequest
@@ -12373,16 +12372,6 @@ export interface components {
             role: "owner" | "admin" | "member" | "viewer";
             /** Workspace Assignments */
             workspace_assignments?: components["schemas"]["WorkspaceAssignmentRequest"][] | null;
-        };
-        /**
-         * BulkInviteOrganizationMembersResultPublic
-         * @description What a bulk invite produced: one entry per submitted address, repeats included, in one of the two lists.
-         */
-        BulkInviteOrganizationMembersResultPublic: {
-            /** Failed */
-            failed: components["schemas"]["BulkInvitationFailurePublic"][];
-            /** Invited */
-            invited: components["schemas"]["InviteOrganizationMemberResultPublic"][];
         };
         /**
          * CacheRates
@@ -17351,48 +17340,107 @@ export interface components {
             total: number;
         };
         /**
-         * InvitationNextStep
-         * @description What an invitee does to get in, as Otari decides it.
+         * InvitationFactsPublic
+         * @description What the holder of an invitation link is told before they decide.
          *
-         *     The members are exclusive and cover every pending invitation.
-         *     ``set_password`` means accepting may choose this address's first password.
-         *     ``sign_in`` means the address's credentials open a session.
-         *     ``verify_email`` means a password chosen at signup is waiting on a verification link this deployment can deliver.
-         *     ``use_another_way_in`` means none of those hold, and ``ways_in`` says what this deployment offers instead.
+         *     Deliberately narrow: it answers a visitor whose only credential is the token, so it says
+         *     nothing about whether the invited address holds an account anywhere.
+         */
+        InvitationFactsPublic: {
+            /**
+             * Invited Email
+             * @description The address this invitation was sent to.
+             */
+            invited_email: string;
+            /**
+             * Inviter Email
+             * @description The address of whoever invited them, where that account is active and has proven it.
+             */
+            inviter_email: string | null;
+            /**
+             * Inviter Name
+             * @description The name of whoever invited them, where their account has one.
+             */
+            inviter_name: string | null;
+            /**
+             * Organization Name
+             * @description The organization they are invited to join.
+             */
+            organization_name: string;
+            /**
+             * Proven Domains
+             * @description The email domains this organization has proven.
+             */
+            proven_domains: string[];
+            /**
+             * Role
+             * @description The role they hold in the organization once they join.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member" | "viewer";
+            /**
+             * Workspace Names
+             * @description The workspaces they join, A to Z.
+             */
+            workspace_names: string[];
+        };
+        /**
+         * InvitationResendPublic
+         * @description Whether the caller may resend an invitation, and what stops them where they may not.
+         */
+        InvitationResendPublic: {
+            /**
+             * Available At
+             * @description When a resend becomes available. Carried only alongside a refusal of 'too_soon'.
+             */
+            available_at: string | null;
+            /** @description Why a resend is unavailable to this caller, or null where it is offered. */
+            refusal: components["schemas"]["ResendRefusal"] | null;
+        };
+        /**
+         * InvitationState
+         * @description The state an invitation is shown in, to the organization's own admin.
          *
-         *     NOTE: ``ways_in`` is filled only for ``use_another_way_in`` and ``verify_email``.
-         *     The other two leave it empty.
+         *     NOTE: This is not whether the invitation can be accepted.
+         *     A declined invitation is still shown as pending.
          * @enum {string}
          */
-        InvitationNextStep: "set_password" | "sign_in" | "use_another_way_in" | "verify_email";
+        InvitationState: "expired" | "pending";
         /**
-         * InvitationPreviewPublic
-         * @description What an unauthenticated visitor sees before committing to accept.
+         * InvitationTokenRequest
+         * @description The body of every request that names an invitation by its link.
          *
-         *     Deliberately narrow: the address it was sent to, the organization's name,
-         *     the role on offer, and what to do next.
-         *     The token is the caller's only credential here, not a session, so this
-         *     carries nothing that identifies who sent it or any other member.
+         *     One shape for reading, accepting and declining, because the token is the
+         *     whole of what each of them takes.
+         *
+         *     A ``POST`` with the token in the body rather than a ``GET`` with it in the
+         *     URL: the token is a bearer-style credential, and a URL is one a proxy or an
+         *     access log routinely retains, which a request body is not.
          */
-        InvitationPreviewPublic: {
-            /** Email */
-            email: string;
+        InvitationTokenRequest: {
             /**
-             * Expires At
-             * Format: date-time
+             * Token
+             * @description The token from the invitation link.
              */
-            expires_at: string;
-            /** @description What the invited address does to get in. Accept refuses a password unless this is 'set_password'. */
-            next_step: components["schemas"]["InvitationNextStep"];
-            /** Organization Name */
-            organization_name: string;
-            /** Role */
-            role: string;
+            token: string;
+        };
+        /**
+         * InvitationWorkspacePublic
+         * @description One workspace an invitation offers membership in, and the role it grants there.
+         */
+        InvitationWorkspacePublic: {
             /**
-             * Ways In
-             * @description What this deployment offers instead, where next_step names them: 'provider' (sign in with Google or GitHub) and 'password_reset' (choose a password with "Forgot your password?"). Empty for the other steps, and empty where the deployment offers neither, in which case whoever administers it has to help.
+             * Role
+             * @description The role the invitee holds in this workspace once they join.
+             * @enum {string}
              */
-            ways_in: ("provider" | "password_reset")[];
+            role: "owner" | "admin" | "member" | "viewer";
+            /**
+             * Workspace Id
+             * Format: uuid
+             * @description The workspace the invitee joins.
+             */
+            workspace_id: string;
         };
         /**
          * InviteOrganizationMemberRequest
@@ -17414,56 +17462,22 @@ export interface components {
             workspace_assignments?: components["schemas"]["WorkspaceAssignmentRequest"][] | null;
         };
         /**
-         * InviteOrganizationMemberResultPublic
-         * @description What issuing an invitation produces, and whether the email actually went out.
+         * IssuedInvitationPublic
+         * @description An invitation as it was just issued or sent again.
          */
-        InviteOrganizationMemberResultPublic: {
+        IssuedInvitationPublic: {
             /**
              * Accept Link
-             * @description The link to share with the invitee yourself, set only when mail_sent is false. A delivered link goes to the invitee's mailbox alone, so the inviter cannot open it as them. Where open_signup is on it is never set for an inviter who is not a deployment operator: the invitee accepts from their pending invitations once signed in, and one who has no way to sign in yet can get a password link from a deployment operator.
+             * @description The link to hand the invitee, carried only where this deployment cannot send it to them. Null otherwise, and never an answer to whether a message arrived.
              */
-            accept_link?: string | null;
+            accept_link: string | null;
             /**
-             * Created At
-             * Format: date-time
+             * Email
+             * @description The address the invitation is for.
              */
-            created_at: string;
-            /** Email */
             email: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /**
-             * Invitation Id
-             * Format: uuid
-             */
-            invitation_id: string;
-            /**
-             * Mail Limited
-             * @description Whether the email was held back because the organization or the address reached its invitation mail limit for the day. Share the link yourself, or reissue the invitation later to email a new one.
-             * @default false
-             */
-            mail_limited: boolean;
-            /**
-             * Mail Sent
-             * @description Whether the invitation email was actually dispatched. False when mail is not configured, the send itself failed, or mail_limited.
-             */
-            mail_sent: boolean;
-            /**
-             * Organization Member Id
-             * Format: uuid
-             */
-            organization_member_id: string;
-            /** Role */
-            role: string;
-            /**
-             * Status
-             * @default invited
-             * @constant
-             */
-            status: "invited";
+            /** @description The invitation itself, as the list carries it. */
+            invitation: components["schemas"]["OrganizationInvitationPublic"];
         };
         /**
          * JudgeVerdictRequest
@@ -20831,6 +20845,66 @@ export interface components {
             data: components["schemas"]["OrganizationGuardrailPublic"][];
         };
         /**
+         * OrganizationInvitationPublic
+         * @description One unanswered invitation, as the organization that sent it sees it.
+         */
+        OrganizationInvitationPublic: {
+            /**
+             * Created At
+             * Format: date-time
+             * @description When the invitation was first issued.
+             */
+            created_at: string;
+            /**
+             * Email
+             * @description The address the invitation was sent to.
+             */
+            email: string;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the invitation stops being acceptable.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The invitation, for canceling or resending it.
+             */
+            id: string;
+            /** @description Whether this caller may resend this invitation. */
+            resend: components["schemas"]["InvitationResendPublic"];
+            /**
+             * Role
+             * @description The role the invitee holds in the organization once they join.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member" | "viewer";
+            /** @description Whether the invitation is still within its deadline. */
+            state: components["schemas"]["InvitationState"];
+            /**
+             * Workspaces
+             * @description The workspaces the invitation offers.
+             */
+            workspaces: components["schemas"]["InvitationWorkspacePublic"][];
+        };
+        /**
+         * OrganizationInvitationsPublic
+         * @description A page of an organization's unanswered invitations.
+         */
+        OrganizationInvitationsPublic: {
+            /**
+             * Count
+             * @description How many unanswered invitations the organization has in all.
+             */
+            count: number;
+            /**
+             * Data
+             * @description The invitations on this page.
+             */
+            data: components["schemas"]["OrganizationInvitationPublic"][];
+        };
+        /**
          * OrganizationMcpServerLimit
          * @description The organization's limit on one workspace's callers of one of its servers.
          */
@@ -21537,64 +21611,6 @@ export interface components {
              * @description Whether POST /api/v1/auth/session has stopped accepting the master key as a dashboard login. True once the operator identity has a password, which is what claiming the deployment means; a member setting their own password leaves an unclaimed deployment on the master key. Either way the master key stays the credential for the management API.
              */
             master_key_sign_in_retired: boolean;
-        };
-        /**
-         * PendingOrganizationInvitationPublic
-         * @description One invitation waiting on the caller, as their own inbox lists it.
-         *
-         *     The authenticated counterpart to ``InvitationPreviewPublic``, and wider
-         *     than it on purpose: that one answers a visitor whose only credential is
-         *     the token, so it carries nothing it does not strictly need, while this one
-         *     answers the addressee's own session and can name the ids its accept and
-         *     decline calls take.
-         *
-         *     ``organization_member_id`` is what those two calls address, not
-         *     ``invitation_id``: the membership is the row that outlives a revoke and a
-         *     re-invite (each round mints a fresh ``Invitation`` against the same
-         *     membership), so a client holding a list from a moment ago names something
-         *     still resolvable rather than a token-shaped id that has since been
-         *     superseded. ``invitation_id`` rides along for the roster's sake, since
-         *     ``ActiveOrganizationMemberPublic`` carries the same field.
-         */
-        PendingOrganizationInvitationPublic: {
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /** Email */
-            email: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /**
-             * Invitation Id
-             * Format: uuid
-             */
-            invitation_id: string;
-            /**
-             * Organization Id
-             * Format: uuid
-             */
-            organization_id: string;
-            /**
-             * Organization Member Id
-             * Format: uuid
-             */
-            organization_member_id: string;
-            /** Organization Name */
-            organization_name: string;
-            /** Role */
-            role: string;
-        };
-        /** PendingOrganizationInvitationsPublic */
-        PendingOrganizationInvitationsPublic: {
-            /** Count */
-            count: number;
-            /** Data */
-            data: components["schemas"]["PendingOrganizationInvitationPublic"][];
         };
         /**
          * PinnedTrafficPublic
@@ -22912,6 +22928,8 @@ export interface components {
         Receipt: {
             /** Branch */
             branch: string;
+            /** @description The caller's own budget for the branch, when `with_budget` asked and it is theirs. */
+            budget?: components["schemas"]["TaskBudget"] | null;
             /** Cost */
             cost: number;
             /** First Activity */
@@ -23044,6 +23062,27 @@ export interface components {
              * @description Number of encrypted keys left untouched because they could not be decrypted.
              */
             unreadable: number;
+        };
+        /**
+         * RefusedAddressPublic
+         * @description One address a bulk invite did not invite, and why.
+         */
+        RefusedAddressPublic: {
+            /**
+             * Code
+             * @description The refusal's stable code, where it has one, to map instead of the text.
+             */
+            code: string | null;
+            /**
+             * Detail
+             * @description Why this address was refused.
+             */
+            detail: string;
+            /**
+             * Email
+             * @description The address as it was submitted.
+             */
+            email: string;
         };
         /**
          * RegisterPasskeyRequest
@@ -23253,6 +23292,14 @@ export interface components {
              */
             total_tokens?: number | null;
         };
+        /**
+         * ResendRefusal
+         * @description Why a resend of an invitation is unavailable to the admin who asked for it.
+         *
+         *     NOTE: Every member is the organization's own data, so a list of invitations may carry one.
+         * @enum {string}
+         */
+        ResendRefusal: "limit_spent" | "owner_role" | "sso_enforced" | "too_soon";
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
             /**
@@ -24438,7 +24485,7 @@ export interface components {
             full_name?: string | null;
             /**
              * Invite
-             * @description An invitation token from a link emailed to this address. Where it names the same address, the account is verified at once and no verification email is sent.
+             * @description An invitation token from a link this deployment sent to this address, and to no other. Where it names the same address, the account is verified at once and no verification email is sent. A link an admin handed over was sent to no mailbox, so it claims nothing here.
              */
             invite?: string | null;
             /**
@@ -25060,6 +25107,83 @@ export interface components {
              * Format: uuid
              */
             organization_id: string;
+        };
+        /**
+         * TaskBudget
+         * @description What one user means to spend on a branch, and what they have spent on it.
+         *
+         *     Advice for the agent working on the branch: no request is refused for it.
+         */
+        TaskBudget: {
+            /**
+             * History Tasks
+             * @description How many other branches `suggested_usd` was read from.
+             */
+            history_tasks: number;
+            /**
+             * Limit Usd
+             * @description The budget in force, or null when there is none.
+             */
+            limit_usd: number | null;
+            /**
+             * Source
+             * @description `set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.
+             */
+            source: ("set" | "history") | null;
+            /**
+             * Spent Usd
+             * @description What the user's sessions on the branch cost, as far back as reports are kept.
+             */
+            spent_usd: number;
+            /**
+             * Suggested Usd
+             * @description What three of four of the user's other branches in the repository cost at most; null below five.
+             */
+            suggested_usd: number | null;
+        };
+        /** TaskBudgetState */
+        TaskBudgetState: {
+            /** Branch */
+            branch: string;
+            /**
+             * History Tasks
+             * @description How many other branches `suggested_usd` was read from.
+             */
+            history_tasks: number;
+            /**
+             * Limit Usd
+             * @description The budget in force, or null when there is none.
+             */
+            limit_usd: number | null;
+            /** Repo */
+            repo: string;
+            /**
+             * Source
+             * @description `set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget.
+             */
+            source: ("set" | "history") | null;
+            /**
+             * Spent Usd
+             * @description What the user's sessions on the branch cost, as far back as reports are kept.
+             */
+            spent_usd: number;
+            /**
+             * Suggested Usd
+             * @description What three of four of the user's other branches in the repository cost at most; null below five.
+             */
+            suggested_usd: number | null;
+        };
+        /** TaskBudgetUpdate */
+        TaskBudgetUpdate: {
+            /** Branch */
+            branch: string;
+            /**
+             * Limit Usd
+             * @description The budget in USD. Null removes the one set, so history decides again.
+             */
+            limit_usd: number | null;
+            /** Repo */
+            repo: string;
         };
         /** TaskContextRecorded */
         TaskContextRecorded: {
@@ -26158,6 +26282,11 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** UsageCost */
+        UsageCost: {
+            /** Cost */
+            cost: number;
+        };
         /**
          * UsageCount
          * @description Total number of usage logs matching a set of filters.
@@ -26751,19 +26880,6 @@ export interface components {
             updated_at: string;
             /** User Id */
             user_id: string;
-        };
-        /**
-         * ValidateInvitationRequest
-         * @description The preview lookup's body.
-         *
-         *     A ``POST`` with the token in the body rather than a ``GET`` with it in the
-         *     URL, matching ``AcceptInvitationRequest``: the token is a bearer-style
-         *     credential (see ``Invitation.token_hash``'s docstring), and a URL is one a
-         *     proxy or an access log routinely retains, which a request body is not.
-         */
-        ValidateInvitationRequest: {
-            /** Token */
-            token: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -28936,6 +29052,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskContextRecorded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-read_task_budget": {
+        parameters: {
+            query: {
+                repo: string;
+                branch: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-set_task_budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskBudgetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
                 };
             };
             /** @description Validation Error */
@@ -32847,7 +33028,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AcceptInvitationRequest"];
+                "application/json": components["schemas"]["InvitationTokenRequest"];
             };
         };
         responses: {
@@ -32857,8 +33038,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AcceptInvitationResultPublic"];
+                    "application/json": components["schemas"]["AcceptedInvitationPublic"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "invitations-decline_invitation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvitationTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -32880,7 +33092,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ValidateInvitationRequest"];
+                "application/json": components["schemas"]["InvitationTokenRequest"];
             };
         };
         responses: {
@@ -32890,7 +33102,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvitationPreviewPublic"];
+                    "application/json": components["schemas"]["InvitationFactsPublic"];
                 };
             };
             /** @description Validation Error */
@@ -33054,6 +33266,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };
@@ -36572,6 +36786,40 @@ export interface operations {
             };
         };
     };
+    "organizations-list_active_organization_member_invitations": {
+        parameters: {
+            query?: {
+                /** @description Number of records to skip */
+                skip?: number;
+                /** @description Maximum number of records to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationInvitationsPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organizations-invite_active_organization_member": {
         parameters: {
             query?: never;
@@ -36591,7 +36839,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InviteOrganizationMemberResultPublic"];
+                    "application/json": components["schemas"]["IssuedInvitationPublic"];
                 };
             };
             /** @description Validation Error */
@@ -36624,7 +36872,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BulkInviteOrganizationMembersResultPublic"];
+                    "application/json": components["schemas"]["BulkInvitationsPublic"];
                 };
             };
             /** @description Validation Error */
@@ -36638,7 +36886,36 @@ export interface operations {
             };
         };
     };
-    "organizations-revoke_active_organization_member_invitation": {
+    "organizations-cancel_active_organization_member_invitation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                invitation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-resend_active_organization_member_invitation": {
         parameters: {
             query?: never;
             header?: never;
@@ -36655,38 +36932,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Message"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "organizations-reissue_active_organization_member_invitation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                invitation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InviteOrganizationMemberResultPublic"];
+                    "application/json": components["schemas"]["IssuedInvitationPublic"];
                 };
             };
             /** @description Validation Error */
@@ -36935,102 +37181,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "organizations-list_caller_pending_memberships": {
-        parameters: {
-            query?: {
-                /** @description Number of records to skip */
-                skip?: number;
-                /** @description Maximum number of records to return */
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PendingOrganizationInvitationsPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "organizations-accept_caller_pending_membership": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                organization_member_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AcceptedMembershipPublic"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "organizations-decline_caller_pending_membership": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                organization_member_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Message"];
-                };
             };
             /** @description Validation Error */
             422: {
@@ -37749,6 +37899,8 @@ export interface operations {
                 workspace_id?: string | null;
                 skip?: number;
                 limit?: number;
+                /** @description Add the caller's own budget to each branch they worked on or set one for. */
+                with_budget?: boolean;
             };
             header?: never;
             path?: never;
@@ -37766,6 +37918,49 @@ export interface operations {
                 };
             };
             /** @description The caller cannot read `workspace_id`, or it does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-set_own_task_budget": {
+        parameters: {
+            query?: {
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskBudgetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetState"];
+                };
+            };
+            /** @description The caller reported this branch in no workspace in scope, or cannot read `workspace_id`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -38917,6 +39112,44 @@ export interface operations {
             };
         };
     };
+    "organization-usage-organization_usage_cost": {
+        parameters: {
+            query?: {
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageCost"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-usage-count_organization_usage": {
         parameters: {
             query?: {
@@ -39092,6 +39325,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };
@@ -43026,6 +43261,8 @@ export interface operations {
                 bucket?: "hour" | "day";
                 /** @description Which breakdowns to compute; repeatable (dimensions=model&dimensions=user). Each value names the 'by_<value>' response field it fills, except 'status_code', which fills the failure taxonomy in 'errors_by_status_code'. Omit for every breakdown (the default); pass 'none' for a totals-and-series-only response. Each dimension left out skips one GROUP BY scan, so a caller that reads only the tiles or the time series should say so. Fields that were not requested come back empty. */
                 dimensions?: ("model" | "user" | "api_key" | "source" | "source_label" | "endpoint" | "provider" | "status_code" | "tool" | "none")[] | null;
+                /** @description Set false to skip the time series and return an empty series */
+                include_series?: boolean;
                 /** @description A tag key to break spend down by, returned as `by_tag`. Rows that do not carry the tag group under a null key. */
                 group_by_tag?: string | null;
             };

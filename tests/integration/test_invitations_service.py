@@ -27,6 +27,7 @@ from gateway.exceptions.organizations_exceptions import (
 )
 from gateway.models.organizations import OrganizationInvitation
 from gateway.models.tenancy import Organization, User
+from gateway.repositories.identity import BlockedEmailRepository
 from gateway.repositories.organizations import NewInvitation, OrganizationRepositories, SendRequest, SendResult
 from gateway.repositories.organizations.organization_invitation_repository import OrganizationInvitationRepository
 from gateway.repositories.tenancy import (
@@ -35,6 +36,7 @@ from gateway.repositories.tenancy import (
     OrganizationRepository,
     WorkspaceRepository,
 )
+from gateway.services.identity import EmailBlocklist
 from gateway.services.mail import Mailer
 from gateway.services.organizations import OrganizationClaimedDomains
 from gateway.services.organizations._invitation_limits import Admission, InvitationLimits
@@ -44,10 +46,10 @@ from gateway.services.organizations._invitations import (
     InvitationOffer,
     InvitationPolicy,
     Invitations,
-    InvitationState,
     IssuedInvitation,
     OfferedWorkspace,
 )
+from gateway.types.invitation_entry import InvitationState
 
 from .conftest import _to_async_url
 from .tenancy_helpers import create_member, create_organization
@@ -56,7 +58,12 @@ pytestmark = pytest.mark.asyncio
 
 _NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
 _POLICY = InvitationPolicy(
-    expires_after=timedelta(days=7), per_address_per_day=10, per_day=10, resend_limit=3, resend_wait=timedelta(hours=1)
+    expires_after=timedelta(days=7),
+    per_address_everywhere_per_day=None,
+    per_address_per_day=10,
+    per_day=10,
+    resend_limit=3,
+    resend_wait=timedelta(hours=1),
 )
 
 
@@ -73,6 +80,7 @@ def _invitations(
     return Invitations(
         uow,
         OrganizationRepositories.on(uow),
+        blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
         clock=lambda: _NOW,
         domains=domains,
         mailer=Mailer(_config()),
@@ -187,7 +195,12 @@ async def test_two_bulk_invites_that_share_an_address(postgres_url: str, monkeyp
     assert isinstance(refused.refusal, AddressAlreadyInvitedError)
 
     # The loser's admission for the shared address was given back, so a third attempt still has room.
-    probe_limits = InvitationLimits(store, per_day=_POLICY.per_day, per_address_per_day=_POLICY.per_address_per_day)
+    probe_limits = InvitationLimits(
+        store,
+        per_day=_POLICY.per_day,
+        per_address_per_day=_POLICY.per_address_per_day,
+        per_address_everywhere_per_day=None,
+    )
     probe = await probe_limits.admit(account_id=uuid.uuid4(), email=shared_address, organization_id=organization.id)
     assert isinstance(probe, Admission)
 
@@ -676,6 +689,7 @@ async def test_invite_and_page_work_against_real_transactions_and_joins(postgres
 
 _RESEND_POLICY = InvitationPolicy(
     expires_after=timedelta(days=7),
+    per_address_everywhere_per_day=None,
     per_address_per_day=100,
     per_day=3,
     resend_limit=10,
@@ -692,6 +706,7 @@ def _resend_service(session: AsyncSession, *, store: InMemoryRateLimitStore) -> 
     return Invitations(
         uow,
         OrganizationRepositories.on(uow),
+        blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
         clock=lambda: _RESEND_NOW,
         domains=domains,
         mailer=Mailer(_config()),
@@ -849,6 +864,7 @@ async def test_two_resends_at_once(postgres_url: str, monkeypatch: pytest.Monkey
         return Invitations(
             uow,
             OrganizationRepositories.on(uow),
+            blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
             clock=lambda: _RESEND_NOW,
             domains=domains,
             mailer=Mailer(_config()),
@@ -912,7 +928,9 @@ async def test_two_resends_at_once(postgres_url: str, monkeypatch: pytest.Monkey
 
     # The loser's own admission was given back: a third request against the same organization,
     # at the ceiling the invite and the winning resend already spent two of, still fits.
-    probe_limits = InvitationLimits(store, per_day=_RESEND_POLICY.per_day, per_address_per_day=100)
+    probe_limits = InvitationLimits(
+        store, per_day=_RESEND_POLICY.per_day, per_address_per_day=100, per_address_everywhere_per_day=None
+    )
     probe = await probe_limits.admit(
         account_id=uuid.uuid4(), email="unrelated@example.com", organization_id=organization.id
     )
@@ -921,6 +939,7 @@ async def test_two_resends_at_once(postgres_url: str, monkeypatch: pytest.Monkey
 
 _LIMIT_CROSSING_POLICY = InvitationPolicy(
     expires_after=timedelta(days=7),
+    per_address_everywhere_per_day=None,
     per_address_per_day=100,
     per_day=3,
     resend_limit=1,
@@ -965,6 +984,7 @@ async def test_two_resends_at_once_when_the_winner_crosses_the_limit(
         return Invitations(
             uow,
             OrganizationRepositories.on(uow),
+            blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
             clock=lambda: _LIMIT_CROSSING_NOW,
             domains=domains,
             mailer=Mailer(_config()),
@@ -1179,6 +1199,7 @@ async def test_a_resend_races_the_delivery_workers_claim(postgres_url: str, monk
             service = Invitations(
                 setup_uow,
                 OrganizationRepositories.on(setup_uow),
+                blocked=EmailBlocklist(setup_uow, BlockedEmailRepository(setup_uow)),
                 clock=lambda: _NOW,
                 domains=OrganizationClaimedDomains(OrganizationDomainRepository(setup_uow)),
                 mailer=Mailer(

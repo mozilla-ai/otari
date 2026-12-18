@@ -74,8 +74,9 @@ class SignupRequest(BaseModel):
         default=None,
         max_length=_MAX_SUBMITTED_TOKEN,
         description=(
-            "An invitation token from a link emailed to this address. Where it names the same address, the "
-            "account is verified at once and no verification email is sent."
+            "An invitation token from a link this deployment sent to this address, and to no other. "
+            "Where it names the same address, the account is verified at once and no verification email "
+            "is sent. A link an admin handed over was sent to no mailbox, so it claims nothing here."
         ),
     )
     challenge_token: str | None = Field(

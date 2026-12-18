@@ -5,6 +5,7 @@ its target set from the filters shown.
 import json
 import uuid
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
@@ -28,6 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 # Shared by read endpoints and bulk-mutation bodies so the count an operator confirms and the re-
 # derived target set accept the same values.
@@ -134,6 +136,34 @@ def in_workspaces(column: Any, workspaces: WorkspaceIds) -> ColumnElement[bool]:
     if not ids:
         return false()
     return cast("ColumnElement[bool]", column == ids[0] if len(ids) == 1 else column.in_(ids))
+
+
+@dataclass(frozen=True)
+class UsageScope:
+    """Only explicit ``workspaces=None`` spans tenants. A reader sees their own rows
+    plus all rows in the workspaces they manage, within that boundary.
+    """
+
+    workspaces: WorkspaceIds | None
+    api_key_id: str | None = None
+    reader_id: str | None = None
+    managed_workspaces: frozenset[uuid.UUID] = frozenset()
+
+    def conditions(
+        self,
+        workspace_id: InstrumentedAttribute[uuid.UUID],
+        user_id: InstrumentedAttribute[str | None],
+        api_key_id: InstrumentedAttribute[str | None],
+    ) -> list[ColumnElement[bool]]:
+        conditions: list[ColumnElement[bool]] = []
+        if self.workspaces is not None:
+            conditions.append(in_workspaces(workspace_id, self.workspaces))
+        if self.reader_id is not None:
+            # Management in one workspace never grants access to a colleague's rows in another.
+            conditions.append(or_(user_id == self.reader_id, in_workspaces(workspace_id, self.managed_workspaces)))
+        if self.api_key_id is not None:
+            conditions.append(api_key_id == self.api_key_id)
+        return conditions
 
 
 LIKE_ESCAPE = "\\"

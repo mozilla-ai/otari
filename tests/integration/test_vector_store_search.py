@@ -1251,8 +1251,10 @@ def test_a_key_with_no_user_reaches_a_shared_store_and_fails_as_it_does_on_the_e
     direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=nobody)
     response = _search(client, nobody, store_id)
 
-    assert direct.json() == {"detail": "API key has no associated user"}
-    assert (response.status_code, response.content) == (direct.status_code, direct.content)
+    assert direct.json()["detail"] == "API key has no associated user"
+    # The embeddings route adds OpenAI's error object; the vector store routes keep the gateway's own shape.
+    assert response.status_code == direct.status_code
+    assert response.json() == {key: value for key, value in direct.json().items() if key != "error"}
 
 
 def test_a_store_turned_private_while_the_query_is_embedded_serves_nothing(
@@ -1479,7 +1481,7 @@ def test_a_throttled_key_gets_the_429_before_any_database_is_opened_and_each_sea
     direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=api_key_header)
 
     assert throttled.status_code == direct.status_code == 429
-    assert throttled.json() == direct.json()
+    assert throttled.json() == {key: value for key, value in direct.json().items() if key != "error"}
     assert fake_db.state.opened == []
     assert len(embeddings.inputs) == embedded
 

@@ -27,6 +27,7 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
@@ -51,6 +52,7 @@ from gateway.api.routes._pipeline import (
     ToolContext,
     claim_deferred_sponsorship,
     domain_error,
+    names_stored_provider_state,
     prepare_gateway_tools,
     release_reservation,
     resolve_dispatch_provider,
@@ -72,8 +74,10 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     InvocationClassifier,
     UpstreamFailure,
+    apply_reasoning_preference,
     bind_upstream_user,
     call_responses,
     provider_failure,
@@ -99,8 +103,10 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    adjust_omitted_search_choice,
     provider_code_containers,
     provider_web_searches,
+    responses_search_defaults,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
@@ -456,6 +462,7 @@ BACKGROUND_REFUSED_DETAIL = (
 
 
 @router.post("/responses", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_response(
     raw_request: Request,
     response: FastAPIResponse,
@@ -537,6 +544,7 @@ async def create_response(
         code_execution_header=raw_request.headers.get(CODE_EXECUTION_HEADER),
         web_fetch_header=raw_request.headers.get(WEB_FETCH_HEADER),
         web_search_header=raw_request.headers.get(WEB_SEARCH_HEADER),
+        search_defaults=responses_search_defaults(raw_request.headers, request_body.tools, request_body.tool_choice),
     )
 
     try:
@@ -600,6 +608,13 @@ async def create_response(
         model_provider=model_provider,
         billing=billing,
         defer_sponsorship_claim=True,
+        stored_state=names_stored_provider_state(
+            {
+                "previous_response_id": request_body.previous_response_id,
+                "conversation": request_body.conversation,
+                "input_data": strip_gateway_minted_items(request_body.input),
+            }
+        ),
     )
     provider, model = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs
@@ -648,6 +663,8 @@ async def create_response(
             remaining_user_tools=tools.remaining_user_tools,
             web_search_declared_name=tools.web_search_declared_name,
         )
+        if tools.omitted_search:
+            adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal
@@ -670,15 +687,20 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
-    prepare_kwargs = None
+    copy_files = None
     if interpreter_inputs:
         assert files is not None and config.provider_account_pepper is not None
-        prepare_kwargs = interpreter_copies_step(
+        copy_files = interpreter_copies_step(
             files=files,
             inputs=interpreter_inputs,
             accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
             render=partial(domain_error, _ADAPTER),
         )
+
+    async def prepare_kwargs(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        apply_reasoning_preference(kwargs, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
+        return await copy_files(instance, kwargs) if copy_files is not None else kwargs
+
     stream = bool(request_body.stream)
 
     if stream:

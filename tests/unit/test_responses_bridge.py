@@ -18,6 +18,7 @@ from gateway.api.routes.responses import _ADAPTER
 from gateway.core.usage import cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
+    apply_reasoning_preference,
     aresponses_via_chat_completions,
     call_responses,
     responses_user_fields,
@@ -25,7 +26,7 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
-from gateway.services.tools import provider_web_searches
+from gateway.services.tools import ToolUseBudget, provider_web_searches
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -721,6 +722,38 @@ async def test_tool_loop_replays_its_own_turn_through_the_bridge() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "required"])
+@pytest.mark.parametrize("max_iterations", [2, 3])
+async def test_gateway_call_preserves_namespaced_allowlist(mode: str, max_iterations: int) -> None:
+    fetch = {"type": "function", "name": "fetch_url"}
+    tools = [
+        {"type": "namespace", "name": "client", "description": "Local", "tools": [fetch]},
+        {"type": "function", "name": "delete"},
+    ]
+    choice = {"type": "allowed_tools", "mode": mode, "tools": [fetch, {**fetch, "namespace": "client"}]}
+    pool = _Pool()
+    replies = [_completion({"tool_calls": [_TOOL_CALL]}, "tool_calls"), _completion({"content": "done"})]
+    with patch(_ACOMPLETION, side_effect=replies) as completion:
+        await responses_tool_loop(
+            completion_kwargs={
+                "provider": LLMProvider.MISTRAL,
+                "model": "mistral-small-latest",
+                "input_data": "fetch x",
+                "tools": tools,
+                "tool_choice": choice,
+            },
+            pool=cast(Any, pool),
+            max_iterations=max_iterations,
+            use_budget=ToolUseBudget({"fetch_url": 1}),
+        )
+    assert pool.calls == [("fetch_url", {"u": "x"})]
+    assert completion.call_args_list[1].kwargs["tool_choice"] == {
+        "type": "allowed_tools",
+        "allowed_tools": {"mode": mode, "tools": [{"type": "function", "function": {"name": "client__fetch_url"}}]},
+    }
+
+
+@pytest.mark.asyncio
 async def test_streaming_tool_loop_runs_a_bridged_tool_call() -> None:
     turns = iter(
         [
@@ -850,6 +883,14 @@ async def test_chat_side_unsupported_parameter_is_not_replaced_by_the_native_err
     request = {"provider": LLMProvider.OPENAI, "model": "m", "api_base": "http://llm.internal/v1", "input_data": "hi"}
     with patch(_ACOMPLETION, new=refusing_acompletion), pytest.raises(UnsupportedParameterError):
         await call_responses(native, request)
+
+
+def test_omitting_effort_drops_an_empty_extra_body_without_mutating_provider_defaults() -> None:
+    defaults = {"reasoning_effort": "high"}
+    fields = {"extra_body": defaults}
+    apply_reasoning_preference(fields, "true")
+    assert "extra_body" not in fields
+    assert defaults == {"reasoning_effort": "high"}
 
 
 @pytest.mark.asyncio
@@ -1280,3 +1321,209 @@ async def test_otari_provider_usage_without_cache_writes_is_typed() -> None:
     events = [event async for event in stream]
 
     assert events[-1].response.usage.input_tokens_details.cache_write_tokens == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_namespace_round_trip(stream: bool) -> None:
+    captured: dict[str, Any] = {}
+    lookup = {"type": "function", "name": "lookup", "description": "Find by email", "parameters": {"type": "object"}}
+    tools = [lookup, {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]}]
+    call = {"id": "call_1", "type": "function", "function": {"name": "crm__lookup", "arguments": "{}"}}
+    if stream:
+        events = await _stream(captured, [_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls")], tools=tools)
+        items = [
+            event.item for event in events if event.type in ("response.output_item.added", "response.output_item.done")
+        ]
+        assert [(item.namespace, item.name) for item in items] == [("crm", "lookup")] * 2
+        response = events[-1].response
+    else:
+        response = await _call(
+            captured, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi", tools=tools
+        )
+    assert [tool["function"]["name"] for tool in captured["tools"]] == ["lookup", "crm__lookup"]
+    assert captured["tools"][1]["function"]["description"] == "Contacts\n\nFind by email"
+    item = response.output[0]
+    assert (item.namespace, item.name) == ("crm", "lookup")
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        input_data=[item.model_dump(), {"type": "function_call_output", "call_id": "call_1", "output": "ok"}],
+    )
+    assert captured["messages"][0]["tool_calls"] == [call]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_namespace_collision_is_refused(reverse: bool) -> None:
+    tools = [
+        {"type": "namespace", "name": "crm", "tools": [{"type": "function", "name": "lookup"}]},
+        {"type": "function", "name": "crm__lookup"},
+    ]
+    with pytest.raises(UnsupportedParameterError, match="ambiguous namespace"):
+        await _call({}, _completion({"content": "ok"}), input_data="hi", tools=tools[::-1] if reverse else tools)
+
+
+@pytest.mark.asyncio
+async def test_long_namespace_members_keep_distinct_chat_names() -> None:
+    captured: dict[str, Any] = {}
+    members = [{"type": "function", "name": "lookup_" + suffix} for suffix in ("email", "phone")]
+    tools = [{"type": "namespace", "name": "a" * 64, "description": "Contacts", "tools": members}]
+    await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools)
+    names = {tool["function"]["name"] for tool in captured["tools"]}
+    assert len(names) == 2
+    assert all(len(name) <= 64 for name in names)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("members", "message"),
+    [([], "namespace tool"), ([{"type": "custom", "name": "apply_patch"}], "namespace member")],
+)
+async def test_namespace_rejects_missing_or_unsupported_members(members: list[dict[str, str]], message: str) -> None:
+    tools = [{"type": "namespace", "name": "editor", "tools": members}]
+    captured: dict[str, Any] = {}
+    with pytest.raises(UnsupportedParameterError, match=message):
+        await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools)
+    assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_namespaced_call_stays_with_caller_when_gateway_owns_same_name(stream: bool) -> None:
+    call = {**_TOOL_CALL, "function": {"name": "client__fetch_url", "arguments": "{}"}}
+    member = {"type": "function", "name": "fetch_url", "parameters": {"type": "object"}}
+    kwargs = {
+        "provider": LLMProvider.MISTRAL,
+        "model": "mistral-small-latest",
+        "input_data": "fetch x",
+        "tools": [{"type": "namespace", "name": "client", "description": "Local", "tools": [member]}],
+        "stream": stream,
+    }
+
+    async def fake_acompletion(**_: Any) -> Any:
+        if stream:
+            return _aiter([_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls"), _chunk(None, usage=_USAGE)])
+        return _completion({"tool_calls": [call]}, "tool_calls")
+
+    pool = _Pool()
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        if stream:
+            events: list[Any] = [
+                event
+                async for event in responses_tool_loop_stream(
+                    completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=2
+                )
+            ]
+            response = events[-1].response
+        else:
+            response = await responses_tool_loop(completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=2)
+    assert pool.calls == []
+    assert (response.output[0].namespace, response.output[0].name) == ("client", "fetch_url")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespaced_history", [True, False])
+async def test_replayed_call_cannot_alias_a_different_current_tool(namespaced_history: bool) -> None:
+    plain = {"type": "function", "name": "crm__lookup"}
+    namespace = {"type": "namespace", "name": "crm", "tools": [{"type": "function", "name": "lookup"}]}
+    identity = {"namespace": "crm", "name": "lookup"} if namespaced_history else {"name": "crm__lookup"}
+    history = [{"type": "function_call", "call_id": "c1", "arguments": "{}", **identity}]
+    with pytest.raises(UnsupportedParameterError, match="ambiguous namespace"):
+        await _call(
+            {}, _completion({"content": "ok"}), input_data=history, tools=[plain if namespaced_history else namespace]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_completed_call_without_argument_fragments_has_an_empty_object(stream: bool) -> None:
+    call = {**_TOOL_CALL, "function": {"name": "fetch_url", "arguments": ""}}
+    if stream:
+        events = await _stream({}, [_chunk({"tool_calls": [{"index": 0, **call}]}, "tool_calls")])
+        assert next(e.item.arguments for e in events if e.type == "response.output_item.added") == ""
+        assert next(e.arguments for e in events if e.type == "response.function_call_arguments.done") == "{}"
+        response = events[-1].response
+    else:
+        response = await _call({}, _completion({"tool_calls": [call]}, "tool_calls"), input_data="hi")
+    assert response.output[0].arguments == "{}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespaces", "plain", "choice", "expected"),
+    [
+        (["crm"], False, {"name": "lookup"}, "crm__lookup"),
+        (["crm"], True, {"name": "lookup"}, "lookup"),
+        (["crm", "mail"], True, {"name": "lookup", "namespace": "mail"}, "mail__lookup"),
+        (["crm", "mail"], False, {"name": "lookup"}, None),
+        (["crm"], False, {"namespace": "crm"}, None),
+        (["crm"], True, {"name": "lookup", "namespace": ""}, None),
+        (["crm"], True, {"name": "lookup", "namespace": "missing"}, None),
+    ],
+)
+async def test_namespace_tool_choice_uses_declared_chat_name(
+    namespaces: list[str], plain: bool, choice: dict[str, str], expected: str | None
+) -> None:
+    member = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    tools: list[dict[str, Any]] = [
+        {"type": "namespace", "name": name, "description": "Tools", "tools": [member]} for name in namespaces
+    ]
+    if plain:
+        tools.append(member)
+    captured: dict[str, Any] = {}
+    request = _call(
+        captured,
+        _completion({"content": "ok"}),
+        input_data="hi",
+        tools=tools,
+        tool_choice={"type": "function", **choice},
+    )
+    if expected is None:
+        with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+            await request
+        assert not captured
+    else:
+        await request
+        assert captured["tool_choice"] == {"type": "function", "function": {"name": expected}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowlist", [False, True])
+@pytest.mark.parametrize("declared", [False, True])
+async def test_chat_alias_cannot_select_a_different_responses_function(allowlist: bool, declared: bool) -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    choice: dict[str, Any] = {"type": "function", "name": "crm__lookup"}
+    tools = [{"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]}]
+    if declared:
+        tools.append({"type": "namespace", "name": "mail", "description": "Inbox", "tools": [choice]})
+    if allowlist:
+        choice = {"type": "allowed_tools", "mode": "auto", "tools": [choice]}
+    captured: dict[str, Any] = {}
+    request = _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools, tool_choice=choice)
+    if not declared:
+        with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+            await request
+        assert not captured
+        return
+    await request
+    sent = captured["tool_choice"]
+    if allowlist:
+        [sent] = sent["allowed_tools"]["tools"]
+    assert sent == {"type": "function", "function": {"name": "mail__crm__lookup"}}
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_uses_chat_names_without_expanding_the_allowlist() -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    tools = [
+        {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]},
+        {"type": "function", "name": "delete"},
+    ]
+    choice = {"type": "allowed_tools", "mode": "auto", "tools": [lookup]}
+    captured: dict[str, Any] = {}
+    await _call(captured, _completion({"content": "ok"}), input_data="hi", tools=tools, tool_choice=choice)
+    assert captured["tool_choice"] == {
+        "type": "allowed_tools",
+        "allowed_tools": {"mode": "auto", "tools": [{"type": "function", "function": {"name": "crm__lookup"}}]},
+    }

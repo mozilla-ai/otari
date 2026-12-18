@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlmodel import col
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
-from _roster_support import SeededMember, seed_member_for_the_operator
+from _roster_support import SeededMember, invited_identity_for_the_operator, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tenancy import DashboardSession, User, WebAuthnCredential
@@ -370,15 +370,11 @@ def _complete_reset(client: TestClient, token: str) -> None:
     assert confirmed.status_code == 204, confirmed.text
 
 
-def _invite(client: TestClient, *, email: str) -> str:
-    """Invite an address, as an admin would, and return the invitation's id."""
-    response = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _invited_identity(client: TestClient, tmp_path: Path, *, email: str) -> str:
+    """Leave an unclaimed identity an invitation wants, and return the invitation's id."""
+    return invited_identity_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'reset-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
-    return str(response.json()["invitation_id"])
 
 
 def test_reset_claims_an_identity_nobody_signed_in_to(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
@@ -398,19 +394,22 @@ def test_reset_claims_an_identity_nobody_signed_in_to(tmp_path: Path, recorded_m
         assert client.get(f"{API_ROOT}/organizations/me").status_code == 200
 
 
-def test_reset_claims_an_invitee_who_then_finds_the_invitation_waiting(
+def test_reset_claims_an_invitee_and_leaves_the_invitation_waiting(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
+    """Claiming the account is not joining, so the invitation is still there to answer afterwards."""
     with _client(tmp_path) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
 
         token = _reset_token(client, recorded_mail, email="ada@example.com")
         _complete_reset(client, token)
 
         signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": NEW_PASSWORD})
         assert signed_in.status_code == 200, signed_in.text
-        pending = client.get(f"{API_ROOT}/organizations/me/pending-memberships")
-        assert pending.json()["count"] == 1
+        listed = client.get(f"{API_ROOT}/organizations/me/member-invitations", headers={"Otari-Key": MASTER_KEY})
+        assert listed.status_code == 200, listed.text
+        assert [one["email"] for one in listed.json()["data"]] == ["ada@example.com"]
+        assert listed.json()["data"][0]["state"] == "pending"
 
 
 def test_reset_before_verification_lets_the_identity_sign_in(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
@@ -435,11 +434,11 @@ def test_reset_sends_nothing_for_a_revoked_invitee_where_signup_is_closed(
 ) -> None:
     """The rule the signup form and a provider sign-in follow, so a reset is not a third way round it."""
     with _client(tmp_path) as client:
-        invitation_id = _invite(client, email="eve@example.com")
-        revoked = client.delete(
+        invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
+        canceled = client.delete(
             f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
         )
-        assert revoked.status_code == 200, revoked.text
+        assert canceled.status_code == 204, canceled.text
 
         status_code, sent = _request_reset(client, recorded_mail, email="eve@example.com")
 
@@ -451,14 +450,14 @@ def test_reset_sends_nothing_for_a_revoked_invitee_where_signup_is_closed(
 def test_reset_link_stops_working_once_the_invitation_is_revoked_where_signup_is_closed(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
-    """A link mailed while the invitation was live does not claim the identity after the roster drops it."""
+    """Closed signup's rule holds when the link is used, not only when it was mailed."""
     with _client(tmp_path) as client:
-        invitation_id = _invite(client, email="eve@example.com")
+        invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
         token = _reset_token(client, recorded_mail, email="eve@example.com")
-        revoked = client.delete(
+        canceled = client.delete(
             f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
         )
-        assert revoked.status_code == 200, revoked.text
+        assert canceled.status_code == 204, canceled.text
 
         confirmed = client.post(
             f"{API_ROOT}/auth/password/reset/confirm",
@@ -467,13 +466,13 @@ def test_reset_link_stops_working_once_the_invitation_is_revoked_where_signup_is
         assert confirmed.status_code == 400, confirmed.text
 
         signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "eve@example.com", "password": NEW_PASSWORD})
-        assert signed_in.status_code != 200
+        assert signed_in.status_code == 401
 
 
 def test_reset_claims_a_revoked_invitee_where_signup_is_open(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """Open signup would let the same address sign up, so refusing the reset would protect nothing."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation_id = _invite(client, email="eve@example.com")
+        invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
         client.delete(
             f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
         )
@@ -489,7 +488,7 @@ def test_reset_request_says_the_same_thing_for_a_first_password_and_a_forgotten_
 ) -> None:
     with _client(tmp_path) as client:
         _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
-        _invite(client, email="ida@example.com")
+        _seed_member(client, tmp_path, email="ida@example.com")
 
         messages: set[str] = set()
         for email in ("nobody@example.com", "ada@example.com", "ida@example.com"):
@@ -501,28 +500,6 @@ def test_reset_request_says_the_same_thing_for_a_first_password_and_a_forgotten_
         assert "set or reset" in messages.pop()
         assert mailed == 1
         assert recorded_mail.last.message.subject == "Set or reset your Otari password"
-
-
-def test_a_reset_link_stops_working_once_the_invitation_behind_it_is_revoked(
-    tmp_path: Path, recorded_mail: RecordingTransport
-) -> None:
-    """Closed signup's rule holds when the link is used, not only when it was mailed."""
-    with _client(tmp_path) as client:
-        invitation_id = _invite(client, email="eve@example.com")
-        token = _reset_token(client, recorded_mail, email="eve@example.com")
-        revoked = client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
-        )
-        assert revoked.status_code == 200, revoked.text
-
-        confirmed = client.post(
-            f"{API_ROOT}/auth/password/reset/confirm",
-            json={"token": token, "new_password": NEW_PASSWORD},
-        )
-
-        assert confirmed.status_code == 400
-        signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "eve@example.com", "password": NEW_PASSWORD})
-        assert signed_in.status_code == 401
 
 
 TERMS_URL = "https://example.com/terms"
@@ -542,7 +519,7 @@ def test_a_reset_that_claims_an_account_requires_the_published_terms(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL) as client:
-        _invite(client, email="ida@example.com")
+        _seed_member(client, tmp_path, email="ida@example.com")
         token = _reset_token(client, recorded_mail, email="ida@example.com")
 
         refused = client.post(
@@ -572,7 +549,7 @@ def _consent_country(tmp_path: Path, *, email: str) -> object:
 
 def test_a_reset_with_ip_consent_records_where_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
-        _invite(client, email="ida@example.com")
+        _invited_identity(client, tmp_path, email="ida@example.com")
         token = _reset_token(client, recorded_mail, email="ida@example.com")
 
         accepted = client.post(
@@ -589,7 +566,7 @@ def test_a_reset_that_accepts_the_terms_without_ip_consent_records_no_origin(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
-        _invite(client, email="ida@example.com")
+        _seed_member(client, tmp_path, email="ida@example.com")
         token = _reset_token(client, recorded_mail, email="ida@example.com")
 
         accepted = client.post(
@@ -619,7 +596,7 @@ def test_a_reset_that_proves_the_mailbox_erases_a_consent_given_before(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL) as client:
-        _invite(client, email="ida@example.com")
+        _invited_identity(client, tmp_path, email="ida@example.com")
         _give_consent(tmp_path, email="ida@example.com")
         token = _reset_token(client, recorded_mail, email="ida@example.com")
 

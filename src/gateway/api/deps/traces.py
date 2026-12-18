@@ -37,8 +37,8 @@ from gateway.repositories.tenancy import (
 )
 from gateway.repositories.traces import TracesRepositories
 from gateway.services.catalog import ModelNames, served_context_window
-from gateway.services.tenancy import OrganizationService
-from gateway.services.tenancy.authorization import resolve_visible_workspace_scope
+from gateway.services.tenancy import OrganizationService, resolve_visible_workspace_scope
+from gateway.services.tenancy import VisibleWorkspaces as VisibleWorkspaces
 from gateway.services.traces import SpanContent, TraceService
 from gateway.types.traces import (
     ContentCapture,
@@ -253,13 +253,6 @@ def get_trace_service(
 
 
 TraceServiceDep = Annotated[TraceService, Depends(get_trace_service)]
-
-
-@dataclass(frozen=True)
-class VisibleWorkspaces:
-    organization_id: uuid.UUID
-    workspace_ids: frozenset[uuid.UUID]
-    whole_organization: bool = False
 
 
 async def get_visible_workspaces(

@@ -1,10 +1,16 @@
 import {
   useInfiniteQuery,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 
-import type { OrganizationContext, ReceiptDetail, ReceiptList } from "@/client"
+import type {
+  OrganizationContext,
+  ReceiptDetail,
+  ReceiptList,
+  TaskBudgetState,
+} from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { ORGANIZATION_CONTEXT, RECEIPTS } from "@/shared/api/queryKeys"
@@ -35,7 +41,10 @@ function paramsOf(filters: ReceiptFilters): URLSearchParams {
   return params
 }
 
-/** The window's branches, dearest first, a page at a time. */
+/**
+ * The window's branches, dearest first, a page at a time. Each branch the
+ * signed-in person worked on carries their own budget for it.
+ */
 export function useReceipts(filters: ReceiptFilters, enabled = true) {
   const queryClient = useQueryClient()
   const context = useOrganizationContext().data
@@ -45,6 +54,7 @@ export function useReceipts(filters: ReceiptFilters, enabled = true) {
     initialPageParam: 0,
     queryFn: ({ pageParam }) => {
       const params = paramsOf(filters)
+      params.set("with_budget", "true")
       params.set("skip", String(pageParam))
       params.set("limit", String(RECEIPTS_PAGE))
       return apiFetch<ReceiptList>(
@@ -97,5 +107,31 @@ export function useReceiptDetail(task: ReceiptTask, filters: ReceiptFilters) {
       JSON.stringify(previousQuery?.queryKey[3]) === JSON.stringify(task)
         ? previous
         : undefined,
+  })
+}
+
+export interface TaskBudgetChange extends ReceiptTask {
+  /** The budget in USD, or null to remove the one set. */
+  limit_usd: number | null
+}
+
+/**
+ * Set the signed-in person's own budget for one of their branches. The server
+ * keeps it in the workspace they last reported the branch in, among
+ * `workspaceId` or every workspace they can read.
+ */
+export function useSetTaskBudget(workspaceId?: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (change: TaskBudgetChange) => {
+      const query = workspaceId
+        ? `?${new URLSearchParams({ workspace_id: workspaceId }).toString()}`
+        : ""
+      return apiFetch<TaskBudgetState>(
+        `/organizations/me/receipts/budget${query}`,
+        { method: "PUT", body: JSON.stringify(change) },
+      )
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: [RECEIPTS] }),
   })
 }

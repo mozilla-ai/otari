@@ -230,8 +230,15 @@ def _settled_marker(queue: Path, digest: str) -> Path:
 def _write_entry(queue: Path, name: str, entry: Mapping[str, Any]) -> None:
     # Unique per writer: two hooks queueing the same name must not race on one partial file.
     partial = queue / f".{name}.{secrets.token_hex(4)}"
-    partial.write_text(json.dumps(entry), encoding="utf-8")
-    partial.replace(queue / name)
+    try:
+        partial.write_text(json.dumps(entry), encoding="utf-8")
+        partial.replace(queue / name)
+    except OSError:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def enqueue(

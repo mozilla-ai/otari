@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type {
-  BulkInviteOrganizationMembersResult,
+  BulkInvitations,
   OrganizationMember,
   WorkspaceMemberRole,
 } from "@/client"
@@ -248,7 +248,7 @@ export function AddPeopleDialog({
               workspace_assignments: [{ workspace_id: workspaceId, role }],
             })
             .then(
-              (result): BulkInviteOrganizationMembersResult => result,
+              (result): BulkInvitations => result,
               (error: unknown) => ({ error: errorMessage(error) }),
             )
         : undefined,

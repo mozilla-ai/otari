@@ -1331,6 +1331,35 @@ def build_streaming_response(
         if isinstance(exc, AnswerRefused) and exc.usage is not None:
             # The provider answered in full and a guardrail refused it; the answer is owed.
             billed_usage = exc.usage
+        # A refused answer the provider reported no usage for still owes for it, as it does unstreamed.
+        missing_usage = (
+            await _missing_usage_settlement(
+                uow=uow,
+                db=db,
+                config=config,
+                provider=provider,
+                model=model,
+                estimate_inputs=estimate_inputs,
+                prices=prices,
+                organization_id=organization_id,
+                deployment_paid=deployment_paid,
+                provider_type=provider_type,
+            )
+            if isinstance(exc, AnswerRefused)
+            and billed_usage is None
+            and reservation is not None
+            and uow is not None
+            and not await _facade_attr("bills_per_request", bills_per_request, _orig_bills_per_request)(
+                db,
+                provider=provider,
+                model=model,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                prices=prices,
+                deployment_paid=deployment_paid,
+            )
+            else None
+        )
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(billed_usage))
         failure = UpstreamFailure(exc)
@@ -1342,9 +1371,11 @@ def build_streaming_response(
             api_key_id=api_key_id,
             model=model,
             provider=provider,
+            provider_type=provider_type,
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=billed_usage,
+            cost_override=missing_usage.cost_override if missing_usage is not None else None,
             native_capture=native_capture,
             error=failure.logged_message,
             status_code=failure.logged_status,
@@ -1370,7 +1401,11 @@ def build_streaming_response(
             # refund would release the hold without recording spend.
             await _charge(logged, expects_cost=billed_usage is not None)
             # Tokens settle even at no cost, so a free model's tokens still reach the token ceiling.
-            failed_tokens = _settled_tokens(billed_usage)
+            failed_tokens = (
+                missing_usage.settled_tokens
+                if missing_usage is not None and not missing_usage.allow_free
+                else _settled_tokens(billed_usage)
+            )
             if logged.cost or failed_tokens:
                 await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
                     db, reservation, logged.cost or Decimal(0), actual_tokens=failed_tokens
@@ -1436,6 +1471,7 @@ def build_streaming_response(
                 model=model,
                 provider=provider,
                 endpoint=adapter.endpoint,
+                provider_type=provider_type,
                 user_id=user_id,
                 usage_override=row.usage,
                 native_capture=native_capture,

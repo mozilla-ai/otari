@@ -145,6 +145,8 @@ describe("Home, Where it went by model", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         return Response.json({
           totals: usageTotals({ cost: 270.08, request_count: 1400 }),
@@ -267,6 +269,8 @@ describe("Home, People active", () => {
           count: 3 + others.length,
         })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         if (failedReads.includes(url.searchParams.get("workspace_id") ?? "")) {
           return Response.json({ detail: "Usage is down" }, { status: 403 })
@@ -526,6 +530,8 @@ describe("Home, by provider", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         const provider = url.searchParams.get("provider")
         if (provider && url.searchParams.get("dimensions") === "none") {
@@ -797,6 +803,8 @@ describe("Home, the window", () => {
       if (path === "/organizations/me/members") {
         return Response.json({ data: [ADA, WEI], count: 2 })
       }
+      if (path === "/organizations/me/usage/cost")
+        return Response.json({ cost: 4 })
       if (path === "/organizations/me/usage/summary") {
         return Response.json({
           totals: usageTotals({
@@ -964,7 +972,7 @@ describe("Home, the window", () => {
       ).toBe(true),
     )
     for (const url of windowed(asked)) {
-      const isPrevious = url.searchParams.getAll("dimensions").includes("none")
+      const isPrevious = url.pathname.endsWith("/usage/cost")
       expect(url.searchParams.has("end_date"), String(url)).toBe(isPrevious)
     }
 
@@ -982,6 +990,20 @@ describe("Home, the window", () => {
         ),
       ).toBe(true),
     )
+  })
+
+  it("remembers the window picked, the default included", async () => {
+    const user = userEvent.setup()
+    localStorage.clear()
+    mockApi()
+    await renderHome("/")
+    const picker = await screen.findByRole("radiogroup", { name: "Window" })
+
+    await user.click(within(picker).getByRole("radio", { name: "7D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("7d")
+
+    await user.click(within(picker).getByRole("radio", { name: "30D" }))
+    expect(localStorage.getItem("otari.home.period")).toBe("30d")
   })
 
   it("reads an old 90-day link as 3M, and a retired or unknown one as 30D", async () => {
