@@ -62,8 +62,8 @@ def _code_interpreter_call_as_message(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def strip_gateway_minted_items(input_data: Any) -> Any:
-    """The chat bridge's reasoning item and any item_reference to it are dropped: no upstream stored
-    it, so a native provider would 404.
+    """The chat bridge's reasoning item, the gateway's own search items, and any item_reference to
+    one are dropped: no upstream stored them, so a native provider would 404.
     """
     if not isinstance(input_data, list):
         return input_data
@@ -73,12 +73,13 @@ def strip_gateway_minted_items(input_data: Any) -> Any:
         if _is_gateway_minted(item, "code_interpreter_call", CODE_INTERPRETER_CALL_ID_PREFIX):
             kept.append(_code_interpreter_call_as_message(item))
             touched += 1
-        elif (
-            _is_gateway_minted(item, "web_search_call", WEB_SEARCH_CALL_ID_PREFIX)
-            or _is_gateway_minted(item, "file_search_call", ResponsesFileSearchRendering.CALL_ID_PREFIX)
-        ) or (
-            _is_gateway_minted(item, "reasoning", REASONING_ITEM_ID_PREFIX)
-            or _is_gateway_minted(item, "item_reference", REASONING_ITEM_ID_PREFIX)
+        elif any(
+            _is_gateway_minted(item, kind, prefix) or _is_gateway_minted(item, "item_reference", prefix)
+            for kind, prefix in (
+                ("web_search_call", WEB_SEARCH_CALL_ID_PREFIX),
+                ("file_search_call", ResponsesFileSearchRendering.CALL_ID_PREFIX),
+                ("reasoning", REASONING_ITEM_ID_PREFIX),
+            )
         ):
             touched += 1
         else:
