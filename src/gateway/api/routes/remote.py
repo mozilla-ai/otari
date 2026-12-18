@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -11,8 +12,10 @@ from gateway.api.deps.remote import (
     build_remote_session_service,
     get_remote_client_user,
     get_remote_runner_caller,
+    remote_content_keys,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -32,7 +35,7 @@ from gateway.schemas.remote import (
     RunnerEventReceipt,
     RunnerRegistration,
 )
-from gateway.services.remote import run_remote_retention
+from gateway.services.remote import run_remote_liveness, run_remote_retention
 from gateway.types.key_scope import KeyScope
 
 router = APIRouter(prefix="/remote", tags=["remote"], dependencies=[Depends(get_remote_client_user)])
@@ -218,9 +221,13 @@ async def ack_remote_command(
     return await remote.ack_command(caller.user_id, runner_id, session_id, command_id, ack)
 
 
-async def _retention(config: GatewayConfig) -> None:
-    await run_remote_retention(
-        lambda uow: build_remote_session_service(uow, None), retention_days=config.remote_retention_days
+async def _worker(config: GatewayConfig, container: Container) -> None:
+    keys = remote_content_keys(container)
+    await asyncio.gather(
+        run_remote_retention(
+            lambda uow: build_remote_session_service(uow, None), retention_days=config.remote_retention_days
+        ),
+        run_remote_liveness(lambda uow: build_remote_session_service(uow, keys)),
     )
 
 
@@ -229,5 +236,5 @@ FEATURE = CoreFeature(
     surface=Surface("remote"),
     enabled=lambda config: config.remote_enabled,
     routers=lambda config: (router, runner_router),
-    worker=_retention,
+    worker=_worker,
 )

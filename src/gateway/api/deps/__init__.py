@@ -158,6 +158,7 @@ from gateway.api.deps.remote import (
     get_remote_client_user,
     get_remote_runner_caller,
     get_remote_session_service,
+    remote_content_keys,
 )
 from gateway.api.deps.routing import (
     CallerWorkspaceDep,
@@ -1154,6 +1155,7 @@ __all__ = [
     "get_remote_client_user",
     "get_remote_runner_caller",
     "get_remote_session_service",
+    "remote_content_keys",
     "build_search_tool_refresh",
     "build_search_tool_service",
     "build_batch_results_service",

@@ -13,7 +13,7 @@ from gateway.api.deps.auth import (
     refuse_ended_session,
     verify_api_key,
 )
-from gateway.container import ContainerError
+from gateway.container import Container, ContainerError
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork
@@ -31,14 +31,17 @@ def build_remote_session_service(uow: UnitOfWork, keys: ContentKeyPort | None) -
     return RemoteSessionService(uow, RemoteRepositories.on(uow), keys=keys)
 
 
-def get_remote_session_service(uow: UnitOfWorkDep, container: ContainerDep) -> RemoteSessionService:
-    """Without content keys every call that reads or writes content answers 503."""
+def remote_content_keys(container: Container) -> ContentKeyPort | None:
+    """None when the deployment's keys cannot be built: every call that reads or writes content then answers 503."""
     try:
-        keys = container.resolve(ContentKeyPort, None)
+        return container.resolve(ContentKeyPort, None)
     except (ContainerError, ValueError, ImportError) as exc:
         logger.warning("Remote cannot build content keys: %s", type(exc).__name__)
-        keys = None
-    return build_remote_session_service(uow, keys)
+        return None
+
+
+def get_remote_session_service(uow: UnitOfWorkDep, container: ContainerDep) -> RemoteSessionService:
+    return build_remote_session_service(uow, remote_content_keys(container))
 
 
 RemoteSessionServiceDep = Annotated[RemoteSessionService, Depends(get_remote_session_service)]

@@ -1,13 +1,16 @@
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
 
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 
-Worker = Callable[[GatewayConfig], Coroutine[Any, Any, None]]
+if TYPE_CHECKING:
+    from gateway.container import Container
+
+Worker = Callable[[GatewayConfig, "Container"], Coroutine[Any, Any, None]]
 
 
 @dataclass(frozen=True)

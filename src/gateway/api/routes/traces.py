@@ -20,6 +20,7 @@ from gateway.api.deps import (
     require_signed_in_reader,
     verify_master_key,
 )
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -386,7 +387,7 @@ async def end_trace_content_share(
     await traces.end_content_share(scope, trace_id, share_id, workspace_id=workspace_id)
 
 
-async def _retention(config: GatewayConfig) -> None:
+async def _retention(config: GatewayConfig, _container: Container) -> None:
     await run_trace_retention(
         lambda uow: build_trace_service(uow, SpanContent.disabled(), NoSessionOwners()),
         retention_days=config.trace_retention_days,

@@ -6,6 +6,7 @@ from gateway.api.deps import (
     build_hosted_provider_service,
     require_deployment_operator,
 )
+from gateway.container import Container
 from gateway.core.config import GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
@@ -59,7 +60,7 @@ async def update_health_check_settings(
     return await service.update_settings(body)
 
 
-async def _poll(config: GatewayConfig) -> None:
+async def _poll(config: GatewayConfig, _container: Container) -> None:
     await run_health_check_worker(
         lambda uow: build_health_check_service(uow, config),
         lambda uow: build_hosted_provider_service(uow, config=config),

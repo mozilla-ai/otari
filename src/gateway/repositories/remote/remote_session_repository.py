@@ -94,6 +94,15 @@ class RemoteSessionRepository(BaseRepository[RemoteSession, Never, Never]):
         )
         return list(result.scalars().all())
 
+    async def in_turn(self) -> list[tuple[str, str, str]]:
+        """(session id, owner, runner id) of each session in the middle of a turn."""
+        result = await self.db.execute(
+            select(RemoteSession.id, RemoteSession.user_id, RemoteSession.runner_id).where(
+                RemoteSession.state.in_([RemoteSessionState.RUNNING, RemoteSessionState.WAITING_APPROVAL])
+            )
+        )
+        return [(session_id, user_id, runner_id) for session_id, user_id, runner_id in result.all()]
+
     async def delete_idle_since(self, cutoff: datetime) -> int:
         result = await self.db.execute(delete(RemoteSession).where(RemoteSession.updated_at < cutoff))
         return int(getattr(result, "rowcount", 0) or 0)
