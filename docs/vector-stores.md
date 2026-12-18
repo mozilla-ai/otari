@@ -853,10 +853,13 @@ index for your attributes.
 **A search of more than 1,000 files is looser.** That many live files, after the
 filter, are too many to name in one request, so your database is asked without
 naming them and only the second check applies. The same goes for a store with
-10,000 completed files or more, filter or not: Otari reads its records of a
-store's files, 500 at a time, to find the ones that match, and stops there. A
-filter no file matches is then found out only after the query is embedded and
-billed. To still return `max_num_results` when some chunks are skipped, Otari
+10,000 completed files or more, filter or not, and for one whose files take
+Otari more than a second to read: it reads its records of a store's files, 500
+at a time, to find the ones that match, and stops at either. A second is about
+ten times what 10,000 files of ordinary attributes take, so only a very large
+store, or one whose files carry attributes near their size limits, answers this
+way. A filter no file matches is then found out only after the query is embedded
+and billed. To still return `max_num_results` when some chunks are skipped, Otari
 asks your database for twice as many, then eight times as many, then 200,
 stopping as soon as it has enough or the database has no more. Results ranked
 below the first 200 are not reached, so such a search can return fewer than

@@ -276,7 +276,12 @@ class _World:
 
 
 def _search(
-    client: _Client, world: _World | None = None, *, timeout: float = 30.0, database: bool = True
+    client: _Client,
+    world: _World | None = None,
+    *,
+    timeout: float = 30.0,
+    database: bool = True,
+    clock: Callable[[], float] | None = None,
 ) -> VectorStoreSearch:
     world = world or _World()
     settings: dict[str, Any] = {"vector_store_search_timeout_sec": timeout}
@@ -289,6 +294,7 @@ def _search(
         config=config,
         databases=cast(Any, _Opener(client)),
         files=world,
+        **({"clock": clock} if clock is not None else {}),
     )
 
 
@@ -902,3 +908,46 @@ async def test_an_unexpected_error_from_the_database_client_names_only_its_kind(
     assert "secret.example" not in str(caught.value) + caplog.text
     assert "RuntimeError" in caplog.text
     assert embedder.calls == 0
+
+
+class _Clock:
+    """Moves on only while Otari's records are read: ``per_page`` seconds for each page of files."""
+
+    def __init__(self, world: _World, per_page: float) -> None:
+        self._world = world
+        self._per_page = per_page
+
+    def __call__(self) -> float:
+        return self._world.pages * self._per_page
+
+
+@pytest.mark.parametrize(("per_page", "named", "pages"), [(0.33, True, 4), (0.34, False, 3)])
+@pytest.mark.asyncio
+async def test_reading_the_files_stops_once_its_time_is_spent_and_the_search_still_serves_only_live_matches(
+    monkeypatch: pytest.MonkeyPatch, per_page: float, named: bool, pages: int
+) -> None:
+    """Six files, two a page. The third page ends at 0.99 seconds, so a fourth finds the walk done, or at 1.02,
+    past the 1-second budget, which ends the walk there."""
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    world, client = _many(6)
+    world.live = {"file-00000", "file-00001", "file-00002", "file-00003", "file-00004"}
+    world.attributes = {"file-00001": {"team": "sales"}, "file-00004": {"team": "sales"}}
+    client.collections[_COLLECTION] = [
+        _hit(file_id, generation) for (_store, file_id), (_v, generation) in sorted(world.published.items())
+    ]
+    result = await _search(client, world, clock=_Clock(world, per_page)).search(
+        _caller(), _STORE, "q", _DOCS, _Embedder()
+    )
+    assert [hit.file_id for hit in result.hits] == ["file-00000", "file-00002", "file-00003"]
+    assert result.incomplete is False
+    assert (client.filters[0] is not None) == named
+    assert world.pages == pages
+
+
+@pytest.mark.asyncio
+async def test_a_store_read_within_its_time_is_searched_as_before() -> None:
+    world, client = _many(5)
+    result = await _search(client, world, clock=_Clock(world, 0.99)).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert client.filters[0] is not None
+    assert len(result.hits) == 5
+    assert world.pages == 1

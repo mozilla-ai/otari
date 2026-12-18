@@ -11,7 +11,8 @@ index, not being removed, and still served by the Files API (neither deleted
 nor expired). Any other chunk in the tenant's database can look like a good
 one: a failed file's, a superseded attempt's, a late write's. So the database
 is asked for the live generations only, unless there are more than
-``MAX_GENERATIONS`` of them or ``MAX_FILES_EXAMINED`` files to look through. Every
+``MAX_GENERATIONS`` of them, or finding them takes more than ``MAX_FILES_EXAMINED``
+rows or ``MAX_WALK_SECONDS`` of reading Otari's records. Every
 hit is checked against Otari's records again once the database answers, since
 embedding the query takes time in which a file can go or the store turn private.
 
@@ -100,8 +101,11 @@ MAX_QUERY_CHARS = 8000
 # The most live generations, one per matching file, the database is asked to filter on. A search of more files runs
 # without that filter, and Otari drops what is not live or does not match from the answer.
 MAX_GENERATIONS = 1000
-# The most file rows one search reads to find them, so a filter few files match costs a bounded number of reads.
+# How much reading Otari's records of a store's files one search does to find the files to name: at most this many
+# rows, and no more pages once this much database time is spent. Past either the search over-fetches as above
+# ``MAX_GENERATIONS``. A store of small attributes is read whole in a tenth of the time.
 MAX_FILES_EXAMINED = 10_000
+MAX_WALK_SECONDS = 1.0
 _FILES_PAGE = 500
 
 SearchMode = Literal["hybrid", "vector"]
@@ -418,7 +422,9 @@ class VectorStoreSearch:
         config: GatewayConfig,
         databases: VectorDatabaseOpener,
         files: ServedFiles,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._clock = clock
         self._uow = uow
         self._repos = repositories
         self._config = config
@@ -590,13 +596,16 @@ class VectorStoreSearch:
         """What to search; None where the store holds nothing to find.
 
         Each page of files is read in a block of its own, so a long read gives its
-        connection back between pages. A file that changes after its page was read is
+        connection back between pages. Only the time those blocks take counts
+        against ``MAX_WALK_SECONDS``. A file that changes after its page was read is
         treated as one that changes while the query is embedded: ``_served`` decides.
         """
         generations: list[str] = []
         examined = 0
+        spent = 0.0
         after: str | None = None
         while True:
+            started = self._clock()
             async with self._uow:
                 store = await self._reached(caller, store_id)
                 # The pin is written before the first chunk is, so a store without one holds none.
@@ -609,7 +618,8 @@ class VectorStoreSearch:
                 last = len(page) < _FILES_PAGE
                 if last and not generations:
                     return None
-                if too_many or last or examined >= MAX_FILES_EXAMINED:
+                spent += self._clock() - started
+                if too_many or last or examined >= MAX_FILES_EXAMINED or spent >= MAX_WALK_SECONDS:
                     named = tuple(generations) if last and not too_many else None
                     return await self._target_of(store, store.embedding_target, named, matching)
                 after = page[-1].file_id
