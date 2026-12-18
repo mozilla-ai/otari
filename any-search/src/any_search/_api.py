@@ -1,5 +1,3 @@
-"""The provider interface and the one-call helper."""
-
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from types import TracebackType
@@ -22,10 +20,6 @@ SHARED_PARAMETERS = ("max_results", "time_range")
 
 
 def shared_parameter_problems(parameters: Mapping[str, Any]) -> dict[str, str]:
-    """Each shared parameter in ``parameters`` whose value ``search`` refuses, with why.
-
-    Other names, and a value of ``None``, which means unset, are not checked.
-    """
     problems: dict[str, str] = {}
     count = parameters.get("max_results")
     if count is not None and (not isinstance(count, int) or isinstance(count, bool) or count < 1):
@@ -37,13 +31,6 @@ def shared_parameter_problems(parameters: Mapping[str, Any]) -> dict[str, str]:
 
 
 class AnySearch(ABC):
-    """A web search provider. Build one with ``AnySearch.create``.
-
-    Two parameters are shared, and every adapter maps them: ``max_results`` and
-    ``time_range``. Every other option is the provider's own, under its own
-    name, and an option the provider's metadata does not list is refused.
-    """
-
     METADATA: ClassVar[ProviderMetadata]
 
     def __init__(
@@ -60,28 +47,18 @@ class AnySearch(ABC):
 
     @classmethod
     def create(cls, provider: str, **kwargs: Any) -> "AnySearch":
-        """Build a provider by name.
-
-        Takes ``api_key`` and ``api_base`` (each from the environment variable
-        the metadata names when not passed), ``timeout`` in seconds, and
-        ``client``, an ``httpx.AsyncClient`` the caller owns and the provider
-        sends through without closing.
-        """
         return _registry.create(provider, **kwargs)
 
     @classmethod
     def get_supported_providers(cls) -> list[str]:
-        """Return the names of every provider this package serves."""
         return _registry.get_supported_providers()
 
     @classmethod
     def get_provider_class(cls, provider: str) -> type["AnySearch"]:
-        """Return a provider's class without building it."""
         return _registry.get_provider_class(provider)
 
     @classmethod
     def get_provider_metadata(cls, provider: str) -> ProviderMetadata:
-        """Return a provider's metadata."""
         return _registry.get_provider_metadata(provider)
 
     @property
@@ -96,14 +73,8 @@ class AnySearch(ABC):
         time_range: TimeRange | None = None,
         **options: Any,
     ) -> SearchResult:
-        """Run one search.
-
-        Raises:
-            UnsupportedParameterError: An option the provider does not take.
-            ProviderError: The provider failed the call or could not be reached.
-                An error it signals inside a successful response is returned
-                as ``SearchResult.error`` instead.
-
+        """An error the provider signals inside a successful response is returned as
+        ``SearchResult.error``, not raised.
         """
         known = {option.name for option in self.METADATA.options}
         for name in options:
@@ -122,11 +93,9 @@ class AnySearch(ABC):
         max_results: int | None,
         time_range: TimeRange | None,
         options: dict[str, Any],
-    ) -> SearchResult:
-        """Run one search with validated arguments; the adapter's half of ``search``."""
+    ) -> SearchResult: ...
 
     async def aclose(self) -> None:
-        """Close the HTTP client the provider opened for itself, if any."""
         await self._http.aclose()
 
     async def __aenter__(self) -> Self:
@@ -154,7 +123,6 @@ async def asearch(
     time_range: TimeRange | None = None,
     **options: Any,
 ) -> SearchResult:
-    """Build a provider, run one search and close it. Only the settings passed reach ``create``."""
     settings = {"api_key": api_key, "api_base": api_base, "timeout": timeout, "client": client}
     passed = {name: value for name, value in settings.items() if value is not None}
     async with AnySearch.create(provider, **passed) as engine:

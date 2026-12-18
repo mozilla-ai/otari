@@ -1,55 +1,5 @@
-"""Firecrawl: ``POST /v2/search``, with the key as a Bearer token.
-
-Sends the query and the native options passed, as Firecrawl's SDK
-(``firecrawl-py`` 4.57.0) does. ``None`` is not sent. ``max_results`` becomes
-``limit``, at most 100, sent only when passed, as the SDK does; Firecrawl's
-own default is 10.
-``time_range`` becomes ``tbs`` (``qdr:d``, ``qdr:w``, ``qdr:m``, ``qdr:y``) and
-wins over that option. Firecrawl's ``timeout`` is 60 seconds unless passed.
-
-Each result's ``description`` is the snippet: query-relevant highlights by
-default, the site's own description under ``highlights=False``. ``markdown``,
-present only when ``scrapeOptions`` scrapes the results, is the text, so
-``markdown`` is added to ``scrapeOptions.formats`` when they lack it, and they
-are ``["markdown"]`` when missing or empty: Firecrawl scrapes nothing without
-a format. ``scrapeOptions.parsers`` is ``[{"type": "pdf", "maxPages": 100},
-"image"]`` unless passed: Firecrawl's own default, ``["pdf", "image"]``, parses
-every page of a PDF at 1 Firecrawl credit each with no ceiling.
-``scrapeOptions`` is marked operator-only because its contents add to
-the cost of each page scraped, so a host that enforces that metadata keeps it to
-trusted configuration; the library itself forwards what its caller passes.
-Firecrawl dates no web result,
-so ``published`` is ``None``. ``sources`` is not offered: the adapter reads
-web results, while news, images and Firecrawl Alexandria's data tools come back
-in fields of their own.
-
-401, 402 and 429 are tagged by status (``unauthorized``, ``payment_required``,
-``rate_limited``): their bodies are a sentence. Any other status is tagged with
-the body's ``code`` when it carries one, else ``http_error``; the codes are
-Firecrawl's, seen live, such as ``CATEGORY_REMOVED``. The ``error``
-sentence, which can quote the request, is not read. ``success: false`` inside a
-200 is ``SearchResult.error``, tagged with its ``code``, else ``unsuccessful``.
-That path is unobserved: every failure seen live came with a status of 400 or
-more.
-
-``success`` must be a boolean, and ``data`` an object. ``data.web``
-must be a list when present; without it there are no hits. Each item read must
-have ``url`` as a string, ``title`` and ``description`` as strings when present,
-and ``markdown`` as a string or null when present. A result without an http or
-https URL is dropped. Anything else raises ``unexpected_response``. Unread
-fields are ignored.
-
-API: https://docs.firecrawl.dev/api-reference/endpoint/search. Pricing, read
-2026-11-25, https://docs.firecrawl.dev/billing and https://www.firecrawl.dev/pricing:
-2 Firecrawl credits per 10 results, rounded up per 10; each result
-``scrapeOptions`` scrapes adds 1 Firecrawl credit plus the scrape options' own.
-The billing page, read 2026-11-30, puts those at 1 Firecrawl credit for each
-page of a PDF parsed and 4 for each page under each of the JSON, question,
-highlights, audio and video formats, ``redactPII`` and
-``checkPromptInjection``, added together.
-A Firecrawl credit costs from $0.0006 (Scale, billed yearly) to $0.005
-(Hobby's extra credits). Firecrawl reports
-``creditsUsed``, which stays in ``raw``: it counts Firecrawl credits, not money.
+"""Firecrawl's default parsers parse every PDF page at 1 credit each with no ceiling, so the adapter
+defaults to ``maxPages`` 100.
 """
 
 from functools import partial
@@ -72,7 +22,6 @@ DEFAULT_LIMIT = 10
 DEFAULT_PARSERS: list[Any] = [{"type": "pdf", "maxPages": 100}, "image"]
 """The ``parsers`` of a ``scrapeOptions`` that passes none: Firecrawl's own, with a ceiling on the PDF pages parsed."""
 
-# Native options copied into the request as they are; time_range wins over tbs.
 _PASSED_THROUGH = (
     "tbs",
     "categories",
@@ -94,8 +43,6 @@ _STATUS_TAGS = {401: "unauthorized", 402: "payment_required", 429: "rate_limited
 
 
 class FirecrawlProvider(AnySearch):
-    """Firecrawl's Search API."""
-
     METADATA = ProviderMetadata(
         name="firecrawl",
         doc_url="https://docs.firecrawl.dev/api-reference/endpoint/search",
@@ -221,7 +168,6 @@ class FirecrawlProvider(AnySearch):
         web = data.get("web", [])
         if not isinstance(web, list):
             raise _unexpected(response)
-        # Only the items read until the count is reached are checked, as only they reach the caller.
         hits: list[SearchHit] = []
         for item in web:
             if len(hits) == limit:
@@ -233,10 +179,6 @@ class FirecrawlProvider(AnySearch):
 
 
 def _with_markdown(scrape_options: Any) -> dict[str, Any]:
-    """``scrapeOptions`` as given, with ``markdown`` among its formats, since the text is the Markdown.
-
-    Missing or empty formats become ``["markdown"]``: under search, Firecrawl scrapes nothing without a format.
-    """
     if not isinstance(scrape_options, dict):
         raise ProviderError(FirecrawlProvider.METADATA.name, None, "invalid_option")
     formats = scrape_options.get("formats") or []
@@ -246,22 +188,16 @@ def _with_markdown(scrape_options: Any) -> dict[str, Any]:
 
 
 def _with_parsers(scrape_options: dict[str, Any]) -> dict[str, Any]:
-    """``scrape_options`` with ``DEFAULT_PARSERS`` when it passes no ``parsers``.
-
-    ``None`` counts as not passed, and a list, even an empty one, is sent as given.
-    """
     if scrape_options.get("parsers") is not None:
         return scrape_options
     return {**scrape_options, "parsers": DEFAULT_PARSERS}
 
 
 def _is_markdown(entry: Any) -> bool:
-    """Whether a format names Markdown, given by name or as an object with its type."""
     return entry == "markdown" or (isinstance(entry, dict) and entry.get("type") == "markdown")
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """The tag for the status when it has one, else Firecrawl's ``code``."""
     return _STATUS_TAGS.get(status) or safe_tag(body.get("code"))
 
 
@@ -269,7 +205,6 @@ _unexpected = partial(unexpected_response, FirecrawlProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
-    """One web result as a hit, or ``None`` for one without a URL a caller can fetch."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title, description = item.get("url"), item.get("title", ""), item.get("description", "")

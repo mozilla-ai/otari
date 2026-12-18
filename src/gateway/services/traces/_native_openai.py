@@ -1,5 +1,3 @@
-"""Normalize identified OpenAI Responses web-search and code-interpreter calls."""
-
 from collections.abc import Sequence
 
 from gateway.services.traces._native_tool_state import NativeToolState, field
@@ -104,8 +102,6 @@ class _OpenAIAccumulator:
 
 
 class OpenAINativeTools:
-    """Read explicit web-search and code-interpreter items without interpreting prose or citations."""
-
     provider = "openai"
 
     def __init__(self, limits: NativeToolLimits) -> None:
