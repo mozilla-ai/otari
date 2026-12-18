@@ -1057,9 +1057,9 @@ it searches, so stores sharing a model share one embedding. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The
-request counted once against the rate limit when it arrived, and its embeddings
-are not counted again: the budget pays for each one, and `file_search_max_calls`
-bounds how many calls make them. Each embedding writes one usage row in the request's group, labeled
+request counted once against the rate limit and a budget's `request_limit` when
+it arrived, and its embeddings are not counted again on either: the budget pays
+the cost of each one, and `file_search_max_calls` bounds how many calls make them. Each embedding writes one usage row in the request's group, labeled
 `/v1/embeddings/file_search`, and the response keeps its own `Otari-Request-ID`.
 `GET /api/v1/usage/requests/{id}` adds those rows' cost to the request's but
 reads the request's status from its own rows alone, so a poll mid-stream does

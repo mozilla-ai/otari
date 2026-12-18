@@ -28,6 +28,7 @@ from gateway.core.config import API_ROOT
 from gateway.core.database import create_session
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
+from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import VectorStoreService
@@ -406,9 +407,9 @@ def test_a_query_over_the_cap_is_an_error_the_model_reads_and_costs_nothing(
     assert _usage_rows(test_db) == []
 
 
-def _service_key(client: TestClient, master_key_header: dict[str, str], *, budget: float) -> dict[str, str]:
+def _service_key(client: TestClient, master_key_header: dict[str, str], *, budget: dict[str, Any]) -> dict[str, str]:
     """A service key for ``svc`` in the default workspace, billing the end users it names on a budget of their own."""
-    budget_row = client.post(f"{API_ROOT}/budgets", json={"max_budget": budget}, headers=master_key_header)
+    budget_row = client.post(f"{API_ROOT}/budgets", json=budget, headers=master_key_header)
     assert budget_row.status_code == 200, budget_row.text
     key = client.post(
         f"{API_ROOT}/keys",
@@ -449,7 +450,7 @@ def test_the_embedding_is_billed_to_the_requests_end_user_under_their_budget(
         headers=master_key_header,
     )
     assert priced.status_code == 200, priced.text
-    headers = _service_key(client, master_key_header, budget=0.001)
+    headers = _service_key(client, master_key_header, budget={"max_budget": 0.001})
 
     with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
         response = client.post(f"{API_ROOT}/responses", json=_body(store, user="customer-1"), headers=headers)
@@ -631,3 +632,46 @@ def test_usage_totals_count_the_embedding_as_main_counts_a_side_call_row(
     assert totals["request_count"] == len(rows) == 2
     assert totals["error_count"] == 0
     assert totals["cost"] == pytest.approx(float(sum(row.cost or 0 for row in rows)))
+
+
+def test_a_request_budget_counts_the_request_once_and_each_embedding_is_still_charged(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    shared = client.post(f"{_STORES}/{store}", json={"visibility": "workspace"}, headers=api_key_header)
+    assert shared.status_code == 200, shared.text
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 1.0,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    headers = _service_key(client, master_key_header, budget={"request_limit": 1, "budget_duration_sec": 86400})
+
+    rounds = [_response([_call({"query": _QUERY})]), _response([_call({"query": "another question"})]), _response([])]
+    with _scripted(rounds) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, user="customer-1"), headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert all(_SENTENCE in text for text in _outputs(sent))
+    assert embeddings.inputs == [[_QUERY], ["another question"]]
+    test_db.expire_all()
+    embedded = [
+        row for row in test_db.execute(select(UsageLog)).scalars() if row.endpoint == FILE_SEARCH_EMBEDDING_ENDPOINT
+    ]
+    assert len(embedded) == 2
+    assert all(row.status == "success" and row.cost and row.cost > 0 for row in embedded)
+    customer = test_db.execute(select(User).where(User.external_id == "customer-1")).scalar_one()
+    assert customer.current_requests == 1
+    assert customer.reserved_requests == 0
+    assert customer.spend >= sum(row.cost or 0 for row in embedded)

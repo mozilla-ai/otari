@@ -492,6 +492,9 @@ async def run_passthrough(
                 organization_id=organization_id,
                 # A rate free for text that prices this request on another slot is held to the dollar budget.
                 model_is_free=False if estimated_cost > ZERO else None,
+                # A call made inside a request pays its cost; the request it serves was counted once.
+                requests=0 if within_request is not None else 1,
+                new_request=within_request is None,
             )
         except HTTPException as exc:
             if exc.status_code != status.HTTP_404_NOT_FOUND:
