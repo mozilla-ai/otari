@@ -40,11 +40,13 @@ from gateway.main import (
     _LIFESPAN_WORKERS,
     _REFRESHER_STOP_TIMEOUT_SECONDS,
     _create_lifespan,
+    _LifespanWorker,
     _start_lifespan_workers,
     _stop_refreshers,
 )
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.provider_file_port import ProviderFilePort
+from gateway.services.log_writer import create_log_writer
 from gateway.services.organizations import ExpiredInvitationCleanup, InvitationDelivery
 from gateway.services.tools import AttachedMcpServerIndex
 
@@ -326,6 +328,15 @@ async def test_the_file_sweeper_stops_with_its_interval(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_vector_store_ingestion_stops_with_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turning ingestion off drops that one worker and no other."""
+    names, _called = await _started_worker_names(_full_config(vector_store_ingestion_enabled=False), monkeypatch)
+
+    assert "vector store ingestion" not in names
+    assert names == [worker.name for worker in _LIFESPAN_WORKERS if worker.name != "vector store ingestion"]
+
+
+@pytest.mark.asyncio
 async def test_the_file_sweeper_keeps_running_with_the_files_api_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Turning the API off leaves the sweep, since every stored file still owes the deletion its expiry promised."""
     names, _called = await _started_worker_names(_full_config(files_api_enabled=False), monkeypatch)
@@ -504,3 +515,48 @@ async def test_the_boot_check_does_not_hide_an_error_that_is_not_the_database(
             caplog,
             storage=cast(FileStoragePort, object()),
         )
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_acts_as_a_request_runs_only_while_the_log_writer_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It records its calls through the app's log writer, so it starts after that writer and stops before it."""
+    events: list[str] = []
+
+    def start(_config: GatewayConfig, _container: Any, app: FastAPI) -> Coroutine[Any, Any, None]:
+        events.append("worker started" if getattr(app.state, "log_writer", None) is not None else "too early")
+
+        async def run() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("worker stopped")
+
+        return run()
+
+    monkeypatch.setattr(gateway_main, "_LIFESPAN_WORKERS", (_LifespanWorker("in app", start, in_app=True),))
+    real_create = create_log_writer
+
+    def recording_create(*args: Any, **kwargs: Any) -> Any:
+        writer = real_create(*args, **kwargs)
+        stop = writer.stop
+
+        async def recording_stop() -> None:
+            events.append("writer stopped")
+            await stop()
+
+        writer.stop = recording_stop  # type: ignore[method-assign]
+        return writer
+
+    monkeypatch.setattr(gateway_main, "create_log_writer", recording_create)
+    config = GatewayConfig(database_url=f"sqlite:///{tmp_path / 'lifespan.db'}", master_key="sk-test-master")
+    app = FastAPI()
+    app.state.config = config
+    app.state.enabled_features = ()
+    app.state.container = build_container(config=config)
+
+    async with _create_lifespan()(app):
+        await asyncio.sleep(0)
+
+    assert events == ["worker started", "worker stopped", "writer stopped"]

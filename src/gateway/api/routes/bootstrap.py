@@ -1,14 +1,4 @@
-"""Deployment bootstrap the dashboard shell reads before it renders.
-
-One server-derived payload: which management surfaces this deployment offers
-and how a caller may sign in. The shell reads it once and gates navigation on
-it.
-
-Unauthenticated by necessity: this is what tells a browser whether a sign-in
-screen is even the right thing to show. It therefore carries no secret:
-``docs_url``, ``terms_url``, ``privacy_url`` and ``site_url`` are addresses an
-operator configured, not credentials.
-"""
+"""The bootstrap payload is unauthenticated, so it must never carry a secret."""
 
 from typing import Annotated, Literal
 
@@ -51,18 +41,13 @@ from gateway.services.tenancy.webauthn_service import has_any_credential
 
 router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
 
-# asyncpg raises a refused, reset or unresolvable connection as a bare OSError
-# that SQLAlchemy does not wrap, so ``DATABASE_ERRORS`` alone misses the one
-# outage this route exists to survive.
+# asyncpg raises refused or reset connections as a bare OSError that SQLAlchemy does not wrap, so
+# DATABASE_ERRORS alone misses them.
 _UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
 
-# How a caller may sign in to this deployment. ``master_key`` is the first-boot
-# Master key until claimed with a password; passkey coexists alongside either.
-# OAuth providers travel separately in ``oauth_providers``.
 SignInMethod = Literal["master_key", "password", "passkey"]
 
-# A route module's ``SURFACE`` is published only once listed here.
 _DECLARED_SURFACES: tuple[Surface, ...] = (
     admin.SURFACE,
     agent_recommenders.SURFACE,
@@ -90,7 +75,6 @@ SURFACES: tuple[str, ...] = tuple(surface.name for surface in _DECLARED_SURFACES
 
 
 def published_surfaces(enabled_features: tuple[CoreFeature, ...]) -> list[str]:
-    """The surfaces this deployment publishes, sorted: the fixed set and each enabled feature's surface."""
     featured = [feature.surface for feature in enabled_features if feature.surface is not None]
     surfaces = (*_DECLARED_SURFACES, *featured)
     return sorted({surface.name for surface in surfaces})
@@ -190,6 +174,13 @@ class DeploymentBootstrap(BaseModel):
             "with whichever typed credential is current, the way a passkey does."
         )
     )
+    ip_consent_providers: list[str] = Field(
+        description=(
+            "Provider types that serve a person only once they agreed that the deployment stores "
+            "their IP address. Not empty, the signup screens and the account page offer that "
+            "agreement as an optional checkbox naming these providers; empty, they offer none."
+        )
+    )
     organization_oidc_enabled: bool = Field(
         description=(
             "Whether this deployment offers organizations their own OIDC sign-in connection (the "
@@ -269,45 +260,20 @@ async def get_bootstrap(
         passkeys_enabled=config.passkeys_enabled,
         passkeys_ready=config.webauthn_enabled,
         oauth_providers=list(config.oauth_providers),
-        # From the features the app resolved, not from the setting, so this reports what is
-        # mounted rather than what was asked for.
+        ip_consent_providers=list(config.ip_consent_providers),
         organization_oidc_enabled=any(feature.name == "organization_sso" for feature in enabled_features),
         feedback_enabled=any(feature.name == "feedback" for feature in enabled_features),
         platform_connect=any(feature.name == "platform_connect" for feature in enabled_features),
         federation_member_rules=config.federation_member_rules,
         mail=Mailer(config).readiness,
-        # Gated on mail as well as on the setting, and not only because the
-        # route refuses without it: an operator who turned open signup on and
-        # has no transport would otherwise get a page inviting registrations
-        # that every visitor's submit answers with a 503.
+        # Gated on mail too: without a transport every open-signup submit would answer 503.
         open_signup=config.open_signup and config.mail_ready,
     )
 
 
 async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[SignInMethod]:
-    """How this deployment may be signed in to right now, sorted.
-
-    Three independent questions, and every method here is published only when it
-    could actually answer.
-
-    ``master_key`` is offered until the operator identity holds a password
-    (``POST /api/v1/auth/session`` refuses it with 403 once claimed).
-
-    ``password`` is offered while any active identity holds one, so members on
-    an unclaimed deployment can still sign in with their password.
-
-    ``passkey`` is the third, additive for a different reason:
-    ``POST /api/v1/auth/webauthn/authenticate`` is a separate endpoint that
-    displaces neither. It needs the deployment to have a relying-party ID *and*
-    to hold at least one credential registered under it, or the button's only
-    outcome is the browser reporting that it found nothing.
-
-    A database failure answers "none" rather than propagating. This route is the
-    first thing the dashboard shell fetches, so a 500 here is a blank page
-    instead of a login screen, and it would be a blank page for the one outage
-    where an operator most wants the dashboard to say something. "None" is also
-    the truth while the database is unreachable: no session can be minted either
-    way, since minting one writes a row.
+    """A database failure answers none: a 500 would blank the shell, and no session can be minted
+    without the database anyway.
     """
     try:
         claimed = await operator_has_password(db)
@@ -327,16 +293,6 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
 
 
 async def _maintenance_mode(db: AsyncSession) -> bool:
-    """Whether this deployment is currently refusing new dashboard sign-ins.
-
-    A database failure answers "not frozen", for the same reason ``_sign_in_methods``
-    answers "none" and on the same exceptions: this payload must render a page
-    rather than propagate a 500.
-    The two degradations agree, because that failure already empties
-    ``sign_in_methods``, and the screen that emptiness selects says the gateway
-    cannot start a session at all, which is both true and more specific than a
-    maintenance notice would be.
-    """
     try:
         return await is_maintenance_mode(db)
     except _UNREACHABLE_DATABASE as exc:

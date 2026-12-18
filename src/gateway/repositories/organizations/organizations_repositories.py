@@ -16,8 +16,6 @@ from gateway.repositories.users_repository import UserAccessRepository
 
 @dataclass(frozen=True)
 class OrganizationRepositories:
-    """The organizations domain's repositories, all on one Unit of Work."""
-
     bootstrap_marker: BootstrapMarkerRepository
     invitations: OrganizationInvitationRepository
     members: OrganizationMemberRepository
@@ -29,7 +27,6 @@ class OrganizationRepositories:
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             bootstrap_marker=BootstrapMarkerRepository(uow),
             invitations=OrganizationInvitationRepository(uow),

@@ -8,6 +8,7 @@ import type {
 } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { useIsOrganizationManager } from "@/features/organization/access"
+import { isManagementRole } from "@/features/organization/roles"
 import {
   type AppliedLimit,
   type LimitScope,
@@ -30,7 +31,7 @@ import {
   useOrganizationMembers,
 } from "@/shared/api/organizations"
 import {
-  NO_BREAKDOWNS,
+  useOrganizationUsageCost,
   useUsageSummary,
   useWorkspaceSpendSummaries,
 } from "@/shared/api/usage"
@@ -57,7 +58,10 @@ export interface SpendRow {
   limits: RowLimits
   /** What a limit set from this row lands on; null where none can be set. */
   target: LimitTarget | null
-  /** The workspaces the row's sessions can be in: a key's one, a person's few. */
+  /**
+   * The workspaces the row's sessions can be in: a key's one, a person's few.
+   * Absent where that is every one, as for an organization owner or admin.
+   */
   workspaceIds?: string[]
   /** A person's row: the account their avatar is drawn from. */
   avatarUserId?: string | null
@@ -72,8 +76,15 @@ export interface SpendRow {
    * smallest into Other, so their figures are unknown rather than zero.
    */
   isFolded?: boolean
+  /**
+   * An organization owner or admin, and the workspaces they were added to by
+   * name: the limit for each person reaches them in no other.
+   */
+  manager?: { role: string; addedTo: string[] }
   /** A row for someone on the roster, rather than spend nobody there owns. */
   isMember?: boolean
+  /** A roster entry can have a usage group even when no requests were counted. */
+  hasUsageGroup?: boolean
 }
 
 export type ReadState = "loading" | "failed" | "ready"
@@ -124,6 +135,10 @@ export function peopleRows(
         (member.user_id ? spent.get(member.user_id) : undefined)
       if (row) claimed.add(row.key)
       const limits = limitsFor(member)
+      const places = (member.workspaces ?? []).map(
+        (place) => place.workspace_id,
+      )
+      const isEverywhere = isManagementRole(member.role)
       return {
         id: `person:${member.organization_member_id ?? key}`,
         filterKey: key,
@@ -132,14 +147,16 @@ export function peopleRows(
         requests: row?.requests ?? 0,
         tokens: row?.tokens ?? 0,
         limits,
-        workspaceIds: (member.workspaces ?? []).map(
-          (place) => place.workspace_id,
-        ),
+        workspaceIds: isEverywhere ? undefined : places,
+        manager: isEverywhere
+          ? { role: member.role, addedTo: places }
+          : undefined,
         avatarUserId: member.user_id ?? null,
         avatarFace: member.avatar_face,
         isUnread,
         isFolded: isFoldedRead && !row,
         isMember: true,
+        hasUsageGroup: row !== undefined,
         target:
           canSetLimits && !limits.isUnknown && member.organization_member_id
             ? {
@@ -154,7 +171,11 @@ export function peopleRows(
   // Spend with nobody on the roster behind it: someone who left, a service
   // account, the Playground. Listed so the rows still add up to the total.
   for (const row of usage) {
-    if (row.cost <= 0 || (!row.is_other && claimed.has(row.key))) continue
+    if (
+      (row.cost <= 0 && row.requests <= 0) ||
+      (!row.is_other && claimed.has(row.key))
+    )
+      continue
     const isNobody = row.is_other || row.key === null
     rows.push({
       id: row.is_other ? "user:other" : `user:${row.key ?? "none"}`,
@@ -312,12 +333,18 @@ export function filterValues(row: SpendRow): string[] {
   return row.spellings ?? (row.filterKey === null ? [] : [row.filterKey])
 }
 
+/** A listed spender who is a person other than an active member. */
+const isSomeoneElse = (row: SpendRow) =>
+  !row.isMember && (row.filterKey !== null || row.id === "user:other")
+
 export interface Spend {
   totals: UsageTotals | undefined
   /** The window before this one, or null where there is nothing to compare. */
   previousCost: number | undefined
   series: UsageSeriesPoint[]
   people: SpendRow[]
+  /** Whether `people` lists someone who is not an active member. */
+  hasOtherSpenders: boolean
   keys: SpendRow[]
   models: SpendRow[]
   providers: SpendRow[]
@@ -342,6 +369,7 @@ export function useSpend(
     isEnabled = true,
     resetEndedAt,
     withPrevious = true,
+    includeSeries = true,
   }: {
     workspaceId?: string
     /** Narrows every figure to one person: their keys, their models. */
@@ -349,6 +377,7 @@ export function useSpend(
     isEnabled?: boolean
     /** Reads the window before this one, for `previousCost`. */
     withPrevious?: boolean
+    includeSeries?: boolean
     /**
      * Reads every ceiling as of this time, so one whose period has ended counts
      * as nothing spent.
@@ -368,17 +397,15 @@ export function useSpend(
     ["user", "api_key", "model", "provider"],
     isEnabled,
     "organization",
+    { includeSeries },
   )
-  const previous = useUsageSummary(
+  const previous = useOrganizationUsageCost(
     {
       ...scope,
       start_date: window.previousStart,
       end_date: window.previousEnd,
     },
-    "day",
-    NO_BREAKDOWNS,
     isEnabled && withPrevious,
-    "organization",
   )
   const members = useOrganizationMembers()
   const keys = useKeys()
@@ -405,9 +432,19 @@ export function useSpend(
   }
 
   const summary = current.data
+  const people = peopleRows(
+    summary?.by_user ?? [],
+    memberList,
+    (member) =>
+      reads.limits === "ready"
+        ? limitsOnPerson(ceilingList, member)
+        : UNKNOWN_LIMITS,
+    canSetLimits,
+    { isUnread, isRosterRead: reads.roster === "ready" },
+  )
   const organizationId = context?.organization?.id
   const organizationLimits = limitsOf("organization", organizationId)
-  const priorCost = previous.data?.totals.cost ?? 0
+  const priorCost = previous.data?.cost ?? 0
 
   return {
     totals: summary?.totals,
@@ -418,16 +455,8 @@ export function useSpend(
         ? priorCost
         : undefined,
     series: summary?.series ?? [],
-    people: peopleRows(
-      summary?.by_user ?? [],
-      memberList,
-      (member) =>
-        reads.limits === "ready"
-          ? limitsOnPerson(ceilingList, member)
-          : UNKNOWN_LIMITS,
-      canSetLimits,
-      { isUnread, isRosterRead: reads.roster === "ready" },
-    ),
+    people,
+    hasOtherSpenders: people.some(isSomeoneElse),
     keys: keyRows(
       summary?.by_api_key ?? [],
       keys.data ?? [],

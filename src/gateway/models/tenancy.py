@@ -1,14 +1,5 @@
-"""Tenancy: organizations, workspaces, and the identities that belong to them.
-
-Five tables form one graph: an ``organization`` owns ``workspace`` rows, and
-``user`` rows join both through ``organization_member`` and ``workspace_member``.
-
-* **Timestamps are timezone-aware on every engine** via ``UtcDateTime``
-  (SQLite ignores ``timezone=True``).
-* **``email`` is a plain nullable string** because local identities may have no
-  email.
-* **No ORM ``relationship()`` is declared**: async sessions raise
-  ``MissingGreenlet`` on lazy attribute access, so repositories join explicitly.
+"""No ORM ``relationship()`` is declared because async sessions raise ``MissingGreenlet`` on lazy
+access; repositories join explicitly.
 """
 
 import uuid
@@ -43,17 +34,11 @@ WORKSPACE_MEMBER_STATUSES = {"active", "invited", "suspended"}
 
 WorkspaceActivationClassification = Literal["eligible", "internal", "automated", "migrated", "enterprise_assisted"]
 
-# The request-facing spellings of the vocabularies above. A ``Literal`` is what
-# puts the allowed values in the OpenAPI schema and therefore in the generated
-# dashboard client; a ``field_validator`` on a plain ``str`` enforces the same
-# rule server-side but publishes nothing, so a client cannot tell what it may
-# send until it is refused. Table columns stay ``str``, which is wider than any
-# of these: a status is reached by a verb rather than set through a request.
+# A ``Literal`` puts the allowed values in the OpenAPI schema and generated dashboard client, which
+# a ``field_validator`` on ``str`` does not; table columns stay ``str``.
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
 
-# Two vocabularies no request schema carries, so neither needs the companion
-# set a ``field_validator`` above is fed from.
 MembershipEndedReason = Literal["invitation_declined", "invitation_revoked", "removed_by_admin"]
 MEMBERSHIP_INVITATION_DECLINED: MembershipEndedReason = "invitation_declined"
 MEMBERSHIP_INVITATION_REVOKED: MembershipEndedReason = "invitation_revoked"
@@ -75,19 +60,13 @@ MEMBERSHIP_GRANTED_BY_INVITATION: MembershipGrant = "invitation"
 MEMBERSHIP_GRANTED_BY_PROVISIONING: MembershipGrant = "provisioning"
 MEMBERSHIP_GRANT_UNKNOWN: MembershipGrant = "unknown"
 
-# One request may not carry an unbounded assignment list, matching the ceiling
-# the read endpoints put on repeatable filters (``MAX_FILTER_VALUES``).
 MAX_WORKSPACE_ASSIGNMENTS = 50
 
-# How many addresses one bulk invitation may carry.
 MAX_BULK_INVITATIONS = 100
 
-# Roles that may manage an organization or a workspace. Fixed roles are the
-# settled OSS line; anything finer-grained is overlay depth.
+# Fixed roles are the settled OSS line; anything finer-grained is overlay depth.
 MANAGEMENT_ROLES = frozenset({"owner", "admin"})
-# The role that owns an organization, as distinct from managing it.
 OWNER_ROLE = "owner"
-# The status a membership holds while it grants anything.
 ACTIVE_MEMBERSHIP_STATUS = "active"
 
 
@@ -98,16 +77,13 @@ def _validate_membership(value: str, *, allowed: set[str], kind: str) -> str:
     return value
 
 
-# =============================================================================
-# Identity
-# =============================================================================
-
-
-# The column width of the name an identity goes by, and therefore the bound
-# every request that writes one has to share. One number rather than a literal
-# per schema: a bound stated in three places is one that two of them stop
-# matching.
 MAX_FULL_NAME_LENGTH = 255
+
+# Shared by every way in that can carry the consent, so they describe it alike.
+IP_CONSENT_FIELD_DESCRIPTION = (
+    "Whether the person agreed that the deployment stores the IP address and country of this request, "
+    "which the providers in ip_consent_providers need to serve this person. Optional: false stores neither."
+)
 
 # How many preset avatar faces the dashboard draws (`FACE_COUNT` in
 # `web/src/features/account/avatar/faces.ts`, whose test pins the same number).
@@ -116,18 +92,8 @@ AVATAR_FACE_COUNT = 203_896
 
 
 class SignInMeans(StrEnum):
-    """The sign-in credentials an identity carries.
-
-    The members are exclusive and cover every identity. ``completes_sign_in`` is whether the
-    credentials alone can open a session. A password on an address nobody has verified cannot,
-    because authentication refuses an unverified address once the password it carries has been
-    proven.
-
-    NOTE: ``completes_sign_in`` answers for the credentials only. A caller that admits a sign-in
-    must read ``is_active`` as well.
-
-    NOTE: ``WITHOUT_PASSWORD`` is a provider or a passkey. Nothing enforces that, so a flow that
-    verifies an address must leave a password, a provider or a passkey behind.
+    """A password on an unverified address cannot complete a sign-in; ``completes_sign_in`` ignores
+    ``is_active``, so admission must read it.
     """
 
     NONE = ("none", False)
@@ -145,8 +111,6 @@ class SignInMeans(StrEnum):
 
 
 class UserBase(SQLModel):
-    """Fields an identity carries on the wire."""
-
     email: str | None = Field(default=None, max_length=255)
     is_active: bool = True
     is_superuser: bool = False
@@ -154,19 +118,14 @@ class UserBase(SQLModel):
 
 
 class UserCreate(UserBase):
-    """Everything an identity needs to exist: its wire fields plus its scope.
-
-    Separate from ``UserBase`` because ``active_organization_id`` has no wire representation.
-    """
+    """Separate from ``UserBase`` because ``active_organization_id`` has no wire representation."""
 
     active_organization_id: uuid.UUID | None
 
 
 class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """An identity in the control plane (distinct from ``users.User`` spend identities).
-
-    ``email`` is nullable and unique; PostgreSQL and SQLite both allow repeated
-    NULLs in a unique index.
+    """``email`` is nullable and unique; PostgreSQL and SQLite both allow repeated NULLs in a unique
+    index.
     """
 
     __tablename__ = "user"
@@ -175,11 +134,15 @@ class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True
     # Unbounded: password hashes carry their own algorithm and cost parameters.
     hashed_password: str | None = Field(default=None)
     terms_accepted_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # Stored alongside signup_ip because header-derived countries cannot be reconstructed later.
+    # Nothing writes these: they are a record of signups taken before storing an address needed consent.
     signup_ip: str | None = Field(default=None, max_length=45)
     signup_country: str | None = Field(default=None, max_length=2)
+    # Set only by the person's own consent, and cleared with the address when they withdraw it.
+    # The country is stored beside the address because a proxy header's answer cannot be found again from it.
+    ip_consented_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
+    consent_ip: str | None = Field(default=None, max_length=45)
+    consent_country: str | None = Field(default=None, max_length=2)
     oauth_provider: str | None = Field(default=None, max_length=255)
-    # Unique so two identities can never share a verification token.
     email_verification_token: str | None = Field(default=None, unique=True, index=True)
     email_verified_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
     # Set beside email_verified_at only when the address was proved by its holder.
@@ -205,10 +168,8 @@ class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True
 
     @property
     def sign_in_means(self) -> SignInMeans:
-        """The sign-in credentials this identity carries.
-
-        NOTE: This says nothing about whether the identity is active. A caller that
-        cares reads ``is_active`` as well.
+        """Says nothing about whether the identity is active; a caller that cares reads
+        ``is_active`` as well.
         """
         if self.hashed_password is not None:
             if self.email_verified_at is None:
@@ -246,12 +207,8 @@ class DeploymentUserPublic(SQLModel):
     without it the page could not tell which row is the reader's own.
     """
 
-    # No defaults on any of these, unlike the shapes above that share a base with
-    # a table model: ``_to_public`` sets every field on every row, so a default
-    # here would only be a default in the *schema*, which is what decides whether
-    # the field lands in the spec's ``required`` list and so whether the generated
-    # client types it as optional. Nullable and optional are not the same claim,
-    # and the four that can be null say so with ``| None`` while staying required.
+    # No defaults: a schema default would drop the field from the spec's ``required`` list and type
+    # it optional in the generated client.
     id: uuid.UUID
     email: str | None
     full_name: str | None
@@ -293,13 +250,7 @@ class DeploymentAdminAccessPublic(SQLModel):
     """
 
     granted: bool
-    # Whether the caller is the bootstrap operator, which is who may hand that role on.
     is_bootstrap_operator: bool = False
-
-
-# =============================================================================
-# Organizations
-# =============================================================================
 
 
 class OrganizationBase(SQLModel):
@@ -333,15 +284,8 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     __tablename__ = "organization"
     __table_args__ = (UniqueConstraint("slug", name="uq_organization_slug"),)
 
-    # Declared as an explicit column because this foreign key closes a cycle
-    # (``user.active_organization_id`` points back here) and SQLModel's ``Field``
-    # cannot name a constraint. The **name** is what matters: SQLAlchemy breaks a
-    # cycle by emitting the constraint as a separate ALTER, and it can only do
-    # that for a named constraint, so an anonymous one fails ``drop_all`` on
-    # PostgreSQL, which the integration fixtures' teardown runs (``CompileError``
-    # with ``use_alter`` set, ``CircularDependencyError`` without it). Both
-    # unnamed combinations fail; both named ones pass. ``use_alter`` states the
-    # same intent explicitly and is how the migration adds the constraint.
+    # Explicit named column: this FK closes a cycle with ``user.active_organization_id``, and
+    # ``drop_all`` fails on PostgreSQL otherwise.
     created_by_user_id: uuid.UUID | None = Field(
         default=None,
         sa_column=Column(
@@ -362,11 +306,8 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
     # Whether members may use private inference, which Otari relays without reading: null follows the
     # default (allowed unless the organization mandates guardrails), true and false are an admin's choice.
     private_inference_enabled: bool | None = Field(default=None)
-    # Null until an admin names a break-glass exception. Enabling enforcement requires this or an
-    # explicit waiver to be set, so a half-configured organization cannot exist.
-    #
-    # A second foreign key to user.id, needing the same explicit, named, altered column to stay
-    # droppable.
+    # Enabling enforcement requires this or an explicit waiver; a second foreign key to user.id,
+    # needing the same named column to stay droppable.
     sso_break_glass_user_id: uuid.UUID | None = Field(
         default=None,
         sa_column=Column(
@@ -386,19 +327,38 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
 
 
 class CallerWorkspaceMembershipPublic(SQLModel):
-    """One workspace the caller belongs to, and their role in it.
+    """One workspace the caller was added to, and the role they were given in it.
 
-    Carried on the membership context so the shell can populate its workspace
-    switcher and choose a default from the first authenticated call, rather than
-    listing workspaces and then asking for the caller's role in each. Only the
-    caller's own memberships appear, so this is not a directory of the
-    organization's workspaces: an admin sees the ones they joined, and the
-    workspace list endpoint remains the way to see the rest.
+    An organization owner or admin is a member of every workspace, added to it or
+    not: ``CallerWorkspacePublic`` lists those.
     """
 
     workspace_id: uuid.UUID
     name: str
     role: str
+
+
+class CallerWorkspacePublic(SQLModel):
+    """One workspace the caller is a member of, with the role they act with there.
+
+    Carried on the membership context so the shell can populate its workspace
+    switcher and choose a default from the first authenticated call.
+    """
+
+    workspace_id: uuid.UUID
+    name: str
+    role: str = Field(
+        description=(
+            "The caller's role in this workspace. An owner or admin of the organization is at least an admin "
+            "in every workspace, whatever role they were added with."
+        ),
+    )
+    inherited: bool = Field(
+        description=(
+            "True when the caller was not added to this workspace and is a member of it as an owner or admin of "
+            "the organization. The workspace's default limit for each person does not apply to them there."
+        ),
+    )
 
 
 class CallerIdentityPublic(SQLModel):
@@ -430,15 +390,7 @@ class CallerIdentityPublic(SQLModel):
         default=None,
         description="The preset avatar face this identity picked, or null when it has picked none.",
     )
-    # Whether a password exists, never anything derived from its value. It is
-    # here rather than left to the deployment-wide ``sign_in_methods``, which
-    # answers what this gateway accepts and not what the caller holds: somebody
-    # who signed in with Google, GitHub or a passkey has no current password to
-    # type into the change form (mozilla-ai/otari-ai#2099).
-    #
-    # Required rather than defaulted, because the safe-looking default is the
-    # wrong one: "no password" for an identity that holds one selects the form
-    # the gateway refuses.
+    # Whether a password exists, never its value; Google, GitHub or passkey sign-ins have none.
     has_password: bool = Field(
         description=(
             "Whether this identity holds a dashboard password. False for one that signs in "
@@ -447,8 +399,8 @@ class CallerIdentityPublic(SQLModel):
             "cookie-authenticated caller exactly while this is true."
         ),
     )
-    # Required for the reason ``has_password`` is: a default of False tells the
-    # operator that claiming the deployment is an ordinary password change.
+    # Required because a default of False tells the operator that claiming the deployment is an
+    # ordinary password change.
     claims_deployment: bool = Field(
         description=(
             "Whether setting this identity's password claims the deployment, which stops the "
@@ -456,9 +408,6 @@ class CallerIdentityPublic(SQLModel):
             "holds a password, whether or not it already has an address; false for everybody else."
         ),
     )
-    # A fact rather than a verdict, like ``has_password``: the password endpoint's own refusal
-    # reads both, so a form built from them asks for nothing the gateway will refuse. Required
-    # for the same reason as the fields above, since False is the answer that offers the form.
     signs_in_with_a_provider: bool = Field(
         description=(
             "Whether this identity signs in through Google, GitHub or an organization's own "
@@ -468,12 +417,19 @@ class CallerIdentityPublic(SQLModel):
             "anyone else."
         ),
     )
+    ip_consented_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When this identity agreed that the deployment stores the IP address it consented from. "
+            "Until then, its own keys and sessions are refused the providers in ip_consent_providers. "
+            "Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it."
+        ),
+    )
 
     @classmethod
     def of(cls, identity: User, *, claims_deployment: bool) -> "CallerIdentityPublic":
-        """Publish an identity to itself.
-
-        ``claims_deployment`` is read from the database, so it is supplied rather than derived here.
+        """``claims_deployment`` is read from the database, so it is supplied rather than derived
+        here.
         """
         return cls(
             user_id=identity.id,
@@ -483,6 +439,7 @@ class CallerIdentityPublic(SQLModel):
             has_password=identity.hashed_password is not None,
             claims_deployment=claims_deployment,
             signs_in_with_a_provider=identity.oauth_provider is not None,
+            ip_consented_at=identity.ip_consented_at,
         )
 
 
@@ -497,42 +454,32 @@ class OrganizationMembershipContextPublic(SQLModel):
     role: str
     status: str
     organization: OrganizationPublic
-    workspace_memberships: list[CallerWorkspaceMembershipPublic] = Field(default_factory=list)
-    # Who is signed in, which every other field here describes the authority of
-    # rather than the person holding it. Optional, so a shell reading a
-    # deployment that predates it falls back to naming nobody rather than
-    # failing to parse the context the rest of the chrome needs.
+    workspace_memberships: list[CallerWorkspaceMembershipPublic] = Field(
+        default_factory=list,
+        description=(
+            "The workspaces the caller was added to, with the role they were given. `workspaces` also has the ones "
+            "an organization owner or admin is a member of by that role."
+        ),
+    )
+    workspaces: list[CallerWorkspacePublic] = Field(
+        default_factory=list,
+        description=(
+            "The workspaces the caller is a member of: every workspace of the organization for its owners and "
+            "admins, otherwise the ones they were added to. Those they were added to come first, oldest first, "
+            "then the rest by name. At most 1000."
+        ),
+    )
+    # Optional, so a shell reading a deployment that predates it names nobody rather than failing to
+    # parse the context.
     caller: CallerIdentityPublic | None = None
-    # Whether this caller also operates the deployment, which is the *other*
-    # authority a signed-in identity can hold and the one no organization role
-    # confers (mozilla-ai/otari#838). Carried here, on a read the shell already
-    # makes before it paints, so the sidebar has no in-flight window in which to
-    # show a row it is about to retract (mozilla-ai/otari#836).
-    #
-    # The same predicate ``GET /v1/admin/access`` publishes, resolved through
-    # ``DeploymentAdministrationAccess.has_administration_access`` rather than re-derived,
-    # so the two answers cannot come to disagree about who operates the
-    # deployment. This does not retire that endpoint; it is a second publisher of
-    # one fact. Two publishers is a transitional state rather than a design: the
-    # server cannot give different answers, but they are separate requests
-    # resolving on their own schedules, so two surfaces reading different ones can
-    # settle out of step. Which is canonical for which layer of the dashboard,
-    # and what would retire the endpoint's use there, is in ``web/AGENTS.md``.
+    # Resolved through ``DeploymentAdministrationAccess.has_administration_access`` like ``GET
+    # /v1/admin/access`` so the two cannot disagree.
     deployment_operator: bool = False
-    # Whether the deployment can encrypt a stored credential at all, i.e. whether
-    # ``OTARI_SECRET_KEY`` is set. A deployment fact rather than a tenant one, and
-    # on the tenant's contract deliberately: it decides whether *this caller's*
-    # provider-key write can succeed, and the only endpoint that reported it
-    # (``GET /v1/settings``) is operator-gated, so a tenant page inferring it from
-    # that read cannot tell a missing key from a refused request
-    # (mozilla-ai/otari#839). Says whether a key is configured, never anything
-    # about its value.
+    # Whether ``OTARI_SECRET_KEY`` is set; ``GET /v1/settings`` is operator-gated, so a tenant page
+    # needs it on this contract.
     provider_key_encryption_available: bool = False
-    # The longest lifetime an API key may be given, in days from its creation, or None
-    # for no limit. A deployment fact on the tenant's contract for the reason
-    # ``provider_key_encryption_available`` is: the key forms say what the latest
-    # expiry a key may have is, and ``GET /v1/settings``, the other endpoint that
-    # reports it, is operator-gated.
+    # Days from creation, None for no limit. On the tenant's contract because ``GET /v1/settings``
+    # is operator-gated.
     max_api_key_lifetime_days: int | None = None
 
 
@@ -587,10 +534,8 @@ class CallerOrganizationMembershipPublic(SQLModel):
     organization: OrganizationPublic
     role: str
     status: str
-    # Which row the switcher marks as current. Derived from the caller's
-    # ``active_organization_id`` rather than left to the client to work out,
-    # because the client would have to read the context to know it and the two
-    # answers could then disagree mid-switch.
+    # Derived from the caller's ``active_organization_id`` so the client need not read the context,
+    # where the two answers could disagree mid-switch.
     is_active_organization: bool = False
 
 
@@ -799,18 +744,8 @@ class ActiveOrganizationMemberUpdateRequest(SQLModel):
 
 
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """A person's place in an organization, which outlives the access it grants.
-
-    ``ended_reason`` names why the membership ended, from
-    ``MembershipEndedReason``, and ``granted_through`` names what granted it
-    most recently, from ``MembershipGrant``. The row records both rather than
-    deriving them, because the invitation history they would be read from does
-    not outlive the invitation cutover.
-
-    NOTE: ``ended_reason`` must stay set while the membership is ended, across any
-    number of invitations offered meanwhile, and only becoming active clears it.
-    ``granted_through`` must be rewritten by every act that grants the membership
-    anew.
+    """``ended_reason`` stays set until active again, and every act granting anew must rewrite
+    ``granted_through``.
     """
 
     __tablename__ = "organization_member"
@@ -826,57 +761,33 @@ class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin
     granted_through: str = Field(default="unknown", max_length=32, sa_column_kwargs={"server_default": "unknown"})
 
 
-# =============================================================================
-# Email-domain auto-join
-# =============================================================================
-
-
-# Roles a domain claim may hand out. Owner and admin are deliberately absent:
-# the claim proves control of a *domain*, which is not the same as a decision
-# about any one person, so a match must never confer management of the
-# organization. Narrower than ORGANIZATION_MEMBER_ROLES for that reason alone,
-# and widening it would make publishing one DNS record enough to mint admins.
+# Owner and admin are absent on purpose: a domain claim proves control of a domain, not a decision
+# about a person, and one DNS record must not be enough to mint admins.
 ORGANIZATION_DOMAIN_ROLES = {"member", "viewer"}
 OrganizationDomainRole = Literal["member", "viewer"]
 
-# The TXT record an admin publishes at the claimed domain's apex to prove they
-# control it. The stored token is the secret half; this prefix is what makes the
-# record recognizable among the other TXT records a domain already publishes.
+# The stored token is the secret half; this prefix makes the TXT record recognizable among a
+# domain's others.
 DOMAIN_VERIFICATION_TXT_PREFIX = "otari-domain-verification="
 
-# How long one DNS proof is good for. A proof is evidence about the moment it
-# was taken, and domains change hands: pull the record, transfer the domain, or
-# let it lapse, and a stamp kept forever would go on admitting whoever owns the
-# domain next, at a role this organization chose. Past this the claim stops
-# admitting anyone until an admin re-verifies, which fails closed and needs no
-# background sweeper. Re-checking on the sign-in path instead was the other
-# option and is worse: it puts a 5s outbound lookup in front of a person
-# waiting to sign in.
+# Past this the claim admits nobody until an admin re-verifies, which fails closed and keeps a 5s
+# outbound lookup off the sign-in path.
 DOMAIN_PROOF_TTL = timedelta(days=90)
 
-# The most domains one organization may claim. In the shape of
-# MAX_WORKSPACE_ASSIGNMENTS, and here for a sharper reason: every unverified
-# claim is a name this deployment will run an outbound DNS query against on
-# demand, so an uncapped list is an uncapped query relay.
+# Every unverified claim is a name this deployment will run an outbound DNS query against on demand,
+# so an uncapped list is an uncapped query relay.
 MAX_ORGANIZATION_DOMAINS = 50
 
 
 class OrganizationDomainBase(SQLModel):
     organization_id: uuid.UUID = Field(foreign_key="organization.id", ondelete="CASCADE", index=True)
-    # Indexed, and NOT unique. Uniqueness applies to *proven* claims only (see
-    # the partial index on the table below): two organizations may both have an
-    # unproven claim on a domain, and whichever proves it first is the one that
-    # gets it.
+    # Not unique: uniqueness applies to proven claims only (partial index below), so two
+    # organizations may both hold an unproven claim and the first to prove it gets it.
     domain: str = Field(max_length=255, index=True)
     default_role: str = Field(default="member", max_length=32)
     enabled: bool = Field(default=True)
 
-    # Runs on the request and response schemas below, and NOT on the table
-    # class: SQLModel skips validation for ``table=True``, so the repository
-    # constructing an ``OrganizationDomain`` directly is unchecked. The request
-    # ``Literal`` is what actually keeps a management role out; this is a last
-    # guard on the way back out, so a row that somehow held one could not be
-    # serialized as if it were fine.
+    # Runs on the request and response schemas because SQLModel skips validation for ``table=True``.
     @field_validator("default_role")
     @classmethod
     def validate_default_role(cls, value: str) -> str:
@@ -911,9 +822,7 @@ class OrganizationDomainPublic(OrganizationDomainBase):
     id: uuid.UUID
     verification_record: str
     verified_at: datetime | None = None
-    # When the proof stops being acted on, computed rather than left to the
-    # caller: the TTL is a server rule, and a dashboard deriving it would hold a
-    # second copy of the constant that could drift from this one.
+    # Computed server-side so a dashboard does not hold a second copy of the TTL.
     proof_expires_at: datetime | None = None
     created_at: datetime
     updated_at: datetime | None = None
@@ -936,23 +845,8 @@ class OrganizationDomainUpdateRequest(SQLModel):
 
 
 class OrganizationDomain(OrganizationDomainBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """One organization's claim on an email domain, and its DNS proof.
-
-    A claim on its own grants nothing. Auto-join reads only rows that are
-    ``enabled``, verified, and whose proof is younger than ``DOMAIN_PROOF_TTL``,
-    so an organization may name any domain it likes and nothing happens until
-    the record is published.
-
-    **Only a proven claim is exclusive.** The unique index is partial, over
-    verified rows alone, so any number of organizations may hold an unproven
-    claim on one domain and the first to publish the record takes it. A plain
-    ``UNIQUE(domain)`` would have made claiming first-come-first-served, which
-    hands anyone who can create an organization a way to permanently lock the
-    real owner of a domain out of ever claiming it.
-
-    The row outlives verification rather than collapsing into a boolean,
-    because the proof is re-checked: ``verified_at`` is the age of the evidence
-    and the token stays the value the published record has to keep matching.
+    """The unique index is partial over verified rows so an unverified claim cannot lock the real
+    owner out.
     """
 
     __tablename__ = "organization_domain"
@@ -971,17 +865,10 @@ class OrganizationDomain(OrganizationDomainBase, PrimaryKeyMixin, CreatedAtMixin
 
     @property
     def verification_record(self) -> str:
-        """The exact TXT value to publish at the domain's apex."""
         return f"{DOMAIN_VERIFICATION_TXT_PREFIX}{self.verification_token}"
 
     def proof_expired(self, *, now: datetime) -> bool:
-        """Whether the DNS proof is too old to still be acted on."""
         return self.verified_at is None or now - self.verified_at > DOMAIN_PROOF_TTL
-
-
-# =============================================================================
-# Workspaces
-# =============================================================================
 
 
 class WorkspaceBase(SQLModel):
@@ -1065,19 +952,15 @@ class Workspace(WorkspaceBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, 
         nullable=True,
         index=True,
     )
-    # Edition-invariant schema: nothing in the OSS control plane reads this, and
-    # the activation surface that classifies a workspace is hosted depth. It
-    # lives here because the overlay adds no tables of its own, so the column
-    # has to exist in the one schema both editions boot.
+    # Nothing in the OSS control plane reads this, but the overlay adds no tables, so the column
+    # must exist in the one schema both editions boot.
     activation_classification: str = Field(default="eligible", max_length=32)
-    # Off until a workspace's managers turn it on. Read by the OTLP receiver,
-    # under the deployment's own ``trace_content_enabled``.
+    # Read by the OTLP receiver, under the deployment's own ``trace_content_enabled``.
     trace_content_enabled: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     # A workspace may narrow the deployment's ``trace_content_tool_output``, never widen it, so on by default.
     trace_content_tool_output: bool = Field(default=True, sa_column_kwargs={"server_default": true()})
-    # Off for a new workspace, so its stored servers' access lists cannot be stepped
-    # around by naming a server by URL. The migration that added it kept existing
-    # workspaces on, as they were before the access lists.
+    # Off for a new workspace so its stored servers' access lists cannot be stepped around by naming
+    # a server by URL; existing workspaces were kept on.
     request_mcp_servers_allowed: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
 
 
@@ -1161,11 +1044,8 @@ class WorkspaceMember(WorkspaceMemberBase, PrimaryKeyMixin, CreatedAtMixin, Upda
 
 
 class DepartedWorkspaceMember(Base):
-    """The membership ID a person held in a workspace they were removed from.
-
-    Adding the same person back to the workspace gives them this ID again rather than a new one,
-    so what is keyed on the membership, such as a spend ceiling and what has been spent against it,
-    is theirs again rather than starting over.
+    """Adding the same person back gives them this ID again, so what is keyed on the membership,
+    such as a spend ceiling and its spend, is theirs again.
     """
 
     __tablename__ = "departed_workspace_member"
@@ -1181,10 +1061,6 @@ class DepartedWorkspaceMember(Base):
         UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
     )
 
-
-# =============================================================================
-# Invitations
-# =============================================================================
 
 INVITATION_STATUSES = {"pending", "accepted", "cancelled", "expired"}
 InvitationStatus = Literal["pending", "accepted", "cancelled", "expired"]
@@ -1208,7 +1084,6 @@ class InvitationUpdate(SQLModel):
     status: str | None = Field(default=None, max_length=32)
 
 
-# The ways an invitee whose link will not set a password can get in instead.
 InvitationWayIn = Literal["provider", "password_reset"]
 
 
@@ -1268,14 +1143,10 @@ class InvitationPreviewPublic(SQLModel):
 
 
 class InviteOrganizationMemberRequest(SQLModel):
+    # Not ``EmailStr`` (avoids email-validator for one field); SQLModel's ``schema_extra`` drops
+    # unrecognized keys, so the format hint goes under ``json_schema_extra``.
     """Invite an address to the caller's organization, optionally into workspaces at once."""
 
-    # Not ``EmailStr``: that would pull in email-validator for one field, and the
-    # address is a claim handle rather than something this edition delivers to.
-    # The format hint still reaches the generated client, so a form validates it.
-    # SQLModel splats ``schema_extra`` into pydantic's ``FieldInfo``, which drops
-    # a key it does not recognize, so the hint has to arrive under
-    # ``json_schema_extra`` to reach the schema.
     email: str = Field(max_length=255, schema_extra={"json_schema_extra": {"format": "email"}})
     role: OrganizationMemberRole = "member"
     workspace_assignments: list[WorkspaceAssignmentRequest] | None = Field(
@@ -1359,9 +1230,8 @@ class ValidateInvitationRequest(SQLModel):
     token: str
 
 
-# The same sanity ceiling signup and the password routes put on a submitted
-# password; the policy itself is ``validate_new_password``'s, so its readable
-# refusal survives rather than a 422 from a schema bound.
+# The same sanity ceiling signup and the password routes use; the policy is
+# ``validate_new_password``'s, so its readable refusal survives rather than a 422.
 _MAX_SUBMITTED_PASSWORD = 1024
 
 
@@ -1380,6 +1250,7 @@ class AcceptInvitationRequest(SQLModel):
         default=None, max_length=MAX_FULL_NAME_LENGTH, description="Filled in only if not already set."
     )
     terms_accepted: bool = Field(default=False, description="Whether the caller accepted this deployment's terms.")
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
 
 
 class AcceptedMembershipPublic(SQLModel):
@@ -1423,11 +1294,8 @@ class PendingOrganizationInvitationPublic(SQLModel):
     invitation_id: uuid.UUID
     organization_id: uuid.UUID
     organization_name: str
-    # The address the invitation was actually sent to, read off the invitation
-    # rather than off the caller's identity. The two are the same address at
-    # invite time (an invitation resolves its membership through
-    # ``get_by_email``), but this one is a record of where the link was mailed
-    # and does not follow a later change to the identity's own address.
+    # Read off the invitation, not the caller's identity: it records where the link was mailed and
+    # does not follow a later change of the identity's address.
     email: str
     role: str
     expires_at: datetime
@@ -1440,46 +1308,15 @@ class PendingOrganizationInvitationsPublic(SQLModel):
 
 
 class Invitation(InvitationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """One organization-member invitation: an emailed accept link.
-
-    Points at the ``OrganizationMember`` row created at invite time
-    (``status="invited"``), rather than the membership being created on
-    acceptance: the roster already lists an ``invited`` row for free
-    (``LISTABLE_STATUSES``), and accepting flips that same row to ``active``
-    rather than creating a fresh one. ``role`` lives on that row, not
-    duplicated here.
-
-    A membership can be invited, revoked (which cancels this row and suspends
-    the membership, not delete either), and re-invited, and each round mints a
-    fresh ``Invitation`` row against the same membership id rather than
-    reusing or deleting the cancelled one, so its history stays queryable.
-    At most one row is ``pending`` for a given membership at a time; that is a
-    service-layer invariant (a membership already ``invited`` refuses a second
-    invite), not a database constraint, the same way an organization's
-    active-vs-suspended membership history has none either.
-
-    ``workspace_assignments`` are parked here rather than applied immediately,
-    since there is no active membership yet to grant them to;
-    ``accept_invitation`` (``organization_service.py``) applies them once the
-    member is active.
-
-    The token itself is never stored, only its hash (``token_hash``), matching
-    ``dashboard_session_service``'s reasoning: a bearer-style secret sitting in
-    a queryable column is the same risk class as a password, so it is hashed at
-    rest the same way and compared by hash, never by value.
+    """``workspace_assignments`` are parked until ``accept_invitation`` applies them; only the token
+    hash is stored.
     """
 
     __tablename__ = "invitation"
 
     organization_id: uuid.UUID = Field(foreign_key="organization.id", ondelete="CASCADE", index=True)
-    # Not unique: a membership can be invited, revoked (which suspends it, not
-    # deletes it, and cancels this row), and re-invited, and each round mints a
-    # fresh row against the same membership rather than reusing or deleting the
-    # cancelled one, so its history stays queryable. At most one row is
-    # ``pending`` for a given membership at a time, which is what the service
-    # layer enforces (a membership already ``invited`` refuses a second invite)
-    # rather than a constraint here, the same way OrganizationMember's own
-    # active-vs-suspended history has no DB-level exclusivity either.
+    # Not unique: each re-invite after a revoke mints a fresh row to keep history; at most one
+    # ``pending`` per membership is enforced in the service, not by a constraint.
     organization_member_id: uuid.UUID = Field(
         foreign_key="organization_member.id",
         ondelete="CASCADE",
@@ -1496,31 +1333,12 @@ class Invitation(InvitationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin
     expires_at: datetime = Field(sa_type=UtcDateTime())
 
 
-# =============================================================================
-# WebAuthn (passkeys)
-# =============================================================================
-
-# The longest label a passkey may be given. A label, not a name anybody else
-# sees: it exists so an operator holding three passkeys can tell which one is
-# the laptop, so it is bounded generously and validated for emptiness rather
-# than for shape.
 MAX_WEBAUTHN_CREDENTIAL_NAME = 255
-# How long an issued ceremony challenge stays consumable. The spec sets no
-# floor; browsers surface a `timeout` hint of 60s, and an authenticator that
-# needs a user to find their phone routinely runs past it, so this is longer
-# than the hint on purpose. It is still short: the row is a single-use nonce,
-# and every one of them that outlives its ceremony is a row a sweep has to
-# reach.
 WEBAUTHN_CHALLENGE_TTL_SECONDS = 300
-# base64url of the 1023 bytes the spec caps a credential ID at, which is the
-# widest value an authenticator may hand back. Sized to the spec rather than to
-# the ~20 bytes real authenticators emit: a row that cannot be written is a
-# passkey that cannot be registered, and the column is text either way.
+# base64url of the 1023 bytes the spec caps a credential ID at, the widest value an authenticator
+# may hand back.
 MAX_CREDENTIAL_ID_LENGTH = 1364
-# How long a pending OAuth authorization stays consumable: the window between
-# the browser leaving for a consent screen and coming back with a code. Long
-# enough for somebody to read the screen and pick an account, and no longer,
-# because until this expires the row is a live half of an in-flight sign-in.
+# No longer, because until it expires the row is a live half of an in-flight sign-in.
 OAUTH_STATE_TTL_SECONDS = 600
 
 WebAuthnCeremony = Literal["registration", "authentication"]
@@ -1528,8 +1346,6 @@ WEBAUTHN_CEREMONIES: set[str] = {"registration", "authentication"}
 
 
 class WebAuthnCredentialBase(SQLModel):
-    """The fields a registered passkey carries on the wire."""
-
     name: str = Field(max_length=MAX_WEBAUTHN_CREDENTIAL_NAME)
 
 
@@ -1565,13 +1381,8 @@ class WebAuthnCredentialPublic(WebAuthnCredentialBase):
     id: uuid.UUID
     credential_id: str
     rp_id: str
-    # Whether this row can still answer a ceremony on this deployment *right
-    # now*, which is not something the client could work out for itself: it
-    # would need the deployment's current relying-party ID, and publishing that
-    # to say "no" would be a worse trade than answering the question here. False
-    # means the passkey is orphaned, by the ID having moved or by the deployment
-    # no longer being configured for passkeys at all, and the only thing left to
-    # do with it is delete it.
+    # False means the passkey is orphaned: the relying-party ID moved or the deployment is no longer
+    # configured for passkeys.
     is_usable: bool
     transports: list[str]
     backed_up: bool
@@ -1585,39 +1396,8 @@ class WebAuthnCredentialsPublic(SQLModel):
 
 
 class WebAuthnCredential(WebAuthnCredentialBase, PrimaryKeyMixin, CreatedAtMixin, table=True):
-    """A passkey bound to one identity, one relying party, and one authenticator.
-
-    **The relying-party ID is stored, not assumed.** A passkey is scoped by the
-    authenticator to the ``rp_id`` it was created under, so a credential
-    registered under one ID is unusable under another and asking its
-    authenticator for it under a different one gets nothing back. Recording the
-    ID the row was made under is what lets this deployment say so: a credential
-    whose ``rp_id`` is not the one currently configured is filtered out of the
-    ceremonies rather than offered and then failing in the browser with a
-    ``SecurityError`` nothing on the server can explain.
-
-    It is also the column that carries mozilla-ai/otari-ai#1716's standing
-    constraint. Migrating otari.ai users import their credentials rather than
-    claiming new accounts, and an imported row's ``rp_id`` is ``otari.ai``. That
-    import therefore holds exactly while the hosted origin stays ``otari.ai``:
-    moving it re-scopes every passkey and no amount of data migration recovers
-    them, because the key material never left the authenticator. See
-    `docs/sign-in.md`.
-
-    ``credential_id`` and ``public_key`` are base64url text rather than
-    ``LargeBinary``. Both cross the wire in that encoding in every WebAuthn
-    payload, the import above arrives in it, and it reads the same on SQLite and
-    PostgreSQL, where a bytes column does not (``BLOB`` versus ``BYTEA``, with
-    drivers differing on what comes back). Unique on ``credential_id`` alone,
-    not per user: a credential ID that resolved to two identities would make
-    a usernameless sign-in ambiguous, which is the one thing that flow cannot
-    tolerate.
-
-    ``sign_count`` is the authenticator's own monotonic counter, updated on each
-    assertion. Not every authenticator keeps one (a platform passkey synced
-    across devices reports 0 forever), so it is recorded and compared but a
-    non-increase is not by itself proof of a clone; see
-    `services.webauthn_service` for what is actually done with it.
+    """``rp_id`` is stored because authenticators scope passkeys to it; a credential with another
+    ``rp_id`` is filtered out (see ``docs/sign-in.md``).
     """
 
     __tablename__ = "webauthn_credential"
@@ -1627,46 +1407,20 @@ class WebAuthnCredential(WebAuthnCredentialBase, PrimaryKeyMixin, CreatedAtMixin
         sa_column=Column(Uuid, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
     )
     credential_id: str = Field(unique=True, index=True, max_length=MAX_CREDENTIAL_ID_LENGTH)
-    # Unbounded, for the reason ``user.hashed_password`` is: a COSE key carries
-    # its own algorithm, and an RSA credential's key is an order of magnitude
-    # longer than the EC one a platform passkey emits, so a ceiling here would
-    # be a bet on which algorithm an authenticator picks.
+    # Unbounded, like ``user.hashed_password``: a COSE key carries its own algorithm, and an RSA key
+    # is far longer than an EC one.
     public_key: str
     rp_id: str = Field(index=True, max_length=255)
     sign_count: int = Field(default=0)
     transports: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
-    # What the authenticator said about the credential at registration, kept
-    # because it is what a person recognizes their passkey by: a backed-up
-    # credential is one their phone or password manager syncs, and a
-    # single-device one dies with the device. Nothing enforces on it.
+    # What the authenticator said at registration; nothing enforces on it.
     backed_up: bool = Field(default=False)
     aaguid: str | None = Field(default=None, max_length=64)
     last_used_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
 
 
 class WebAuthnChallenge(SQLModel, table=True):
-    """A single-use nonce issued for one ceremony and consumed by its answer.
-
-    In the database rather than in process memory for the same reason
-    ``dashboard_sessions`` is: a deployment runs more than one worker, and a
-    challenge issued by one of them is answered against whichever one the next
-    request lands on. An in-memory store works exactly until a deployment scales
-    past one process, and then fails as an intermittent, unreproducible sign-in
-    refusal.
-
-    The challenge is its own primary key. It is 32 random bytes generated by the
-    server, it is handed to the browser in the clear (that is what a challenge
-    *is*), and nothing is stored under it, so there is nothing here that hashing
-    would protect. What matters is that it is used once: the row is deleted as
-    it is consumed, so a replayed assertion matches nothing.
-
-    ``user_id`` is null for an authentication challenge, and that is the
-    usernameless sign-in this deployment offers: the browser picks the passkey
-    and the assertion names which credential answered, so the ceremony starts
-    without knowing who is signing in. A registration challenge always names the
-    identity that asked for it, because registration is done from inside a
-    session.
-    """
+    """The challenge is its own primary key and deleted on consumption so replays match nothing."""
 
     __tablename__ = "webauthn_challenge"
 
@@ -1689,53 +1443,25 @@ class WebAuthnChallenge(SQLModel, table=True):
 
 
 class OAuthPendingState(SQLModel, table=True):
-    """One in-flight OAuth authorization, from consent-screen redirect to code exchange.
-
-    In the database for the reason ``WebAuthnChallenge`` is: a deployment runs
-    more than one worker, and the request that mints a state is rarely the one
-    that spends it. apron-auth ships a ``MemoryStateStore`` whose own docstring
-    says a multi-process deployment needs a shared store instead, and this is
-    that store.
-
-    **Keyed by the hash, not the value.** This differs from
-    ``WebAuthnChallenge``, which stores its challenge in the clear, and the
-    difference is that something *is* stored under this key: the PKCE
-    ``code_verifier``. A challenge row gives a reader of the database nothing
-    they could not already see in the browser, while a row here is half of a
-    live sign-in. Hashing means a reader of this table cannot present a state
-    back to the callback, because what they hold is the digest and the wire
-    carries the preimage.
-
-    ``code_verifier`` is nullable only because apron-auth's pending state models
-    it that way for providers that cannot do PKCE. Both providers this
-    deployment offers can, so in practice every row carries one.
-
-    The row carries nothing binding it to a browser. The ``state`` it is keyed
-    by is derived from a token only that browser holds, so the binding is in
-    the key rather than in a column (RFC 9700, section 4.7.1).
-
-    The row is deleted as it is consumed, so a replayed state matches nothing.
+    """Keyed by hash since the PKCE ``code_verifier`` is stored under it; deleted on consumption
+    (RFC 9700, section 4.7.1).
     """
 
     __tablename__ = "oauth_pending_state"
 
     state_hash: str = Field(primary_key=True, max_length=64)
-    # Compared after the row is claimed rather than added to the WHERE clause,
-    # the way ``WebAuthnChallenge.ceremony`` is: a state minted for Google and
-    # returned to GitHub's callback is a refusal that should say so, not one
-    # that collapses into "unknown state".
+    # Compared after the row is claimed, like ``WebAuthnChallenge.ceremony``, so a state minted for
+    # Google and returned to GitHub's callback is refused as such.
     provider: str = Field(max_length=255)
     code_verifier: str | None = Field(default=None, max_length=128)
     # The OpenID nonce the authorization request sent, which the exchange
     # checks the ID token against. Null for GitHub, which is not OpenID.
     nonce: str | None = Field(default=None, max_length=128)
-    # Recorded rather than re-derived at exchange time, because the library's
-    # state store contract requires every saved field back and because what the
-    # request asked for is not what configuration says minutes later.
+    # Recorded rather than re-derived because the library's state store contract requires every
+    # saved field back and configuration may change minutes later.
     openid_requested: bool
-    # Kept rather than re-derived at exchange time so the URI sent with the
-    # exchange is the one the authorization request was actually built with,
-    # even across a ``public_base_url`` change mid-flight.
+    # Kept so the exchange sends the URI the authorization request was built with, even across a
+    # ``public_base_url`` change mid-flight.
     redirect_uri: str = Field(max_length=2048)
     created_at: datetime = _timestamp_field(
         default_factory=lambda: datetime.now(UTC),
@@ -1745,27 +1471,8 @@ class OAuthPendingState(SQLModel, table=True):
 
 
 class DashboardSession(Base):
-    """A server-side admin-dashboard sign-in session, held by one identity.
-
-    Minted when an operator signs in to the dashboard with the master key: the
-    browser holds only an opaque token in an HttpOnly cookie and this table
-    stores the token's SHA-256 hash, so neither the master key nor a usable
-    session credential is ever persisted in JS-readable storage. Sessions
-    expire on a TTL and are revoked on sign-out and on master-key rotation.
-
-    ``user_id`` is what lets a session resolve a caller rather than only prove
-    that the master key was presented once. It names a tenancy identity
-    (`models.tenancy.User`), whose ``active_organization_id`` is the
-    organization the session acts in, so a tenancy surface reads its scope off
-    the session. Master-key sign-in binds the session to the deployment's
-    bootstrap operator; a per-user sign-in flow binds it to whoever
-    authenticated.
-
-    NOT NULL on purpose: a session that names nobody cannot answer "who is
-    calling", which is the whole point of the column, and the migration that
-    added it bound existing sessions to that same bootstrap operator. CASCADE
-    on the foreign key, so deleting an identity revokes its sessions rather
-    than leaving a live cookie pointing at a row that is gone.
+    """The browser holds only an opaque HttpOnly cookie token and this table its SHA-256 hash;
+    ``user_id`` is NOT NULL and CASCADE so deleting an identity revokes its sessions.
     """
 
     __tablename__ = "dashboard_sessions"
@@ -1779,27 +1486,8 @@ class DashboardSession(Base):
 
 
 class WorkspaceActivationState(Base):
-    """What the dashboard's first-request setup guide remembers about a workspace.
-
-    The guide walks a workspace from "no traffic" to its first successful
-    request (`services/tenancy/workspace_activation_service.py`). Only what
-    cannot be observed elsewhere is stored here: whether someone dismissed it,
-    when it last handed out a key, and which key that was. Whether the workspace
-    has *activated* is deliberately not a column, because ``usage_logs`` already
-    records it: the first successful gateway request in the workspace is the
-    evidence, so there is no second copy of it to backfill or to disagree with
-    the Activity page.
-
-    Ported from the platform's ``workspace_activation_state`` /
-    ``workspace_activation_experience_state`` pair
-    (`otari-ai` `backend/app/models/workspace_activation.py`), which does carry
-    the attempt telemetry as columns, because its usage pipeline is asynchronous
-    and crosses services. Here the usage row is written by this process into this
-    database, so the derivation is exact.
-
-    One row per workspace, for the people who manage it: dismissing it says "this
-    workspace is set up, stop offering the guide" for all of them. Members who do
-    not manage it have ``WorkspaceMemberActivationState``.
+    """Whether the workspace has activated is the first successful ``usage_logs`` row, so no second
+    copy can disagree with the Activity page.
     """
 
     __tablename__ = "workspace_activation_state"
@@ -1807,23 +1495,18 @@ class WorkspaceActivationState(Base):
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
     )
-    # When the guide first and last minted an API key for this workspace. The
-    # first is what an operator reads as "when was this offered"; the last is
-    # what makes a rotation visible next to the key it rotated.
     first_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     last_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # Set by Skip, and permanent: the guide is a first-run offer, so a workspace
-    # that turned it down is not asked again on the next page load.
+    # Set by Skip and permanent: the guide is a first-run offer, so a workspace that turned it down
+    # is not asked again.
     dismissed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # The key the guide issued, rotated in place on each presentation so a
-    # workspace collects one "Setup guide" key rather than one per page load.
-    # ``SET NULL`` because deleting that key from the Keys page is a legitimate
-    # thing to do, and it must not take this row (or the dismissal on it) with it.
+    # Rotated in place on each presentation so a workspace collects one "Setup guide" key. SET NULL
+    # because deleting that key must not take this row or its dismissal with it.
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL"), default=None, index=True
     )
-    # Gotcha: a plain DateTime(timezone=True) reads back naive on SQLite. The dashboard
-    # then shows it as local time.
+    # A plain DateTime(timezone=True) reads back naive on SQLite, which the dashboard then shows as
+    # local time.
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(),
@@ -1833,22 +1516,7 @@ class WorkspaceActivationState(Base):
 
 
 class WorkspaceMemberActivationState(Base):
-    """The setup guide's state for one person in a workspace: a member's guide, and anyone's setup key.
-
-    The guide is per workspace for the workspace's owners and admins
-    (``WorkspaceActivationState``), and per person for its members. A member who
-    may run requests there without managing it (the member key surface's
-    contributor rule, so never a viewer) is offered the guide for their own
-    first request: their own usage rows count (``UsageLog.user_id``), and their
-    dismissal and setup key are theirs, the key held to what a key they create
-    for themselves is (``self_service``, inheriting their model and tool access).
-    One row per workspace and person. Whether they have activated is, again,
-    not a column: it is their own first successful request in the workspace.
-
-    An owner or admin has a row too, naming the key the workspace's guide issued
-    them, so each manager rotates their own; its ``dismissed_at`` stays unset,
-    since they dismiss the workspace's guide.
-    """
+    """Per person for members who may run requests without managing the workspace."""
 
     __tablename__ = "workspace_member_activation_state"
 
@@ -1861,7 +1529,6 @@ class WorkspaceMemberActivationState(Base):
     first_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     last_presented_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     dismissed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # ``SET NULL`` for the reason ``WorkspaceActivationState.api_key_id`` is.
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL"), default=None, index=True
     )

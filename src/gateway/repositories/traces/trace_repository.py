@@ -1,5 +1,3 @@
-"""Data access for ``traces``, one row per agent session. Flushes, never commits."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
@@ -45,8 +43,6 @@ from gateway.types.traces import TraceFilter, TraceKey, TraceReach, TraceSort
 
 @dataclass(frozen=True)
 class TraceGrowth:
-    """What one write adds to a trace's totals."""
-
     workspace_id: uuid.UUID
     trace_id: str
     steps: int
@@ -94,13 +90,10 @@ def _grown(
 
 
 class TraceRepository(BaseRepository[Trace, Never, Never]):
-    """Create traces, grow their totals, and find and delete them inside what a read reaches."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, Trace)
 
     async def holders(self, keys: Collection[TraceKey]) -> dict[TraceKey, tuple[str | None, int]]:
-        """Return the owner and span count of each of these traces that exists, in one read."""
         if not keys:
             return {}
         result = await self.db.execute(
@@ -111,10 +104,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         return {(row[0], row[1]): (row[2], int(row[3])) for row in result.all()}
 
     async def create_absent(self, rows: Sequence[dict[str, Any]]) -> None:
-        """Stage the traces not stored yet, in one statement; a concurrent writer's row wins.
-
-        Rows go in key order, so two writers creating the same traces lock them in
-        the same order and cannot deadlock.
+        """Rows go in key order, so two writers creating the same traces lock them in the same order
+        and cannot deadlock.
         """
         if not rows:
             return
@@ -126,11 +117,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         await self.db.flush()
 
     async def add_totals(self, growth: Sequence[TraceGrowth]) -> None:
-        """Grow traces' totals by newly inserted spans, so concurrent writers add up.
-
-        One statement for the whole batch on PostgreSQL, joined to the growth as a
-        VALUES list. SQLite cannot name a VALUES list's columns, so there it is a
-        statement per trace; it serves one process, where the count matters less.
+        """SQLite cannot name a VALUES list's columns, so there it is a statement per trace;
+        PostgreSQL does the whole batch in one.
         """
         if not growth:
             return
@@ -215,10 +203,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         offset: int,
         sort: TraceSort = TraceSort(),
     ) -> Sequence[Trace]:
-        """Return up to ``limit`` matching traces after ``offset``, in ``sort`` order.
-
-        Ties fall back to newest activity, then the trace's key, so an offset page
-        never repeats or skips a trace whose sort value it shares with another.
+        """Ties fall back to newest activity, then the key, so an offset page never repeats or skips
+        a trace.
         """
         key = self._sort_expression(sort)
         result = await self.db.execute(
@@ -240,8 +226,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             case "last_activity":
                 return Trace.last_activity_at
             case "latency":
-                # SQLite stores timestamps as text, so the span is taken in days, which loses
-                # sub-millisecond differences; ties then fall to newest activity. Postgres is exact.
+                # SQLite stores timestamps as text, so the span is taken in days and loses sub-
+                # millisecond differences; ties fall to newest activity.
                 if dialect_name(self.db) == "sqlite":
                     return func.julianday(Trace.last_activity_at) - func.julianday(Trace.started_at)
                 return Trace.last_activity_at - Trace.started_at
@@ -253,14 +239,21 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                 return Trace.error_count
 
     async def count_matching(self, reach: TraceReach, query: TraceFilter) -> int:
-        """Count the matching traces without loading them."""
         result = await self.db.execute(
             select(func.count()).select_from(Trace).where(*_scoped(reach, _conditions(query)))
         )
         return result.scalar_one()
 
+    async def count_by_user(self, reach: TraceReach, query: TraceFilter) -> list[tuple[str, int]]:
+        """Count the matching traces per user, for the traces that name one, as ``(user_id, count)``."""
+        result = await self.db.execute(
+            select(Trace.user_id, func.count())
+            .where(*_scoped(reach, _conditions(query)), Trace.user_id.is_not(None))
+            .group_by(Trace.user_id)
+        )
+        return [(str(row[0]), int(row[1])) for row in result.all()]
+
     async def activity_bounds(self, reach: TraceReach, query: TraceFilter) -> tuple[datetime | None, datetime | None]:
-        """Return the first start and the last activity of the matching sessions, whatever their time window."""
         conditions = _scoped(reach, _conditions(replace(query, start=None, end=None)))
         row = (
             await self.db.execute(
@@ -277,13 +270,6 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         starts: Sequence[datetime],
         grain: timedelta,
     ) -> list[tuple[datetime, int, int]]:
-        """Return ``(bucket start, succeeded, failed)`` for each bucket a matching session overlaps, oldest first.
-
-        One join of the buckets against the sessions, so the counting stays in the
-        database however many there are; a session outside the buckets is never read.
-        The filter's own time window is not applied: the buckets are the window.
-        A trace failed when it holds an error that fails its session, as the writer counted them.
-        """
         if not starts:
             return []
         conditions = _scoped(reach, _conditions(replace(query, start=None, end=None)))
@@ -303,10 +289,6 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         return [(row[0], int(row[1]) - int(row[2] or 0), int(row[2] or 0)) for row in result.all()]
 
     async def find(self, reach: TraceReach, trace_id: str, *, workspace_id: uuid.UUID | None = None) -> Sequence[Trace]:
-        """Return the scope's traces with this id: at most two, enough to tell one from several.
-
-        A trace is keyed by its workspace and its id, so ``workspace_id`` names the one meant.
-        """
         conditions = [Trace.trace_id == trace_id]
         if workspace_id is not None:
             conditions.append(Trace.workspace_id == workspace_id)
@@ -316,7 +298,6 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         return result.scalars().all()
 
     async def find_of_request(self, reach: TraceReach, request_id: str) -> Trace | None:
-        """Return a trace in ``reach`` holding a gateway request's spans, or None when it reaches none."""
         result = await self.db.execute(
             select(Trace)
             .where(*_scoped(reach, [tuple_(Trace.workspace_id, Trace.trace_id).in_(traces_of_request(request_id))]))
@@ -326,11 +307,9 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         return result.scalars().first()
 
     async def delete_for_user(self, user_id: str) -> int:
-        """Delete every trace a user owns, in every workspace."""
         return await self._delete(Trace.user_id == user_id)
 
     async def delete_expired(self, *, idle_before: datetime, started_before: datetime) -> int:
-        """Delete every trace idle since ``idle_before``, and each session's trace started before ``started_before``."""
         idle = utc_bound(idle_before)
         started = utc_bound(started_before)
         assert idle is not None and started is not None
@@ -348,11 +327,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
 
 
 def _bucket_rows(starts: Sequence[datetime], grain: timedelta) -> Any:
-    """The buckets as a ``(bucket_start, bucket_end)`` table to join against.
-
-    Written as text because SQLite refuses the column list SQLAlchemy puts on a
-    ``VALUES`` alias; both engines name a ``VALUES`` table's columns ``column1``,
-    ``column2``, so one spelling serves both. Every value is a bound parameter.
+    """Written as text because SQLite refuses the column list SQLAlchemy puts on a VALUES alias;
+    both engines name the columns column1, column2.
     """
     rows = ", ".join(f"(:start_{index}, :end_{index})" for index in range(len(starts)))
     bounds = [
@@ -370,7 +346,6 @@ def _bucket_rows(starts: Sequence[datetime], grain: timedelta) -> Any:
 
 
 def _scoped(reach: TraceReach, conditions: Sequence[ColumnElement[bool]]) -> list[ColumnElement[bool]]:
-    """Put the tenant predicate first. A reach that names no workspace matches nothing."""
     if reach.workspace_ids is None:
         return list(conditions)
     reached: list[ColumnElement[bool]] = []
@@ -384,10 +359,8 @@ def _scoped(reach: TraceReach, conditions: Sequence[ColumnElement[bool]]) -> lis
 
 
 def _conditions(query: TraceFilter) -> list[ColumnElement[bool]]:
-    """Build the conditions a query narrows by. An unset value adds none.
-
-    A session matches only once it holds a span: a request's cost can reach it before
-    its spans do, or with none to follow (a logs-only import), and that alone is nothing to show.
+    """A session matches only once it holds a span: a request's cost can reach it before its spans,
+    or with none (a logs-only import).
     """
     conditions: list[ColumnElement[bool]] = [Trace.span_count > 0]
     if query.workspace_ids:
@@ -411,8 +384,8 @@ def _conditions(query: TraceFilter) -> list[ColumnElement[bool]]:
     elif query.has_error is False:
         conditions.append(Trace.error_count == 0)
     if query.search:
-        # The list names a session by its name or harness and a short id with the "s-" cut off,
-        # so a search finds any part of those, or of the user.
+        # The list names a session by its name or harness and a short id with the s- cut off, so
+        # search matches those parts.
         pattern = contains_pattern(query.search)
         conditions.append(
             or_(

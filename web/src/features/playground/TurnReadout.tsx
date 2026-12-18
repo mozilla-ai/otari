@@ -1,6 +1,7 @@
 import { formatNumber } from "@/shared/helpers/format"
 import {
   formatTurnCost,
+  formatTurnCostDetail,
   formatTurnDuration,
   formatTurnStats,
 } from "./helpers/playgroundCost"
@@ -51,7 +52,10 @@ export function TurnReadout({ usage }: { usage: TurnUsage }) {
           </span>
         ) : null}
         {usage.costUsd !== undefined ? (
-          <span className="border-l border-border-strong pl-4 font-medium text-foreground">
+          <span
+            className="border-l border-border-strong pl-4 font-medium text-muted"
+            title={formatTurnCostDetail(usage)}
+          >
             {formatTurnCost(usage.costUsd)}
           </span>
         ) : null}

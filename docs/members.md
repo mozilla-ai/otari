@@ -7,7 +7,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
-4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
+4. Select the **Organization role** you want to assign: Owner, Admin, Member, or Viewer.
 5. Choose the workspaces the new member should have access to.
 6. Click **Invite member**. The user will receive an invitation by email, and their membership will become active once they accept it. When no email goes out, the dialog shows an accept link to share with them instead, except where [Delivery](#invitations) says it does not.
 
@@ -19,7 +19,7 @@ each one, whether its email went out or, where one is shown, the link to share.
 
 ## Add people to a workspace
 
-**People**, in the workspace menu, lists the selected workspace's members and the
+**People**, in the workspace's sidebar, lists the selected workspace's members and the
 people invited to it, with each person's role in that workspace. Whoever manages
 the workspace (an organization owner or admin, or an owner or admin of the
 workspace) adds people to it there.
@@ -61,13 +61,18 @@ workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
 workspace role. Change their organization role on **Members & roles**.
 
-An organization owner or admin manages every workspace whatever role they hold
-in one, so People shows them as "Organization owner" or "Organization admin"
-rather than a workspace role, with no role to pick. Their workspace role is
-changed from Edit member on **Members & roles**. Only someone who outranks them
-in the organization can remove them from a workspace: an organization owner for
-an owner, an organization owner or admin for an admin. A workspace owner or
-admin who is neither is refused, in the dashboard and through the API.
+Organization owners and admins are members of every workspace, and manage it.
+The menu in the top-left corner lists every workspace for them, and every
+workspace's People page lists them as "Organization owner" or "Organization
+admin", with no workspace role to pick and no **Remove from workspace**.
+
+A workspace's default limit for each person applies to them only where they were
+also added by name. Whoever creates a workspace is added to it. To add someone
+else, an organization owner or admin opens **Edit member** on **Members & roles**
+and ticks the workspace, which gives them its default limit or the budget picked
+there. Unticking it disables their API keys for that workspace and leaves them a
+member of it. Only an organization owner can untick it for an owner, and only an
+organization owner or admin for an admin.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the
@@ -77,7 +82,9 @@ role afresh, as above. To send the original offer again, with its organization
 role and every workspace it listed, use **Reissue** on **Members & roles**
 instead.
 Someone whose invitation is still live but covers other workspaces cannot be
-added here until they accept it, and the result names those workspaces.
+added here until they accept it, and the result names those workspaces. For
+someone invited as an organization owner or admin it says so instead, because
+they will be in every workspace once they accept.
 
 On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
 person's organization role, and removing them from the organization, are on
@@ -86,10 +93,12 @@ person's organization role, and removing them from the organization, are on
 ## Manage existing members
 
 Admins and Owners can also manage existing members. On **Members & roles**,
-the **Role** column changes a member's organization role, and the menu at the
-end of a member's row offers:
+the **Organization role** column changes a member's organization role, and asks
+before making someone an admin or an owner, who can manage every workspace. The
+menu at the end of a member's row offers:
 
-- **Edit** changes which workspaces they can use and their role in each;
+- **Edit member** changes which workspaces they can use, and their
+  role and budget in each;
 - **Remove** takes them out of the organization.
 
 Tabs choose which members the page lists. **In the organization** lists the
@@ -108,7 +117,11 @@ An invited row shows when its invitation has expired, and its menu offers:
   pending.
 - **Revoke**, which withdraws the invitation.
 
-Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they've been assigned to. See [Roles](workspaces.md#roles) for the full table.
+Organization owners and admins manage workspaces, provider keys, guardrails,
+pricing and members. They see usage across the organization. Workspace owners
+and admins see everyone's usage in the workspaces they manage. Members and
+viewers see only their own usage. See [Roles](workspaces.md#roles) and
+[Review usage and requests](review-usage-and-requests.md#requests).
 
 ## Let colleagues join by email domain
 

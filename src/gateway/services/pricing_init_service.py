@@ -1,5 +1,3 @@
-"""Pricing initialization from configuration."""
-
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -30,23 +28,13 @@ from gateway.types.tool_charges import InstanceRateKey
 async def warn_if_require_pricing_without_pricing(
     config: GatewayConfig, db: AsyncSession, level: int = logging.WARNING
 ) -> None:
-    """Warn at startup, at ``level``, when require_pricing is on but no pricing is configured.
-
-    With ``require_pricing=True`` (the default), any model lacking a pricing
-    entry is rejected with HTTP 402, so a deployment with zero pricing rows
-    would reject every billable request. Surface that loudly rather than letting
-    operators discover it via failed traffic.
-
-    When community-maintained default pricing is enabled (opt-in), the dire "all
-    requests rejected" warning no longer applies; a softer note is logged instead,
-    since models outside models.dev coverage are still rejected.
+    """With require_pricing on, a model with no pricing is rejected with 402, so a deployment with
+    no rows rejects every billable request.
     """
     if not config.require_pricing:
         return
-    # Tool rows are excluded: pricing only ``otari:web_search`` or a search tool
-    # leaves every *model* unpriced, which is precisely the state this warning
-    # exists to announce. A tool's row written under its old model-kind key counts
-    # as a tool's too.
+    # Tool rows are excluded: pricing only a tool leaves every model unpriced, which is what this
+    # warning announces.
     legacy = sorted(legacy_tool_price_keys(config))
     count = (
         await db.execute(
@@ -77,15 +65,8 @@ async def warn_if_require_pricing_without_pricing(
 
 
 async def warn_about_unpriced_web_tools(config: GatewayConfig, db: AsyncSession) -> None:
-    """Warn at startup for each search and fetch tool, ``builtin_fetch`` included, with no price of its own.
-
-    That row prices the tool's calls, in the loop and on the direct endpoint.
-    With ``require_pricing`` on, a request that would run the tool is refused
-    with HTTP 402, except on a key exempt from budgets. With it off, a call
-    reserves nothing before the provider is called and settles at zero unless
-    its provider reports a cost. A rate of 0 is a price. A fetch tool is checked
-    where the fetch tool is enabled, and where it reads the pages of the in-loop
-    search's hits, which take its price.
+    """With require_pricing off a call reserves nothing and settles at zero unless its provider
+    reports a cost; a rate of 0 is a price.
     """
     enriching = enriching_fetch_tool(config)
     keys = [
@@ -117,15 +98,8 @@ async def warn_about_unpriced_web_tools(config: GatewayConfig, db: AsyncSession)
 
 
 async def warn_if_gateway_tools_lack_pricing(config: GatewayConfig, db: AsyncSession) -> None:
-    """Warn at startup when a configured gateway-run tool priced under ``otari:<tool>`` has no per-request rate.
-
-    Those are code execution, and web search on the legacy settings;
-    :func:`warn_about_unpriced_web_tools` names the search and
-    fetch tools priced by their own row. With ``require_pricing`` on, an
-    unpriced tool is refused at admission, so this warning is what tells the
-    operator *before* the first 402 rather than after. With ``require_pricing``
-    off the tool runs, and a call its provider reports no cost for is recorded at
-    zero cost, which is worth flagging too: the work is real and the invoice is not.
+    """With require_pricing off an unpriced tool runs and records zero cost: the work is real and
+    the invoice is not.
     """
     unpriced = [
         tool.name
@@ -160,11 +134,8 @@ async def warn_if_gateway_tools_lack_pricing(config: GatewayConfig, db: AsyncSes
 async def initialize_pricing_from_config(
     config: GatewayConfig, db: AsyncSession, pricing: DeploymentPricingService
 ) -> None:
-    """Initialize model pricing from configuration file.
-
-    An entry with no ``effective_at`` is dated now, so it adds a version only
-    when its rates differ from the version in force: an unchanged file adds
-    nothing on a restart.
+    """An entry with no effective_at is dated now, so it adds a version only when its rates differ
+    from the version in force.
     """
 
     if not config.pricing:
@@ -175,8 +146,8 @@ async def initialize_pricing_from_config(
 
     now = datetime.now(UTC)
     undated_keys: list[str] = []
-    # A dated entry this run may add can overtake the version in force, so an
-    # undated entry is skipped only over a version at least as new as it.
+    # An undated entry is skipped only over a version at least as new, since a dated entry added
+    # this run can overtake the version in force.
     latest_dated: dict[str, datetime] = {}
     for key, entry in config.pricing.items():
         normalized_key = normalize_pricing_key(config, key)
@@ -186,9 +157,8 @@ async def initialize_pricing_from_config(
             latest_dated[normalized_key] = max(dated, latest_dated.get(normalized_key, dated))
     in_force = await pricing.current_versions(undated_keys, now) if undated_keys else {}
 
-    # A search or fetch instance's rate written here under its old
-    # ``<provider>:<instance>`` key keeps loading, matched whole (the deprecation
-    # warning names it); its provider is never under ``providers``.
+    # A tool rate under its old <provider>:<instance> key keeps loading, matched whole; its provider
+    # is never under providers.
     legacy_tool_keys = legacy_tool_price_keys(config)
 
     for raw_model_key, pricing_config in config.pricing.items():
@@ -283,10 +253,8 @@ async def initialize_pricing_from_config(
 
 
 async def initialize_tool_prices_from_config(config: GatewayConfig, db: AsyncSession) -> None:
-    """Store each configured search and fetch instance's ``price_per_call`` as its own price row.
-
-    A new version only when the rate in force differs from the one configured,
-    so an unchanged file adds nothing on a restart and a changed one takes effect.
+    """A new version is added only when the rate in force differs, so an unchanged file adds nothing
+    on restart.
     """
     sections: tuple[tuple[PricingKind, dict[str, Any]], ...] = (
         ("search", config.search_tools),
@@ -332,10 +300,8 @@ async def initialize_tool_prices_from_config(config: GatewayConfig, db: AsyncSes
 
 
 async def warn_about_legacy_tool_prices(config: GatewayConfig, db: AsyncSession) -> None:
-    """Warn at startup for a tool's price still stored under its old ``<provider>:<instance>`` key.
-
-    Such a row still prices its tool, as a second spelling of the tool's own key,
-    until a later release stops reading it. Names only, as stored.
+    """Such a row still prices its tool as a second spelling of the key until a later release stops
+    reading it.
     """
     legacy = sorted(legacy_tool_price_keys(config))
     if not legacy:

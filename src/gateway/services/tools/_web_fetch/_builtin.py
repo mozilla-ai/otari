@@ -1,17 +1,5 @@
-"""otari's hardened fetcher as any-fetch's ``builtin`` provider (decision 54).
-
-any-fetch declares the provider and leaves its implementation to the host.
-``register_builtin_fetcher`` registers the factory below, which ``create_app``
-calls at startup, never on import, so ``AnyFetch.create("builtin", ...)``
-builds a :class:`HardenedFetcher` inside the library's own wrapper, which keeps
-the URL out of httpx's log records like any other provider's.
-
-The fetcher takes, per request, the client it sends through, the domain policy
-it checks every hop against, and whether private hosts may be reached: never for
-a fetch tool call, and for enriching a search result only when
-``web_search_allow_private_hosts`` is on. Its failures are raised as
-``ProviderError`` tags, which carry no URL; the fetch backend turns each back
-into the tool's fixed text.
+"""``register_builtin_fetcher`` is called by ``create_app`` at startup, never on import. The
+fetcher's failures are raised as ``ProviderError`` tags, which carry no URL.
 """
 
 import httpx
@@ -37,7 +25,6 @@ from gateway.services.web_retrieval_network import (
 )
 from gateway.services.web_retrieval_policy import DomainPolicy, WebURLValidationError
 
-# The tags the fetcher's failures are raised with, which the fetch backend maps back to its texts.
 DOMAIN_POLICY_TAG = "domain_policy"
 REDIRECT_TAG = "redirect"
 TIMEOUT_TAG = "timeout"
@@ -50,25 +37,18 @@ CONTENT_DECODING_TAG = "content_decoding"
 
 
 def register_builtin_fetcher() -> None:
-    """Make otari's hardened fetcher any-fetch's ``builtin`` provider; a second call changes nothing."""
     AnyFetch.register_builtin(HardenedFetcher)
 
 
 def retrieval_client(*, trust_env_proxy: bool) -> httpx.AsyncClient:
-    """The client the built-in fetcher sends through, for the caller to open and close.
-
-    Connections are pinned to the addresses the fetcher validated, unless the
-    operator trusts the environment's proxy to enforce address safety
-    (``web_retrieval_trust_env_proxy``). Redirects are the fetcher's to follow,
-    one checked hop at a time.
+    """Connections are pinned to the validated addresses unless the operator trusts the
+    environment's proxy (``web_retrieval_trust_env_proxy``).
     """
     transport = TrustedProxyAsyncHTTPTransport() if trust_env_proxy else PinnedAsyncHTTPTransport()
     return httpx.AsyncClient(transport=transport, timeout=None, follow_redirects=False, trust_env=False)
 
 
 class HardenedFetcher:
-    """One request's built-in fetcher, over a client the caller owns and closes."""
-
     def __init__(
         self, *, client: httpx.AsyncClient, policy: DomainPolicy | None = None, allow_private: bool = False
     ) -> None:
@@ -77,7 +57,6 @@ class HardenedFetcher:
         self._allow_private = allow_private
 
     async def fetch(self, url: str, *, max_chars: int | None) -> FetchedPage:
-        """Fetch one page under the fetcher's own bounds, cut to ``max_chars`` when given."""
         try:
             result = await self._service.fetch(url, policy=self._policy, allow_private=self._allow_private)
         except RetrievalDomainPolicyError:
@@ -110,8 +89,7 @@ class HardenedFetcher:
             raw={"content_kind": result.content_kind, "redirect_count": result.redirect_count},
         )
 
-    async def aclose(self) -> None:
-        """Nothing to close: the client is the caller's."""
+    async def aclose(self) -> None: ...
 
 
 def _failed(tag: str, status: int | None = None) -> ProviderError:

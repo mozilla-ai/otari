@@ -1,8 +1,5 @@
-"""Native options a tenant may set on a deployment-paid tool with no reported cost.
-
-The lists preserve options whose provider pricing does not change with their values. A new provider
-or option is refused until it is reviewed and added. Shared parameters are governed separately.
-Organization-owned credentials do not use these lists: their owners pay for their own calls.
+"""The lists preserve options whose provider pricing does not change with their values. A new
+provider or option is refused until it is reviewed and added.
 """
 
 from gateway.core.settings.tools import ToolKind
@@ -184,7 +181,6 @@ _FETCH_OPTIONS: dict[str, frozenset[str]] = {
     "youdotcom": frozenset({"full_page", "extraction_source", "timeout"}),
 }
 
-# Native search options that can add a charge for each result a search returns. None is on the lists above.
 _CHARGED_PER_RESULT: dict[str, frozenset[str]] = {
     "firecrawl": frozenset({"scrapeOptions"}),
     "youdotcom": frozenset({"extraction"}),
@@ -192,7 +188,6 @@ _CHARGED_PER_RESULT: dict[str, frozenset[str]] = {
 
 
 def tenant_options(kind: ToolKind, provider: str, *, reports_cost: bool) -> frozenset[str] | None:
-    """The native options a tenant may set, or ``None`` when reported costs leave them unrestricted."""
     if reports_cost:
         return None
     options = _SEARCH_OPTIONS if kind == "search" else _FETCH_OPTIONS
@@ -200,5 +195,4 @@ def tenant_options(kind: ToolKind, provider: str, *, reports_cost: bool) -> froz
 
 
 def charged_per_result(provider: str) -> frozenset[str]:
-    """The search provider's native options that can add a charge for each result a search returns."""
     return _CHARGED_PER_RESULT.get(provider, frozenset())

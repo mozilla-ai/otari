@@ -1,5 +1,3 @@
-"""Bounded normalized state and shared projection for native extractors."""
-
 import json
 from dataclasses import replace
 from typing import Any, Literal
@@ -13,20 +11,39 @@ def field(value: object, key: str, default: Any = None) -> Any:
 
 
 def _shorter(text: str, excess: int) -> str:
-    """``text`` cut by ``excess`` characters, or by half where that would leave nothing.
-
-    The excess is measured in encoded characters, and an escaped character
-    encodes to more than one, so cutting it from the raw value can overshoot.
-    Halving instead keeps a prefix, and the caller measures again.
+    """Excess is measured in encoded characters and an escaped character encodes to more than one,
+    so cutting the raw value can overshoot.
     """
     return text[:-excess] if len(text) > excess else text[: len(text) // 2]
 
 
-def _encode_within_limit(projected: dict[str, Any]) -> str | None:
-    """Encode arguments as JSON that fits the content limit, trimming trailing values rather than the encoding.
+def _project(value: object, fields: tuple[str, ...]) -> dict[str, Any]:
+    """``value``'s string, integer, boolean, and string-list ``fields``, each within the content limit."""
+    projected: dict[str, Any] = {}
+    for key in fields:
+        item = field(value, key)
+        if isinstance(item, str):
+            projected[key] = item[:SPAN_CONTENT_MAX_LENGTH]
+        elif isinstance(item, int):
+            projected[key] = item
+        elif isinstance(item, list):
+            strings: list[str] = []
+            remaining = SPAN_CONTENT_MAX_LENGTH
+            for part in item:
+                if remaining <= 0:
+                    break
+                if isinstance(part, str):
+                    text = part[:remaining]
+                    strings.append(text)
+                    remaining -= len(text) + 3
+            if strings:
+                projected[key] = strings
+    return projected
 
-    Clipping the encoded string would cut its closing quotes and brackets, so
-    the last value is shortened and the arguments encoded again until they fit.
+
+def _encode_within_limit(projected: dict[str, Any]) -> str | None:
+    """Clipping the encoded string would cut its closing quotes and brackets, so the last value is
+    shortened and re-encoded.
     """
     while projected.keys() - {"type"}:
         encoded = json.dumps(projected, ensure_ascii=False)
@@ -35,7 +52,9 @@ def _encode_within_limit(projected: dict[str, Any]) -> str | None:
             return encoded
         key = next(name for name in reversed(projected) if name != "type")
         value = projected[key]
-        if isinstance(value, list):
+        if not isinstance(value, str | list):
+            del projected[key]
+        elif isinstance(value, list):
             if len(value) > 1 and len(value[-1]) <= excess:
                 value.pop()
             else:
@@ -52,8 +71,6 @@ def _encode_within_limit(projected: dict[str, Any]) -> str | None:
 
 
 class NativeToolState:
-    """Keep projected invocation state, never provider payloads."""
-
     def __init__(self, provider: str, limits: NativeToolLimits) -> None:
         self.provider = provider
         self.limits = limits
@@ -86,36 +103,40 @@ class NativeToolState:
         )
         self.rows[identity] = replace(previous, outcome=outcome, error_code=error_code)
 
+    def _retained(self, identity: object, *, keep: bool) -> str | None:
+        if not keep or not isinstance(identity, str) or identity not in self.rows:
+            return None
+        return identity
+
+    def _encoded(
+        self, identity: object, value: object, fields: tuple[str, ...], *, keep: bool
+    ) -> tuple[str, str] | None:
+        retained = self._retained(identity, keep=keep)
+        if retained is None:
+            return None
+        encoded = _encode_within_limit(_project(value, fields))
+        return None if encoded is None else (retained, encoded)
+
     def input(self, identity: object, value: object) -> None:
-        if self.limits.keep_input and isinstance(identity, str) and identity in self.rows and isinstance(value, str):
-            self.rows[identity] = replace(self.rows[identity], input=value[:SPAN_CONTENT_MAX_LENGTH])
+        retained = self._retained(identity, keep=self.limits.keep_input)
+        if retained is not None and isinstance(value, str):
+            self.rows[retained] = replace(self.rows[retained], input=value[:SPAN_CONTENT_MAX_LENGTH])
 
     def arguments(self, identity: object, value: object, fields: tuple[str, ...]) -> None:
-        if not self.limits.keep_input or not isinstance(identity, str) or identity not in self.rows:
-            return
-        projected: dict[str, object] = {}
-        for key in fields:
-            item = field(value, key)
-            if isinstance(item, str):
-                projected[key] = item[:SPAN_CONTENT_MAX_LENGTH]
-            elif isinstance(item, list):
-                strings: list[str] = []
-                remaining = SPAN_CONTENT_MAX_LENGTH
-                for part in item:
-                    if remaining <= 0:
-                        break
-                    if isinstance(part, str):
-                        text = part[:remaining]
-                        strings.append(text)
-                        remaining -= len(text) + 3
-                if strings:
-                    projected[key] = strings
-        encoded = _encode_within_limit(projected)
+        encoded = self._encoded(identity, value, fields, keep=self.limits.keep_input)
         if encoded is not None:
-            self.input(identity, encoded)
+            self.input(*encoded)
+
+    def record(self, identity: object, value: object, fields: tuple[str, ...]) -> None:
+        """Keep one result as a JSON object whose trailing fields are cut to fit, so a long one is never dropped."""
+        encoded = self._encoded(identity, value, fields, keep=self.limits.keep_output)
+        if encoded is not None:
+            retained, text = encoded
+            self.rows[retained] = replace(self.rows[retained], output=text)
 
     def output(self, identity: object, records: list[object], fields: tuple[str, ...]) -> None:
-        if not self.limits.keep_output or not isinstance(identity, str) or identity not in self.rows:
+        retained = self._retained(identity, keep=self.limits.keep_output)
+        if retained is None:
             return
         parts: list[str] = []
         size = 2
@@ -135,7 +156,7 @@ class NativeToolState:
         if records and not parts:
             # "[]" would read as a search that found nothing.
             return
-        self.rows[identity] = replace(self.rows[identity], output="[" + ",".join(parts) + "]")
+        self.rows[retained] = replace(self.rows[retained], output="[" + ",".join(parts) + "]")
 
     def finalize(self) -> tuple[NativeToolObservation, ...]:
         observations = tuple(self.rows.values())

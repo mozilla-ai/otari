@@ -11,6 +11,7 @@ import { ApiError } from "@/shared/api/client"
 import {
   deploymentOperatorAnswer,
   isNoOrganizationError,
+  untilNextResend,
   useDeploymentOperator,
   useOrganizationContext,
   useSwitchOrganization,
@@ -188,50 +189,64 @@ describe("useSwitchOrganization", () => {
     vi.restoreAllMocks()
   })
 
-  it("holds back only the queries that declare a workspace it left", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    client.setQueryData(
-      ORGANIZATION_CONTEXT,
-      organizationContext({
+  it.each([
+    {
+      listedAs: "inherited",
+      left: {
+        workspaces: [
+          { workspace_id: LEFT, name: "Left", role: "admin", inherited: true },
+        ],
+      },
+    },
+    {
+      listedAs: "a membership alone",
+      left: {
         workspace_memberships: [
           { workspace_id: LEFT, name: "Left", role: "member" },
         ],
-      }),
-    )
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json(organizationContext()),
-    )
-    const reads = { left: 0, trace: 0 }
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client }, children)
-    const { result } = renderHook(
-      () => {
-        useQuery({
-          queryKey: ["left", LEFT],
-          meta: workspaceMeta(LEFT),
-          queryFn: () => ++reads.left,
-        })
-        // A trace whose own id happens to equal the left workspace's, read in
-        // the workspace just joined: it is refetched like any other query.
-        useQuery({
-          queryKey: ["trace", LEFT, JOINED],
-          meta: workspaceMeta(JOINED),
-          queryFn: () => ++reads.trace,
-        })
-        return useSwitchOrganization()
+        workspaces: undefined,
       },
-      { wrapper },
-    )
-    await waitFor(() => expect(reads).toEqual({ left: 1, trace: 1 }))
+    },
+  ])(
+    "holds back only the queries that declare a workspace it left, listed as $listedAs",
+    async ({ left }) => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      client.setQueryData(ORGANIZATION_CONTEXT, organizationContext(left))
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        Response.json(organizationContext()),
+      )
+      const reads = { left: 0, trace: 0 }
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children)
+      const { result } = renderHook(
+        () => {
+          useQuery({
+            queryKey: ["left", LEFT],
+            meta: workspaceMeta(LEFT),
+            queryFn: () => ++reads.left,
+          })
+          // A trace whose own id happens to equal the left workspace's, read in
+          // the workspace just joined: it is refetched like any other query.
+          useQuery({
+            queryKey: ["trace", LEFT, JOINED],
+            meta: workspaceMeta(JOINED),
+            queryFn: () => ++reads.trace,
+          })
+          return useSwitchOrganization()
+        },
+        { wrapper },
+      )
+      await waitFor(() => expect(reads).toEqual({ left: 1, trace: 1 }))
 
-    await act(() => result.current.mutateAsync("org-there"))
+      await act(() => result.current.mutateAsync("org-there"))
 
-    await waitFor(() => expect(reads.trace).toBe(2))
-    expect(reads.left).toBe(1)
-    expect(client.getQueryState(["left", LEFT])?.isInvalidated).toBe(true)
-  })
+      await waitFor(() => expect(reads.trace).toBe(2))
+      expect(reads.left).toBe(1)
+      expect(client.getQueryState(["left", LEFT])?.isInvalidated).toBe(true)
+    },
+  )
 
   it("does not access isFetching when only data is read", async () => {
     const client = new QueryClient({
@@ -262,5 +277,38 @@ describe("useSwitchOrganization", () => {
 
     await waitFor(() => expect(reads).toBe(2))
     expect(renders).toBe(settledRenders)
+  })
+})
+
+describe("when the invited list is read again", () => {
+  const row = (availableAt: string | null) => ({
+    resend: { refusal: availableAt === null ? null : "too_soon", availableAt },
+  })
+  const page = (rows: ReturnType<typeof row>[]) => ({
+    data: rows.map((one) => ({
+      resend: {
+        refusal: one.resend.refusal,
+        available_at: one.resend.availableAt,
+      },
+    })),
+    count: rows.length,
+  })
+
+  it("does not read again while no resend is waiting on a clock", () => {
+    expect(untilNextResend(undefined)).toBe(false)
+    expect(untilNextResend(page([row(null)]) as never)).toBe(false)
+  })
+
+  it("reads again when the soonest refused resend becomes available", () => {
+    const soon = new Date(Date.now() + 90_000).toISOString()
+    const later = new Date(Date.now() + 300_000).toISOString()
+    const wait = untilNextResend(page([row(later), row(soon)]) as never)
+    expect(wait).toBeGreaterThan(80_000)
+    expect(wait).toBeLessThanOrEqual(90_000)
+  })
+
+  it("reads again once shortly after a deadline already past", () => {
+    const past = new Date(Date.now() - 60_000).toISOString()
+    expect(untilNextResend(page([row(past)]) as never)).toBe(5_000)
   })
 })

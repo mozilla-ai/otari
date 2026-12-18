@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type {
-  BulkInviteOrganizationMembersResult,
+  BulkInvitations,
   OrganizationMember,
   WorkspaceMemberRole,
 } from "@/client"
@@ -97,7 +97,7 @@ export function AddPeopleDialog({
   // What is typed in the field and not yet a chip.
   const [query, setQuery] = useState("")
 
-  const { memberships } = useSelectedWorkspace()
+  const { workspaces } = useSelectedWorkspace()
   const organizationName =
     useOrganizationContext().data?.organization.name ?? "the organization"
   const candidates = addableMembers(members, workspaceId)
@@ -125,7 +125,7 @@ export function AddPeopleDialog({
     unfinishedProblem(query, chosenAddresses(), candidates) ??
     addressProblem(addresses, picked.length)
   const shownProblem = isChecked ? problem : undefined
-  const names = workspaceNames(members, memberships)
+  const names = workspaceNames(members, workspaces)
   const planFor = (at: number, only?: string) =>
     planAdditions({
       addresses:
@@ -248,7 +248,7 @@ export function AddPeopleDialog({
               workspace_assignments: [{ workspace_id: workspaceId, role }],
             })
             .then(
-              (result): BulkInviteOrganizationMembersResult => result,
+              (result): BulkInvitations => result,
               (error: unknown) => ({ error: errorMessage(error) }),
             )
         : undefined,

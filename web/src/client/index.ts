@@ -59,15 +59,16 @@ export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
 // Deleting the signed-in account (`DELETE /v1/auth/account`), confirmed by its
 // address and, where it has one, its password.
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
+export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 
 // ---------------------------------------------------------------------------
 // Public auth flows. Each response is the same whether or not there was
-// anything to act on. The generator emits `terms_accepted`'s schema default as
-// required; `Defaulted` undoes that.
+// anything to act on. The generator emits the schema defaults of
+// `terms_accepted` and `ip_consent` as required; `Defaulted` undoes that.
 // ---------------------------------------------------------------------------
 export type SignupRequest = Defaulted<
   Schemas["SignupRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type SignupResponse = Schemas["SignupResponse"]
 export type VerifyEmailRequest = Schemas["VerifyEmailRequest"]
@@ -77,7 +78,7 @@ export type RequestPasswordResetResponse =
   Schemas["RequestPasswordResetResponse"]
 export type ResetPasswordRequest = Defaulted<
   Schemas["ResetPasswordRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type MailedLinkStatus = Schemas["MailedLinkStatusResponse"]["status"]
 export type MailedLinkStatusResponse = Schemas["MailedLinkStatusResponse"]
@@ -106,6 +107,7 @@ export type TraceListItem = Schemas["TraceListItemPublic"]
 export type SessionModel = Schemas["SessionModelPublic"]
 export type TraceList = Schemas["TraceListPublic"]
 export type TraceCount = Schemas["TraceCountPublic"]
+export type TraceCountsByUser = Schemas["TraceCountsByUserPublic"]
 export type TraceSeries = Schemas["TraceSeriesPublic"]
 export type TraceDetail = Schemas["TraceDetailPublic"]
 export type TraceContentPolicy = Schemas["TraceContentPolicyPublic"]
@@ -121,6 +123,7 @@ export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
 export type TraceSearchCharge = Schemas["SearchChargePublic"]
 export type TraceSearchChargeLine = Schemas["SearchChargeLinePublic"]
+export type UsageCost = Schemas["UsageCost"]
 export type UsageCount = Schemas["UsageCount"]
 export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
@@ -449,6 +452,8 @@ export type ReceiptList = Schemas["ReceiptList"]
 export type ReceiptDetail = Schemas["ReceiptDetail"]
 export type ReceiptModel = Schemas["ReceiptModel"]
 export type ReceiptSession = Schemas["ReceiptSession"]
+export type TaskBudget = Schemas["TaskBudget"]
+export type TaskBudgetState = Schemas["TaskBudgetState"]
 export type HostedModels = Schemas["HostedModelsPublic"]
 export type CreateHostedModelRequest = Schemas["HostedModelCreateRequest"]
 export type UpdateHostedModelRequest = Schemas["HostedModelUpdateRequest"]
@@ -598,11 +603,11 @@ export type SwitchOrganizationRequest =
 export type OrganizationContext = Schemas["OrganizationMembershipContextPublic"]
 /** Who is signed in, as against what they may do: the person the chrome draws. */
 export type CallerIdentity = Schemas["CallerIdentityPublic"]
-// The caller's own workspace memberships, carried on the context so the shell
-// can seed its switcher from the call it already makes. Not a directory of the
-// organization's workspaces: listing those is a separate authorized read.
+/** A workspace the caller was added to, and the role they were given in it. */
 export type CallerWorkspaceMembership =
   Schemas["CallerWorkspaceMembershipPublic"]
+/** A workspace the caller is a member of, with the role they act with there. */
+export type CallerWorkspace = Schemas["CallerWorkspacePublic"]
 export type UpdateOrganizationRequest =
   Schemas["ActiveOrganizationUpdateRequest"]
 export type OrganizationMember = Schemas["ActiveOrganizationMemberPublic"]
@@ -660,27 +665,21 @@ export type InviteOrganizationMemberRequest = Defaulted<
   Schemas["InviteOrganizationMemberRequest"],
   "role"
 >
-export type InviteOrganizationMemberResult =
-  Schemas["InviteOrganizationMemberResultPublic"]
+export type IssuedInvitation = Schemas["IssuedInvitationPublic"]
 export type BulkInviteOrganizationMembersRequest = Defaulted<
   Schemas["BulkInviteOrganizationMembersRequest"],
   "role"
 >
-export type BulkInviteOrganizationMembersResult =
-  Schemas["BulkInviteOrganizationMembersResultPublic"]
-export type InvitationPreview = Schemas["InvitationPreviewPublic"]
-export type AcceptInvitationRequest = Defaulted<
-  Schemas["AcceptInvitationRequest"],
-  "terms_accepted"
->
-export type AcceptInvitationResult = Schemas["AcceptInvitationResultPublic"]
-// Accepting from the invitee's own inbox answers the membership alone: that
-// caller is already signed in, so there is no next step to carry.
-export type AcceptedMembership = Schemas["AcceptedMembershipPublic"]
+export type BulkInvitations = Schemas["BulkInvitationsPublic"]
+export type OrganizationInvitation = Schemas["OrganizationInvitationPublic"]
+export type OrganizationInvitations = Schemas["OrganizationInvitationsPublic"]
+export type InvitationResend = Schemas["InvitationResendPublic"]
+export type ResendRefusal = Schemas["ResendRefusal"]
 
-// Addressed by `organization_member_id`, not a token: the caller is the addressee.
-export type PendingOrganizationInvitation =
-  Schemas["PendingOrganizationInvitationPublic"]
+// The invitee's side. The token is the whole of what each call takes.
+export type InvitationFacts = Schemas["InvitationFactsPublic"]
+export type InvitationTokenRequest = Schemas["InvitationTokenRequest"]
+export type AcceptedInvitation = Schemas["AcceptedInvitationPublic"]
 
 // A "budget default" is a workspace-level template for a per-member
 // `scoped_budgets` ceiling.
@@ -900,7 +899,10 @@ export type PlaygroundFavoriteModels = Schemas["PlaygroundFavoriteModelsPublic"]
 // so the authorization response and the callback body cannot drift from the
 // spec without a type error.
 export type OAuthAuthorizeResponse = Schemas["AuthorizeResponse"]
-export type OAuthCallbackRequest = Schemas["OAuthCallbackRequest"]
+export type OAuthCallbackRequest = Defaulted<
+  Schemas["OAuthCallbackRequest"],
+  "ip_consent"
+>
 export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 
 // Signing in through an organization's own connection: a lookup by address,
@@ -908,7 +910,10 @@ export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 export type SsoLookupRequest = Schemas["SsoLookupRequest"]
 export type SsoLookupResponse = Schemas["SsoLookupResponse"]
 export type SsoAuthorizeResponse = Schemas["SsoAuthorizeResponse"]
-export type SsoCallbackRequest = Schemas["SsoCallbackRequest"]
+export type SsoCallbackRequest = Defaulted<
+  Schemas["SsoCallbackRequest"],
+  "ip_consent"
+>
 export type SsoSessionPublic = Schemas["SsoSessionPublic"]
 
 export type * from "./local"

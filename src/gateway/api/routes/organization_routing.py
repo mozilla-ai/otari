@@ -1,58 +1,5 @@
-"""The routing configuration of the caller's own organization, for a tenant.
-
-``/api/v1/routing/policies`` and ``/api/v1/aliases`` are deployment-wide and
-operator-only, which is right: they list every tenant's stored rows and take a
-``workspace_id`` the client supplies, so nothing but the operator gate stands
-between a signed-in member and another organization's routing (the escalation
-otari-ai#1880 closed). These routers are a second, narrower reading and writing
-of the same tables, shaped like ``organization_usage.py``
-(mozilla-ai/otari#837), giving the roles matrix what it asks for: View for a
-member, Edit for an admin (otari-ai#1942, otari-ai#1969).
-
-* **Scope is derived, never accepted.** The organization comes from the caller's
-  own ``active_organization_id`` by way of ``resolve_visible_workspace_scope``,
-  which refuses a pointer with no live membership behind it. No request here
-  names an organization.
-* **How much of it a read covers** follows the rule the workspace list uses: an
-  owner or an admin reads every workspace in the organization, and
-  a member or viewer reads the ones they actively belong to. A member who
-  belongs to no workspace still gets the config-file entries, which are
-  deployment-wide and in force in every workspace they could ever join.
-* **Both reads are bounded.** ``limit`` caps the stored rows a request
-  materializes, and the config-file entries are appended within the same cap, so
-  neither response grows with the tenant. The default is the cap rather than a
-  page, because the dashboard renders policies and aliases as one sorted table
-  and a page of one beside every row of the other would be incoherent; the bound
-  is there for the organization that outgrows the page, not to paginate the page.
-* **Workspace-wide rows only, on the reads as much as the writes.** A stored row
-  may be scoped to one ``users.user_id`` as well as to a workspace, and neither
-  half of this surface handles that scope. The write refuses ``user_id`` because
-  it is a deployment-wide identifier; the read has to agree, or an admin is shown
-  a row they cannot address. While these were listed, Delete on one carried no
-  user scope, so it matched ``user_id IS NULL`` and destroyed the workspace-wide
-  row of that name while answering 204. A tenant cannot interpret the identifier
-  either: it names an API-key user, where a dashboard member is a tenancy UUID.
-* **A write needs a named workspace, resolved inside the organization.** There is
-  no default-workspace fallback here, unlike the operator routers: the
-  deployment's default workspace is not the tenant's to write into unless it
-  happens to be one of theirs, and a silent fallback is how it would become one.
-
-Aliases and policies did not need an owner column for any of this. Both tables
-already carry a non-nullable ``workspace_id``, and a workspace belongs to exactly
-one organization, so the row's tenant is a join away. That is why this follows
-mozilla-ai/otari#875's shape (a ``/api/v1/organizations/me/*`` router over the same
-rows) without following its migration.
-
-**What stops a tenant widening their own access.** A policy or an alias decides
-which real model a name reaches, so an unconstrained write is a way to name a
-model the tenant may not call. Every target here is put through the same
-allow-list the catalog is filtered by
-(``services/tenancy/organization_model_access``), so an admin can only point a
-name at something their organization already reaches. That check, not the
-operator gate, is what makes these writes safe to open.
-
-``fallbacks_router`` is a read in the same scope: the models the organization's
-traffic used, and the fallback a catalog ID gives each with no policy.
+"""Every policy and alias target must pass the organization's model allow-list, and writes need an
+explicit workspace inside the organization.
 """
 
 import uuid
@@ -70,6 +17,7 @@ from gateway.api.deps import (
     PersonGrowthSignalPortDep,
     RoutingServiceDep,
     VisibleWorkspacesDep,
+    WorkspaceAccessDep,
     get_config,
     get_db,
     verify_master_key,
@@ -114,10 +62,6 @@ from gateway.services.tenancy.authorization import (
 )
 from gateway.services.tenancy.organization_model_access import resolve_session_model_allowlist
 
-# Authentication only, like the rest of the ``/api/v1/organizations/me`` surface.
-# What the caller may read or write is decided per request below, which is the
-# pattern the tenant-scoped routers already follow and the reason the deployment
-# operator gate does not belong here.
 policies_router = APIRouter(
     prefix="/organizations/me/routing-policies",
     tags=["routing"],
@@ -136,9 +80,6 @@ fallbacks_router = APIRouter(
     dependencies=[Depends(verify_master_key)],
 )
 
-# The cap on either list, and its default. High enough that no real organization's
-# routing configuration is truncated by it, low enough that one row per name is
-# never an unbounded read.
 _MAX_ROWS = 1000
 
 
@@ -152,15 +93,8 @@ async def _writable_workspace(
     model_provider: ModelProviderPort | None,
     catalog_spellings: bool = False,
 ) -> Workspace:
-    """Resolve the workspace a tenant write lands in, refusing what it may not do.
-
-    Three refusals, in the order that keeps each one from leaking what the next
-    would have told the caller. Management access first, so a member learns
-    nothing about which workspaces exist. Then the workspace, resolved inside the
-    caller's own organization, so another tenant's id is a 404 rather than a 403.
-    Then the targets, against the organization's own reach. ``catalog_spellings``
-    says a target may be a catalog spelling, which a policy's may and an alias's
-    may not.
+    """Refusals are ordered management access, workspace, then targets, so each leaks nothing the
+    next would reveal.
     """
     organizations = OrganizationService(db, membership_listener=None)
     organization = await organizations.get_active_organization_for_user(user)
@@ -198,7 +132,6 @@ async def _writable_workspace_id(
     targets: list[str],
     model_provider: ModelProviderPort | None,
 ) -> uuid.UUID:
-    """The id of :func:`_writable_workspace`, for a write that needs nothing else of it."""
     workspace = await _writable_workspace(
         db, config, user=user, workspace_id=workspace_id, targets=targets, model_provider=model_provider
     )
@@ -215,20 +148,8 @@ async def _require_reachable_targets(
     model_provider: ModelProviderPort | None,
     catalog_spellings: bool,
 ) -> None:
-    """Refuse a target the caller's organization cannot already reach.
-
-    Without this, writing a policy would be a way to reach a provider the
-    organization holds no key for: the name is the tenant's to choose, and
-    resolution follows the name. Answered as a 400 naming the target, because it
-    is a statement about the body rather than about the caller's role.
-
-    A target that names another alias or policy is left alone, because the write
-    helpers refuse chaining a step later and say so precisely. Checking it here
-    first would answer "not available to this organization", which is true of an
-    indirection name and useless for fixing it.
-
-    With ``catalog_spellings``, a catalog spelling is held to the offering it
-    resolves to in the workspace, which is the one a request for it dispatches to.
+    """A target naming another alias or policy is left alone because the write helpers refuse
+    chaining later with a precise message.
     """
     if not targets:
         return
@@ -239,7 +160,7 @@ async def _require_reachable_targets(
     def canonical(target: str) -> str:
         if catalog_spellings:
             target = resolve_catalog_selector(target, workspace_id=workspace_id) or target
-        # any-llm knows no key's request prefix, so `synth-a/model` is spelled `synth-a:model` here.
+        # any-llm knows no key's request prefix, so synth-a/model is spelled synth-a:model here.
         split = split_selector(target)
         if split is not None and split[0] in own_prefixes:
             return f"{split[0]}:{split[1]}"
@@ -261,13 +182,8 @@ async def _require_reachable_targets(
 
 
 def _reject_user_scope(user_id: str | None) -> None:
-    """Refuse a user-scoped entry on the tenant surface.
-
-    A user-scoped row names a ``users.user_id``, which is a deployment-wide
-    identifier with nothing in it saying whose it is, so accepting one would make
-    this an existence oracle across tenants. The operator router keeps that scope;
-    an organization admin writes workspace-wide, which is what the roles matrix
-    asks of them.
+    """A user-scoped row names a deployment-wide users.user_id, so accepting one would make this an
+    existence oracle across tenants.
     """
     if user_id is not None:
         raise HTTPException(
@@ -277,21 +193,13 @@ def _reject_user_scope(user_id: str | None) -> None:
 
 
 def _visible_workspace_ids(scope: VisibleWorkspaceScope) -> Select[uuid.UUID]:
-    """The workspace ids whose stored rows this caller may be shown.
-
-    A subquery rather than a clause over one table, so the policies list and the
-    aliases list express one rule over their two. An owner or admin is a
-    predicate over ``organization_id`` rather than an ``IN`` list, so it does not
-    grow with the tenant.
-    """
     statement = select(col(Workspace.id))
     if scope.sees_every_workspace:
         return statement.where(col(Workspace.organization_id) == scope.organization.id)
     if scope.workspace_ids:
         return statement.where(col(Workspace.id).in_(scope.workspace_ids))
-    # Belongs to no workspace yet: no stored row is theirs to see, and
-    # deliberately not a 403 (nothing was refused). The config entries below are
-    # deployment-wide, so they are still listed.
+    # Belongs to no workspace yet: no stored row is theirs, deliberately not a 403 since nothing was
+    # refused; config entries are still listed.
     return statement.where(false())
 
 
@@ -328,8 +236,7 @@ async def list_visible_routing_policies(
     )
     statement = select(RoutingPolicy).where(
         col(RoutingPolicy.workspace_id).in_(_visible_workspace_ids(scope)),
-        # Workspace-wide only; see the module docstring for why a user-scoped row
-        # is neither this surface's to show nor its to act on.
+        # Workspace-wide only: user-scoped rows are neither this surface's to show nor to act on.
         col(RoutingPolicy.user_id).is_(None),
     )
     if workspace_id is not None:
@@ -340,15 +247,12 @@ async def list_visible_routing_policies(
         try:
             parsed = PolicySpec.model_validate(row.spec)
         except ValidationError:
-            # Listed rather than hidden, matching the operator view: hiding a row
-            # this build cannot parse would make the dashboard disagree with what
-            # actually resolves.
+            # Listed rather than hidden, so the dashboard agrees with what actually resolves.
             logger.warning("Stored routing policy %r does not validate; listing it as-is", row.name)
             policies.append(PolicyResponse.from_model(row, is_dynamic=False))
             continue
         policies.append(PolicyResponse.from_model(row, is_dynamic=parsed.is_dynamic))
-    # Config last, matching the operator list: deployment-wide, in force in every
-    # workspace, listed once and unscoped.
+    # Config last: deployment-wide, in force in every workspace, listed once and unscoped.
     for name, spec in config.routing.policies.items():
         if len(policies) >= limit:
             break
@@ -561,6 +465,8 @@ async def delete_organization_alias(
 @fallbacks_router.get("")
 async def list_automatic_fallbacks(
     visible: VisibleWorkspacesDep,
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
     routing: RoutingServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
@@ -574,11 +480,12 @@ async def list_automatic_fallbacks(
     such a request tries them before automatic selection reorders it, each with
     its input price for this organization and who runs the built-in tools on it,
     beside its traffic: how many requests a backup served, and how many named one
-    offering or a policy instead, by API key and provider. The traffic is the
-    workspaces the caller may see in their active organization, by the rule the
-    organization's usage reads use.
+    offering or a policy instead, by API key and provider. The counts and keys
+    cover the caller's own requests and all requests in workspaces they manage.
     """
+    scope = await access.usage_for_visible_workspaces(user_id=identity.id, visible=visible)
     fallbacks = await routing.automatic_fallbacks(
+        scope=scope,
         organization_id=visible.organization_id,
         workspace_ids=visible.workspace_ids,
         serving_workspace_id=workspace_id,

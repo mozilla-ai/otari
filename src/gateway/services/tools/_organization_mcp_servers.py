@@ -1,5 +1,3 @@
-"""An organization's MCP server across its workspaces: where it is on, and the limit the organization sets in each."""
-
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -14,7 +12,6 @@ from gateway.repositories.tools import WorkspaceMcpServerOverrideRepository, Wor
 from gateway.services.model_access import validate_mcp_tool_patterns
 from gateway.services.tenancy import OrganizationService
 
-# Workspaces read per page while listing an organization's, which holds few.
 _WORKSPACE_PAGE = 200
 
 
@@ -75,10 +72,8 @@ class OrganizationMcpServerWorkspaces(BaseModel):
 
 
 class OrganizationMcpServerWorkspaceService:
-    """Shows where an organization's server is on, and sets or clears the organization's limit in a workspace.
-
-    Owners and admins of the organization only. The workspace's own settings on the server stay as its admins
-    left them: a limit narrows them, and never widens anything a workspace set.
+    """Owners and admins of the organization only. A limit narrows a workspace's own settings and
+    never widens them.
     """
 
     def __init__(
@@ -90,7 +85,9 @@ class OrganizationMcpServerWorkspaceService:
         organizations: OrganizationService,
         lock_workspace: Callable[[uuid.UUID], Awaitable[None]],
     ) -> None:
-        """``lock_workspace`` takes a workspace's row lock, which serializes two writes of its settings."""
+        """``lock_workspace`` takes a workspace's row lock, which serializes two writes of its
+        settings.
+        """
         self.uow = uow
         self.servers = servers
         self.overrides = overrides
@@ -98,7 +95,6 @@ class OrganizationMcpServerWorkspaceService:
         self.lock_workspace = lock_workspace
 
     async def workspaces(self, *, user: User, server_id: uuid.UUID) -> OrganizationMcpServerWorkspaces:
-        """Each workspace of the caller's organization, as the server reaches it, by name."""
         server = await self._organization_server(user, server_id)
         names = await self._workspace_names(user)
         async with self.uow:
@@ -112,13 +108,11 @@ class OrganizationMcpServerWorkspaceService:
     async def set_limit(
         self, *, user: User, server_id: uuid.UUID, workspace_id: uuid.UUID, limit: OrganizationMcpServerLimit
     ) -> OrganizationMcpServerWorkspace:
-        """Limit what a workspace's callers reach on the server, ``[]`` turning it off there."""
         return await self._write(user, server_id, workspace_id, limit.tools)
 
     async def clear_limit(
         self, *, user: User, server_id: uuid.UUID, workspace_id: uuid.UUID
     ) -> OrganizationMcpServerWorkspace:
-        """Lift the organization's limit in a workspace. Idempotent."""
         return await self._write(user, server_id, workspace_id, None)
 
     async def _write(
@@ -131,7 +125,6 @@ class OrganizationMcpServerWorkspaceService:
         async with self.uow:
             await self.lock_workspace(workspace_id)
             override = await self.overrides.find(workspace_id=workspace_id, server_id=server.id)
-            # The workspace's own settings stay as its admins left them; only the limit changes.
             override = await self.overrides.save(
                 override,
                 workspace_id=workspace_id,
@@ -144,7 +137,6 @@ class OrganizationMcpServerWorkspaceService:
             return OrganizationMcpServerWorkspace.of(workspace_id, names[workspace_id], server, override)
 
     async def _organization_server(self, user: User, server_id: uuid.UUID) -> WorkspaceMcpServer:
-        """One of the caller's organization's own servers, once the caller is confirmed one of its owners or admins."""
         organization = await self.organizations.get_active_organization_for_user(user)
         await self.organizations.require_active_organization_management_access(user=user, organization=organization)
         async with self.uow:
@@ -154,7 +146,6 @@ class OrganizationMcpServerWorkspaceService:
         return server
 
     async def _workspace_names(self, user: User) -> dict[uuid.UUID, str]:
-        """Every workspace of the caller's organization, by id, which an owner or admin may list."""
         names: dict[uuid.UUID, str] = {}
         skip = 0
         while True:

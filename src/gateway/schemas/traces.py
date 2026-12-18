@@ -100,6 +100,15 @@ class TraceCountPublic(BaseModel):
     count: int
 
 
+class TraceUserCountPublic(BaseModel):
+    user_id: str
+    count: int
+
+
+class TraceCountsByUserPublic(BaseModel):
+    items: list[TraceUserCountPublic] = Field(description="One entry per user with a matching session.")
+
+
 class TraceBucketPublic(BaseModel):
     bucket: str = Field(description="Bucket start, ISO 8601 UTC.")
     succeeded: int = Field(description="Sessions active in the bucket that did not fail.")
@@ -125,14 +134,21 @@ class SearchChargePublic(BaseModel):
 
 
 class SearchChargeLinePublic(BaseModel):
-    """One web search charge line settled on a model request's usage row."""
+    """One web search or provider code execution charge line settled on a model request's usage row."""
 
     label: str
-    units: int = Field(description="Searches the line bills, which may differ from the search nodes observed.")
+    units: int = Field(
+        description="Searches, or container sessions, the line bills, which may differ from the nodes observed."
+    )
     cost: float = Field(description="USD the line charged.")
-    per: Literal["search", "request"] | None = Field(
-        description="Whether the provider bills each search or once per request. Null on a row settled before "
-        "lines said."
+    per: Literal["search", "request", "session"] | None = Field(
+        description="Whether the provider bills each search, once per request, or, for code it ran, each container "
+        "session. Null on a row settled before lines said."
+    )
+    rate_priced: bool = Field(description="True when one rate priced every unit, including an explicit zero rate.")
+    estimate: bool = Field(
+        description="True when the provider reports nothing the line could price exactly, as for a container "
+        "session priced at its minimum charge."
     )
 
 
@@ -172,7 +188,8 @@ class SpanPublic(BaseModel):
         "nodes do not tell a billed search apart."
     )
     search_charge_lines: list[SearchChargeLinePublic] = Field(
-        description="On a model request, the web search lines settlement charged on its usage row. Empty otherwise."
+        description="On a model request, the web search and provider code execution lines settlement charged on "
+        "its usage row. Empty otherwise."
     )
     tool_name: str | None
     tool_type: str | None
@@ -495,7 +512,14 @@ def _span_public(
         if charge is not None
         else None,
         search_charge_lines=[
-            SearchChargeLinePublic(label=line.label, units=line.units, cost=float(line.cost), per=line.per)
+            SearchChargeLinePublic(
+                label=line.label,
+                units=line.units,
+                cost=float(line.cost),
+                per=line.per,
+                rate_priced=line.rate_priced,
+                estimate=line.estimate,
+            )
             for line in lines
         ],
         tool_name=span.tool_name,

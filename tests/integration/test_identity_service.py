@@ -61,7 +61,7 @@ from gateway.services.tenancy import (
     forget_unproven_access,
 )
 from gateway.services.tenancy.provisioning_service import DEFAULT_WORKSPACE_NAME
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 from .tenancy_helpers import (
     create_member,
@@ -727,12 +727,16 @@ async def test_any_policy_that_reports_a_new_account_is_held_to_the_published_te
 
 
 @pytest.mark.parametrize(
-    ("new_account", "expected"),
-    [(True, ("203.0.113.9", "FR")), (False, (None, None))],
-    ids=["new-account", "existing-account"],
+    ("new_account", "ip_consent", "expected"),
+    [
+        (True, True, ("203.0.113.9", "FR")),
+        (False, True, ("203.0.113.9", "FR")),
+        (True, False, (None, None)),
+    ],
+    ids=["new-account", "existing-account", "no-consent"],
 )
-async def test_only_a_sign_in_that_makes_the_account_records_its_origin(
-    async_db: AsyncSession, new_account: bool, expected: tuple[str | None, str | None]
+async def test_a_sign_in_records_its_origin_only_with_ip_consent(
+    async_db: AsyncSession, new_account: bool, ip_consent: bool, expected: tuple[str | None, str | None]
 ) -> None:
     organization = await create_organization(async_db, slug="acme")
     account = await UserRepository(async_db).create_local_identity(
@@ -742,30 +746,15 @@ async def test_only_a_sign_in_that_makes_the_account_records_its_origin(
     service = _service_with(async_db, UnitOfWork(async_db), _ReturnsAccount(account, new_account=new_account))
 
     signed_in = await service.sign_in_with_oauth(
-        _verified("google", "ada@example.com"), origin=SignupOrigin(client_ip="203.0.113.9", country="FR")
+        _verified("google", "ada@example.com"),
+        ip_consent=ip_consent,
+        origin=ClientOrigin(client_ip="203.0.113.9", country="FR"),
     )
 
     await async_db.refresh(signed_in.account)
-    assert (signed_in.account.signup_ip, signed_in.account.signup_country) == expected
-
-
-async def test_a_first_sign_in_keeps_the_origin_a_signup_already_recorded(async_db: AsyncSession) -> None:
-    """Either half of a recorded origin is enough to keep the other half from being filled in from a later request."""
-    organization = await create_organization(async_db, slug="acme")
-    account = await UserRepository(async_db).create_local_identity(
-        email="ada@example.com", full_name="Ada", active_organization_id=organization.id
-    )
-    account.signup_country = "DE"
-    async_db.add(account)
-    await async_db.commit()
-    service = _service_with(async_db, UnitOfWork(async_db), _ReturnsAccount(account, new_account=True))
-
-    signed_in = await service.sign_in_with_oauth(
-        _verified("google", "ada@example.com"), origin=SignupOrigin(client_ip="203.0.113.9", country="FR")
-    )
-
-    await async_db.refresh(signed_in.account)
-    assert (signed_in.account.signup_ip, signed_in.account.signup_country) == (None, "DE")
+    assert (signed_in.account.consent_ip, signed_in.account.consent_country) == expected
+    assert (signed_in.account.ip_consented_at is not None) is ip_consent
+    assert (signed_in.account.signup_ip, signed_in.account.signup_country) == (None, None)
 
 
 async def _squatted(db: AsyncSession, email: str) -> User:

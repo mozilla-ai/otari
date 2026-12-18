@@ -1,17 +1,34 @@
-"""The vector store tables come and go with their revision on PostgreSQL."""
+"""The vector store tables, the ingestion worker's columns and the creator and visibility columns come and go
+with their revisions on PostgreSQL."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
+import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect
+from alembic.script import ScriptDirectory
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
+
+from gateway.models.tenancy import Organization, Workspace
+
+from ._lock_waits import until_a_session_waits_on_a_lock
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b8e2d4f6a1c3"
 _BEFORE = "a7d3f5b9c1e2"
+_VISIBILITY_REVISION = "e6c8a0b2d4f7"
+_INGESTION_REVISION = "c5e7a9b1d3f2"
+_BEFORE_VISIBILITY = "d4f7a2c9e1b5"
+_KEY_FK = "fk_vector_store_jobs_api_key"
+_USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
     "vector_database_connections",
     "vector_stores",
@@ -31,7 +48,7 @@ def _alembic_config(database_url: str) -> Config:
 
 
 def test_the_tables_come_and_go_with_their_revision_on_postgresql(test_db: Session, postgres_url: str) -> None:
-    engine = test_db.get_bind()
+    engine = cast(Engine, test_db.get_bind())
     # Released before the DDL: an idle transaction would block it.
     test_db.close()
     config = _alembic_config(postgres_url)
@@ -49,4 +66,298 @@ def test_the_tables_come_and_go_with_their_revision_on_postgresql(test_db: Sessi
     finally:
         # Back at head whatever happened, or every later test on this worker gets a schema its models do not match.
         test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_the_ingestion_columns_come_and_go_with_their_revision_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = cast(Engine, test_db.get_bind())
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    added = {"api_key_id", "user_id", "client_country", "uncounted_attempts", "kept_until", "workspace_id"}
+    indexes = {
+        "ix_vector_store_jobs_api_key",
+        "ix_vector_store_jobs_user",
+        "ix_vector_store_jobs_running",
+        "ix_vector_store_jobs_kept",
+    }
+    try:
+        command.downgrade(config, _REVISION)
+        inspector = inspect(engine)
+        assert added.isdisjoint(c["name"] for c in inspector.get_columns("vector_store_jobs"))
+        assert indexes.isdisjoint(i["name"] for i in inspector.get_indexes("vector_store_jobs"))
+        assert "embedding_dimension_requested" not in {c["name"] for c in inspector.get_columns("vector_stores")}
+
+        command.upgrade(config, _INGESTION_REVISION)
+        inspector = inspect(engine)
+        assert added <= {c["name"] for c in inspector.get_columns("vector_store_jobs")}
+        assert "embedding_dimension_requested" in {c["name"] for c in inspector.get_columns("vector_stores")}
+        assert indexes <= {i["name"] for i in inspector.get_indexes("vector_store_jobs")}
+        keys = {fk["name"]: fk for fk in inspector.get_foreign_keys("vector_store_jobs")}
+        for name, referred in ((_KEY_FK, "api_keys"), (_USER_FK, "users")):
+            assert (keys[name]["referred_table"], keys[name]["options"].get("ondelete")) == (referred, "SET NULL")
+    finally:
+        test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session, postgres_url: str) -> None:
+    """A job queued before the revision gets its workspace, and is failed with its file: it names no key to bill."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Before", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    try:
+        command.downgrade(config, _REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, name, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_before', :workspace, 'n', '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy) "
+                    "VALUES ('vs_before', 'file-before', 'in_progress', '{}')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_jobs (id, vector_store_id, file_id, kind, status) "
+                    "VALUES (:id, 'vs_before', 'file-before', 'ingest_file', 'queued')"
+                ),
+                {"id": uuid.uuid4()},
+            )
+
+        command.upgrade(config, _INGESTION_REVISION)
+
+        with engine.connect() as connection:
+            filled = connection.execute(
+                text("SELECT workspace_id FROM vector_store_jobs WHERE vector_store_id = 'vs_before'")
+            ).scalar_one()
+            job = connection.execute(text("SELECT status, last_error FROM vector_store_jobs")).one()
+            file = connection.execute(text("SELECT status, last_error_message FROM vector_store_files")).one()
+        assert filled == workspace_id
+        assert job == file
+        assert job[0] == "failed"
+        assert "attach it again" in job[1]
+    finally:
+        test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_clean_after_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    """Refused before any change while a store holds a file or a removal left a record, so the schema and the
+    revision stay at head; once both are gone it drops everything the revision added, and the upgrade back
+    restores it."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Rollback", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    # A later revision's columns stay too: losing who a private store belongs to would share it on the way back up.
+    added_to_stores = {"embedding_dimension_requested", "embedding_target", "removing_at", "created_by", "visibility"}
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores "
+                    "(id, workspace_id, name, metadata, collection_name, embedding_model, visibility) "
+                    "VALUES ('vs_rollback', :workspace, 'n', '{}', 'c', 'm', 'workspace')"
+                ),
+                {"workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy) "
+                    "VALUES ('vs_rollback', 'file-r', 'completed', '{}')"
+                )
+            )
+
+        try:
+            command.downgrade(config, _REVISION)
+        except RuntimeError as exc:
+            assert "holds a file" in str(exc)
+        else:
+            raise AssertionError("the downgrade was not refused")
+        inspector = inspect(engine)
+        assert added_to_stores <= {c["name"] for c in inspector.get_columns("vector_stores")}
+        assert "vector_store_leftovers" in inspector.get_table_names()
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                ScriptDirectory.from_config(config).get_current_head()
+            )
+
+        # A removal's record is the only trace of chunks that may have landed late, so it holds the downgrade too.
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_store_files"))
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                    "generations) VALUES (:id, :workspace, 'vs_rollback', '[]', '[]')"
+                ),
+                {"id": uuid.uuid4(), "workspace": workspace_id},
+            )
+        with pytest.raises(RuntimeError, match="vector_store_leftovers holds a record"):
+            command.downgrade(config, _REVISION)
+        assert added_to_stores <= {c["name"] for c in inspect(engine).get_columns("vector_stores")}
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_store_leftovers"))
+        command.downgrade(config, _REVISION)
+        inspector = inspect(engine)
+        assert added_to_stores.isdisjoint(c["name"] for c in inspector.get_columns("vector_stores"))
+        assert "removing_at" not in {c["name"] for c in inspector.get_columns("vector_store_files")}
+        assert "vector_store_leftovers" not in inspector.get_table_names()
+
+        command.upgrade(config, "head")
+        inspector = inspect(engine)
+        assert added_to_stores <= {c["name"] for c in inspector.get_columns("vector_stores")}
+        assert "removing_at" in {c["name"] for c in inspector.get_columns("vector_store_files")}
+        assert "vector_store_leftovers" in inspector.get_table_names()
+    finally:
+        test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = test_db.get_bind()
+    assert isinstance(engine, Engine)
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    organization_id, workspace_id = uuid.uuid4(), uuid.uuid4()
+    try:
+        command.downgrade(config, _BEFORE_VISIBILITY)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO organization (id, name, slug) VALUES (:id, 'Org', :slug)"),
+                {"id": organization_id, "slug": f"org-{organization_id.hex[:8]}"},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO workspace (id, organization_id, name, activation_classification) "
+                    "VALUES (:id, :organization_id, 'Main', 'eligible')"
+                ),
+                {"id": workspace_id, "organization_id": organization_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_before', :workspace_id, '{}', 'c', 'm')"
+                ),
+                {"workspace_id": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores "
+                    "(id, workspace_id, vector_store_id, provider, collection_names, forgotten_by) "
+                    "VALUES (:id, :workspace_id, 'vs_gone', 'qdrant', '[]', 'someone')"
+                ),
+                {"id": uuid.uuid4(), "workspace_id": workspace_id},
+            )
+
+        command.upgrade(config, _VISIBILITY_REVISION)
+        with engine.begin() as connection:
+            existing = connection.execute(
+                text("SELECT visibility, created_by FROM vector_stores WHERE id = 'vs_before'")
+            ).one()
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_after', :workspace_id, '{}', 'c', 'm')"
+                ),
+                {"workspace_id": workspace_id},
+            )
+            fresh = connection.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_after'")).scalar_one()
+            record = connection.execute(
+                text("SELECT visibility, created_by FROM forgotten_vector_stores WHERE workspace_id = :id"),
+                {"id": workspace_id},
+            ).one()
+        assert tuple(existing) == ("workspace", None)
+        assert fresh == "private"
+        assert tuple(record) == ("workspace", None)
+
+        with pytest.raises(RuntimeError, match="while a vector store is private"):
+            command.downgrade(config, _BEFORE_VISIBILITY)
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE vector_stores SET visibility = 'workspace'"))
+
+        command.downgrade(config, _BEFORE_VISIBILITY)
+        columns = {column["name"] for column in inspect(engine).get_columns("vector_stores")}
+        assert {"visibility", "created_by"}.isdisjoint(columns)
+        columns = {column["name"] for column in inspect(engine).get_columns("forgotten_vector_stores")}
+        assert {"visibility", "created_by"}.isdisjoint(columns)
+    finally:
+        test_db.close()
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_stores WHERE workspace_id = :id"), {"id": workspace_id})
+            connection.execute(
+                text("DELETE FROM forgotten_vector_stores WHERE workspace_id = :id"), {"id": workspace_id}
+            )
+            connection.execute(text("DELETE FROM workspace WHERE id = :id"), {"id": workspace_id})
+            connection.execute(text("DELETE FROM organization WHERE id = :id"), {"id": organization_id})
+        command.upgrade(config, "head")
+
+
+def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is_private_on_postgresql(
+    test_db: Session, postgres_url: str, db_session_factory: Callable[[], Session]
+) -> None:
+    """An instance still running can commit a private store after the check looked and before the columns go."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Writing", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    outcome: list[str] = []
+
+    def downgrade() -> None:
+        try:
+            command.downgrade(config, _BEFORE_VISIBILITY)
+            outcome.append("downgraded")
+        except RuntimeError as exc:
+            outcome.append(str(exc))
+
+    writer = engine.connect()
+    try:
+        transaction = writer.begin()
+        writer.execute(
+            text(
+                "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                "VALUES ('vs_late', :workspace, '{}', 'c', 'm')"
+            ),
+            {"workspace": workspace_id},
+        )
+        thread = threading.Thread(target=downgrade)
+        thread.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        transaction.commit()
+        thread.join(60)
+
+        assert len(outcome) == 1
+        assert "is refused while a vector store is private" in outcome[0]
+        assert (
+            writer.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_late'")).scalar_one() == "private"
+        )
+    finally:
+        writer.close()
         command.upgrade(config, "head")

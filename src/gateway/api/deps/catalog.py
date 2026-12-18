@@ -1,5 +1,3 @@
-"""How a hosted write rebuilds the catalog selector index once it commits."""
-
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
@@ -19,12 +17,8 @@ def get_selector_reindex(
     config: Annotated[GatewayConfig, Depends(get_config)],
     model_provider: ModelProviderPortDep,
 ) -> Callable[[], Awaitable[None]]:
-    """Rebuild the catalog selector index on the request's session, for a route to call once its write commits.
-
-    Without it a model a write switches on is listed by ``GET /models`` at once
-    but answers ``invalid_model`` by its catalog id until the refresher's next
-    tick. A failed rebuild is logged rather than raised: the write has already
-    committed, and the next tick retries it.
+    """A failed rebuild is logged rather than raised: the write has committed and the next tick
+    retries.
     """
 
     async def reindex() -> None:

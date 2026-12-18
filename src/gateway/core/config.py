@@ -7,6 +7,7 @@ import secrets
 import types
 import typing
 from collections.abc import Callable, Container, Mapping
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, Self
 from urllib.parse import urlsplit
@@ -45,12 +46,8 @@ from gateway.types.end_user_field import EndUserField
 from gateway.types.models_dev import MODELS_DEV_BASE_URL, normalize_models_dev_base_url
 
 API_KEY_HEADER = "Otari-Key"
-# What may run a code-execution tool call. ``protocol`` is a backend of the
-# operator's own, reached over the published contract; the rest are hosted
-# providers this process drives itself (``adapters/code_execution_adapter.py``).
-# Aliases accepted for a provider instance's ``provider_type`` that map onto a
-# real any-llm implementation. The "openai-compatible" spelling mirrors the
-# naming opencode / pi use for self-hosted OpenAI-compatible backends.
+# The "openai-compatible" spelling mirrors the naming opencode and pi use for self-hosted OpenAI-
+# compatible backends.
 PROVIDER_TYPE_ALIASES = {
     "openai-compatible": "openai",
     "openai_compatible": "openai",
@@ -59,103 +56,53 @@ PROVIDER_TYPE_ALIASES = {
 }
 X_API_KEY_HEADER = "x-api-key"  # Anthropic-native clients send credentials here (no Bearer prefix).
 
-# The OAuth providers a deployment may configure dashboard sign-in with, in the
-# spelling that appears in a config key (``oauth_google_client_id``), on the
-# wire (``GET /api/v1/bootstrap``'s ``oauth_providers``, the route path segment),
-# and in the ``user.oauth_provider`` column. One vocabulary rather than four,
-# and it lives here because the config fields are what make a provider real on
-# a deployment; ``services.oauth_service`` holds what each one means.
-#
-# Not an enum: the column stores a plain string so an overlay binding its own
-# ``IdentityProviderPort`` can record a connection this tuple never named, and
-# a closed enum here would make that value unrepresentable.
+# Not an enum: the column stores a plain string so an overlay's own IdentityProviderPort can record
+# a provider this tuple never named.
 OAUTH_PROVIDERS: tuple[str, ...] = ("github", "google")
-# Per-request opt-out for a policy's router: "off" serves the policy's default
-# target and skips the router entirely. There is no "force on": the router is
-# enabled by the policy, not by the caller.
+# "off" skips the router and serves the policy's default target; there is no "force on", the policy
+# enables the router.
 ROUTER_HEADER = "Otari-Router"
-# Stable per-conversation id: the trace session a request belongs to, and what
-# automatic routing keeps a conversation on.
 CONVERSATION_HEADER = "Otari-Conversation-Id"
-# Request header a client sends as ``keep`` to have the content of a request it
-# routes kept on its session's trace, where the deployment and the workspace keep
-# content. The client answers for its users' consent. See docs/sessions.md.
+# ``keep`` retains request content on the session trace where the deployment and workspace keep
+# content; the client answers for consent.
 TRACE_CONTENT_HEADER = "Otari-Trace-Content"
 TRACE_CONTENT_KEEP = "keep"
-# Response header naming one inference request, minted by the gateway. Clients use
-# it to correlate a response with its usage record.
 REQUEST_ID_HEADER = "Otari-Request-ID"
 REPORT_UNAVAILABLE_FILES_HEADER = "Otari-Report-Unavailable-Files"
 UNAVAILABLE_FILES_HEADER = "Otari-Unavailable-Files"
-# Response headers describing how a completion was served: the
-# provider instance that answered (its name, never its base URL), the model it
-# was sent, how many candidates were sent the request, whether a candidate other
-# than the plan's first served it, whether the deployment paid for the provider
-# call, and how long the gateway took to answer. See
-# docs/routing.md#what-is-billed-and-what-the-caller-sees.
 PROVIDER_HEADER = "Otari-Provider"
 MODEL_HEADER = "Otari-Model"
 ATTEMPT_COUNT_HEADER = "Otari-Attempt-Count"
 FALLBACK_HEADER = "Otari-Fallback"
 DEPLOYMENT_PAID_HEADER = "Otari-Deployment-Paid"
-# Sent as ``true`` only on a request the billing port put on sponsored terms (a free first request).
 SPONSORED_HEADER = "Otari-Sponsored"
 RESPONSE_DURATION_HEADER = "Otari-Response-Duration-Ms"
-# The same duration split into the gateway's own time and the provider's (W3C Server Timing).
 SERVER_TIMING_HEADER = "Server-Timing"
-# Response headers carrying the settled cost of a response whose body cannot
-# (speech returns audio bytes): what the request cost and which rate priced it,
-# the ``cost_usd`` and ``pricing_source`` a usage object carries, and the meter
-# it was billed on with the quantity billed. See docs/api-reference.md#request-id-and-inline-cost.
 COST_USD_HEADER = "Otari-Cost-USD"
 PRICING_SOURCE_HEADER = "Otari-Pricing-Source"
 USAGE_UNIT_HEADER = "Otari-Usage-Unit"
 USAGE_UNITS_HEADER = "Otari-Usage-Units"
-# Request header naming the budget a service key's new end user starts on, and
-# response header naming the budget that end user is on.
 END_USER_BUDGET_HEADER = "Otari-End-User-Budget"
-# Request header carrying request tags as comma-separated ``key=value`` pairs,
-# for clients that can add a header but not a body field (Claude Code's
-# ANTHROPIC_CUSTOM_HEADERS). See ``api/routes/_request_tags.py``.
+# For clients that can add a header but not a body field (Claude Code's ANTHROPIC_CUSTOM_HEADERS).
 TAGS_HEADER = "Otari-Tags"
-# The version this deployment's API is served under. The root is built from it
-# rather than parsed back out of it, so nothing has to guess where the version
-# segment sits in a path.
 API_VERSION = "v1"
 API_ROOT = f"/api/{API_VERSION}"
 # Base only: OTel exporters append /otlp/v1/traces and the other signal paths.
 OTLP_ROOT = "/otlp"
-# User-facing config env vars use the OTARI_ prefix (e.g. OTARI_MASTER_KEY,
-# OTARI_PORT), which is also the native pydantic prefix below.
 OTARI_ENV_PREFIX = "OTARI_"
-# Full structured config supplied through the environment, for PaaS platforms
-# (Render, Fly.io, Kubernetes) where mounting a config.yml is awkward.
-# These carry the entire YAML schema (providers, pricing, etc.), not just the
-# scalar fields reachable via OTARI_<FIELD>. Raw YAML wins when both are set.
-# Instance names a ``providers:`` entry may not take. ``otari`` is the reserved
-# pricing prefix for gateway-run tools; ``hosted`` is the namespace a hosted
-# edition serves its own deployment-owned offerings under, so a self-configured
-# instance of that name would be indistinguishable from one in the catalog.
+# Instance names a providers entry may not take: ``otari`` prefixes gateway-run tools and ``hosted``
+# is a hosted edition's catalog namespace.
 HOSTED_OFFERING_INSTANCE = "hosted"
 RESERVED_PROVIDER_INSTANCE_NAMES: frozenset[str] = frozenset({"otari", HOSTED_OFFERING_INSTANCE})
 
-# Which API of an instance's provider serves ``/v1/messages`` traffic for a model
-# without a Messages API of its own: any-llm's chat-completions conversion (the
-# default) or the provider's Responses API.
 MESSAGES_API_VALUES = ("completions", "responses")
 
 OTARI_CONFIG_YAML_ENV = "OTARI_CONFIG_YAML"
 OTARI_CONFIG_B64_ENV = "OTARI_CONFIG_B64"
-# Mapping fields an OTARI_<FIELD> variable sets as a JSON object. The variable
-# replaces the file's block whole, as a top-level key of OTARI_CONFIG_YAML does,
-# rather than merging into it per entry.
+# The variable replaces the file's block whole rather than merging per entry.
 JSON_ENV_FIELDS = ("hosted_providers", "provider_supported_countries", "automatic_routing")
-# GatewayConfig fields promoted from ad hoc otari_env() reads in route/service
-# code. The read sites still consult otari_env() (they have no config object in
-# scope), so load_config bridges values set in the YAML config into the process
-# environment for these fields; without the bridge a YAML-set value would
-# validate at startup and then be silently ignored at request time. Each field
-# name maps onto its OTARI_<FIELD> environment variable.
+# Read sites still consult otari_env(), so load_config bridges YAML-set values into the environment
+# or they would be silently ignored.
 ENV_BRIDGED_FIELDS = (
     "sandbox_url",
     "guardrails_url",
@@ -181,20 +128,11 @@ ENV_BRIDGED_FIELDS = (
 
 
 VISION_STRATEGIES = ("describe", "ocr", "off")
-# Selectable mail transports, plus the two states that are not a transport:
-# "auto" derives one from whether SMTP is configured, "none" turns mail off
-# even when it is. See GatewayConfig.mail_transport.
 MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "none")
 
-# Upstreams POST /api/v1/decisions can dispatch to. All answer TypeSafe's
-# question-and-answer shape, which OpenRouter's alpha Decisions API and
-# llama-server's /v1/systemone adopted and Gemini's Decisions API is translated
-# to and from, and none is an any-llm provider, so they
-# are declared under ``decision_providers`` rather than ``providers``. Declared
-# here, as the search providers are in ``core/settings/tools.py``, so startup
-# validation needs no service module.
+# None of these is an any-llm provider, so they are declared under ``decision_providers`` rather
+# than ``providers``.
 DECISION_PROVIDERS = ("typesafe", "openrouter", "gemini", "llamacpp")
-# Self-hosted servers: no endpoint of their own to default to, and normally no key.
 DECISION_PROVIDERS_SELF_HOSTED = ("llamacpp",)
 
 
@@ -222,7 +160,6 @@ MAX_AGENT_MODEL_CANDIDATES = 255
 
 
 def validate_agent_recommender_candidates(candidates: dict[str, str | None]) -> None:
-    """Validate ``agent_recommender_candidates``, raising ``ValueError`` on any problem."""
     if len(candidates) < 2:
         msg = "agent_recommender_candidates needs at least two models to choose between."
         raise ValueError(msg)
@@ -235,11 +172,6 @@ def validate_agent_recommender_candidates(candidates: dict[str, str | None]) -> 
 
 
 def validate_decision_provider_entry(name: str, entry: Any) -> None:
-    """Validate one ``decision_providers`` entry, raising ``ValueError`` on any problem.
-
-    The name is the selector prefix a caller writes (``typesafe:jev-latest``),
-    so it follows the rules of a ``providers:`` instance name.
-    """
     if not name or ":" in name or "/" in name:
         msg = f"decision provider name '{name}' must be non-empty and must not contain ':' or '/'."
         raise ValueError(msg)
@@ -279,34 +211,21 @@ def validate_decision_provider_entry(name: str, entry: Any) -> None:
         raise ValueError(msg)
 
 
-class _NonScalarField(Exception):
-    """Raised when a config field is not a simple scalar settable from a plain env string."""
+class _NonScalarField(Exception): ...
 
 
-# Self-hosted backends any-llm calls without a key although each declares a
-# credential variable: each tolerates a missing key in ``_verify_and_set_api_key``
-# and defaults to a localhost or LAN base URL, so a bare ``vllm:my-model`` reaches
-# a local server with nothing configured. The declaration alone cannot tell them
-# from a keyed provider, so they are listed by hand and drift-guarded in
-# ``tests/unit/test_provider_instances.py``.
+# Listed by hand because any-llm declares a credential variable for each although they run without a
+# key.
 KEYLESS_SELF_HOSTED_PROVIDERS = frozenset({"cascadia", "llamacpp", "lmstudio", "otari", "vllm"})
 
 
 def _is_keyless(provider_type: str) -> bool:
-    """Whether a provider is served without a key: a keyless local or self-hosted backend."""
     return provider_type in KEYLESS_SELF_HOSTED_PROVIDERS or provider_credential_env_names(provider_type) == ()
 
 
 def hosted_provider_name_problem(name: str, provider: str) -> str | None:
-    """Why ``name`` cannot name a hosted provider served by ``provider``, or None when it can.
-
-    A reserved name never may, even an implementation's own (``otari``). The
-    implementation's own name otherwise always may. Any other is the prefix of a
-    ``name:model`` selector, so it cannot hold the separators a selector splits
-    on, and it follows the instance-name rules. Another implementation's name
-    is refused, because a request for ``anthropic:...`` must not reach an
-    OpenAI endpoint. A stored provider is also refused ``@``, which pins a
-    region (``name@region:model``); a configured name holding one keeps loading.
+    """A reserved name never may; another implementation's name is refused so a request for
+    ``anthropic:...`` never reaches an OpenAI endpoint.
     """
     if name in RESERVED_PROVIDER_INSTANCE_NAMES:
         return "is reserved; give the provider a name of its own"
@@ -323,50 +242,27 @@ def hosted_provider_name_problem(name: str, provider: str) -> str | None:
     return None
 
 
-# Joins a hosted provider's name and one of its regions in a selector: ``tokenhub@sg:model``.
 REGION_SEPARATOR = "@"
 _REGION_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
 
 def region_slug_problem(slug: str) -> str | None:
-    """Why ``slug`` cannot name a hosted provider region, or None when it can.
-
-    It pins the region in a selector, so it keeps to lower-case letters, digits
-    and hyphens, starting with a letter or digit, at most 32 characters.
-    """
     if _REGION_SLUG.fullmatch(slug) is None:
         return "must be 1 to 32 lower-case letters, digits or hyphens, starting with a letter or digit"
     return None
 
 
 def region_instance(name: str, region: str | None) -> str:
-    """The instance name a request served from ``region`` of the hosted provider ``name`` settles under."""
     return name if region is None else f"{name}{REGION_SEPARATOR}{region}"
 
 
 def hosted_key_optional(provider_type: str, api_base: str | None) -> bool:
-    """Whether a hosted provider may be configured without a key.
-
-    A keyless backend needs none, and neither does a custom endpoint, which is
-    called with the placeholder key a keyless ``providers:`` instance is.
-    """
     return _is_keyless(provider_type) or bool(api_base and api_base.strip())
 
 
 def provider_credential_env_names(provider_type: str) -> tuple[str, ...] | None:
-    """Environment variables any-llm reads for a provider's credential.
-
-    Returns an empty tuple when the provider needs no API key: the keyless local
-    backends ollama and llamafile declare the literal string ``"None"``,
-    and a provider authenticating through a cloud SDK (Vertex AI) declares an
-    empty name. Returns ``None`` when the provider cannot be inspected at all
-    (not a known implementation, or an optional SDK dependency that is not
-    installed), so callers can stay lenient about what they cannot determine.
-
-    The declared value is a label rather than always a single variable name:
-    providers with alternatives join them with ``/`` (gemini's
-    ``"GEMINI_API_KEY/GOOGLE_API_KEY"``) and providers needing several parts join
-    them with ``and`` (sagemaker), so it is split into candidate names.
+    """Keyless ollama and llamafile declare the literal "None" and Vertex AI an empty name; None
+    means the provider cannot be inspected.
     """
     try:
         declared = AnyLLM.get_provider_class(provider_type).ENV_API_KEY_NAME
@@ -490,10 +386,8 @@ class RateLimitRule(BaseModel):
 
 
 def _canonical_model(rule_name: str, entry: str) -> str:
-    """``entry`` as ``instance:model``, the spelling an attempt is matched on; ``instance/model`` is accepted too.
-
-    Split at whichever delimiter comes first, since a model id may contain the other one
-    (``together:meta-llama/Llama-3.3-70B``, ``ollama/llama3:latest``).
+    """Split at whichever delimiter comes first, since a model id may contain the other
+    (together:meta-llama/Llama-3.3-70B).
     """
     text = entry.strip()
     positions = [index for index in (text.find(":"), text.find("/")) if index != -1]
@@ -539,11 +433,8 @@ class ModelCapabilityConfig(BaseModel):
 
 
 def _host_of(url: str | None) -> str:
-    """The bare hostname of an absolute URL, or "" if there isn't one.
-
-    Port and scheme are dropped: a WebAuthn relying-party ID is a domain, not an
-    origin. ``urlsplit().hostname`` also lowercases and strips the brackets off
-    an IPv6 literal, which is the comparison form a browser uses.
+    """``urlsplit().hostname`` lowercases and strips IPv6 brackets, the comparison form a browser
+    uses.
     """
     if not url:
         return ""
@@ -551,27 +442,14 @@ def _host_of(url: str | None) -> str:
 
 
 class RelyingParty(NamedTuple):
-    """The WebAuthn relying party a deployment presents itself as.
-
-    Resolved once from configuration (``GatewayConfig.webauthn_relying_party``)
-    rather than per request, so every ceremony on a deployment agrees on the ID
-    a passkey is bound to. See that property for why it is not read off the
-    request.
-    """
+    """Resolved once from configuration so every ceremony agrees on the ID a passkey is bound to."""
 
     rp_id: str
     name: str
     origins: tuple[str, ...]
 
     def covers(self, origin: str) -> bool:
-        """Whether ``origin``'s host is the relying-party ID or below it.
-
-        The registrable-suffix rule from the WebAuthn spec, applied to this
-        deployment's own configured origins so a typo is caught at startup
-        rather than as an unexplained ceremony failure in a browser. The
-        boundary check ('otari.example.com'.endswith('.example.com')) is what
-        keeps 'notexample.com' from passing as a subdomain of 'example.com'.
-        """
+        """The boundary check keeps 'notexample.com' from passing as a subdomain of 'example.com'."""
         host = _host_of(origin)
         return host == self.rp_id or host.endswith(f".{self.rp_id}")
 
@@ -579,10 +457,8 @@ class RelyingParty(NamedTuple):
 # Gotcha: fields are ordered last base first, then this class's own.
 # The settings view keeps that order, so moving a base reorders it.
 def _validate_bedrock_client_config(instance: str, client_args: Any, *, block: str = "providers") -> None:
-    """Fail at startup on a Bedrock ``client_args.config`` botocore cannot build.
-
-    The gateway merges it into every Bedrock client it builds, so a typo in an
-    option name would otherwise fail each request with a ``TypeError``.
+    """The gateway merges it into every Bedrock client, so a misspelled option would fail each
+    request with a TypeError.
     """
     config = client_args.get("config") if isinstance(client_args, dict) else None
     if config is None or isinstance(config, BotocoreConfig):
@@ -598,11 +474,8 @@ def _validate_bedrock_client_config(instance: str, client_args: Any, *, block: s
 
 
 def _default_database_url() -> str:
-    """The database a deployment that names none gets.
-
-    ``OTARI_DEFAULT_DATABASE_URL`` is how the container image points this at its
-    data volume. It ranks below the config file, unlike ``OTARI_DATABASE_URL``,
-    so an image that sets it does not override a mounted ``database_url``.
+    """OTARI_DEFAULT_DATABASE_URL ranks below the config file, unlike OTARI_DATABASE_URL, so it
+    never overrides a mounted database_url.
     """
     return otari_env("DEFAULT_DATABASE_URL") or "sqlite:///./otari.db"
 
@@ -611,12 +484,8 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def _is_origin(value: str) -> bool:
-    """Whether ``value`` is an http(s) origin as a browser sends it in ``Origin``.
-
-    That is a scheme and a lowercase ASCII host, a port only when it is not the
-    scheme's default, and nothing else: a browser never sends any other spelling,
-    so an entry written another way could never match. Origins are compared
-    whole, so a ``*`` inside a host is a literal that no page has.
+    """A browser sends only a scheme, a lowercase ASCII host and a non-default port, so an entry
+    spelled any other way never matches.
     """
     try:
         parts = urlsplit(value)
@@ -663,10 +532,8 @@ class GatewayConfig(
         env_file=".env",
         case_sensitive=False,
         extra="ignore",
-        # Treat an empty OTARI_<FIELD> env var as unset, matching the empty-skip
-        # in _apply_otari_env_overrides. Without this, a blank OTARI_MASTER_KEY
-        # (common from container templating) would read as "" instead of None,
-        # and an empty bearer token would then satisfy is_valid_master_key.
+        # An empty OTARI_<FIELD> is unset; otherwise a blank OTARI_MASTER_KEY would let an empty
+        # bearer token satisfy is_valid_master_key.
         env_ignore_empty=True,
     )
     host: Annotated[str, Shown(SettingsGroup.SERVER)] = Field(
@@ -1472,15 +1339,8 @@ class GatewayConfig(
             "tool entry does not supply its own."
         ),
     )
-    # "session_image" rather than the more obvious "image": ``OTARI_SANDBOX_IMAGE``
-    # is already taken. ``docker-compose.yml`` documents it as the Docker tag of the
-    # sandbox *container* to boot, and both names are read from the operator's own
-    # environment, so a field spelled ``sandbox_image`` would silently make one
-    # variable mean two things. The near-miss is what makes it dangerous: an
-    # operator overriding the container tag would also start pinning that tag onto
-    # every leased session, and (via ``pinnable_sandbox_images``) offering it to
-    # workspaces. This names the narrower thing it actually is: the image a leased
-    # session runs, not the image the backend process is.
+    # Not ``image``: OTARI_SANDBOX_IMAGE already names the sandbox container tag, and one variable
+    # must not mean two things.
     sandbox_session_image: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         max_length=255,
@@ -1584,47 +1444,30 @@ class GatewayConfig(
             "provider_allow_private_hosts says. Also settable via OTARI_PROVIDER_ENDPOINTS_ENABLED."
         ),
     )
-    # The config-file providers as loaded, before the ones that declare no
-    # credential are dropped. Captured once by ``settle_configured_providers``
-    # (``services/provider_kwargs``), so a dropped entry's name stays reserved.
-    # Kept on the config, not a module global, so it is per-config and cannot
-    # leak between processes or tests.
+    # Kept per config, not as a module global, so a dropped entry's name stays reserved without
+    # leaking between processes or tests.
     _provider_baseline: dict[str, dict[str, Any]] | None = PrivateAttr(default=None)
 
-    # The same idea for ``rate_limits``: the config-file rules, before the
-    # dashboard's stored rules are added by the rate-limits service.
     _rate_limit_baseline: list["RateLimitRule"] | None = PrivateAttr(default=None)
 
-    # SHA-256 hash of a master key generated on first run (see
-    # ``master_key_service``). Set at startup when no ``master_key`` is
-    # configured, so ``verify_master_key`` can authenticate the generated key
-    # without the plaintext ever living in config.
+    # SHA-256 hash of the master key generated on first run, so the plaintext never lives in config.
     _master_key_hash: str | None = PrivateAttr(default=None)
 
     def is_master_key(self, token: str) -> bool:
-        """Whether ``token`` is the configured master key, in constant time.
-
-        Compared as UTF-8 bytes: ``compare_digest`` raises on a non-ASCII str, and a pasted key can hold one.
+        """Compared as UTF-8 bytes because ``compare_digest`` raises on a non-ASCII str and a pasted
+        key can hold one.
         """
         return self.master_key is not None and secrets.compare_digest(token.encode(), self.master_key.encode())
 
     @property
     def effective_ui_base_url(self) -> str:
-        """Where a browser reaches this deployment's interface, with no trailing slash on its path.
-
-        ``ui_base_url`` when set, ``public_base_url`` otherwise, empty when neither is.
-        """
         return strip_path_slashes((self.ui_base_url or "").strip()) or strip_path_slashes(
             (self.public_base_url or "").strip()
         )
 
     def ui_link(self, path: str) -> str:
-        """An absolute link into the interface, or ``path`` itself when the address is unknown.
-
-        A query on ``ui_base_url`` travels with every link, joined to the page's
-        own query and placed before its fragment: ``https://app.example.com/ui/?edge=a``
-        and ``/verify-email#token=t`` give
-        ``https://app.example.com/ui/verify-email?edge=a#token=t``.
+        """A query on ``ui_base_url`` is kept on every link, joined to the page's own query and
+        placed before its fragment.
         """
         base = self.effective_ui_base_url
         if not base:
@@ -1639,73 +1482,30 @@ class GatewayConfig(
 
     @property
     def effective_mail_transport(self) -> str:
-        """Which transport a send would actually use: ``smtp`` or ``none``.
-
-        Answers what a send *would use*, never what was asked for, and it stays
-        the same answer whether or not :meth:`validate_mail_transport` was ever
-        called. That is deliberate: a readiness answer that is only truthful
-        because a check ran somewhere else is the shape of bug this whole design
-        exists to rule out. An explicitly-configured ``smtp`` missing the
-        settings SMTP needs is still refused at startup, but it also reports
-        ``none`` here, so a caller that somehow reached this config cannot be
-        told mail works when :func:`~gateway.services.mail.select_transport`
-        would hand it nothing.
-
-        ``auto`` is the state a deployment that never heard of mail is in: SMTP
-        when both ``smtp_host`` and ``mail_from_email`` are set, and no
-        transport at all otherwise.
+        """Reports what a send would use, not what was asked: an explicit smtp missing its settings
+        reports none.
         """
         configured = self.mail_transport.strip().lower()
         if configured == "none":
             return configured
-        # 'auto' and an explicit 'smtp' resolve identically, because what SMTP
-        # needs to exist does not depend on how it was asked for. They differ
-        # only in whether the absence is an error, which is validation's job.
         return "smtp" if self.smtp_host and self.mail_from_email else "none"
 
     @property
     def mail_enabled(self) -> bool:
-        """Whether a transport is configured, so a send is worth attempting.
-
-        Mail-dependent surfaces read this (or :attr:`mail_ready`, below) to
-        report themselves unavailable rather than failing at send time, per the
-        no-mail-configured requirement.
-        """
         return self.effective_mail_transport != "none"
 
     @property
     def federation_enabled(self) -> bool:
-        """Whether an identity token may authenticate as some key: an issuer is trusted, or members may name one."""
         return bool(self.federation_issuers) or self.federation_member_rules
 
     @property
     def mail_ready(self) -> bool:
-        """Whether this deployment can send a message that links back to itself.
-
-        ``mail_enabled`` alone is not enough: every message the gateway
-        sends carries a link into this deployment (an invitation's accept link,
-        and the verification and password-reset links to come), and a deployment
-        is the only one that knows its own address, so ``public_base_url`` has to
-        be set too. A surface with a fallback degrades to it (an invitation is
-        still created and its accept link returned, just not emailed); a surface
-        with none is absent while this is false.
-        """
+        """Every message links back to this deployment, so public_base_url must be set too."""
         return self.mail_enabled and bool(self.public_base_url)
 
     @property
     def missing_mail_settings(self) -> tuple[str, ...]:
-        """Which settings stand between this deployment and a delivered link, in config order.
-
-        Empty exactly when :attr:`mail_ready` is true. Reported to the operator
-        (``GET /api/v1/settings/mail``) so "mail is unavailable" names what to set
-        rather than leaving them to guess, which is the whole difference between
-        an honest no-transport mode and an opaque one.
-        """
         configured = self.mail_transport.strip().lower()
-        # An explicit 'none' turned mail off deliberately, so nothing else is
-        # "missing": mail_transport itself is the one setting standing in the
-        # way, and naming the SMTP fields beside it would describe a deployment
-        # the operator did not ask for.
         if configured == "none":
             return ("mail_transport",)
 
@@ -1720,19 +1520,8 @@ class GatewayConfig(
         return tuple(missing)
 
     def oauth_client_credentials(self, provider: str) -> tuple[str, str] | None:
-        """The client ID and secret configured for ``provider``, or None.
-
-        None is a deployment that did not configure this provider, which is a
-        setting and not a failure: the sign-in screen simply does not offer it
-        (``GET /api/v1/bootstrap``'s ``oauth_providers``).
-
-        ``public_base_url`` is part of being configured rather than a separate
-        check, because the redirect URI is derived from it
-        (``services.oauth_service.redirect_uri``) and a provider whose
-        authorization URL cannot be built is not on offer. Half a pair (an ID
-        with no secret) reads as unconfigured for the same reason: the exchange
-        would fail at the provider, and offering the button would be a promise
-        this deployment cannot keep.
+        """Half a pair, or no public_base_url, reads as unconfigured: the redirect URI derives from
+        it and the provider exchange would fail.
         """
         if not self.public_base_url:
             return None
@@ -1744,48 +1533,17 @@ class GatewayConfig(
 
     @property
     def oauth_providers(self) -> tuple[str, ...]:
-        """Which OAuth providers this deployment can sign somebody in with, sorted.
-
-        Empty on a deployment that configured none, which is the default, and
-        which is why the sign-in screen carries no OAuth affordance out of the
-        box rather than a pair of dead buttons.
-        """
         return tuple(sorted(name for name in OAUTH_PROVIDERS if self.oauth_client_credentials(name) is not None))
 
     @property
     def webauthn_relying_party(self) -> RelyingParty | None:
-        """The relying party passkeys on this deployment are bound to, or None.
-
-        None means this deployment cannot run a passkey ceremony, which is a
-        configuration state and not a failure: WebAuthn requires a relying-party
-        ID, and a gateway that has not been told its own address cannot invent
-        one. Deriving it from the request's ``Host`` header instead is the shape
-        this deliberately does not take: ``Host`` is attacker-controlled on any
-        deployment that does not pin it, and the ID is the *only* thing scoping a
-        passkey to this site, so a derived-per-request ID would let a request
-        choose which site's passkeys it is talking about. It is also unstable by
-        nature, and an ID that moves silently orphans every passkey registered
-        under the previous one. So it is configured (``webauthn_rp_id``) or
-        derived once from a configured address (``public_base_url``), and
-        `docs/sign-in.md` documents which.
-
-        The derivation drops the port along with the scheme: a relying-party ID
-        is a bare domain, so 'https://localhost:8000' yields 'localhost', which
-        is what makes passkeys work in local development over plain HTTP (the
-        one origin browsers treat as secure without TLS).
-
-        Origins default to ``public_base_url`` alone. That is the same address
-        the ID came from, so the common deployment configures one setting and
-        gets a consistent pair rather than two settings it can put out of step.
+        """Never derive the ID from the attacker-controlled ``Host`` header; it is webauthn_rp_id
+        or, once, derived from public_base_url.
         """
         if not self.passkeys_enabled:
             return None
-        # Lowercased to match ``_host_of``, which returns what ``urlsplit``
-        # already normalized. Without it a configured "Otari.Example.com" passes
-        # validation (which compares against its own lowercased form) and then
-        # fails ``covers`` against the lowercased origin host, so startup blames
-        # webauthn_allowed_origins for a casing mistake in webauthn_rp_id. A
-        # relying-party ID is a domain, and domains are case-insensitive.
+        # Lowercased to match ``_host_of``; domains are case-insensitive and a mixed-case rp_id
+        # would fail ``covers`` against the origin host.
         rp_id = (self.webauthn_rp_id or "").strip().lower() or _host_of(self.public_base_url)
         if not rp_id:
             return None
@@ -1793,28 +1551,18 @@ class GatewayConfig(
         if not origins:
             base = (self.public_base_url or "").strip().rstrip("/")
             if not base:
-                # An explicit rp_id with no address to serve it from. Refusing
-                # here rather than accepting the ID alone: `expected_origin` has
-                # no safe default, and defaulting it to "https://{rp_id}" would
-                # quietly guess the scheme and port of a deployment that never
-                # said.
+                # An explicit rp_id with no address has no safe expected_origin, since defaulting to
+                # https://{rp_id} would guess the scheme and port.
                 return None
             origins = (base,)
         return RelyingParty(rp_id=rp_id, name=self.webauthn_rp_name, origins=origins)
 
     @property
     def webauthn_enabled(self) -> bool:
-        """Whether this deployment can register and verify passkeys."""
         return self.webauthn_relying_party is not None
 
     def provider_instance_type(self, instance: str) -> str:
-        """Return the any-llm implementation backing a provider instance.
-
-        When the instance declares a ``provider_type`` (optionally an alias like
-        ``openai-compatible``) that is returned, normalized to the real
-        implementation name; otherwise the instance name itself is the
-        implementation (the fully backward-compatible default). Unknown instance
-        names are returned unchanged so the caller's own resolution surfaces the
+        """Unknown instance names are returned unchanged so the caller's own resolution surfaces the
         error.
         """
         entry = self.providers.get(instance)
@@ -1825,17 +1573,8 @@ class GatewayConfig(
         return instance
 
     def provider_pricing_implementation(self, instance: str) -> str | None:
-        """The vendor backing an instance for pricing purposes, or ``None``.
-
-        Like :meth:`provider_instance_type`, except a ``*-compatible`` declaration
-        yields ``None`` instead of the implementation it normalizes to, and an
-        instance that declares no ``provider_type`` yields ``None`` rather than its
-        own name. Those aliases name a *wire protocol*, not who serves the request:
-        ``openai-compatible`` is how a self-hosted vLLM, Ollama or LiteLLM endpoint
-        is declared, and such servers commonly expose OpenAI's own model names
-        verbatim (``text-embedding-3-small``), so pricing them as OpenAI would
-        charge OpenAI's list rate for a model the operator hosts themselves.
-        Configure an explicit price for those instead.
+        """``*-compatible`` yields None because it names a wire protocol; pricing a self-hosted
+        endpoint as OpenAI would charge OpenAI's list rate.
         """
         entry = self.providers.get(instance)
         if not isinstance(entry, dict):
@@ -1846,13 +1585,6 @@ class GatewayConfig(
         return declared
 
     def resolve_alias(self, name: str) -> str | None:
-        """Return the target selector for a configured alias, or None.
-
-        The alias is a display name (e.g. ``myopusmodel``) that maps to a real
-        selector (``instance:model`` / ``provider:model``). Returns ``None`` when
-        ``name`` is not a configured alias, so callers fall through to ordinary
-        selector resolution.
-        """
         target = self.aliases.get(name)
         return target if isinstance(target, str) and target else None
 
@@ -1865,25 +1597,8 @@ class GatewayConfig(
         hosted_implementation: Callable[[str], str | None] | None = None,
         own_prefixes: Container[str] = frozenset(),
     ) -> None:
-        """Validate a single alias, raising ``ValueError`` with the reason.
-
-        An alias must name a non-empty target selector with a usable
-        ``instance``/``provider`` prefix; the prefix must resolve to a configured
-        provider instance or a known any-llm implementation. An alias name must
-        not contain a selector delimiter (``:`` or ``/``): alias lookup runs
-        before selector resolution, so such a name would silently reroute
-        requests for a real ``provider:model``. It must also not collide with a
-        configured provider instance (that would be ambiguous), and its target
-        must not itself be an alias (no chaining for now).
-
-        ``alias_names`` is the set of names that count as aliases for the
-        chaining check, defaulting to the configured ones. Callers that also
-        store aliases elsewhere (the runtime ``model_aliases`` table) pass the
-        union, so chaining is rejected no matter which side each alias came from.
-        ``hosted_implementation`` names the implementation behind a hosted
-        provider's name, so a target may name one. ``own_prefixes`` are the
-        selector prefixes the writing workspace reaches on its organization's own
-        keys, so a target may name a key by its request prefix.
+        """Alias lookup runs before selector resolution, so a name with ``:`` or ``/`` would
+        silently reroute requests for a real provider:model.
         """
         known_aliases: Container[str] = self.aliases if alias_names is None else alias_names
 
@@ -1905,24 +1620,22 @@ class GatewayConfig(
             msg = f"aliases.{name} target '{target}' must be of the form 'instance:model' or 'provider:model'."
             raise ValueError(msg)
         prefix = target[:cut]
-        # Alias names span every workspace, so another workspace's alias may share a key's prefix here.
-        if prefix in known_aliases and prefix not in own_prefixes:
-            msg = f"aliases.{name} target '{target}' points at another alias; alias chaining is not supported."
-            raise ValueError(msg)
         if prefix in self.providers or prefix in own_prefixes:
             return
-        # A hosted provider's own name, which the caller passes in where the
-        # deployment's database is read: configuration is validated before it is.
+        # The caller passes in a hosted provider's name because configuration is validated before
+        # the database is read.
         if hosted_implementation is not None and hosted_implementation(prefix) is not None:
             return
-        # No PROVIDER_TYPE_ALIASES mapping here: that normalizes an instance's
-        # declared provider_type, not a selector prefix. Request-time routing
-        # splits the selector through any-llm, which knows no such mapping, so
-        # accepting "openai-compatible:model" would pass startup and then fail
-        # on the first request.
+        # No PROVIDER_TYPE_ALIASES here: request-time routing splits the selector through any-llm,
+        # which knows no alias mapping.
         try:
             LLMProvider(prefix)
         except ValueError as exc:
+            # An alias resolves by its whole name, so one named like a provider never captures that
+            # provider's selectors, whichever workspace it is in.
+            if prefix in known_aliases:
+                msg = f"aliases.{name} target '{target}' points at another alias; alias chaining is not supported."
+                raise ValueError(msg) from exc
             msg = (
                 f"aliases.{name} target '{target}' prefix '{prefix}' is neither a configured "
                 "provider instance nor a known provider implementation."
@@ -1930,7 +1643,6 @@ class GatewayConfig(
             raise ValueError(msg) from exc
 
     def validate_declared_access(self) -> None:
-        """Refuse federation without ``OTARI_SECRET_KEY`` or without an audience of this deployment's own."""
         if not self.federation_enabled:
             return
         setting = "federation_issuers" if self.federation_issuers else "federation_member_rules"
@@ -1949,27 +1661,21 @@ class GatewayConfig(
             )
             raise ValueError(msg)
 
+    def _hosted_implementations(self) -> dict[str, str]:
+        return {name: entry.provider for name, entry in self.hosted_provider_entries().items()}
+
     def validate_aliases(self) -> None:
-        """Validate the ``aliases`` map at startup so misconfig fails fast."""
+        hosted = self._hosted_implementations()
         for name, target in self.aliases.items():
-            self.validate_alias(name, target)
+            self.validate_alias(name, target, hosted_implementation=hosted.get)
 
     def validate_routing_policies(self) -> None:
-        """Validate the ``routing:`` block at startup so misconfig fails fast.
-
-        A policy name reaches requests the same way an alias name does, so it
-        answers to the same rules: no selector delimiter, no collision with a
-        provider instance, and no chaining (a target may not name another policy
-        or an alias). It additionally may not collide with an ``aliases:`` entry:
-        both would claim the same caller-facing name, and silently preferring one
-        would make the other dead config.
-
-        Validation runs even when ``routing.enabled`` is false. A disabled block
-        is still config someone will re-enable, and finding out it was malformed
-        at that point defeats the purpose of an off-switch.
+        """Validation runs even when routing.enabled is false, since a disabled block is config
+        someone will re-enable.
         """
         alias_names = set(self.aliases)
         policy_names = set(self.routing.policies)
+        hosted = self._hosted_implementations()
 
         for name, spec in self.routing.policies.items():
             where = f"routing.policies.{name}"
@@ -1993,15 +1699,15 @@ class GatewayConfig(
                 )
                 raise ValueError(msg)
 
-            # Reuse the alias target rules for every selector the policy names:
-            # the prefix must resolve to a configured instance or a known
-            # implementation, and it must not point at another indirection.
-            # `validate_alias` phrases its errors as `aliases.<name>`, so the
-            # message is re-raised under the policy's own path.
             chainable = alias_names | policy_names
             for selector in spec.static_selectors():
                 try:
-                    self.validate_alias(name, selector, alias_names=chainable)
+                    self.validate_alias(
+                        name,
+                        selector,
+                        alias_names=chainable,
+                        hosted_implementation=hosted.get,
+                    )
                 except ValueError as exc:
                     detail = str(exc).replace(f"aliases.{name}", f"{where}", 1)
                     raise ValueError(detail) from exc
@@ -2016,14 +1722,8 @@ class GatewayConfig(
             self._warn_on_policy_name_shadowing_a_model(name, where)
 
     def _warn_on_policy_name_shadowing_a_model(self, name: str, where: str) -> None:
-        """Warn when a policy name matches a model id declared by an instance.
-
-        A warning rather than a refusal, deliberately. ``aliases:`` has always
-        allowed a name that collides with a real model id, so refusing outright
-        would stop gateways booting on a config file that was valid before the
-        upgrade. This warns for now; the refusal lands a release later, and the
-        message says so. Only declared ``models`` lists are checked: the full set
-        a provider serves is discovered asynchronously and is not knowable here.
+        """Only declared ``models`` lists are checked, since the full set a provider serves is
+        discovered asynchronously.
         """
         for instance, entry in self.providers.items():
             declared = entry.get("models") if isinstance(entry, dict) else None
@@ -2040,20 +1740,9 @@ class GatewayConfig(
                 return
 
     def validate_provider_instances(self) -> None:
-        """Validate per-instance ``provider_type`` / ``models`` / ``max_retries`` / ``messages_api`` declarations.
-
-        Fails fast at startup so a typo in ``provider_type`` (or a non-list
-        ``models``) surfaces immediately rather than as a per-request error.
-        Instances without a ``provider_type`` are left unvalidated to preserve
-        the existing lenient behavior (the key is the implementation). A
-        settings-less entry for a provider that does need a credential only
-        warns, see :meth:`_warn_on_uncredentialed_bare_entry`.
-        """
         for instance, entry in self.providers.items():
-            # The selector splits on the first ``:`` / ``/``, so an instance name
-            # containing either could never be matched and would be silently
-            # unreachable. Reject it here rather than fail confusingly at request
-            # time. (No real any-llm provider name contains these characters.)
+            # The selector splits on the first ``:`` or ``/``, so an instance name containing either
+            # would be unreachable.
             if ":" in instance or "/" in instance:
                 msg = f"provider instance name '{instance}' must not contain ':' or '/'."
                 raise ValueError(msg)
@@ -2094,16 +1783,8 @@ class GatewayConfig(
                 self._warn_on_uncredentialed_bare_entry(instance)
 
     def validate_hosted_providers(self) -> None:
-        """Validate the ``hosted_providers:`` block at startup so a misconfigured entry fails fast.
-
-        On top of the shape ``hosted_provider_entries`` checks, an entry for a
-        provider that needs a key must carry one: unlike a ``providers:``
-        instance, a hosted provider is served on its own credential and never
-        on the provider's environment variable. A keyless self-hosted backend,
-        or an entry pointing at its own ``api_base``, may leave it out. The
-        restriction's organization cannot be checked
-        here, before the database is reachable; boot logs one that names
-        nothing.
+        """A hosted provider is served on its own credential, never on the provider's environment
+        variable.
         """
         entries = self.hosted_provider_entries()
         for name, entry in entries.items():
@@ -2120,22 +1801,10 @@ class GatewayConfig(
                 _validate_bedrock_client_config(name, entry.client_args, block="hosted_providers")
 
     def _warn_on_uncredentialed_bare_entry(self, instance: str) -> None:
-        """Warn when a settings-less entry names a provider that needs a credential.
-
-        A bare ``ollama:`` is the documented way to opt a keyless local backend
-        into discovery, but the same shape under a keyed provider (``openai:``
-        with nothing beneath it) is far more likely a truncated YAML edit than
-        intent, and it used to fail the load outright as a type error. Warn rather
-        than raise: the entry is legitimate whenever the credential reaches
-        any-llm another way (its own environment variable, an instance role), so a
-        gateway that works today must keep booting.
-
-        A settings-less entry has no ``provider_type`` to declare either, so the
-        instance name is the implementation the credential question is asked of.
+        """A bare ``openai:`` is likely a truncated YAML edit but only warns, since the credential
+        may reach any-llm another way.
         """
         env_names = provider_credential_env_names(instance)
-        # Empty: a keyless backend, nothing to warn about. None: a provider we
-        # cannot inspect, so we do not know that a credential is needed.
         if not env_names or instance in KEYLESS_SELF_HOSTED_PROVIDERS:
             return
         if any(os.getenv(name) for name in env_names):
@@ -2152,29 +1821,8 @@ class GatewayConfig(
     @field_validator("providers", mode="before")
     @classmethod
     def _coerce_valueless_provider_entries(cls, providers: Any) -> Any:
-        """Treat a provider entry with no body as an empty config block.
-
-        A keyless local backend (ollama, llamacpp, llamafile) has no credential to
-        declare, so the natural way to configure one is a bare key::
-
-            providers:
-              ollama:
-
-        YAML parses that as ``None``, which the ``dict[str, dict[str, Any]]``
-        annotation would otherwise reject with a type error. Normalize it to
-        ``{}``, which means "this instance is configured, with no settings": the
-        instance is then routable and, since discovery is scoped to the configured
-        instances, also discoverable in ``GET /api/v1/models`` (issue #389).
-
-        A ``providers:`` block with no entries at all gets the same treatment, so
-        commenting out every entry reads as "no providers" rather than the same
-        confusing type error.
-
-        The coercion is deliberately not limited to the keyless backends, since an
-        entry may name any instance; a bare entry under a provider that does need
-        a credential is caught at startup by
-        :meth:`GatewayConfig._warn_on_uncredentialed_bare_entry`, which keeps the
-        truncated-YAML case visible without failing the load.
+        """YAML parses a bare ``ollama:`` as None; it is normalized to {} so the instance is
+        routable and discoverable in GET /api/v1/models.
         """
         if providers is None:
             return {}
@@ -2185,14 +1833,8 @@ class GatewayConfig(
     @field_validator("providers", mode="after")
     @classmethod
     def _check_request_fields(cls, providers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """Refuse a ``request_fields`` entry that names anything the gateway sets itself.
-
-        ``request_fields`` lists the extra chat request fields a caller may send this
-        instance's provider. One that shapes the request (``model``, ``messages``,
-        ``stream``) or that the gateway resolves (a credential, the base URL) would
-        land in the provider body over the gateway's own value, and one the request
-        already declares (a completion parameter, ``safety_identifier``) never
-        reaches the extras at all, so either is refused at load.
+        """A name the gateway sets itself, or one the request already declares, would override the
+        gateway's value or never reach the extras.
         """
         from any_llm.types.completion import CompletionParams
 
@@ -2216,54 +1858,29 @@ class GatewayConfig(
         return providers
 
     def effective_code_executor(self) -> CodeExecutor:
-        """The deployment's answer to who runs a provider-named code-execution tool.
-
-        ``auto`` when nothing is set, so an upgrade changes nothing for a request the
-        provider was already serving and only claims the ones it could not.
-        """
         configured = (self.code_execution_executor or "").strip() or otari_env("CODE_EXECUTION_EXECUTOR")
         return CodeExecutor.parse(configured) or CodeExecutor.AUTO
 
     def effective_sandbox_provider(self) -> SandboxProvider:
-        """The deployment's ``sandbox_provider``: ``protocol`` when unset."""
         return SandboxProvider.parse(self.sandbox_provider) or SandboxProvider.PROTOCOL
 
     def sandbox_configured(self) -> bool:
-        """Whether this deployment can run ``otari_code_execution`` at all.
-
-        A hosted provider needs no URL, so selecting one is itself the answer;
-        the default ``protocol`` provider needs a backend to point at.
-
-        Gotcha: a cleared dashboard override leaves ``sandbox_url`` as ``None``, so the environment value still counts.
+        """A cleared dashboard override leaves ``sandbox_url`` as ``None``, so the environment value
+        still counts.
         """
         if self.effective_sandbox_provider() is not SandboxProvider.PROTOCOL:
             return True
         return bool(self.sandbox_url or otari_env("SANDBOX_URL"))
 
     def effective_sandbox_image(self) -> str | None:
-        """The image this deployment asks a sandbox session for, or ``None``.
-
-        Resolved the way every other tool field is: the config value (which a
-        dashboard override has already been written onto) and then the env var,
-        because clearing an override sets the attribute to ``None`` and the
-        deployment should fall back to what it was configured with rather than
-        to nothing (``services/tool_settings_service``).
+        """Falls back to the env var because clearing a dashboard override sets the attribute to
+        ``None``.
         """
         return (self.sandbox_session_image or "").strip() or otari_env("SANDBOX_SESSION_IMAGE") or None
 
     def pinnable_sandbox_images(self) -> tuple[str, ...]:
-        """The sandbox images a workspace's code-execution policy may name.
-
-        The operator's curated list, plus this deployment's own
-        ``sandbox_session_image``: a workspace naming the image every request already
-        gets is asking for nothing it did not already have, so refusing it would
-        only be confusing. Order is the operator's, with the deployment image
-        first, and duplicates collapse.
-
-        Empty is the meaningful default. An operator who has curated nothing has
-        not vetted anything for a workspace to pin, and a workspace-settable
-        image is a supply-chain surface rather than a string, so the answer to
-        "which images may they choose from" is *none* until one is named.
+        """Empty by default: a workspace-pinnable image is a supply-chain surface, so none is
+        offered until the operator names one.
         """
         curated = self.sandbox_allowed_session_images or otari_env("SANDBOX_ALLOWED_SESSION_IMAGES") or ""
         images: list[str] = []
@@ -2274,21 +1891,14 @@ class GatewayConfig(
         return tuple(images)
 
     def validate_decision_providers(self) -> None:
-        """Validate the ``decision_providers`` map at startup so misconfig fails fast."""
         for name, entry in self.decision_providers.items():
             validate_decision_provider_entry(name, entry)
         validate_agent_recommender_candidates(self.agent_recommender_candidates)
 
     @model_validator(mode="after")
     def _validate_database_timeout_ordering(self) -> "GatewayConfig":
-        """Keep the server-side statement timeout behind the client-side one.
-
-        Set equal, which the two defaults used to be, whichever fires first is
-        a race, and the two report differently: the server-side one arrives as
-        a translated database error, the client-side one as a timeout the
-        engine translates for the same handlers. Ordering them makes the
-        client-side timeout the one callers normally see and leaves the
-        server-side one as the backstop it is described as.
+        """Equal timeouts race and report differently, so the server-side one stays behind the
+        client-side one as a backstop.
         """
         if self.db_command_timeout <= 0 or self.db_statement_timeout_ms <= 0:
             return self
@@ -2305,14 +1915,13 @@ class GatewayConfig(
     @model_validator(mode="before")
     @classmethod
     def _read_old_setting_names(cls, data: Any) -> Any:
-        """Read a renamed setting's old name when the config is built directly rather than by ``load_config``."""
         if isinstance(data, dict):
             data = dict(data)
             _read_old_names(data, read_env=True)
         return data
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
-        """Copy the config, reading a renamed setting's old name in ``update``, which pydantic does not validate."""
+        """pydantic does not validate ``update``, so a renamed setting's old name is read there."""
         if update:
             update = dict(update)
             _read_old_names(update, read_env=False)
@@ -2321,10 +1930,8 @@ class GatewayConfig(
     @field_validator("master_key")
     @classmethod
     def _blank_master_key_is_unset(cls, value: str | None) -> str | None:
-        """Read a blank key as unset, so it falls back to a generated one.
-
-        ``${OTARI_MASTER_KEY}`` resolves to ``""`` when Compose forwards an unset
-        variable, and an empty configured key would accept an empty token.
+        """``${OTARI_MASTER_KEY}`` resolves to "" when Compose forwards an unset variable, and an
+        empty key would accept an empty token.
         """
         if value is not None and not value.strip():
             return None
@@ -2333,7 +1940,6 @@ class GatewayConfig(
     @field_validator("cors_inference_origins")
     @classmethod
     def _validate_inference_origins(cls, origins: list[str]) -> list[str]:
-        """Accept ``*`` or an origin as a browser sends it, so an entry that could never match is refused at load."""
         for origin in origins:
             if origin != "*" and not _is_origin(origin):
                 msg = (
@@ -2357,23 +1963,14 @@ class GatewayConfig(
     @field_validator("docs_url", "terms_url", "privacy_url", "site_url")
     @classmethod
     def _validate_link_url(cls, value: str | None, info: ValidationInfo) -> str | None:
-        """Reject a menu link that is not an absolute http(s) URL.
-
-        The deployment bootstrap publishes each of these to the browser as a link
-        target, so a scheme that is not http(s) would be a script URL an operator
-        put in their own config. Rejected at load rather than dropped per request:
-        a typo should be a startup error, not a Documentation link that silently goes nowhere.
-
-        Userinfo is refused because ``GET /api/v1/bootstrap`` is unauthenticated,
-        so a credential written into any of these would reach every browser that
-        asked, which no redaction in the operator-gated config viewer would cover.
+        """Userinfo is refused because GET /api/v1/bootstrap is unauthenticated, so a credential in
+        a link would reach every browser.
         """
         return normalize_link_url(value, info.field_name or "link")
 
     @field_validator("models_dev_base_url")
     @classmethod
     def _validate_models_dev_base_url(cls, value: str) -> str:
-        """An absolute http(s) origin, with or without a path, that the document paths append to."""
         try:
             return normalize_models_dev_base_url(value)
         except ValueError as exc:
@@ -2383,23 +1980,16 @@ class GatewayConfig(
     @field_validator("public_base_url")
     @classmethod
     def _validate_public_base_url(cls, value: str | None) -> str | None:
-        """Reject an address no absolute URL naming this deployment could be built from.
-
-        A query string is refused, because what is built from this value is joined to it by plain
-        concatenation and a query would then sit in the middle of the result.
-
-        NOTE: A trailing slash is kept, so a caller strips it itself.
+        """A query is refused because the value is joined by plain concatenation; a trailing slash
+        is kept, so a caller strips it.
         """
         return normalize_base_url(value, "public_base_url", allow_query=False, strip_slashes=False)
 
     @field_validator("ui_base_url")
     @classmethod
     def _validate_ui_base_url(cls, value: str | None) -> str | None:
-        """Reject an interface address a browser could not be sent to.
-
-        A query string is kept, because an edge serving one interface for several deployments needs
-        each link to say which one built it, and joining places it ahead of a link's own query.
-        Trailing slashes come off the path, because that joining does not remove them.
+        """A query is kept because an edge serving several deployments needs it; trailing slashes
+        come off since joining does not remove them.
         """
         return normalize_base_url(value, "ui_base_url", allow_query=True, strip_slashes=True)
 
@@ -2456,20 +2046,9 @@ class GatewayConfig(
         return normalized
 
     def validate_mail_transport(self) -> None:
-        """Refuse a mail transport the deployment cannot actually run.
-
-        An operator who wrote ``mail_transport: smtp`` asked for delivery, so a
-        missing host or from-address is a misconfiguration and startup says so.
-        That is the difference from the ``auto`` default, where the same two
-        fields being unset is the ordinary state of a deployment that wants no
-        mail: there, nothing is wrong and nothing is refused. Either way the
-        failure never waits until someone presses Invite.
-        """
         configured = self.mail_transport.strip().lower()
-        # The *configured* value, not the effective one: an explicit 'smtp' that
-        # cannot be built now resolves to 'none', which is precisely the state
-        # this refuses. Keying on the effective value would make the check
-        # silently vacuous.
+        # Checks the configured value, not the effective one, since an unbuildable explicit 'smtp'
+        # resolves to 'none'.
         if configured != "smtp":
             return
         required = (("smtp_host", self.smtp_host), ("mail_from_email", self.mail_from_email))
@@ -2489,21 +2068,6 @@ class GatewayConfig(
             raise ValueError(msg)
 
     def warn_about_half_configured_oauth(self) -> None:
-        """Say so when OAuth client credentials were set but cannot be used.
-
-        A warning rather than a refusal, unlike
-        :meth:`validate_webauthn_relying_party`: nothing here is *wrong*, and
-        refusing to boot would take a gateway offline over a sign-in method
-        that is optional. But the failure is otherwise completely silent. The
-        provider is absent from ``GET /api/v1/bootstrap``, the sign-in screen simply
-        does not draw its button, and an operator who set two of the three
-        settings has nothing anywhere telling them why the button they
-        configured never appeared.
-
-        A deployment that configured nothing says nothing, for the reason
-        ``validate_webauthn_relying_party`` gives about its own absent case:
-        that is the ordinary state, not a mistake.
-        """
         for provider in OAUTH_PROVIDERS:
             client_id = getattr(self, f"oauth_{provider}_client_id", None)
             client_secret = getattr(self, f"oauth_{provider}_client_secret", None)
@@ -2532,32 +2096,16 @@ class GatewayConfig(
                 )
 
     def validate_webauthn_relying_party(self) -> None:
-        """Refuse a passkey configuration a browser would reject anyway.
-
-        Only what was written explicitly is refused. A deployment that
-        configured nothing has no relying party, offers no passkeys, and is not
-        misconfigured, which is why the absence of one is not an error here.
-
-        Two mistakes are worth catching at load rather than in a browser
-        console, because both fail as an opaque ``SecurityError`` on the page
-        with nothing on the server to correlate it with: a relying-party ID
-        written as a URL rather than a domain, and an allowed origin that is
-        neither the relying-party ID nor a subdomain of it. The second is the
-        one that looks fine: 'example.com' with an origin of
-        'https://otari.example.net' is a plausible pair of settings that can
-        never complete a ceremony.
+        """A bad relying-party ID or origin fails in the browser as an opaque SecurityError with
+        nothing on the server to correlate.
         """
         if not self.passkeys_enabled:
             return
 
         configured_id = (self.webauthn_rp_id or "").strip()
         if configured_id and _host_of(f"//{configured_id}") != configured_id.lower():
-            # Two spellings reach here and neither parses under one form. A value
-            # carrying a scheme ('https://example.com') needs to be read as the
-            # URL it is; one carrying only a port ('localhost:8000') parses as a
-            # scheme and a path unless '//' is prepended first. So both are
-            # tried, in that order, and the placeholder is the last resort
-            # rather than the answer to the commonest mistake.
+            # Tries the value as a URL, then with '//' prepended for a bare host:port, since neither
+            # spelling parses under both forms.
             suggestion = _host_of(configured_id) or _host_of(f"//{configured_id}") or "otari.example.com"
             msg = (
                 f"webauthn_rp_id must be a bare domain with no scheme, port or path, got {configured_id!r}. "
@@ -2573,12 +2121,8 @@ class GatewayConfig(
                 )
                 raise ValueError(msg)
             return
-        # Checked before coverage, because a scheme-less entry fails coverage
-        # too and the coverage message would name the wrong setting:
-        # 'otari.example.com' really is a subdomain of 'example.com', so telling
-        # the operator to widen webauthn_rp_id would send them to fix something
-        # that is not broken. An origin is a scheme and a host, and this is the
-        # one that is missing.
+        # Checked before coverage: a scheme-less origin also fails coverage and that message would
+        # blame the wrong setting.
         schemeless = [origin for origin in relying_party.origins if "://" not in origin]
         if schemeless:
             msg = (
@@ -2598,17 +2142,7 @@ class GatewayConfig(
 
 
 def _load_structured_env_config() -> dict[str, Any] | None:
-    """Parse a full YAML config supplied through the environment.
-
-    Reads ``OTARI_CONFIG_YAML`` (raw YAML) or ``OTARI_CONFIG_B64`` (base64-encoded
-    YAML). This lets PaaS deployments reach the entire config schema, including
-    the non-scalar ``providers`` and ``pricing`` fields, without mounting a
-    ``config.yml``. Raw YAML wins when both are set. ``${VAR}`` references are
-    resolved exactly as in a config file. Returns the parsed mapping, or ``None``
-    when neither variable is set or the content is empty. Raises ``ValueError``
-    with a clear message on invalid base64, invalid YAML, or a non-mapping top
-    level, so startup fails fast.
-    """
+    """Raw YAML wins when both OTARI_CONFIG_YAML and OTARI_CONFIG_B64 are set."""
     raw = os.getenv(OTARI_CONFIG_YAML_ENV)
     source = OTARI_CONFIG_YAML_ENV
     if not (raw and raw.strip()):
@@ -2616,9 +2150,8 @@ def _load_structured_env_config() -> dict[str, Any] | None:
         if not (encoded and encoded.strip()):
             return None
         source = OTARI_CONFIG_B64_ENV
-        # Strip whitespace first: the standard `base64` CLI and many env-var UIs
-        # wrap output at 76 columns, and validate=True would reject those newlines
-        # while still catching genuinely invalid characters.
+        # Strip whitespace first: the base64 CLI wraps output at 76 columns and validate=True would
+        # reject the newlines.
         try:
             raw = base64.b64decode("".join(encoded.split()), validate=True).decode("utf-8")
         except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
@@ -2641,15 +2174,6 @@ def _load_structured_env_config() -> dict[str, Any] | None:
 
 
 def load_config(config_path: str | None = None) -> GatewayConfig:
-    """Load configuration from file and environment variables.
-
-    Args:
-        config_path: Optional path to YAML config file
-
-    Returns:
-        GatewayConfig instance with merged configuration
-
-    """
     _load_dotenv(config_path)
 
     config_dict: dict[str, Any] = {}
@@ -2671,10 +2195,8 @@ def load_config(config_path: str | None = None) -> GatewayConfig:
     _warn_about_unknown_keys(config_dict)
     _warn_about_retired_mcp_settings(config_dict)
 
-    # Snapshot which bridged fields the YAML config set, before the env
-    # overrides below inject OTARI_ values into the same dict: only YAML-set
-    # values need bridging into the environment (env-set values are already
-    # visible to the otari_env() read sites, with unchanged semantics).
+    # Snapshot before env overrides inject OTARI_ values into the dict; only YAML-set values need
+    # bridging into the environment.
     yaml_bridged_fields = {name for name in ENV_BRIDGED_FIELDS if config_dict.get(name) is not None}
 
     _apply_otari_env_overrides(config_dict)
@@ -2696,13 +2218,10 @@ def load_config(config_path: str | None = None) -> GatewayConfig:
     return config
 
 
-# Settings that once relaxed the address check for every tenant's MCP URL. They
-# are read by nothing now, so a deployment still setting one is told what replaced it.
 _RETIRED_MCP_SETTINGS = ("mcp_allow_loopback", "mcp_allow_private_hosts")
 
 
 def _warn_about_retired_mcp_settings(config: dict[str, Any]) -> None:
-    """Say so when a removed MCP address setting is still set, in the config file or the environment."""
     found = [name for name in _RETIRED_MCP_SETTINGS if name in config]
     found += [
         f"{OTARI_ENV_PREFIX}{name.upper()}"
@@ -2718,14 +2237,10 @@ def _warn_about_retired_mcp_settings(config: dict[str, Any]) -> None:
         )
 
 
-# Settings renamed in place, old name to new. The old name still configures the
-# setting, in the config file or as its OTARI_ variable, and saying which one a
-# deployment used is how it learns the new name before the old one goes.
 _RENAMED_SETTINGS = (("files_enabled", "files_api_enabled"),)
 
 
 def _rename_old_keys(source: dict[str, Any]) -> list[str]:
-    """Move each old key in one config source onto its new name, where that source does not set the new one too."""
     found: list[str] = []
     for old, new in _RENAMED_SETTINGS:
         if old in source:
@@ -2735,11 +2250,6 @@ def _rename_old_keys(source: dict[str, Any]) -> list[str]:
 
 
 def _apply_renamed_settings(config: dict[str, Any], renamed_keys: list[str]) -> None:
-    """Read each old OTARI_ variable into its new name, and name every old spelling still in use.
-
-    ``renamed_keys`` are the old keys ``_rename_old_keys`` already moved out of the
-    config file and the structured environment.
-    """
     for old, new in _RENAMED_SETTINGS:
         used = [old] if old in renamed_keys else []
         old_env = f"{OTARI_ENV_PREFIX}{old.upper()}"
@@ -2754,11 +2264,8 @@ def _apply_renamed_settings(config: dict[str, Any], renamed_keys: list[str]) -> 
 
 
 def _read_old_names(data: dict[str, Any], *, read_env: bool) -> None:
-    """Move each old name in input given to ``GatewayConfig`` itself onto its new one.
-
-    ``load_config`` has already done this for its own input, so there it finds
-    nothing. With ``read_env``, an old ``OTARI_`` variable is read where the input
-    does not set the new name, which pydantic's own environment source would have.
+    """With ``read_env``, an old OTARI_ variable is read where the input does not set the new name,
+    as pydantic's env source would.
     """
     for old, new in _RENAMED_SETTINGS:
         old_env = f"{OTARI_ENV_PREFIX}{old.upper()}"
@@ -2777,11 +2284,8 @@ def _warn_about_old_name(used: str, new: str) -> None:
 
 
 def _warn_about_unknown_keys(config: dict[str, Any]) -> None:
-    """Warn about top-level config keys no setting reads.
-
-    ``GatewayConfig`` ignores extra input so an unrelated ``OTARI_*`` variable
-    cannot fail startup, which also lets a misspelled or misplaced key pass in
-    silence. Not fatal, so a key a newer version reads does not stop an older one.
+    """Extra input is ignored so an unrelated OTARI_* variable cannot fail startup; unknown keys
+    only warn so an older version survives a newer key.
     """
     unknown = sorted(str(key) for key in config if key not in GatewayConfig.model_fields)
     if unknown:
@@ -2789,11 +2293,8 @@ def _warn_about_unknown_keys(config: dict[str, Any]) -> None:
 
 
 def parse_bool_env(value: str) -> bool:
-    """Parse a boolean environment-variable string, raising on an unknown spelling.
-
-    Shared so the config layer and the ``url_safety`` SSRF gates agree on the
-    accepted truthy/falsey spellings (notably ``on``/``off``): a gate that parsed
-    booleans differently could silently fall open on a spelling one side rejects.
+    """Shared with the url_safety SSRF gates so both parse on/off alike; a mismatch could make a
+    gate fall open.
     """
     normalized = value.strip().lower()
     if normalized in {"1", "true", "yes", "on"}:
@@ -2805,7 +2306,6 @@ def parse_bool_env(value: str) -> bool:
 
 
 def _coerce_scalar_env(value: str, annotation: Any) -> Any:
-    """Coerce an env-var string to a scalar field type, or raise _NonScalarField."""
     origin = typing.get_origin(annotation)
     if origin in (types.UnionType, typing.Union):
         non_none = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
@@ -2813,8 +2313,12 @@ def _coerce_scalar_env(value: str, annotation: Any) -> Any:
             raise _NonScalarField
         annotation = non_none[0]
         origin = typing.get_origin(annotation)
+    if origin is typing.Literal and all(isinstance(arg, str) for arg in typing.get_args(annotation)):
+        return value
     if origin is not None:
-        raise _NonScalarField  # parameterized generics (list[...], dict[...]) are not scalars
+        raise _NonScalarField
+    if isinstance(annotation, type) and issubclass(annotation, StrEnum):
+        return value
     if annotation is bool:
         return parse_bool_env(value)
     if annotation is int:
@@ -2827,15 +2331,8 @@ def _coerce_scalar_env(value: str, annotation: Any) -> Any:
 
 
 def _bridge_yaml_fields_to_env(config: GatewayConfig, yaml_set_fields: set[str]) -> None:
-    """Bridge YAML-set promoted fields into the process env for otari_env() readers.
-
-    The runtime read sites for ENV_BRIDGED_FIELDS call ``otari_env()``, which
-    only sees environment variables. ``os.environ.setdefault`` keeps env
-    precedence intact: an ``OTARI_<FIELD>`` variable that is already set always
-    wins, and fields not set in YAML are left untouched, so pure-env
-    deployments behave byte-for-byte as before. Values are serialized from the
-    validated field, with booleans lowercased to ``true``/``false``, the
-    spellings every otari_env() consumer parses.
+    """os.environ.setdefault keeps an already-set OTARI_<FIELD> winning; booleans are lowercased to
+    the spellings every otari_env() consumer parses.
     """
     for field_name in yaml_set_fields:
         value = getattr(config, field_name)
@@ -2850,11 +2347,8 @@ _EMPTY_ENV_SWITCHES_OFF = frozenset({"platform_url"})
 
 
 def _apply_otari_env_overrides(config: dict[str, Any]) -> None:
-    """Layer OTARI_<FIELD> env vars over the config dict for every scalar field.
-
-    Written into the init dict so they take precedence over YAML (which pydantic's
-    native OTARI_ env prefix, applied after init, cannot override). Complex fields
-    (lists/dicts) are left to YAML and pydantic's native env handling.
+    """Written into the init dict because pydantic's native OTARI_ env source is applied after init
+    and cannot override YAML.
     """
     for field_name in GatewayConfig.model_fields:
         value = os.getenv(f"{OTARI_ENV_PREFIX}{field_name.upper()}")
@@ -2870,13 +2364,7 @@ def _apply_otari_env_overrides(config: dict[str, Any]) -> None:
 
 
 def _apply_json_env_overrides(config: dict[str, Any]) -> None:
-    """Replace each ``JSON_ENV_FIELDS`` block with its ``OTARI_<FIELD>`` JSON object, when one is set.
-
-    Written into the init dict for the reason the scalar overrides are: pydantic's
-    own env source ranks below init, and merges a mapping under it per key, so the
-    file's entries would win. ``${VAR}`` references resolve as in a config file.
-    Errors name the variable and the position, never the content, which may hold a key.
-    """
+    """Errors name the variable and the position, never the content, which may hold a key."""
     for field_name in JSON_ENV_FIELDS:
         env_name = f"{OTARI_ENV_PREFIX}{field_name.upper()}"
         raw = os.getenv(env_name)
@@ -2894,7 +2382,6 @@ def _apply_json_env_overrides(config: dict[str, Any]) -> None:
 
 
 def _load_dotenv(config_path: str | None = None) -> None:
-    """Load .env files into process environment without overriding existing vars."""
     candidate_paths: list[Path] = [Path.cwd() / ".env"]
     if config_path:
         candidate_paths.insert(0, Path(config_path).resolve().parent / ".env")
@@ -2908,14 +2395,6 @@ def _load_dotenv(config_path: str | None = None) -> None:
 
 
 def _resolve_env_vars(config: dict[str, Any]) -> dict[str, Any]:
-    """Recursively resolve environment variable references in config.
-
-    Supports ${VAR_NAME} syntax in string values.
-
-    Raises:
-        ValueError: If an environment variable reference cannot be resolved
-
-    """
     if isinstance(config, dict):
         return {key: _resolve_env_vars(value) for key, value in config.items()}
     if isinstance(config, list):

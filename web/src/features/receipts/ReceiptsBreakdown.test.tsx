@@ -14,6 +14,7 @@ import {
   receiptDetail,
   receiptSession,
   SURFACES,
+  taskBudget,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
@@ -40,6 +41,7 @@ function mockApi({
   list = "ok",
   more = "ok",
   detail = receiptDetail(),
+  onBudgetPut,
 }: {
   items?: Receipt[]
   /** What `skip=100` answers; its presence makes the first page say more follows. */
@@ -48,9 +50,11 @@ function mockApi({
   /** Whether the read of `skip=100` is answered. */
   more?: "ok" | "refused"
   detail?: ReceiptDetail
+  /** Answers `PUT .../receipts/budget`; the list is read again after it. */
+  onBudgetPut?: (url: URL, body: unknown) => void
 } = {}) {
   const asked: URL[] = []
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://test")
     asked.push(url)
     const path = String(input).slice(API_ROOT.length).split("?")[0]
@@ -76,6 +80,10 @@ function mockApi({
             items,
             has_more: nextPage !== undefined,
           })
+    }
+    if (path === "/organizations/me/receipts/budget") {
+      onBudgetPut?.(url, JSON.parse(String(init?.body)))
+      return Response.json({})
     }
     if (path === "/organizations/me/receipts/detail") {
       return Response.json(detail)
@@ -331,5 +339,106 @@ describe("ReceiptsBreakdown", () => {
     expect(asked.filter((url) => url.pathname.includes("/receipts"))).toEqual(
       [],
     )
+  })
+
+  it("asks for each task's budget", async () => {
+    const asked = mockApi()
+    await renderBreakdown()
+    await screen.findByText("feat/receipts")
+
+    const list = asked.find((url) => url.pathname.endsWith("/receipts"))
+    expect(list?.searchParams.get("with_budget")).toBe("true")
+  })
+
+  it("puts Your budget after Spent and shows each row's budget", async () => {
+    mockApi({
+      items: [
+        receipt({ budget: taskBudget() }),
+        receipt({ repo: "acme/web", branch: "fix/typo", cost: 0.5 }),
+      ],
+    })
+    await renderBreakdown()
+
+    const table = await screen.findByRole("grid", { name: "Spend by task" })
+    await within(table).findByText("feat/receipts")
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual([
+      "Task",
+      "Spent",
+      "Your budget",
+      "Sessions",
+      "Requests",
+      "Last activity",
+    ])
+    const rows = within(table).getAllByRole("row").slice(1)
+    expect(within(rows[0]).getByText(/\$1\.50 of \$5\.00/)).toBeVisible()
+    expect(within(rows[1]).getByText("—")).toBeVisible()
+  })
+
+  it("offers the budget editor only for a row the server gave a budget", async () => {
+    mockApi({
+      items: [
+        receipt({ budget: taskBudget() }),
+        receipt({ repo: "acme/web", branch: "fix/typo" }),
+      ],
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+    expect(
+      await screen.findByRole("textbox", { name: "Budget in USD" }),
+    ).toBeVisible()
+
+    await user.click(screen.getByText("fix/typo"))
+    await screen.findByRole("grid", { name: "Cost of fix/typo by model" })
+    expect(screen.queryByRole("textbox", { name: "Budget in USD" })).toBeNull()
+  })
+
+  it("offers no editor where the budget is null", async () => {
+    mockApi({ items: [receipt({ budget: null })] })
+    await renderBreakdown()
+
+    await userEvent.setup().click(await screen.findByText("feat/receipts"))
+    await screen.findByRole("grid", { name: "Cost of feat/receipts by model" })
+
+    expect(screen.queryByRole("textbox", { name: "Budget in USD" })).toBeNull()
+  })
+
+  it("saves a budget for the row's branch and reads the list again", async () => {
+    const items = [
+      receipt({ budget: taskBudget({ source: null, limit_usd: null }) }),
+    ]
+    const puts: { url: URL; body: unknown }[] = []
+    const asked = mockApi({
+      items,
+      onBudgetPut: (url, body) => {
+        puts.push({ url, body })
+        items[0] = receipt({ budget: taskBudget({ limit_usd: 8 }) })
+      },
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+    await user.type(
+      await screen.findByRole("textbox", { name: "Budget in USD" }),
+      "8",
+    )
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(await screen.findByText(/\$1\.50 of \$8\.00/)).toBeVisible()
+    expect(puts).toHaveLength(1)
+    expect(puts[0].body).toEqual({
+      repo: "acme/api",
+      branch: "feat/receipts",
+      limit_usd: 8,
+    })
+    expect(puts[0].url.searchParams.get("workspace_id")).toBe("ws-platform")
+    const reads = asked.filter((url) => url.pathname.endsWith("/receipts"))
+    expect(reads.length).toBeGreaterThanOrEqual(2)
   })
 })

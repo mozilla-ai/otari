@@ -1,28 +1,5 @@
-"""Routing policies: turning a policy name into an ordered plan of attempts.
-
-The decision half of routing. Something here decides which candidates to try and
-in what order; the API layer's attempt walker executes the result and makes no
-choices of its own.
-
-Plain core code, with no port. ``ARCHITECTURE.md`` names a ``RoutingPort`` and
-marks the routing capability line provisional, and whether that port should exist
-at all is an open maintainer decision, so this does not presume one.
-
-A policy's ``select`` may hand the ordering to a *router backend*
-(``backends.py``), which is where the weighted load balancer (``weighted.py``)
-and the priority order plug in. The split is deliberate: the compiler stays pure
-and synchronous, and a backend's asynchronous work happens in the request
-pipeline, which passes the resulting order in as a value.
-
-``RoutingService`` reads what routing gives an organization's callers: the
-automatic fallbacks a catalog ID gets with no policy, and the traffic that used them.
-
-``recommend.py`` answers a different question: which model a coding agent's
-subagent should start on. That is put to a decision model, not compiled from
-a policy, and the harness acts on the answer itself. The decision model it is
-put to is the stored subagent router switched on (``_agent_recommenders.py``
-holds the rows in memory, ``_agent_recommender_service.py`` administers them).
-``_subagent_decision_service.py`` keeps what each answer decided.
+"""Plain core code with no port: whether ``RoutingPort`` should exist is an open maintainer
+decision, so this does not presume one.
 """
 
 from gateway.exceptions.routing_exceptions import UnreadableRecommendationError

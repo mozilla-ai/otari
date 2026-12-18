@@ -7,6 +7,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ReceiptDetailPanel } from "@/features/receipts/ReceiptDetailPanel"
 import { ReceiptsSetup } from "@/features/receipts/ReceiptsSetup"
+import { TaskBudgetCell } from "@/features/receipts/TaskBudgetCell"
 import { type ReceiptFilters, useReceipts } from "@/shared/api/receipts"
 import {
   formatNumber,
@@ -63,11 +64,23 @@ const COLUMNS: DataTableColumn<Receipt>[] = [
   },
 ]
 
+// The signed-in person's own budget, also on a row that counts other people's spend.
+const BUDGET_COLUMN: DataTableColumn<Receipt> = {
+  id: "budget",
+  header: "Your budget",
+  align: "end",
+  cell: (row) => <TaskBudgetCell budget={row.budget ?? null} />,
+}
+
+// The budget sits beside what it is compared with: after "Spent".
+const ALL_COLUMNS = [...COLUMNS.slice(0, 2), BUDGET_COLUMN, ...COLUMNS.slice(2)]
+
 /**
  * Spend by task, where a task is one Git branch of one repository: the usage of
  * the agent sessions that reported working on it. The server decides whose
  * sessions the caller reads, within the filters. A row opens the branch's cost
- * by model and by session under it.
+ * by model and by session under it. A task the signed-in person worked on also
+ * shows their own budget for it, which they set in the row's detail.
  */
 export function ReceiptsBreakdown({
   filters,
@@ -100,7 +113,7 @@ export function ReceiptsBreakdown({
       >
         <DataTable
           ariaLabel="Spend by task"
-          columns={COLUMNS}
+          columns={ALL_COLUMNS}
           rows={rows ?? []}
           getRowKey={keyOf}
           isLoading={!rows}
@@ -113,6 +126,7 @@ export function ReceiptsBreakdown({
             <ReceiptDetailPanel
               task={{ repo: row.repo, branch: row.branch }}
               filters={filters}
+              budget={row.budget ?? undefined}
             />
           )}
           mobileLayout="cards"
@@ -139,7 +153,8 @@ export function ReceiptsBreakdown({
       <p className="text-sm text-muted">
         A task is one Git branch. Only requests inside a session that reported
         its branch are counted, so tasks can add up to less than the spend
-        above. A row opens its models and sessions.
+        above. A row opens its models and sessions. Your budget counts all that
+        you spent on the branch, so it can differ from the row's spend.
       </p>
     </>
   )

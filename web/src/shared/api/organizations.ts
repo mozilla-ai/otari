@@ -9,24 +9,25 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import type {
-  AcceptedMembership,
-  AcceptInvitationRequest,
-  AcceptInvitationResult,
+  AcceptedInvitation,
+  BulkInvitations,
   BulkInviteOrganizationMembersRequest,
-  BulkInviteOrganizationMembersResult,
   CallerOrganizationMembership,
+  CallerWorkspace,
   CreateOrganizationDomainRequest,
   CreateOrganizationRequest,
   CreateOrgProviderKeyRequest,
-  InvitationPreview,
+  InvitationFacts,
+  InvitationTokenRequest,
   InviteOrganizationMemberRequest,
-  InviteOrganizationMemberResult,
+  IssuedInvitation,
   OfferOrgProviderModelRequest,
   OidcConnectionEnabledRequest,
   OidcConnectionRequest,
   Organization,
   OrganizationContext,
   OrganizationDomain,
+  OrganizationInvitations,
   OrganizationMember,
   OrganizationMembers,
   OrganizationSso,
@@ -37,7 +38,6 @@ import type {
   OrgProviderModel,
   OrgProviderModels,
   OrgProviderModelsRefresh,
-  PendingOrganizationInvitation,
   SwitchOrganizationRequest,
   UpdateOrganizationDomainRequest,
   UpdateOrganizationMemberRequest,
@@ -54,6 +54,7 @@ import {
   NO_RETRY,
   ORGANIZATION_CONTEXT,
   ORGANIZATION_DOMAINS,
+  ORGANIZATION_INVITATIONS,
   ORGANIZATION_MEMBERS,
   ORGANIZATION_PROVIDER_AVAILABLE_MODELS,
   ORGANIZATION_PROVIDER_KEYS,
@@ -274,6 +275,23 @@ export function useCreateOrganization() {
   })
 }
 
+/**
+ * The workspaces the caller is a member of: every one, for an organization owner
+ * or admin. A server that predates `workspaces` sends only the ones they were
+ * added to.
+ */
+export function openableWorkspaces(
+  context: OrganizationContext | undefined,
+): readonly CallerWorkspace[] {
+  return (
+    context?.workspaces ??
+    (context?.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      inherited: false,
+    }))
+  )
+}
+
 // Switching moves `users.active_organization_id`, which is what every scoped
 // read on the server resolves through, so *everything* cached here is about
 // the organization just left. Hence an invalidation with no key rather than a
@@ -288,10 +306,9 @@ function enterOrganization(
   queryClient: QueryClient,
   context: OrganizationContext,
 ) {
-  const leftWorkspaceIds = (
-    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT)
-      ?.workspace_memberships ?? []
-  ).map((membership) => membership.workspace_id)
+  const leftWorkspaceIds = openableWorkspaces(
+    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT),
+  ).map((one) => one.workspace_id)
   // A query keyed on a workspace of the organization just left stays
   // mounted under that id until the selection follows the new context on
   // the next render, so refetching it here asks for a workspace the caller
@@ -369,6 +386,7 @@ export function useOrganizationMembersPage(
   page: number,
   pageSize: number,
   endedReason: EndedReason | "" = "",
+  enabled = true,
 ) {
   const reason = endedReason ? `&ended=${encodeURIComponent(endedReason)}` : ""
   return useQuery({
@@ -377,6 +395,7 @@ export function useOrganizationMembersPage(
       apiFetch<OrganizationMembers>(
         `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}${reason}`,
       ),
+    enabled,
     staleTime: 60_000,
     placeholderData: keepPreviousData,
   })
@@ -430,7 +449,7 @@ export function useRemoveOrganizationMember() {
       // A suspended member keeps their workspace rows, so every roster that
       // resolves a name through the organization list is now stale.
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -457,65 +476,111 @@ export function useRestoreOrganizationMember() {
       // The workspace rows a removal left in place confer access again, so every
       // list built from them is now stale.
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the organization
+      // The switcher reads its list from `workspaces` on the organization
       // context rather than from this key.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
     },
   })
 }
 
-// The dashboard's one write path onto the roster: lands `invited`, and the
-// response carries `accept_link` only when `mail_sent` is false, for the
-// operator to share themselves, and never to a non-operator where signup is open.
+/** A deadline already past still needs one read to clear the refusal it carries. */
+const RESEND_SETTLE = 5_000
+
+/**
+ * How long until a refused resend on this page becomes available, or false when
+ * none is waiting on a clock.
+ *
+ * A refusal of `too_soon` names the time it lifts, and nothing on the read path
+ * re-asks the question, so the row would otherwise offer a resend it already
+ * allows.
+ */
+export function untilNextResend(
+  page: OrganizationInvitations | undefined,
+): number | false {
+  const waits = (page?.data ?? [])
+    .map((one) => one.resend.available_at)
+    .filter((at) => at !== null)
+    .map((at) => Date.parse(at) - Date.now())
+  return waits.length === 0
+    ? false
+    : Math.max(RESEND_SETTLE, Math.min(...waits))
+}
+
+// What this organization has invited and nobody has answered. The route caps
+// `limit` at its own page size, so a walk over every page is refused.
+export function useOrganizationInvitations(
+  { skip, limit }: { skip: number; limit: number },
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: [ORGANIZATION_INVITATIONS, skip, limit],
+    queryFn: () =>
+      apiFetch<OrganizationInvitations>(
+        `/organizations/me/member-invitations?skip=${skip}&limit=${limit}`,
+      ),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    refetchInterval: (query) => untilNextResend(query.state.data),
+    enabled,
+  })
+}
+
+// Inviting writes an invitation and no membership, so the members list is
+// unchanged.
 export function useInviteOrganizationMember() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (body: InviteOrganizationMemberRequest) =>
-      apiFetch<InviteOrganizationMemberResult>(
-        "/organizations/me/member-invitations",
-        { method: "POST", body: JSON.stringify(body) },
-      ),
+      apiFetch<IssuedInvitation>("/organizations/me/member-invitations", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_INVITATIONS],
+      })
     },
   })
 }
 
-// Several addresses in one call: each is invited or refused on its own, and
-// every invited entry carries its own `mail_sent` and accept link.
+// Each address is invited or refused on its own, so the call succeeds even where
+// every one was refused.
 export function useBulkInviteOrganizationMembers() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (body: BulkInviteOrganizationMembersRequest) =>
-      apiFetch<BulkInviteOrganizationMembersResult>(
-        "/organizations/me/member-invitations/bulk",
-        { method: "POST", body: JSON.stringify(body) },
-      ),
+      apiFetch<BulkInvitations>("/organizations/me/member-invitations/bulk", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_INVITATIONS],
+      })
     },
   })
 }
 
-// A new link for a pending or expired invitation: the old one stops working,
-// and the new one is emailed, or comes back to share when it was not.
-export function useReissueOrganizationMemberInvitation() {
+// Sending again mints a fresh link and deadline, which stops the old link
+// working. The entry's `resend` says beforehand whether this caller may ask.
+export function useResendOrganizationMemberInvitation() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (invitationId: string) =>
-      apiFetch<InviteOrganizationMemberResult>(
-        `/organizations/me/member-invitations/${encodeURIComponent(invitationId)}/reissue`,
+      apiFetch<IssuedInvitation>(
+        `/organizations/me/member-invitations/${encodeURIComponent(invitationId)}/resend`,
         { method: "POST" },
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_INVITATIONS],
+      })
     },
   })
 }
 
-export function useRevokeOrganizationMemberInvitation() {
+// Canceling leaves nothing behind, so the same address can be invited again.
+export function useCancelOrganizationMemberInvitation() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (invitationId: string) =>
@@ -524,81 +589,15 @@ export function useRevokeOrganizationMemberInvitation() {
         { method: "DELETE" },
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
-    },
-  })
-}
-
-// The invitee's own inbox: which organizations are waiting on the signed-in
-// identity. Its own read rather than a field on the memberships list, which is
-// filtered to `active` on the server precisely because an `invited` membership
-// is not somewhere the caller may act yet.
-//
-// Keyed under ORGANIZATIONS so accepting, declining, or switching invalidates
-// it along with the rest of the tenancy cache. Same 404 guard as
-// `useOrganizationMemberships`: a gateway older than this bundle does not serve
-// this route, which no retry fixes, and the entry point that reads the count treats a failure as "nothing
-// waiting" rather than showing an error in the chrome.
-export function usePendingOrganizationInvitations(enabled = true) {
-  return useQuery({
-    queryKey: [ORGANIZATIONS, "pending-memberships"],
-    queryFn: () =>
-      fetchAllPaged<PendingOrganizationInvitation>(
-        "/organizations/me/pending-memberships",
-      ),
-    staleTime: 60_000,
-    retry: (failureCount, error) =>
-      !(error instanceof ApiError && error.status === 404) && failureCount < 3,
-    enabled,
-  })
-}
-
-// Accepting lands a second *active* membership, which is a new row in the
-// switcher, so the whole tenancy prefix goes rather than only the inbox key.
-// Not `invalidateQueries()` with no key, unlike `useSwitchOrganization`:
-// accepting does not move `active_organization_id`, so everything cached for
-// the organization the caller is still acting in stays valid.
-export function useAcceptPendingMembership() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (organizationMemberId: string) =>
-      apiFetch<AcceptedMembership>(
-        `/organizations/me/pending-memberships/${encodeURIComponent(
-          organizationMemberId,
-        )}/accept`,
-        { method: "POST" },
-      ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
-    },
-  })
-}
-
-// Declining suspends a membership in an organization the caller was never
-// active in, so the only list that changes is the inbox itself.
-export function useDeclinePendingMembership() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (organizationMemberId: string) =>
-      apiFetch<{ message: string }>(
-        `/organizations/me/pending-memberships/${encodeURIComponent(
-          organizationMemberId,
-        )}/decline`,
-        { method: "POST" },
-      ),
-    onSuccess: () => {
       void queryClient.invalidateQueries({
-        queryKey: [ORGANIZATIONS, "pending-memberships"],
+        queryKey: [ORGANIZATION_INVITATIONS],
       })
     },
   })
 }
 
-// The accept-invitation page's two calls. Both hit routes the server never
-// gates on a session or the master key: the token in the emailed link is the
-// caller's whole credential, and the gateway answers 404/400 for a bad one,
-// never 401, so apiFetch's session-bounce never triggers here.
+// Reading a link needs no session: the token is the caller's whole credential.
+// A link that opens nothing answers 404, so apiFetch never bounces the session.
 export function useValidateInvitation(token: string) {
   return useQuery({
     queryKey: ["invitation-preview", token],
@@ -606,7 +605,7 @@ export function useValidateInvitation(token: string) {
     // token is a bearer credential, and a URL is what an access log or an
     // intermediate proxy routinely retains.
     queryFn: () =>
-      apiFetch<InvitationPreview>("/invitations/validate", {
+      apiFetch<InvitationFacts>("/invitations/validate", {
         method: "POST",
         body: JSON.stringify({ token }),
       }),
@@ -618,10 +617,31 @@ export function useValidateInvitation(token: string) {
   })
 }
 
+// Accepting needs a session: a token says which invitation is answered, not who
+// joins.
 export function useAcceptInvitation() {
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (body: AcceptInvitationRequest) =>
-      apiFetch<AcceptInvitationResult>("/invitations/accept", {
+    mutationFn: (body: InvitationTokenRequest) =>
+      apiFetch<AcceptedInvitation>("/invitations/accept", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      // Accepting moves the caller's active organization, as switching does, so
+      // every read taken against the one they left answers for the wrong one.
+      // Listing the keys instead would miss each one added later.
+      void queryClient.invalidateQueries()
+    },
+  })
+}
+
+// Declining needs no session either, and ends the link. The inviting
+// organization reads nothing that changes.
+export function useDeclineInvitation() {
+  return useMutation({
+    mutationFn: (body: InvitationTokenRequest) =>
+      apiFetch<void>("/invitations/decline", {
         method: "POST",
         body: JSON.stringify(body),
       }),

@@ -5,6 +5,7 @@ import { ConfirmRowAction } from "@/design-system/actions/ConfirmRowAction"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { LimitDialog } from "@/features/spend/LimitDialog"
+import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
 import { perWords } from "@/features/spend/limits"
 import {
   useCreateOrganizationBudget,
@@ -142,13 +143,16 @@ export function WorkspaceDefaultLimit() {
           </Button>
         ) : null}
       </div>
+      {max !== null ? (
+        <p className="text-caption">{DEFAULT_LIMIT_REACH}</p>
+      ) : null}
       <ErrorBanner error={error} />
       {isEditing ? (
         <LimitDialog
           isOpen
           onOpenChange={setEditing}
           title={`Spend limit for everyone in ${workspace}`}
-          description="Each member gets the full amount, people who join later included."
+          description={`Each member gets the full amount, people who join later included. ${DEFAULT_LIMIT_REACH}`}
           initial={max !== null ? String(max) : ""}
           period={current}
           isPending={

@@ -1,5 +1,3 @@
-"""Settings for vector stores: the vector database an operator configures for every workspace without its own."""
-
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -61,13 +59,106 @@ class VectorStoreSettings(BaseModel):
         ),
     )
 
+    vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=True,
+        description=(
+            "Whether this process runs the worker that ingests files attached to vector stores. Jobs are claimed "
+            "safely across processes, so every process may run it; turn it off where only some should."
+        ),
+    )
+    vector_store_ingestion_concurrency: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=2,
+        ge=1,
+        le=32,
+        description="How many workers one process runs, each ingesting one file at a time.",
+    )
+    vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=1,
+        ge=0,
+        le=1024,
+        description=(
+            "How many files of one workspace may be ingested at once, across every process sharing the database, "
+            "before its other files wait behind other workspaces' waiting files. With no other workspace waiting, "
+            "free workers still take its files. 0 takes files purely by age. The default, 1, is below the default "
+            "concurrency of 2."
+        ),
+    )
+    vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=2.0,
+        ge=0.1,
+        le=300,
+        allow_inf_nan=False,
+        description="How long an idle worker waits before looking for a queued file again.",
+    )
+    vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=300,
+        ge=60,
+        le=86_400,
+        description=(
+            "How long a claimed file may go without its worker reporting before another worker takes it over, "
+            "as after a crash. The worker reports every third of this, stamped with its own clock, so the clocks "
+            "of every process sharing the database must agree to well within the other two thirds."
+        ),
+    )
+    vector_store_ingestion_job_timeout_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=1800,
+        ge=60,
+        le=86_400,
+        description=(
+            "The longest one attempt at ingesting a file may run. An attempt that runs over is stopped and "
+            "retried later, as a failure that may pass would be."
+        ),
+    )
+    vector_store_ingestion_max_attempts: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description=(
+            "How many times a file is tried, with growing waits between tries, before it fails. A refusal that "
+            "retrying cannot change, such as a budget, fails it at once."
+        ),
+    )
+    vector_store_ingestion_kept_chunks_days: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=7,
+        ge=1,
+        le=365,
+        description=(
+            "How many days the chunks already embedded are kept for a file that failed on something that may pass, "
+            "so that attaching it again can carry on after them. A file whose worker died on its last try, or whose "
+            "last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker "
+            "deletes them; with ingestion off in every process, they stay."
+        ),
+    )
+    vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=64 * 1024 * 1024,
+        ge=1,
+        # A file is read into memory whole.
+        le=1024 * 1024 * 1024,
+        description="The largest file a vector store ingests. A larger one fails as invalid_file.",
+    )
+    vector_store_ingestion_max_chunks_per_file: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=20_000,
+        ge=1,
+        # Above what the most text read from one file makes at the smallest chunk size.
+        le=200_000,
+        description=(
+            "The most chunks one file may make, which bounds what one file can cost in embeddings. A file over it "
+            "fails as invalid_file before anything is embedded."
+        ),
+    )
+    vector_store_ingestion_embedding_batch: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=64,
+        ge=1,
+        le=2048,
+        description=(
+            "How many chunks go in one embedding call, each call billed and recorded as one embeddings request. A "
+            "batch the model refuses as too long is sent again in parts, each its own call."
+        ),
+    )
+
     @field_validator("vector_store_database_url")
     @classmethod
     def _base_url_only(cls, value: str | None) -> str | None:
-        """A whole base URL, checked here so a bad one stops the start rather than failing a request.
-
-        A private host and a path prefix are fine: the operator chose them.
-        """
         if value is None:
             return None
         try:

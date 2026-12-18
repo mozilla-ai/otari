@@ -16,7 +16,7 @@ from gateway.services.organizations import InvitationMailLimit
 from gateway.services.organizations._claimed_domains import ClaimedDomain, proven_domains
 from gateway.services.tenancy.organization_service import InvitationClaimSettings, _invitation_outcome
 from gateway.services.tenancy.verification_email import render_verification_email
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 _DEPLOYMENTS = [
     InvitationClaimSettings(terms_url=None, sign_in_providers=providers, can_deliver_links=can_deliver_links)
@@ -75,7 +75,7 @@ def _issuer_of(length: int) -> str:
     ],
 )
 def test_only_an_ip_address_is_stored(seen: str | None, stored: str | None) -> None:
-    assert SignupOrigin(client_ip=seen).stored_ip == stored
+    assert ClientOrigin(client_ip=seen).stored_ip == stored
 
 
 @pytest.mark.parametrize(
@@ -210,42 +210,20 @@ def test_oidc_connection_request_carries_no_sign_in_setting() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invitation_mail_limit_bounds_an_address_across_organizations() -> None:
-    limit = InvitationMailLimit(InMemoryRateLimitStore(), per_organization=None, per_address=2)
+async def test_invitation_mail_limit_bounds_each_address_on_its_own() -> None:
+    limit = InvitationMailLimit(InMemoryRateLimitStore(), per_address=2)
 
-    assert await limit.admit(uuid.uuid4(), "ada@example.com")
-    assert await limit.admit(uuid.uuid4(), "ada@example.com")
-    assert not await limit.admit(uuid.uuid4(), "ada@example.com")
-    assert await limit.admit(uuid.uuid4(), "bob@example.com")
-
-
-@pytest.mark.asyncio
-async def test_invitation_mail_limit_bounds_an_organization_across_addresses() -> None:
-    organization = uuid.uuid4()
-    limit = InvitationMailLimit(InMemoryRateLimitStore(), per_organization=2, per_address=None)
-
-    assert await limit.admit(organization, "a@example.com")
-    assert await limit.admit(organization, "b@example.com")
-    assert not await limit.admit(organization, "c@example.com")
-    assert await limit.admit(uuid.uuid4(), "c@example.com")
+    assert await limit.admit("ada@example.com")
+    assert await limit.admit("ada@example.com")
+    assert not await limit.admit("ada@example.com")
+    assert await limit.admit("bob@example.com")
 
 
 @pytest.mark.asyncio
-async def test_invitation_mail_refusal_by_org_limit_does_not_spend_address() -> None:
-    full = uuid.uuid4()
-    limit = InvitationMailLimit(InMemoryRateLimitStore(), per_organization=1, per_address=1)
-    assert await limit.admit(full, "a@example.com")
-
-    assert not await limit.admit(full, "b@example.com")
-    assert await limit.admit(uuid.uuid4(), "b@example.com")
-
-
-@pytest.mark.asyncio
-async def test_invitation_mail_no_store_or_no_limits_admits_everything() -> None:
-    organization = uuid.uuid4()
-    unbound = InvitationMailLimit(None, per_organization=1, per_address=1)
-    disabled = InvitationMailLimit(InMemoryRateLimitStore(), per_organization=None, per_address=None)
+async def test_invitation_mail_no_store_or_no_limit_admits_everything() -> None:
+    unbound = InvitationMailLimit(None, per_address=1)
+    disabled = InvitationMailLimit(InMemoryRateLimitStore(), per_address=None)
 
     for _ in range(3):
-        assert await unbound.admit(organization, "a@example.com")
-        assert await disabled.admit(organization, "a@example.com")
+        assert await unbound.admit("a@example.com")
+        assert await disabled.admit("a@example.com")

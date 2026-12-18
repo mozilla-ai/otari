@@ -476,7 +476,14 @@ def test_a_trace_read_shows_each_billed_search_its_settled_rate(
     spans = read.json()["spans"]
     [model] = [span for span in spans if span["kind"] == "llm"]
     assert model["search_charge_lines"] == [
-        {"label": f"{provider_case}:web_search", "units": 2, "cost": pytest.approx(0.02), "per": "search"}
+        {
+            "label": f"{provider_case}:web_search",
+            "units": 2,
+            "cost": pytest.approx(0.02),
+            "per": "search",
+            "rate_priced": True,
+            "estimate": False,
+        }
     ]
     expected = (
         {"amount": pytest.approx(0.01), "label": "anthropic:web_search", "basis": "settled_rate"}
@@ -718,7 +725,8 @@ def _anthropic_reply(identity: str, *, gateway: bool = False) -> MessageResponse
 def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
     adapter: TypeAdapter[MessageStreamEvent] = TypeAdapter(MessageStreamEvent)
     start = reply.model_dump()
-    start.update(content=[], stop_reason=None)
+    # Anthropic names the container on message_delta, never on message_start.
+    start.update(content=[], stop_reason=None, container=None)
     start["usage"]["output_tokens"] = 0
     events: list[dict[str, Any]] = [{"type": "message_start", "message": start}]
     for index, block in enumerate(reply.content):
@@ -750,7 +758,11 @@ def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
         [
             {
                 "type": "message_delta",
-                "delta": {"stop_reason": reply.stop_reason, "stop_sequence": None},
+                "delta": {
+                    "stop_reason": reply.stop_reason,
+                    "stop_sequence": None,
+                    "container": reply.container.model_dump() if reply.container is not None else None,
+                },
                 "usage": {"output_tokens": 5},
             },
             {"type": "message_stop", "message": reply.model_dump()},
@@ -1389,3 +1401,282 @@ def test_erasure_generation_refuses_content_from_an_in_flight_native_capture(
     spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 3)
     [native] = [span for span in spans if span.tool_type == "provider"]
     assert native.content_sealed is None
+
+
+def _anthropic_fetch_reply() -> MessageResponse:
+    data = _message().model_dump()
+    data.update(id="message-fetch", model="claude-3-5-sonnet")
+    content = json.loads(
+        (Path(__file__).parents[1] / "fixtures/native_tools/anthropic/web_fetch_response.json").read_text()
+    )["content"]
+    data["content"] = [*content, {"type": "text", "text": "hi"}]
+    data["usage"]["server_tool_use"] = {"web_search_requests": 0, "web_fetch_requests": 1}
+    return MessageResponse.model_validate(data)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_anthropic_messages_fetch_is_one_provider_node_with_no_search_charge(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    model_name = "anthropic:claude-3-5-sonnet"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        ("anthropic:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "fetch-node"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    reply = _anthropic_fetch_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[Any]:
+                for event in _anthropic_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["messages"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name, "stream": streamed},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 2)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    [fetch] = [span for span in spans if span["tool_type"] == "provider"]
+    assert (fetch["tool_name"], fetch["provider"], fetch["outcome"], fetch["parent_span_id"]) == (
+        "web_fetch",
+        "anthropic",
+        "ok",
+        model["span_id"],
+    )
+    assert fetch["search_charge"] is None
+    assert model["search_charge_lines"] == []
+    assert "discard-this-fixture" not in read.text
+
+
+def _anthropic_code_reply() -> MessageResponse:
+    data = _message().model_dump()
+    data.update(id="message-code", model="claude-3-5-sonnet")
+    fixtures = Path(__file__).parents[1] / "fixtures/native_tools/anthropic"
+    content = [
+        block
+        for name in ("code_execution_response.json", "text_editor_code_execution_response.json")
+        for block in json.loads((fixtures / name).read_text())["content"]
+    ]
+    data["content"] = [*content, {"type": "text", "text": "hi"}]
+    data["container"] = {"id": "container_fixture", "expires_at": "2026-12-16T14:00:00Z"}
+    return MessageResponse.model_validate(data)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("session_rate", [0.004, 0.0])
+def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_charge(
+    session_rate: float,
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    model_name = "anthropic:claude-3-5-sonnet"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        ("anthropic:code_execution", {"rates": {"text": {"input": {"price": session_rate, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "code-node"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    reply = _anthropic_code_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[Any]:
+                for event in _anthropic_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["messages"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name, "stream": streamed},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 5)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    runs = [span for span in spans if span["tool_type"] == "provider"]
+    assert sorted((span["tool_name"], span["outcome"]) for span in runs) == [
+        ("bash_code_execution", "ok"),
+        *[("text_editor_code_execution", "ok")] * 3,
+    ]
+    assert all(span["provider"] == "anthropic" and span["parent_span_id"] == model["span_id"] for span in runs)
+    # The container session is billed once, on the model request, never shared out over the runs.
+    assert all(span["search_charge"] is None for span in runs)
+    assert model["search_charge_lines"] == [
+        {
+            "label": "anthropic:code_execution",
+            "units": 1,
+            "cost": pytest.approx(session_rate),
+            "per": "session",
+            "rate_priced": True,
+            "estimate": True,
+        }
+    ]
+    assert "discard-this-fixture" not in read.text
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("executor", ["auto", "provider"])
+def test_responses_forwards_anthropic_code_execution_and_traces_each_run_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+    executor: str,
+) -> None:
+    from anthropic.resources.messages import AsyncMessages
+    from anthropic.types import Message
+
+    from gateway.services.pricing_service import configure_default_pricing
+
+    configure_default_pricing(True)
+    tool = {"type": "code_execution_20250825", "name": "code_execution"}
+    reply = _anthropic_code_reply()
+    calls: list[dict[str, Any]] = []
+
+    async def create(_self: Any, **kwargs: Any) -> Message:
+        calls.append(kwargs)
+        return Message.model_validate(reply.model_dump())
+
+    @asynccontextmanager
+    async def stream_messages(_self: Any, **kwargs: Any) -> AsyncIterator[AsyncIterator[MessageStreamEvent]]:
+        calls.append(kwargs)
+
+        async def events() -> AsyncIterator[MessageStreamEvent]:
+            for event in _anthropic_events(reply):
+                yield event
+
+        yield events()
+
+    path, _, body = _FAILING_ENDPOINTS["responses"]
+    with (
+        patch.object(AsyncMessages, "create", new=create),
+        patch.object(AsyncMessages, "stream", new=stream_messages),
+    ):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed, "tools": [tool]},
+            headers={**api_key_header, "Otari-Code-Execution": executor},
+        )
+    assert response.status_code == 200, response.text
+    assert [call["tools"] for call in calls] == [[tool]]
+    if streamed:
+        assert "response.completed" in response.text
+    else:
+        assert response.json()["output"][0]["content"][0]["text"] == "hi"
+    assert "function_call" not in response.text
+    spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 5)
+    [model] = [span for span in spans if span.kind == "llm"]
+    runs = [span for span in spans if span.tool_type == "provider"]
+    assert sorted(span.tool_name or "" for span in runs) == ["bash_code_execution", *["text_editor_code_execution"] * 3]
+    assert all(span.parent_span_id == model.span_id and span.provider == "anthropic" for span in runs)
+
+
+def _openai_code_reply() -> Response:
+    data = _responses_reply().model_dump()
+    [native] = json.loads(
+        (Path(__file__).parents[1] / "fixtures/native_tools/openai/code_interpreter_response.json").read_text()
+    )["output"]
+    message = {
+        "type": "message",
+        "id": "message-code",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "hi", "annotations": []}],
+    }
+    return Response.model_validate({**data, "id": "response-code", "model": "gpt-4o-mini", "output": [native, message]})
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_openai_code_interpreter_is_one_provider_node_on_responses(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    reply = _openai_code_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[ResponseStreamEvent]:
+                for event in _openai_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["responses"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": "openai:gpt-4o-mini", "stream": streamed},
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 3)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    [run] = [span for span in spans if span["tool_type"] == "provider"]
+    assert (run["tool_name"], run["provider"], run["outcome"], run["parent_span_id"]) == (
+        "code_interpreter",
+        "openai",
+        "ok",
+        model["span_id"],
+    )
+    assert run["search_charge"] is None
+    assert "discard-this-fixture" not in read.text

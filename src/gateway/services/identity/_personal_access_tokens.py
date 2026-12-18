@@ -1,5 +1,3 @@
-"""Personal access tokens: a person's own read-only credential for one organization's management API."""
-
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -22,13 +20,16 @@ from gateway.exceptions.identity_exceptions import (
 )
 from gateway.models.identity import MAX_ACCESS_TOKEN_NAME_LENGTH, PersonalAccessToken
 from gateway.models.tenancy import User
-from gateway.repositories.identity import DashboardSessionRepository, PersonalAccessTokenRepository
+from gateway.repositories.identity import (
+    DashboardSessionRepository,
+    OAuthIdentityLinkRepository,
+    PersonalAccessTokenRepository,
+)
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
 from gateway.services.identity._blocklist import EmailBlocklist
 
-# A ceiling on a table a signed-in caller writes in a loop they control. Ended tokens do not count.
+# A ceiling on a table a signed-in caller writes in a loop they control; ended tokens do not count.
 MAX_PERSONAL_ACCESS_TOKENS = 50
-# How long an MCP client's access token lasts before its refresh token renews it.
 MCP_ACCESS_TOKEN_LIFETIME = timedelta(hours=1)
 # How stale ``last_used_at`` may get before a request writes it again, so a busy
 # agent does not turn every read into a write.
@@ -37,8 +38,6 @@ _TOUCH_INTERVAL = timedelta(minutes=1)
 
 @dataclass(frozen=True)
 class McpSignIn:
-    """What an MCP client is handed when it signs in or renews: a short-lived token and its renewal."""
-
     access_token: str
     refresh_token: str
     expires_in: int
@@ -53,27 +52,19 @@ class PersonalAccessTokenService:
         sessions: DashboardSessionRepository,
         members: OrganizationMemberRepository,
         blocklist: EmailBlocklist,
+        links: OAuthIdentityLinkRepository,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.uow, self.tokens, self.users = uow, tokens, users
-        self.sessions, self.members, self.blocklist = sessions, members, blocklist
+        self.sessions, self.members, self.blocklist, self.links = sessions, members, blocklist, links
         self.clock = clock
 
     async def create(
         self, user: User, *, name: str, lifetime: timedelta, session_token: str | None = None
     ) -> tuple[PersonalAccessToken, str]:
-        """Mint a token that reads the organization the person is acting in now. Returned once, never stored.
-
-        ``session_token`` is the dashboard session the request authenticated with, re-read here
-        because every event that ends an account's tokens also ends its sessions: a session that is
-        gone by the time this commits means the token is one the cleanup meant to prevent.
-
-        Raises:
-            PersonalAccessTokenBlockedError: the account's address is blocked.
-            PersonalAccessTokenLimitReachedError: the account already holds the most it may.
-            PersonalAccessTokenNoOrganizationError: the account is acting in no organization.
-            PersonalAccessTokenSessionEndedError: the account or the session asking ended meanwhile.
+        """session_token is re-read: events that end an account's tokens also end its sessions, so a
+        gone session means the token must not be minted.
         """
         token = PERSONAL_ACCESS_TOKEN_PREFIX + generate_token()
         now = self.clock()
@@ -100,6 +91,17 @@ class PersonalAccessTokenService:
             )
         return row, token
 
+    async def owner_blocked(self, user_id: uuid.UUID) -> bool:
+        """Ask before any lock on the account, inside the block that signs it in: a block holds the
+        blocklist lock exclusive while it locks accounts, and commits either before the addresses
+        are read or after the sign-in, deleting its token. Every address a block matches is read.
+        """
+        async with self.uow:
+            await self.blocklist.hold()
+            email = await self.users.email_of(user_id)
+            addresses = {address for address in (email, *await self.links.asserted_addresses_of(user_id)) if address}
+            return bool(await self.blocklist.blocked_among(addresses))
+
     async def sign_in_client(
         self,
         user_id: uuid.UUID,
@@ -109,11 +111,6 @@ class PersonalAccessTokenService:
         name: str,
         lifetime: timedelta,
     ) -> McpSignIn | None:
-        """Start an MCP client's sign-in for the account by its ID, or None where it is gone or deactivated.
-
-        Raises:
-            PersonalAccessTokenLimitReachedError: the account already holds the most it may.
-        """
         access, refresh = MCP_ACCESS_TOKEN_PREFIX + generate_token(), MCP_REFRESH_TOKEN_PREFIX + generate_token()
         now = self.clock()
         async with self.uow:
@@ -138,10 +135,8 @@ class PersonalAccessTokenService:
         return McpSignIn(access, refresh, int((access_expires_at - now).total_seconds()))
 
     async def renew(self, client_id: str, refresh_token: str) -> McpSignIn | None:
-        """Rotate a sign-in's tokens, or None where the refresh token renews nothing.
-
-        A refresh token already rotated out ends its sign-in: only a copy someone else kept would
-        still be in use (OAuth 2.0 Security BCP, section 4.14).
+        """A refresh token already rotated out ends its sign-in: only a copy someone else kept would
+        still be in use (OAuth 2.0 Security BCP, 4.14).
         """
         now = self.clock()
         presented = hash_token(refresh_token)
@@ -150,12 +145,14 @@ class PersonalAccessTokenService:
             row = await self.tokens.find_by_refresh_hash_locked(presented)
             if row is None:
                 await self.tokens.delete_by_previous_refresh_hash(presented)
+                await self.tokens.delete_sign_in_for_retired_refresh(presented)
                 return None
             if row.client_id != client_id or row.expires_at is None or row.expires_at <= now:
                 return None
             if await self._live_owner(row) is None:
                 return None
             access_expires_at = min(now + MCP_ACCESS_TOKEN_LIFETIME, row.expires_at)
+            await self.tokens.retire_refresh_hashes(row.id, presented, row.previous_refresh_token_hash)
             await self.tokens.rotate(
                 row.id,
                 token_hash=hash_token(access),
@@ -167,10 +164,8 @@ class PersonalAccessTokenService:
         return McpSignIn(access, refresh, int((access_expires_at - now).total_seconds()))
 
     async def _make_room(self, user_id: uuid.UUID, now: datetime) -> User | None:
-        """Lock the account, clear its ended tokens, and refuse where it holds the most it may.
-
-        The lock is what makes the count mean anything: it is held until the block commits, so a
-        second create counts what the first one inserted.
+        """The lock is held until the block commits, so a second create counts what the first
+        inserted.
         """
         owner = await self.users.get_locked(user_id)
         await self.tokens.delete_expired_for_user(user_id, now)
@@ -179,12 +174,8 @@ class PersonalAccessTokenService:
         return owner
 
     async def _live_owner(self, token: PersonalAccessToken) -> User | None:
-        """The token's account, or None where it is gone, deactivated or no longer a member of the token's organization.
-
-        The binding is the token's organization, put on the account for the request only. Every
-        read resolves its organization from that pointer and falls back to another organization
-        when the membership behind it is gone, so the membership is checked here rather than left
-        to the read: a token reads one organization, and stops when that membership does.
+        """Reads fall back to another organization when the token's membership is gone, so the
+        membership is checked here: a token reads one organization.
         """
         if token.organization_id is None:
             return None
@@ -195,31 +186,20 @@ class PersonalAccessTokenService:
         return owner if membership is not None else None
 
     async def list(self, user: User) -> Sequence[PersonalAccessToken]:
-        """The account's own tokens and MCP sign-ins, newest first."""
         async with self.uow:
             return await self.tokens.list_for_user(user.id)
 
     async def revoke(self, user: User, token_id: uuid.UUID) -> None:
-        """Delete one of the account's tokens.
-
-        Raises:
-            PersonalAccessTokenNotFoundError: the account holds no token by that ID.
-        """
         async with self.uow:
             if not await self.tokens.delete_for_user(user.id, token_id):
                 raise PersonalAccessTokenNotFoundError(token_id)
 
     async def revoke_presented(self, token: str) -> None:
-        """Delete the token presented, or the sign-in a refresh token renews; an unknown token is a no-op."""
         async with self.uow:
             await self.tokens.delete_by_hash(hash_token(token))
 
     async def authenticate(self, token: str) -> User | None:
-        """The account a live token speaks for, acting in the token's organization, or None.
-
-        A deactivated account's tokens resolve to nothing, as its dashboard sessions do,
-        so deactivating someone ends their agents' access at once.
-        """
+        """A deactivated account's tokens resolve to nothing, as its dashboard sessions do."""
         now = self.clock()
         async with self.uow:
             row = await self.tokens.find_by_hash(hash_token(token))

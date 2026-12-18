@@ -1,20 +1,5 @@
-"""Relay a client's encrypted Tinfoil request to the enclave, reading only its headers and trailers.
-
-The client attests the enclave itself and encrypts the request body to the
-enclave's attested key (EHBP, the Encrypted HTTP Body Protocol), so this relay
-holds nothing that decrypts a prompt or a completion. It swaps the caller's
-credential for the deployment's Tinfoil key, and reads the model from
-``X-Tinfoil-Model`` and the usage from ``X-Tinfoil-Usage-Metrics``, both of
-which Tinfoil sends in plaintext for a proxy to meter on. The enclave refuses a
-request whose model header disagrees with its body, so the header can be priced.
-
-Before the key goes down a connection, the TLS key the server presented must be
-the one a verified attestation names for that host, so the key reaches only an
-attested enclave, and the response carries that attestation for the usage row.
-
-A streamed response reports its usage in an HTTP trailer, after the last body
-byte. httpx reads trailers off the wire and discards them, so the upstream leg
-speaks HTTP/1.1 through h11, which hands them over.
+"""httpx discards HTTP trailers, and a streamed response reports usage in one, so the upstream leg
+speaks HTTP/1.1 through h11.
 """
 
 from __future__ import annotations
@@ -45,15 +30,12 @@ from gateway.services.providers._tinfoil_enclave import (
 )
 
 
-class TinfoilRelayError(Exception):
-    """The enclave could not be reached, or it broke off its response."""
+class TinfoilRelayError(Exception): ...
 
 
 class TinfoilAnswerLostError(TinfoilRelayError):
-    """The enclave received the whole request, and no answer to it arrived.
-
-    Unlike a request that never reached it, this one may have been served and
-    billed to the deployment, so it is charged rather than refunded.
+    """Unlike a request that never reached the enclave, this one may have been served and billed, so
+    it is charged rather than refunded.
     """
 
     def __init__(self, message: str, *, enclave: EnclaveEvidence) -> None:
@@ -61,20 +43,16 @@ class TinfoilAnswerLostError(TinfoilRelayError):
         self.enclave = enclave
 
 
-class TinfoilEnclaveUnverifiedError(TinfoilRelayError):
-    """The server could not be verified as an attested enclave, so nothing was sent to it."""
+class TinfoilEnclaveUnverifiedError(TinfoilRelayError): ...
 
 
-class TinfoilAttestationQuestionError(Exception):
-    """A client asked for the bundle of an enclave or repository this relay does not vouch for."""
+class TinfoilAttestationQuestionError(Exception): ...
 
 
 @dataclass(frozen=True)
 class TinfoilUsage:
-    """What ``X-Tinfoil-Usage-Metrics`` reports about one request.
-
-    Tinfoil writes it as ``key=value`` pairs, may add keys between existing
-    ones, and leaves out a key it has nothing for, so it is read as a map.
+    """Tinfoil may add keys between existing ones and leaves out a key it has nothing for, so it is
+    read as a map.
     """
 
     HEADER = "X-Tinfoil-Usage-Metrics"
@@ -90,7 +68,6 @@ class TinfoilUsage:
 
     @classmethod
     def parse(cls, value: str | None) -> TinfoilUsage | None:
-        """Read a usage header, or ``None`` when it is absent or does not report tokens."""
         if not value:
             return None
         fields: dict[str, str] = {}
@@ -142,15 +119,8 @@ def _dollars(value: str | None) -> Decimal | None:
 
 @dataclass(frozen=True)
 class EnclaveOrigin:
-    """An enclave a client asked for in ``X-Tinfoil-Enclave-Url``, held to Tinfoil's inference routers.
-
-    The client names the enclave it attested, and the relay dials it with the
-    deployment's Tinfoil key, so the host is held to the routers Tinfoil lists
-    at ``https://atc.tinfoil.sh/routers`` (``inference.tinfoil.sh`` and
-    ``router-<n>.tinfoil.sh``) rather than to the whole domain: other names on
-    it are websites served by third parties, which must never see the key.
-    Only an https origin is accepted, with no credentials, no other port and
-    no path.
+    """The host is held to the routers Tinfoil lists, not the whole domain: other names on it are
+    third-party websites that must never see the key.
     """
 
     HEADER = "X-Tinfoil-Enclave-Url"
@@ -160,7 +130,6 @@ class EnclaveOrigin:
 
     @classmethod
     def parse(cls, value: str | None) -> EnclaveOrigin | None:
-        """The origin ``value`` names, or ``None`` when it is not a Tinfoil enclave this relay dials."""
         if not value:
             return None
         try:
@@ -190,8 +159,6 @@ class EnclaveOrigin:
 
 @dataclass
 class RelayedResponse:
-    """The enclave's answer: its status and headers now, its body as it arrives, its trailers once it ends."""
-
     status_code: int
     headers: list[tuple[str, str]]
     """Every header the enclave sent, lowercased names, for the caller to choose from."""
@@ -205,20 +172,17 @@ class RelayedResponse:
 
     @property
     def sealed(self) -> bool:
-        """Whether the enclave encrypted its answer to the client, which it marks with exactly one response nonce."""
         nonces = [value for name, value in self.headers if name == "ehbp-response-nonce"]
         return len(nonces) == 1 and bool(_RESPONSE_NONCE.fullmatch(nonces[0].strip()))
 
     @property
     def framed(self) -> bool:
-        """Whether the response said where it ends, with a length or chunked framing."""
         encoding = (self.header("transfer-encoding") or "").lower()
         return self.header("content-length") is not None or "chunked" in encoding
 
     writer: asyncio.StreamWriter | None = field(default=None, repr=False)
 
     async def aclose(self) -> None:
-        """Stop reading and close the connection, whether or not the body was ever read."""
         await self.body.aclose()
         if self.writer is not None:
             self.writer.close()
@@ -229,10 +193,8 @@ class RelayedResponse:
 
     @property
     def usage(self) -> TinfoilUsage | None:
-        """The usage the enclave reported, in a header for a whole response or a trailer for a stream.
-
-        Where it reported more than once and the reports differ, the largest is
-        taken, so a second report can never lower what a request is charged.
+        """Where reports differ the largest is taken, so a second report can never lower what a
+        request is charged.
         """
         name = TinfoilUsage.HEADER.lower()
         values = [value for key, value in self.headers if key == name]
@@ -243,33 +205,24 @@ class RelayedResponse:
 
 
 class TinfoilRelay:
-    """Sends one encrypted request to a Tinfoil enclave and streams its answer back, trailers included.
-
-    Each request opens its own connection and closes it at the end of the
-    response. ``port``, ``dial_address`` and ``ssl_context=False``, which dials
-    without TLS, exist for tests, which stand in a local enclave and a
-    ``verifier`` that vouches for it.
+    """``port``, ``dial_address`` and ``ssl_context=False`` exist for tests that stand in a local
+    enclave.
     """
 
     ATTESTATION_URL = "https://atc.tinfoil.sh/attestation"
-    # How long a request whose upload failed waits for an answer the server may have sent early.
     EARLY_ANSWER_SECONDS = 2.0
     API_PREFIX = "/v1/"
-    # A bundle is a few hundred KiB; anything far larger is not one.
     MAX_ATTESTATION_BYTES = 4 * 1024 * 1024
-    # Long enough that a burst of clients costs one upstream fetch, short enough that a client
-    # re-attesting after a key rotation is not handed the bundle it already rejected.
+    # Long enough that a burst of clients costs one fetch, short enough that a re-attesting client
+    # is not handed the bundle it rejected.
     ATTESTATION_CACHE_SECONDS = 10.0
     ATTESTATION_ERROR_CACHE_SECONDS = 5.0
-    # The only repository a client may name, the code Tinfoil's SDKs verify the router against.
     ATTESTATION_REPOS = frozenset({"tinfoilsh/confidential-model-router"})
     _ATTESTATION_CACHE_SIZE = 16
-    # At most this many fetches from Tinfoil per window for questions about a named enclave or
-    # repository. The default question is left out: its own cache already allows one per window,
-    # and it is the one an anonymous caller must not be able to crowd out.
+    # The default question is left out: its own cache already allows one per window, and an
+    # anonymous caller must not be able to crowd it out.
     ATTESTATION_FETCHES_PER_WINDOW = 20
     ATTESTATION_WINDOW_SECONDS = 10.0
-    # The routers Tinfoil publishes, the only enclaves a client may ask about by name.
     ROUTERS_URL = "https://atc.tinfoil.sh/routers"
     ROUTERS_CACHE_SECONDS = 300.0
     ROUTERS_ERROR_CACHE_SECONDS = 30.0
@@ -295,19 +248,16 @@ class TinfoilRelay:
         self._dial_address = dial_address
         self._attestation_client = attestation_client
         self._verifier = verifier or TinfoilEnclaveVerifier()
-        # Each bound to the event loop that made it, so they are made again on another.
         self._loop: asyncio.AbstractEventLoop | None = None
         self._own_client: httpx.AsyncClient | None = None
         self._attestations: OrderedDict[str, tuple[float, tuple[int, str | None, bytes]]] = OrderedDict()
         self._fetching: dict[str, asyncio.Future[tuple[int, str | None, bytes]]] = {}
         self._fetch_times: list[float] = []
-        # Until when the router list may be used, and the list; the last one fetched outlives a failed refresh.
         self._routers: tuple[float, frozenset[str] | None] = (0.0, None)
         self._routers_known: frozenset[str] | None = None
         self._routers_fetching: asyncio.Future[frozenset[str] | None] | None = None
 
     def configure(self, *, connect_timeout: float, read_timeout: float) -> None:
-        """Set how long a connection may take to open, and how long an enclave may go silent."""
         self._connect_timeout = connect_timeout
         self._read_timeout = read_timeout
 
@@ -320,16 +270,8 @@ class TinfoilRelay:
         *,
         deadline: float | None = None,
     ) -> RelayedResponse:
-        """POST ``body`` to ``path`` under the enclave's API and return once its response headers arrive.
-
-        ``deadline`` is the ``time.monotonic()`` by which the whole response must
-        have arrived; past it the body raises, so a stream cannot outlive the
-        budget hold it was admitted on.
-
-        Raises:
-            TinfoilEnclaveUnverifiedError: the server was not an attested enclave, and nothing was sent.
-            TinfoilAnswerLostError: the enclave received the request and no answer arrived.
-            TinfoilRelayError: the request never reached the enclave.
+        """Past ``deadline`` the body raises, so a stream cannot outlive the budget hold it was
+        admitted on.
         """
         try:
             reader, writer = await asyncio.wait_for(
@@ -382,9 +324,8 @@ class TinfoilRelay:
         reading: asyncio.Future[object] | None = None
         written = False
         try:
-            # Read while writing: a server may answer before it has read the whole body, refusing
-            # it early, and close, and that answer must be read before the reset that follows it.
-            # The read is waiting before the first byte goes out, so the answer wakes it on arrival.
+            # Read while writing: a server may answer before reading the whole body and close, and
+            # that answer must be read before the reset that follows.
             reading = asyncio.ensure_future(self._next_event(connection, reader, deadline))
             await asyncio.sleep(0)
             writer.writelines(framed)
@@ -429,7 +370,6 @@ class TinfoilRelay:
         return relayed
 
     async def _verified_enclave(self, origin: EnclaveOrigin, writer: asyncio.StreamWriter) -> EnclaveEvidence:
-        """The attestation naming the TLS key this connection's server presented, before anything is written."""
         ssl_object = writer.get_extra_info("ssl_object")
         certificate = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
         try:
@@ -496,24 +436,8 @@ class TinfoilRelay:
             connection.receive_data(data)
 
     async def attestation(self, request_body: bytes | None) -> tuple[int, str | None, bytes]:
-        """Fetch Tinfoil's attestation bundle for a client, which verifies it itself.
-
-        A bundle is public, and checked by the client against AMD's root and
-        Sigstore's trust anchor, so a relay can withhold one but not forge one.
-        A client asking for a specific enclave or repository POSTs a JSON body
-        naming them, and only an enclave this relay dials and a repository in
-        ``ATTESTATION_REPOS`` are asked about, so the questions are few and every
-        answer is cached: ``ATTESTATION_CACHE_SECONDS`` for a bundle,
-        ``ATTESTATION_ERROR_CACHE_SECONDS`` for a refusal, with one upstream
-        fetch at a time per question. An answer larger than
-        ``MAX_ATTESTATION_BYTES`` is refused.
-
-        An enclave is asked about only when it is on the router list Tinfoil
-        publishes, so a caller cannot spend the fetches on names nobody serves.
-
-        Raises:
-            TinfoilAttestationQuestionError: the client named another enclave or repository.
-            TinfoilRelayError: the bundle could not be fetched.
+        """A bundle is public and verified by the client against AMD's root and Sigstore, so a relay
+        can withhold one but not forge one.
         """
         payload = self._attestation_question(request_body)
         key = json.dumps(payload, sort_keys=True)
@@ -564,11 +488,6 @@ class TinfoilRelay:
             self._fetching.pop(key, None)
 
     async def _published_routers(self) -> frozenset[str] | None:
-        """The router hosts Tinfoil publishes, or ``None`` when no list has been fetched yet.
-
-        Fetched at most once per ``ROUTERS_CACHE_SECONDS``, one fetch at a time; a
-        failed refresh keeps the last list for ``ROUTERS_ERROR_CACHE_SECONDS``.
-        """
         if self._routers[0] > time.monotonic():
             return self._routers[1]
         if self._routers_fetching is not None:
@@ -609,11 +528,9 @@ class TinfoilRelay:
         return frozenset(origin.host for origin in hosts if origin is not None)
 
     def forget_attestations(self) -> None:
-        """Drop every cached bundle, as after an enclave's key rotated and its bundle changed with it."""
         self._attestations.clear()
 
     def _attestation_question(self, request_body: bytes | None) -> dict[str, str]:
-        """The enclave and repository a client asks about, normalized; refused unless this relay vouches for both."""
         if not request_body:
             return {}
         try:
@@ -642,7 +559,6 @@ class TinfoilRelay:
         return payload
 
     def _bind_loop(self) -> None:
-        """Start the cache's per-loop state again when called from another event loop."""
         loop = asyncio.get_running_loop()
         if self._loop is not loop:
             self._loop = loop
@@ -680,7 +596,6 @@ class TinfoilRelay:
 
 @functools.cache
 def _default_ssl_context() -> ssl.SSLContext:
-    """One verifying TLS context for every relay, since building one loads the CA store on the event loop."""
     return ssl.create_default_context()
 
 

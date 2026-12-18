@@ -74,6 +74,7 @@ import {
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
 type Cut = "keys" | "models" | "providers" | "tasks"
 
@@ -430,6 +431,7 @@ export function MemberHome({
             value={period}
             onChange={(next) => {
               refreshClock()
+              rememberPeriod(next)
               patch({ period: next })
             }}
           />

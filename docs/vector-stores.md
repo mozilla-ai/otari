@@ -11,13 +11,10 @@ Its bytes go only when the file sweep next runs after that, and with the sweep
 turned off they stay until an operator removes them (see
 [Files](files.md#configuration)).
 
-This page is the reference for the management API. Searching a store and the
-`file_search` tool are not available yet, and neither is ingestion: a file you
-attach is queued and stays `in_progress` until ingestion ships. The OpenAI
-SDKs' polling helpers for a store's files (`vector_stores.files.create_and_poll`
-and `upload_and_poll`) reach the routes below but wait for a file to finish, so
-they will not return until then. File batches (`vector_stores.file_batches` and
-its helpers) are not served: attach files one at a time.
+This page is the reference for the management API and for how attached files
+are ingested. Searching a store and the `file_search` tool are not available
+yet. File batches (`vector_stores.file_batches` and its helpers) are not
+served: attach files one at a time.
 
 ## Supported databases
 
@@ -28,7 +25,8 @@ Qdrant 1.20 or later.
 ## Connect your database
 
 Each workspace has one vector database connection. A workspace owner or admin
-sets it from a dashboard session or with the master key:
+sets it from a dashboard session or with the master key, [within its
+reach](#what-the-master-key-reaches):
 
 ```bash
 curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-database \
@@ -125,8 +123,9 @@ keep a database's address and contents together when you move it.
 
 The routes are OpenAI's and take an API key holding the `vector-stores:read` or
 `vector-stores:write` [scope](api-keys.md#scopes). Neither is in a new key's
-default scopes. A store belongs to the key's workspace, and the master key is
-refused because it names no workspace.
+default scopes. A store belongs to the key's workspace and, unless it is shared,
+to the person whose key created it (see [Who reaches a store](#who-reaches-a-store)).
+The master key is refused because it names no workspace.
 
 | Route | Scope |
 | --- | --- |
@@ -141,8 +140,9 @@ refused because it names no workspace.
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 
-The example below uploads a file and attaches it, so its key needs three scopes:
-`vector-stores:write`, `files:write` to upload, and `files:read` to attach.
+The example below uploads a file and attaches it, so its key needs four scopes:
+`vector-stores:write`, `files:write` to upload, and `files:read` and
+`inference:run` to attach.
 
 ```python
 from openai import OpenAI
@@ -158,6 +158,130 @@ off answers 404 on all of them. Errors come back as `{"detail": "..."}`, as on
 the Files and Batches routes, rather than OpenAI's `{"error": {...}}`; OpenAI's
 SDKs still raise the matching exception from the status code.
 
+### Who reaches a store
+
+A new store is private to the person who created it: the user the creating key
+belongs to. Any of that person's keys in the workspace reaches it, given the
+scopes. To everyone else in the workspace a private store does not exist: every
+route above answers 404 for it, never 403, and lists leave it out.
+
+To share a store with the workspace, send `visibility` (an Otari addition to
+OpenAI's body) as `"workspace"` when creating it or in a later update. The
+store answers with `visibility` beside OpenAI's fields. With the OpenAI SDK:
+
+```python
+store = client.vector_stores.create(name="handbook", extra_body={"visibility": "workspace"})
+client.vector_stores.update(store.id, extra_body={"visibility": "private"})
+```
+
+A shared store works for every key of the workspace that holds the scopes: it
+can read the store, rename it, attach its own files, remove any file and delete
+the store. Attaching a file to a shared store shares that file's text with the
+workspace: search, once it is available, will hand its chunks back to anyone who
+reaches the store.
+
+Rules that go with it:
+
+- **Only the creator changes `visibility`.** Anyone else who reaches the store
+  (a colleague, on a shared one) may not change it: a request that would is
+  answered 403, and nothing in it is changed. Sending the visibility the store
+  already has changes nothing and is accepted from anyone.
+- **A store turns private only once all its files are the creator's.** While a
+  shared store holds a file someone else attached, making it private is
+  refused (409): that person could no longer see or remove their file. The
+  answer names up to five of those files and counts the rest. Remove them from
+  the store first (any key that reaches the store can), then make it private.
+  Your own files never stand in the way, even once deleted from the Files API;
+  someone else's deleted file still does, until it is removed from the store. A
+  removal that answered 502 because the database could not be reached has not
+  finished, so it still counts: repeat it once the database answers, and the
+  store can then turn private.
+  If a colleague's removal of one of your own files has not finished, the store
+  can still turn private, but they can then no longer repeat it. Repeat it
+  yourself.
+- **A store being deleted keeps its visibility.** If a delete answered 502, a
+  change of visibility is refused (409) until the same delete is made again and
+  finishes, so whoever started it can still finish it.
+- **Stores made before stores recorded their creator are shared.** They have no
+  creator, so nobody can make them private. Create a new store to get a private
+  one.
+- **Keys minted with the master key without a `user_id`** all belong to one
+  shared user, so they reach each other's private stores, as they already
+  share files and budget. Name a `user_id` when minting a key to keep its
+  stores apart.
+- **A service key minted in the dashboard** belongs to a user of its own, not to
+  the person who minted it. The private stores it creates are reached by that key
+  alone, so share the ones people need too.
+
+Privacy here is between the members of a workspace, and from its owners and
+admins in the dashboard. It is not privacy from the people who run things:
+
+- Whoever manages the workspace's vector database holds its credentials and can
+  read every chunk there directly, private stores' included. On the deployment's
+  own database, that is the operator.
+- Whoever holds the master key can, [within its
+  reach](#what-the-master-key-reaches), mint a key for the creator of a private
+  store and read it with that key. Elsewhere that is refused, but they also
+  administer every account, password links included, so do not count on it to keep
+  a private store from them.
+
+A workspace's owners and admins can see that every store exists and delete or
+forget any of them, from a dashboard session or, [within its
+reach](#what-the-master-key-reaches), with the master key. These routes show
+nothing of a private store's files or search:
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
+| `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
+| `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
+
+An ordinary member gets 403 on all three, and someone who cannot see the
+workspace gets 404. A manager removed or demoted while a delete or forget is
+starting gets 403, and nothing is changed. None of these answers says whether the
+store exists. An owner's or admin's own API key is a
+key like any other: it reaches shared stores and its user's private ones, not a
+colleague's. These three routes work with `files_api_enabled` off too, so stores
+can still be cleaned up when no key reaches them. A store's visibility does not change
+what a connection change counts: moving or deleting the workspace's connection
+is refused while any store, private or shared, is on it.
+
+When the creator leaves:
+
+- **Removed from the workspace** (or from its organization): their keys there
+  are switched off, which fails any file of theirs still waiting to be
+  ingested, and their private stores stay private to them, reached by
+  no key while they are away and again if they come back with a key. A
+  workspace owner or admin can delete or forget them meanwhile.
+- **Account deleted**: a private store stays private with no creator
+  (`created_by` becomes null), so no key reaches it. A workspace owner or admin
+  can still list it, delete it or forget it, and its chunks stay in the database
+  until one of them deletes it. If nobody else was active in the organization,
+  nobody is left to do that: the chunks stay until someone removes them in the
+  vector database directly. So if you are alone in your organization, delete your
+  stores before your account. Shared stores stay shared. The records of their
+  forgotten stores lose their creator the same way. The person's files are deleted, and any still waiting to be ingested fails. The
+  deletion waits its turn for each store it clears, so ingestion into a busy
+  one can delay it, and other changes to the person's organizations and
+  workspaces wait with it, each wait bounded by `db_command_timeout` and
+  `db_statement_timeout_ms`.
+- **User deleted with `DELETE /api/v1/users/{user_id}`** (the API's users, not
+  a sign-in account): that is a soft delete. The user's keys are switched off,
+  so nothing reaches their private stores, and the stores still name them in
+  `created_by`. Recreating a user with the same id (`POST /api/v1/users`)
+  brings that user back: once one of their keys is switched on again, or a new
+  one is minted for that id, it reaches their private stores and files again.
+  Reuse a deleted id only for the same person. A workspace owner or admin can
+  delete or forget the stores meanwhile.
+
+#### What the master key reaches
+
+On a workspace's routes the master key acts as the [bootstrap
+operator](sign-in.md#the-bootstrap-operator)'s account, in that account's active
+organization. It manages vector stores and their database there only where that
+account is an owner or admin: as a plain member it gets 403. A workspace of any
+other organization answers 404, when minting a key for it too.
+
 ### The embedding model
 
 A store is pinned to one embedding model when it is created. Otari reads it
@@ -172,6 +296,27 @@ With none of them, creation is refused (400). The store answers with
 change either later is refused (400): the stored vectors were made by that
 model. Create a new store to use another one.
 
+The name can be an alias, a routing policy or a catalog id, which an operator
+may later point at another model. Ingestion resolves the name as the attaching
+key's embeddings call would, and pins the model it reached once that model has
+embedded a first batch of the right dimension, before anything is written. A
+name that first reaches a model that cannot embed (a chat model, say) fails the
+file and pins nothing, so once it is fixed the next file uses it. Every
+embedding call after the pin uses the pinned model, so a store never holds
+vectors of two models, and search will embed its queries with it too. The
+store's name for the model is not read again: pointing an alias elsewhere
+changes nothing for a store that is pinned. What is checked, at the start of
+each attempt and at each embedding call, is that the pinned provider instance
+and model still resolve on the deployment. A store not pinned yet holds no
+chunks.
+
+If the pinned model stops resolving (its provider instance removed, say), files
+fail with a message naming the store's model, and attaching one again answers
+409; once the model is configured again, remove the file and attach it anew. A
+file that has not started fails before anything is embedded. One part way
+through was already billed for the batches embedded before, and Otari tries to
+delete its chunks.
+
 A default model and its dimension go together. A `PATCH` that changes
 `default_embedding_model` without sending `default_embedding_dimension` clears
 the dimension, since the old one was the old model's; send both to keep it
@@ -181,10 +326,21 @@ sets both from its body. On the deployment, change or unset
 
 When the dimension is known (`embedding_dimension` in the request, or the
 default that goes with the default model), the store's collection is created in
-your database straight away, named `otari_<store id>_v1`. The number is the
-index version, so a later re-index can build its collection beside the one in
-use. When the dimension is not known, the collection is created once the first
-file is ingested.
+your database straight away, named `otari_<store id>_v1`. An
+`embedding_dimension` named in the request is also asked of the model on every
+embedding call (`dimensions`), for a model that makes vectors of several sizes;
+a model that does not take that parameter fails each file once, saying so.
+Create such a store without `embedding_dimension`. A dimension taken from a
+default, or from the first file, is only checked against the vectors. A store
+created before the version that adds ingestion, with an explicit
+`embedding_dimension`, is treated as if the dimension came from a default (the
+request was not stored), so its model is not asked for it: if that model's
+default size differs, files fail with a dimension mismatch. Create the store
+again to fix it. The number is the index version, so a later re-index can build
+its collection beside the one in use. When the dimension is not known, the
+collection is created once the first file is ingested. A file whose vectors are
+wider than the database holds (65,536 dimensions on Qdrant) fails, and leaves
+the store unpinned and without a collection.
 
 If creating a store fails once its collection exists (the workspace's
 connection changing meanwhile, which answers 409, a failure saving the store, or
@@ -204,12 +360,30 @@ it left and its workspace:
 
 ### Files
 
-Attaching a file needs a file the Files API serves to the same key, in the same
-workspace, and a key that also holds `files:read` (403 otherwise), since a
-store's search hands the file's text back. The same goes for `file_ids` when
-creating a store. The file is recorded as `in_progress` and queued for
-ingestion. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
-them.
+Attaching a file needs a store the key reaches, a file the Files API serves to
+the same key, in the same workspace, and a key that also holds `files:read`,
+since searching a store will
+hand the file's text back, and `inference:run`, since the file is embedded on
+its behalf (403 without either). The same goes for `file_ids` when creating a
+store. The file is recorded as `in_progress` and queued for ingestion, and
+turns `completed` or `failed` once a worker has read it (see
+[Ingestion](#ingestion)). The OpenAI SDKs' polling helpers for a store's files
+(`vector_stores.files.create_and_poll` and `upload_and_poll`) wait for that and
+return. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
+them. An attribute value that is `NaN` or infinite is refused (422).
+
+Replacing a file's attributes changes Otari's record of the file, not its
+chunks. Each chunk in your database carries the attributes the file had when
+the attempt that wrote it started. Replaced while the file waits in the queue,
+the new ones are used. Replaced during an attempt, or once the file is
+`completed`, they stay out of the chunks. Replaced between two tries, or before
+a failed file is resumed, they make the next attempt start over from the first
+chunk, embedding and billing every chunk again. To put new attributes on the
+chunks of a completed file, remove it from the store and attach it again.
+
+Deleting a file through the Files API, letting it expire, or deleting the
+account that uploaded it does not yet remove its chunks from your vector
+database: remove the file from each store it is attached to first.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -218,20 +392,41 @@ OpenAI's sizes.
 
 ### Deleting
 
-Deleting a file from a store deletes its chunks in your database first, by
-filtering on the file's id where the database can and by the recorded chunk ids
-where it cannot. Deleting a store drops its whole collection. Only once the
-database has answered does Otari drop its own records.
+Deleting a file from a store, or the store, first marks it as being deleted
+and stops its ingestion: a worker checks for that mark before each write, and
+sends nothing more once it finds it. The delete goes ahead at once. It deletes the file's chunks, by
+filtering on the file's id and the generations it was ingested under where the
+database can, and by every chunk id Otari recorded for the file where it
+cannot, or drops the store's whole collection. Only once the database has
+answered does Otari drop its own records.
+
+A write can still land after the delete: one a worker had already sent, or one
+whose check passed just before the mark and that it sends just after. Otari
+cannot stop either. So every delete that
+succeeds, of a file a worker had started on or a store one had written to,
+leaves a record of what could land late: the file's generations, and
+its chunk ids where the database cannot delete by filter, or the store's
+collection names. **Nothing acts on that record yet.** The pass that will
+delete those chunks again is not part of this version, and repeating the delete
+does not do it: the file is no longer in the store, so the request answers 404.
+Until that pass ships, such a chunk stays in your database. Search, once it is
+available, will not return it: only the chunks of a file's published generation
+will count, and a removed file has none.
 
 If the database cannot be reached, or answers without confirming the delete
-went through, the request answers 502 and Otari's records are kept, so the same
-request can be retried. The database itself may already have applied a delete
-whose answer was lost; retrying is safe either way. The file itself stays in the
-Files API either way.
+went through, the request answers 502 and Otari's records are kept, still
+marked. Make the same request again to finish it. The database itself may
+already have applied a delete whose answer was lost; repeating it is safe
+either way. Until the delete is finished, the file or store reads as before,
+attaching it again answers 409, and its ingestion stays stopped. The file itself
+stays in the Files API either way.
 
 A store whose collection was never created (its dimension was not known yet)
-has nothing in the database, so deleting it, files included, never reaches the
-database and works whether or not the database answers.
+is deleted, files included, whether or not the database answers. Ingestion may
+still have made its collection without recording it (a worker that stopped
+between creating it and saying so), so that collection is dropped too, best
+effort, wherever the database can be reached; a warning in the log names one it
+could not drop.
 
 ### Forgetting a store whose database is gone
 
@@ -239,9 +434,10 @@ If a workspace's own database is gone for good, deleting its stores can never
 succeed, which also keeps its connection and its workspace from being deleted.
 Try a normal delete first: a store that never got a collection is deleted
 without reaching the database.
-A workspace owner or admin can then forget the store, from a dashboard session
-or with the master key. An API key cannot, whatever its scopes, and neither can
-an ordinary member (403).
+A workspace owner or admin can then forget the store, private or shared, from a
+dashboard session or, [within its reach](#what-the-master-key-reaches), with the
+master key. An API key cannot, whatever its scopes, and neither can an ordinary
+member (403).
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-stores/<vector-store-id>/forget \
@@ -277,16 +473,19 @@ or user info). For one on a former deployment database, `connection_id` and
 `api_base` are null and only `provider` is given: the operator knows which
 database that was from the deployment's own configuration. Either way it names
 every collection the store had, a re-index's included (`collection_names`), who forgot it
-(`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
-find chunks that may still be there. Of two forgets of one store at once, the
-second answers 404.
+(`forgotten_by`) and when (`forgotten_at`), and whether the store was private
+(`visibility`) and whose it was (`created_by`), so whoever runs that database can
+find chunks that may still be there. A private store's record leaves its name
+out (`vector_store_name` is null), and only its creator and the workspace's
+owners and admins see it in the workspace's list. Of two forgets of one store
+at once, the second answers 404.
 
 Who can read the records:
 
 | Route | Who | When |
 | --- | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace | While the workspace exists |
-| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, deleted workspaces included; `workspace_id` narrows it to one |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace: owners and admins see every record, anyone else the records of shared stores and of private stores they created, with `created_by` null | While the workspace exists |
+| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, every record, deleted workspaces included; `workspace_id` narrows it to one |
 
 Both are paged the way the store lists are (`limit`, `order`, `after`,
 `before`), newest first by default.
@@ -298,3 +497,224 @@ file of a store that has a collection is stuck the same way, so the store is
 what gets forgotten. A file left
 attached blocks nothing else: neither the Files API's own delete nor the
 connection waits on it.
+
+## Ingestion
+
+Each Otari process with `vector_store_ingestion_enabled` (the default) runs
+`vector_store_ingestion_concurrency` workers (2 by default), and each worker
+takes one queued file at a time. For each file it reads the bytes from the
+Files API, extracts the text (the same extractors the Files API uses), cuts it
+into chunks, checks your database answers, embeds the chunks in batches with
+the store's embedding model, and writes them to your database. When the store
+has no collection yet, the first batch's vectors give its dimension and the
+collection is created then, once, even with several files ingesting at the same
+time.
+
+Each chunk is written under an id derived from the store, the file, the job's
+current generation and the chunk's position. A generation is a random id the
+job keeps while its attempts hand over cleanly, so a retried file overwrites
+its chunks rather than adding copies. A job whose earlier attempt ended with a
+write unconfirmed (a timeout, an unconfirmed answer, a broken connection, a
+stop in the middle of the call) gets a new generation instead, since that write
+may still land, and so does a file removed and attached again, whose new set
+the old one's cleanup cannot touch. A batch that did land but whose attempt
+ended before recording it is deleted before the next attempt writes, so a
+generation only ever holds batches cut and embedded once. Its record in your
+database carries the chunk's text and, as metadata, `file_id`, `ingestion_id`
+(the generation), `vector_store_id`, `chunk_index`, `start_char` and `end_char`
+(its character span in the extracted text) and `filename`, plus the file's
+`attributes` as they were when the attempt started. An attribute whose name
+your database cannot store as a key, or whose value is a list or object, is
+left out of the chunk, and so is one that reuses a name from that list. Otari
+records the chunk ids, never the text.
+
+**Chunk sizes are estimated.** Otari counts tokens with an estimate rather than
+a tokenizer, since a store's model may be any provider's. Against OpenAI's
+cl100k tokenizer it reads 3 to 17 percent high on English and French prose and
+on Python, Markdown, Russian and Chinese, 3 to 7 percent high on base64 and
+JWTs, and up to 5 percent low on hex digests and on prose dense with numbers.
+Minified code reads about 26 percent high, and identifiers built of several
+two-letter words up to about 80 percent high. When a model refuses a chunk as
+too long anyway, the chunk is cut in two near its middle until the parts fit,
+at most four times (16 parts), and each part is written as its own record with
+a `chunk_part` field. Only any-llm's context-length error, or a 400 or 413 that
+says the input is too long, counts as that refusal: a rate limit or a timeout
+is retried whatever its message says. A chunk that still does not fit fails the
+file as `invalid_file`.
+
+**The embedding calls are billed** to the API key that attached the file, as
+the same requests to `POST /api/v1/embeddings` would be: one usage row per
+embedding call, under the key's user, workspace and budgets. That is normally
+one call per batch. A batch the model refuses as too long is sent again in
+parts, each its own call, and when two files of a new store both embed a first
+batch, the one that did not pin the store's model embeds its batch again if the
+other pinned a different one. A call that takes longer than
+`provider_request_timeout_seconds` is given up, and the file is retried. A
+provider's country list (`provider_supported_countries`, or a hosted
+provider's) is checked against the country of the request that attached the
+file. Where no source knew that country, a list refuses the calls and the file
+fails saying so.
+
+**A failed write is first tried again with the same vectors.** A write that
+fails for a reason that may pass is sent again twice, after 1 and then 4
+seconds, at no new embedding cost. When one of those gets through and the file
+completes, nothing was embedded twice.
+
+**A later attempt carries on where it can.** It starts after the last batch
+Otari recorded as written, so only a batch that was embedded but not recorded
+is embedded, and billed, again. It starts from the first chunk instead, and
+bills every batch again, when:
+
+- any write in an earlier attempt failed without your database refusing it
+  outright (a timeout, a broken connection, a 5xx or a 429), even one a second
+  try then got through, since the first may still land later;
+- the worker died mid-file and another took the file over;
+- the text extracted from the file, its chunking, its attributes, Otari's
+  chunker or the store's model is not what it was.
+
+**A finished file** is `completed` with `usage_bytes` set to the size of its
+chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
+
+| `last_error.code` | When |
+| --- | --- |
+| `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
+| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or reaches a ceiling of extraction: 16 MiB of text, 1,000 pages of a PDF, or as many spreadsheet cells as one file is read for. A file cut short there fails rather than being indexed without its end, with a message naming the ceiling it reached; split it and attach the parts. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, lost one of the scopes attaching needs, or was given to another user since it attached the file (checked before the file is read, before each embedding call and before the file completes), the model refuses the store's `embedding_dimension`, its vectors are wider than your database holds, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
+
+**Some failures keep what was paid for.** When a budget or a balance refuses
+the embedding calls, a failure that may pass outlasts its retries, your database refuses the connection's
+key or settings, or the store's database is not configured, has changed since
+the store was created, or its key cannot be read, the chunks already written
+stay in your database and Otari keeps its place. The file shows `failed`, with
+`usage_bytes` counting the chunks kept, and its message ends "The chunks
+already embedded are kept for 7 days: attach the file again to carry on." (the
+number of days being `vector_store_ingestion_kept_chunks_days`). Attaching the
+same file to the same store again, with no `chunking_strategy` or `attributes`
+in the request, puts it back to `in_progress` and carries on after those
+chunks; one with either is refused (409), as for any file already attached.
+
+Two of these failures keep no place: a worker that died on the file's last try,
+and an attempt in which a write went unconfirmed. The file then shows
+`usage_bytes` of 0 and its message ends "Attach the file again to try once
+more." Attaching it again is accepted, but starts from the first chunk and
+bills every chunk again, and what was written before stays in your database
+until the new attempt completes, or the worker deletes it as below.
+
+A resume carries on only when the text, how it is cut (the chunking settings
+and Otari's chunker), the file's attributes and the store's model are all as
+they were; otherwise it starts from the first chunk under a new generation,
+embedding and billing every chunk again. Otari tries to delete the earlier
+chunks when that attempt completes, or fails in a way that keeps nothing; when
+it fails in a way that keeps its chunks, both sets wait for the deletion
+described next.
+
+If nobody resumes the file within `vector_store_ingestion_kept_chunks_days` (7
+by default), a worker deletes the kept chunks. From the moment it starts, the
+file can no longer resume: its `usage_bytes` is 0, its message says the chunks
+are being deleted, then that they were, and it must be removed and attached
+again. Only a process with `vector_store_ingestion_enabled` does this, so with
+ingestion off in every process kept chunks stay. Each worker looks for kept
+chunks that are due between files, about once a minute, cleaning up at most 10
+files each time while other files wait to be ingested. A worker busy on one
+long file looks again only once that file is done, so with every worker busy a
+deletion can wait that long. A deletion that fails is tried again a day later.
+Removing the file deletes them at once.
+
+After every other failure Otari tries to delete what was written, and attaching
+the file again answers 409: the key is gone, revoked, expired, short of a scope
+or now another user's, a country list or the provider refused the call, the
+model refuses the store's dimension or no longer resolves, the collection is
+missing or does not match, or the file itself was refused.
+
+**A cleanup that cannot finish is not taken as done.** Each delete a worker
+makes to clean up has the same deadline as removing a file (60 seconds), and
+dropping the collection of a store deleted meanwhile has 20 seconds, each plus
+up to 5 seconds to close the connection to your database. One that takes
+longer, fails, or finds the collection missing while the store still exists
+leaves the chunk ids recorded in Otari, so removing the file later still finds
+them.
+
+**Only a published generation is live.** When a file completes, Otari records
+the generation that wrote it as the attachment's published one, then tries once
+to delete the chunks of every other generation it has on record for the file.
+The file is completed whether or not that works: chunks it could not delete
+stay in your database, and on record, until the file is removed. Kept chunks, a
+superseded attempt's chunks and a write that lands late all look like any other
+chunk in your database until then, and a late write can land after that delete.
+Search, once it is available, will therefore count a hit only when its
+`ingestion_id` is the published generation of a completed file in the store.
+Anything else that reads your collections must do the same.
+
+A failure that may pass (your database unreachable, the provider rate limiting
+or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
+retried, from the first chunk under a new generation when the attempt ended
+with a write unconfirmed, and otherwise after the batches already written. It
+waits 15 seconds and then four times longer each time, up to 15 minutes, and
+the file fails after `vector_store_ingestion_max_attempts` tries. A write to
+your database that is under way when the time limit or a shutdown stops the
+attempt gets up to 2 more seconds to land and be recorded, so its batch is not
+embedded again. One that takes longer is stopped, but the request may still
+land later, so the next attempt cannot trust what the stopped one wrote: it
+starts from the first chunk under a new generation, embedding and billing the
+whole file again, and Otari tries to delete the earlier generation's chunks
+when it completes or fails without keeping its own. Text extraction runs on a
+small pool of threads, as many as `vector_store_ingestion_concurrency`, which
+the time limit cannot stop: an attempt stopped during it ends, but its thread
+runs on and holds its place in the pool until the extraction finishes. A retry
+of the same file in the same process waits for that thread, within its own time
+limit, before extracting again. A worker stopped at shutdown tries to hand its
+file back within those few seconds, without using up a try; if the hand-back
+fails, the file waits for its lease as below, and the try counts. One that dies
+mid-file holds it for `vector_store_ingestion_lease_sec`, after which another
+worker takes it over. The dead worker may still have writes on their way, so
+the takeover starts from the first chunk under a new generation, embedding and
+billing the whole file again; nothing the dead worker sends later can change or
+remove what the takeover publishes. A worker reports on its file every third of
+that time, stamped with its own clock, so the clocks of every process sharing
+the database must agree to well within the other two thirds (NTP does this).
+Among the files of workspaces below their cap (one file at a time by default,
+see [Limits](#limits)), workers take the one that became ready first, so a file
+taken over is not left behind queued ones.
+
+A file removed from its store, or a store deleted or forgotten, while its file
+is being ingested stops the work before its next write. What that attachment's
+job wrote is deleted by the removal itself, and again by the worker, best
+effort, when it next finds the attachment gone. A collection it created for a
+store that was deleted is dropped. A forgotten store's chunks and collection
+are left as they are, since forgetting touches nothing in the database: the
+record of it names the collection, one a worker had only just created included.
+A write that lands after both, or after the worker died, stays in your
+database: the removal recorded it, and cleaning it up from that record is still
+to come (see [Deleting](#deleting)). The worker can be turned off with
+`vector_store_ingestion_enabled`, and files attached meanwhile wait in the
+queue. The other settings are on the [Configuration](configuration.md) page,
+and the steps for upgrading to this version, or downgrading from it, on the
+[Deployment](deployment.md#upgrading-to-vector-store-ingestion-and-private-stores) page.
+
+### Limits
+
+**Workspaces below their cap go first.** A workspace with
+`vector_store_ingestion_max_running_per_workspace` files being ingested
+(default 1), counted across every process sharing the database, is passed over
+while a workspace below its cap has a file waiting: a free worker takes that
+one's oldest file first. When every waiting workspace is at its cap, a free
+worker takes the oldest waiting file, whichever workspace it is in, so a
+deployment with one workspace still uses every worker. A file whose worker died
+stops counting once its lease runs out. Set it to 0 to drop the preference
+entirely and take files purely by age.
+
+So the cap bounds a workspace's share only while a workspace below its cap is
+waiting. A workspace that attaches thousands of files while the workers are
+idle can hold every one of them; a workspace that queues a file afterwards
+waits only until one of those files is done and a worker comes free, not for
+the whole backlog. The cap counts files being ingested, not the workers there
+are, so with more processes or more workers a busy workspace still yields all
+but its cap to workspaces below theirs whenever they have files waiting.
+
+What the cap does not do: it is not round-robin. Among the workspaces below
+their cap, the one with the oldest waiting file goes first, and a workspace
+gets no more than one worker back at a time as files finish. On PostgreSQL,
+workers that claim at the very same moment do not see each other's claims, so N
+of them can each take a workspace's last place under its cap and go over it by
+up to N - 1 until those files are done. On SQLite claims take turns, and the
+order is exact.

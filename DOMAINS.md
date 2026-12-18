@@ -134,6 +134,8 @@ It also keeps where each coding-agent session was working (a repository and a
 branch, as the session's hook reported them), so usage can be added up by branch.
 A context is keyed by the session's trace id and joined to usage rows when read;
 it is never written onto one.
+A branch can also carry a budget its user set: advice an agent reads to plan its
+work, which no request is checked against.
 
 ### traces
 
@@ -190,9 +192,15 @@ also admits PUT, which vector databases write with); the database an operator
 configures may be private. Attaching a file asks the files domain, through
 `FileService`, whether the caller may read it. Deleting a file or a store deletes
 its chunks in the tenant's database before the rows that name them, and keeps
-the rows when that fails. A workspace manager may instead forget a store whose
+the rows when that fails. A write already sent can still land after that, so a
+delete that succeeds leaves a record in `vector_store_leftovers`, with no foreign
+keys, of what a later cleanup must delete again. A workspace manager may instead forget a store whose
 database is gone, which removes its rows without reaching the database and keeps
-a record, with no foreign keys, of the collections it leaves behind.
+a record, with no foreign keys, of the collections it leaves behind. A store is
+private to the user who created it unless that user shares it with the
+workspace. The workspace's managers can list and delete any store, private ones
+included, through routes that show none of a private one's files. Account deletion, in the identity domain, clears the creator through
+an interface it defines (`CreatedRecords`) and leaves the store private.
 
 Built in the target shape from the start.
 

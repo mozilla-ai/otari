@@ -1,5 +1,3 @@
-"""The country codes the provider country gate knows."""
-
 # The 249 codes ISO 3166-1 alpha-2 assigns, and XK, which ISO leaves to its
 # users and MaxMind and DB-IP files give Kosovo.
 COUNTRY_CODES = frozenset(

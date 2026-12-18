@@ -1,8 +1,3 @@
-"""What a routed request keeps of its own content, where it, its deployment and its workspace keep content.
-
-The bodies here are shaped like what each dialect sends, with placeholder text.
-"""
-
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -20,11 +15,6 @@ _WORKSPACE = uuid.uuid4()
 
 def _read(dialect: Dialect, items: Any, *, tool_output: bool = True) -> TurnContent | None:
     return read_turn_content(read_turn(dialect, items), tool_output=tool_output)
-
-
-# ---------------------------------------------------------------------------
-# Reading the body
-# ---------------------------------------------------------------------------
 
 
 def test_chat_keeps_the_new_prompt() -> None:
@@ -138,11 +128,6 @@ def test_only_the_answered_calls_arguments_are_read_however_long_the_history(mon
 def test_a_malformed_body_reads_as_nothing() -> None:
     assert _read("chat", "not a list") == TurnContent()
     assert _read("messages", [None, 3]) == TurnContent()
-
-
-# ---------------------------------------------------------------------------
-# What the trace keeps
-# ---------------------------------------------------------------------------
 
 
 def _answering_trace(*, generation: int | None, keep_tool_output: bool = False) -> RequestTrace:
@@ -279,11 +264,6 @@ def test_tool_spans_name_each_call_where_the_tool_varies() -> None:
 
 def test_tool_spans_over_no_trace_record_nothing() -> None:
     ToolSpans(None, "mcp").record(datetime.now(UTC), ok=True, arguments={}, tool_name="search_docs")
-
-
-# ---------------------------------------------------------------------------
-# One session, routed and exported
-# ---------------------------------------------------------------------------
 
 
 def test_an_exported_session_id_joins_the_routed_session_with_the_same_id() -> None:

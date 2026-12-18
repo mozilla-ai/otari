@@ -1,9 +1,3 @@
-"""Gateway-managed tools (web search/fetch, code execution, and MCP servers).
-
-Exposes tool admission, pricing, backend execution, and workspace policy
-helpers for the request pipeline and tool routes.
-"""
-
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._candidate_tools import CandidateTools, ProviderToolDeclaration, decide_candidate_tools
@@ -16,6 +10,7 @@ from gateway.services.tools._code_execution_admission import (
 )
 from gateway.services.tools._code_execution_declarations import (
     CODE_EXECUTION_HEADER,
+    anthropic_code_execution_is_free,
     code_execution_declaration_forms,
     decide_code_executor,
     declares_code_execution,
@@ -39,7 +34,7 @@ from gateway.services.tools._code_execution_policy import (
     WorkspaceCodeExecutionPolicyService,
     WorkspaceCodeExecutionPolicyUpdate,
 )
-from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX
+from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX, provider_code_containers
 from gateway.services.tools._code_execution_tool import TOOL as CODE_EXECUTION_TOOL
 from gateway.services.tools._combined_backend import CombinedToolBackend, owning_backend
 from gateway.services.tools._declarations import Tool, is_caller_function_tool
@@ -149,13 +144,16 @@ from gateway.services.tools._web_admission import (
     AdmittedWebTools,
     DeclaredWebTools,
     WebClaims,
+    WebSearchDefaults,
     WorkspaceWebExecutors,
+    adjust_omitted_search_choice,
     admit_web_access,
     enrichment_for,
     extract_web_tools,
     read_web_declarations,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
+    responses_search_defaults,
     validate_web_declarations,
 )
 from gateway.services.tools._web_build import build_web_fetch_backend, build_web_search_backends
@@ -287,6 +285,7 @@ __all__ = [
     "WebAccessGrant",
     "WorkspaceWebExecutors",
     "WebClaims",
+    "WebSearchDefaults",
     "WebSearchKeyService",
     "WorkspaceSearchKeys",
     "McpGrantMembershipListener",
@@ -325,9 +324,11 @@ __all__ = [
     "WorkspaceMcpServerUrls",
     "admit_mcp_servers",
     "declares_provider_mcp",
+    "adjust_omitted_search_choice",
     "admit_web_access",
     "apply_web_access_policy",
     "web_access_disabled_refusal",
+    "anthropic_code_execution_is_free",
     "code_execution_declaration_forms",
     "decide_code_executor",
     "decide_candidate_tools",
@@ -346,6 +347,7 @@ __all__ = [
     "provider_attempt_kwargs",
     "provider_runs_code_natively",
     "provider_tools",
+    "provider_code_containers",
     "provider_web_searches",
     "read_web_declarations",
     "read_web_fetch_max_uses",
@@ -355,6 +357,7 @@ __all__ = [
     "with_native_code_execution_tool",
     "with_provider_web_searches",
     "with_typed_code_execution_tool",
+    "responses_search_defaults",
     "validate_web_declarations",
     "web_search_declaration_forms",
     "web_search_intercept_enabled",

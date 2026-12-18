@@ -1,5 +1,3 @@
-"""A provider, and with it its HTTP client, is built once and reused across requests."""
-
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,7 +9,6 @@ from gateway.services.providers import acompletion, amessages, aresponses, provi
 
 @pytest.fixture
 def created() -> Any:
-    """Count the providers built, each a fresh mock."""
     with patch.object(AnyLLM, "create", side_effect=lambda *a, **k: MagicMock()) as create:
         yield create
 
@@ -47,7 +44,6 @@ async def test_nested_plain_options_key_the_cache_by_value(created: Any) -> None
 
 @pytest.mark.asyncio
 async def test_an_object_option_builds_a_provider_every_call(created: Any) -> None:
-    """An object may be built per request, and keying one by identity could hand its client to another."""
     http_client = object()
 
     first = provider_for("openai", None, None, {"http_client": http_client})
@@ -95,7 +91,6 @@ async def test_the_calls_forward_like_any_llms_own(created: Any) -> None:
 async def test_a_prompt_cache_key_reaches_only_a_provider_that_takes_it(
     created: Any, support: str, forwarded: bool
 ) -> None:
-    """A cache hint changes nothing about the answer, so a provider without one is served without it."""
     llm = MagicMock(PROMPT_CACHE_KEY_SUPPORT=support, acompletion=AsyncMock(), amessages=AsyncMock())
     created.side_effect = lambda *a, **k: llm
 

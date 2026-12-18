@@ -1,5 +1,3 @@
-"""`otari guardrails`: validate, dry-run check, and generate repository guardrails."""
-
 from __future__ import annotations
 
 import json
@@ -76,15 +74,11 @@ from otari_agent.hook import (
     _VerifierRefusedError,
 )
 
-# otari's own doc, checked first; CLAUDE.md is a one-line @AGENTS.md import in
-# this repo (see AGENTS.md, top) and elsewhere it copies that pairing, so it
-# carries real content only when AGENTS.md itself is missing.
+# CLAUDE.md is a one-line @AGENTS.md import here and elsewhere, so it carries real content only when
+# AGENTS.md is missing.
 _GATES_GENERATE_DEFAULT_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
 _GATES_GENERATE_DEFAULT_CLI_ORDER = ("claude", "codex", "pi")
 _GATES_GENERATE_TIMEOUT_SECONDS = 300
-# A developer-authored doc, not a data export; bounds a pathological input
-# (and an accidental binary) before it goes into a model prompt, the same
-# reasoning domain/policy.py's MAX_POLICY_BYTES applies to a policy body.
 _GATES_GENERATE_MAX_SOURCE_BYTES = 200 * 1024
 _GATES_GENERATE_MAX_PROPOSALS = 15
 
@@ -176,16 +170,8 @@ def _gates_generate_build_prompt(*, doc_name: str, doc_text: str, existing_ids: 
 
 
 def _gates_generate_run_cli(argv: list[str], prompt: str, *, label: str) -> str:
-    """Run one gate-generation CLI call; return its raw stdout.
-
-    A thin sibling of `_hook_run_judge_subprocess`, not a reuse of it: that
-    helper's own tail parses the fixed `{"outcome", "reasoning"}` shape a
-    judge gate's prompt demands, not the JSON array of gate proposals this
-    command's own prompt asks for. Runs from `_hook_judge_workdir()`, the
-    same isolated directory a judge gate's own model call uses and for the
-    same reason (see that function's own docstring): this repo's own
-    guardrail can register `otari hook` on `Stop`, and running this
-    call from the repo it is reading would let that fire for this call too.
+    """Runs from `_hook_judge_workdir()` because a repo guardrail can register `otari hook` on Stop,
+    which would fire for this call too.
     """
     try:
         result = subprocess.run(  # noqa: S603 - fixed argv, no shell, resolved executable path
@@ -222,14 +208,8 @@ def _gates_generate_call_codex_exec(codex_path: str, model: str | None, prompt: 
     argv = [codex_path, "exec", "-"]
     if model:
         argv += ["--model", model]
-    # Same flags _hook_call_codex_exec uses, and for the same reasons (see
-    # that function's own docstring): --sandbox/--ask-for-approval bound what
-    # an attempted tool call could do against this call's own prompt (the doc
-    # text is as attacker-influenceable as a judge gate's diff/transcript),
-    # --skip-git-repo-check because _hook_judge_workdir() is a plain
-    # directory, and --ephemeral so this one-shot call leaves no rollout file
-    # there for a later judge gate's own transcript scan to ever mistake for
-    # real session evidence.
+    # Same flags as `_hook_call_codex_exec`: sandbox bounds tool calls on attacker-influenceable doc
+    # text; `--ephemeral` leaves no rollout file.
     argv += [
         "--sandbox",
         "read-only",
@@ -244,10 +224,6 @@ def _gates_generate_call_codex_exec(codex_path: str, model: str | None, prompt: 
 
 
 def _gates_generate_call_pi_p(pi_path: str, model: str | None, prompt: str) -> str:
-    # Same argv and stdin prompt as _hook_call_pi_p (see its docstring for
-    # why, including why extensions stay on and what stops a Stop-hook loop),
-    # and the same JSON-mode answer extraction, except that no model given
-    # means pi's own default rather than the judge's (see _pi_print_argv).
     return _pi_final_text(_gates_generate_run_cli(_pi_print_argv(pi_path, model, judge=False), prompt, label="pi -p"))
 
 
@@ -273,14 +249,8 @@ def _gates_generate_parse_response(raw: str) -> list[dict[str, Any]]:
 
 
 def _gates_generate_validate_gate(gate_dict: dict[str, Any]) -> None:
-    """Raise PolicyError unless `gate_dict` is a well-formed gate on its own.
-
-    Wraps it in a minimal policy skeleton and runs it through the exact
-    parser a guardrail file itself goes through
-    (`otari_agent.domain.policy.parse_policy`), so a hallucinated field,
-    type, or a `judge` gate proposed as `required` is caught here, before
-    this ever gets appended to the real file, not the first time the hook
-    actually runs against it.
+    """Runs the gate through `parse_policy` so a hallucinated field or a `required` judge gate is
+    caught before appending.
     """
     skeleton = {"schema_version": "1.0", "policy": {"id": "guardrails-generate/preview"}, "gates": [gate_dict]}
     parse_policy(yaml.safe_dump(skeleton, sort_keys=False, allow_unicode=True), source="proposed gate")
@@ -290,21 +260,12 @@ def _gates_generate_dump(gate_dict: dict[str, Any]) -> str:
     return yaml.safe_dump(gate_dict, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
 
-# Matches one "key: value" (or "key:" alone, before a nested block) line of
-# `_gates_generate_dump`'s own plain-block YAML output, to style the key
-# without having to reimplement a YAML emitter that colors as it writes.
 _GATES_GENERATE_DUMP_KEY_LINE = re.compile(r"^(\s*)([A-Za-z_][\w]*):(.*)$")
 
 
 def _gates_generate_describe_gate(gate_dict: dict[str, Any]) -> str:
-    """Render one gate for terminal display: each field's own key in bold cyan, a
-    list item (a `forbidden`/`when_changed`/`require` entry) dimmed, everything else as-is.
-
-    A long `rubric`/`message` string is one value PyYAML wraps across several
-    physical lines; only the first of those matches `_GATES_GENERATE_DUMP_KEY_LINE`
-    (it alone has "key:" at its start), so only a genuine list-item line
-    ("- entry", from `forbidden`/`when_changed`/`require`) is dimmed here,
-    avoiding two colors mid-sentence on wrapped values.
+    """Only a list-item line is dimmed, since a wrapped `rubric` or `message` has `key:` only on its
+    first physical line.
     """
     lines = []
     for line in _gates_generate_dump(gate_dict).rstrip("\n").split("\n"):
@@ -320,16 +281,8 @@ def _gates_generate_describe_gate(gate_dict: dict[str, Any]) -> str:
 
 
 def _gates_generate_read_choice(message: str, choices: str, default: str) -> str:
-    """Print `message`, then read a single keypress (no Enter needed): a char in `choices`
-    (each lowercase, e.g. "yneq") returns immediately; Enter alone resolves to `default`;
-    anything else reprints `message` rather than guessing.
-
-    Falls back to an ordinary Enter-terminated line prompt when there is no
-    controlling terminal to read a raw keypress from (piped/non-interactive
-    stdin, no `/dev/tty`, some CI and sandboxed runners): `click.getchar()`'s
-    own fallback for a non-tty `stdin` opens `/dev/tty` directly, and that
-    raises a plain `OSError`, not one of click's own catchable exceptions,
-    when no such device exists at all.
+    """`click.getchar()` without a tty opens `/dev/tty`, which raises a plain OSError, not a click
+    exception, when no such device exists.
     """
     while True:
         click.echo(click.style(message, fg="cyan"), nl=False)
@@ -337,15 +290,13 @@ def _gates_generate_read_choice(message: str, choices: str, default: str) -> str
             raw = click.getchar(echo=True)
             click.echo("")
         except OSError:
-            # The message above is already on screen; read a plain line rather
-            # than let click.prompt print it a second time as its own prompt.
+            # The message is already on screen; read a plain line rather than let click.prompt print
+            # it again.
             try:
                 raw = input()
             except EOFError:
-                # Nothing on stdin at all is not the same as someone pressing
-                # Enter: an empty line takes `default`, which for the
-                # "use this CLI?" prompt is "y", and nobody asked for a model
-                # call here. Decline instead wherever declining is a choice.
+                # No stdin at all is not Enter: an empty line takes `default`, "y" for the "use this
+                # CLI?" prompt, which would make a model call nobody asked for.
                 return "n" if "n" in choices else default
         key = raw.strip().lower()
         if key in ("", "\r", "\n"):
@@ -356,20 +307,8 @@ def _gates_generate_read_choice(message: str, choices: str, default: str) -> str
 
 
 def _gates_generate_render_list_item(gate_dict: dict[str, Any], indent: str = "  ") -> str:
-    """Render one accepted gate as a block-sequence item for a guardrail file, its
-    `- ` marker at `indent`.
-
-    Deliberately plain block style throughout (PyYAML's own default), not
-    the inline `forbidden: [...]`/folded `message: >-` conventions this
-    repo's hand-written gates use: those are a human author's own
-    formatting choice, not something this command needs to reproduce to
-    stay valid and readable.
-
-    `indent` is what the surrounding file already uses for its own items
-    (`_gates_generate_existing_item_indent`), not a fixed two spaces: YAML
-    wants every item of one block sequence at the same column, and a
-    sequence written in column 0 (PyYAML's own dump style, `gates:\\n- id:`)
-    is as valid as this repo's own indented one.
+    """`indent` follows the file's own items, since YAML wants every item of a block sequence at one
+    column and column 0 is valid.
     """
     lines = _gates_generate_dump(gate_dict).rstrip("\n").split("\n")
     continuation = " " * (len(indent) + 2)
@@ -378,12 +317,6 @@ def _gates_generate_render_list_item(gate_dict: dict[str, Any], indent: str = " 
 
 
 def _gates_generate_existing_item_indent(lines: list[str], gates_line_idx: int) -> str:
-    """Indentation the file's own `gates:` items already use, for a new item to match.
-
-    Falls back to two spaces when the sequence is empty of items this can
-    see, which is this repo's own style and the one the scaffolded header
-    below writes.
-    """
     for line in lines[gates_line_idx + 1 :]:
         stripped = line.lstrip()
         if stripped.startswith("- "):
@@ -404,26 +337,8 @@ def _gates_generate_find_source(root: Path, explicit: Path | None) -> Path:
 
 
 def _gates_generate_append(gates_file: Path, repo_name: str, gate_dict: dict[str, Any]) -> None:
-    """Append one already-validated gate to `gates_file`'s `gates:` sequence.
-
-    Splices raw text rather than round-tripping the file through a YAML
-    dump, so every hand-written comment already in it (as in this repo's
-    own guardrail) survives untouched. `schema_version`, `policy`,
-    and `gates` are a policy's only top-level keys
-    (domain/policy.py's `_TOP_LEVEL_FIELDS`), so the end of the `gates:`
-    sequence is wherever a following line returns to column 0 without being
-    one of the sequence's own items; this appends just before that line, or
-    at end of file when nothing follows (the common case, `gates:` declared
-    last).
-
-    Splicing text is a heuristic where the policy loader is a parser, so
-    nothing here is written until `parse_policy` accepts the result: a
-    layout this misreads (a comment a human wrote at column 0 inside the
-    block, a sequence style this did not anticipate) then costs a refusal
-    with the file untouched, never a corrupted policy. That distinction
-    matters more than it looks: `otari hook` fails *open* on a policy it
-    cannot parse, so silently writing a broken one would quietly stop every
-    gate in it from being enforced, required ones included.
+    """Splices raw text to keep hand-written comments; nothing is written until `parse_policy`
+    accepts it, since `otari hook` fails open on a broken policy.
     """
     if not gates_file.is_file():
         header = _policy_header(repo_name)
@@ -441,8 +356,8 @@ def _gates_generate_append(gates_file: Path, repo_name: str, gate_dict: dict[str
     for i in range(gates_line_idx + 1, len(lines)):
         if lines[i].strip() == "":
             continue
-        # A column-0 line that is itself one of this sequence's items ends
-        # nothing: PyYAML's own dump style writes every item there.
+        # A column-0 line that is itself one of the sequence's items ends nothing: PyYAML's dump
+        # style writes every item there.
         if not lines[i].startswith((" ", "\t")) and not lines[i].lstrip().startswith("- "):
             end_idx = i
             break
@@ -453,22 +368,8 @@ def _gates_generate_append(gates_file: Path, repo_name: str, gate_dict: dict[str
 
 
 def _joins_the_composed_set(target: Path, root: Path) -> bool:
-    """Whether creating ``target`` would add a file to what the hook composes.
-
-    `--guardrail-file` can name somewhere the hook never reads, in which case
-    a new file there changes the composed set not at all.
-
-    Every path here is resolved, on both sides of the comparison, because this
-    compares paths and any two spellings of one path compare unequal. The
-    caller resolves ``target``: a relative `--guardrail-file` is the obvious
-    spelling, and an absolute one reached through a symlinked parent is the
-    less obvious one (`/tmp` is a link to `/private/tmp` on macOS, so every
-    path under it has two). The set side is resolved here for the case this
-    feature invites: `.otari/guardrails` itself symlinked at a directory
-    shared between repositories, where the files are discovered through the
-    link but a resolved target lands outside the lexical path. Either way the
-    answer would be a wrong "outside the set", and the caller skips the
-    file-count guard on the strength of it.
+    """Both sides are resolved because two spellings of one path compare unequal (`/tmp` links to
+    `/private/tmp` on macOS).
     """
     base = Path.home() if _guardrail_file_origin(target, root) is GuardrailOrigin.USER else root
     if target == (base / GUARDRAIL_FILE).resolve():
@@ -477,14 +378,6 @@ def _joins_the_composed_set(target: Path, root: Path) -> bool:
 
 
 def _generate_target(root: Path) -> Path:
-    """Where accepted gates go when `--guardrail-file` names nowhere.
-
-    Whichever shape the repo already keeps: the single file where it has one,
-    a file of its own under the directory where it has that instead, rather
-    than dropping generated gates into somebody's hand-organized file. A repo
-    with neither gets the single file, the same starting shape
-    `otari hook setup` scaffolds.
-    """
     single = root / GUARDRAIL_FILE
     if single.is_file() or not (root / GUARDRAIL_DIR).is_dir():
         return single
@@ -492,7 +385,6 @@ def _generate_target(root: Path) -> Path:
 
 
 def _gates_generate_write_checked(gates_file: Path, new_text: str) -> None:
-    """Write `new_text` only once `parse_policy` accepts it; refuse, untouched, otherwise."""
     try:
         parse_policy(new_text, source=str(gates_file))
     except PolicyError as exc:
@@ -597,17 +489,14 @@ def guardrails_generate(
             "pass --source to point at a smaller/narrower doc."
         )
 
-    # Resolved, not as typed: `--guardrail-file` accepts any spelling, and
-    # every check below compares it against paths under the resolved repo
-    # root. See `_joins_the_composed_set`.
+    # Resolved, not as typed: `--guardrail-file` accepts any spelling and every check compares
+    # against paths under the resolved root.
     default_target = _generate_target(root)
     target = (guardrail_file_option if guardrail_file_option is not None else default_target).resolve()
     target_file = GuardrailFile(target, _guardrail_file_origin(target, root))
 
-    # Asked, not refused: a directory of rules shared between repositories is
-    # a symlink out of each, and so is one a repository ships to carry
-    # accepted gates into the user's own `~/.otari/`. Asked before the checks
-    # below read the file, so none of them reports on a file nobody agreed to.
+    # Asked, not refused: a shared rules directory is a symlink out of the repo, but so is one a
+    # repo ships to reach the user's `~/.otari/`.
     if (
         guardrail_file_option is None
         and not target.is_relative_to(root.resolve())
@@ -621,11 +510,8 @@ def guardrails_generate(
     ):
         raise click.Abort()
 
-    # Before the model call, not after: writing the file that takes the set
-    # past MAX_POLICY_FILES would report success and leave the repo with a
-    # guardrail the hook refuses to compose, which fails open. Every gate
-    # already in the set, this one included, would stop being enforced, and
-    # the command that did it would have said "Added 1 gate(s)".
+    # Before the model call: a file taking the set past MAX_POLICY_FILES makes the hook refuse to
+    # compose, which fails open and stops every gate.
     composed = _hook_guardrail_files(root)
     if not target.is_file() and _joins_the_composed_set(target, root) and len(composed) >= MAX_POLICY_FILES:
         user_count = sum(1 for file in composed if file.origin is GuardrailOrigin.USER)
@@ -638,14 +524,8 @@ def guardrails_generate(
             "--guardrail-file to append to one of the existing files instead."
         )
 
-    # Every id already in use anywhere the hook composes, not only in the file
-    # being appended to: a gate id is unique across the whole composed
-    # guardrail, so a duplicate landing in a second file would not be a
-    # shadowed gate but a guardrail that stops loading altogether, and a
-    # guardrail that fails to load enforces nothing.
-    # Which file each is in, not just that it is taken: with several files in
-    # play, "already in the guardrail" leaves a reader opening each one to
-    # find out where.
+    # Every id in use anywhere the hook composes, since a duplicate in a second file stops the
+    # guardrail loading and enforces nothing.
     existing_ids: dict[str, str] = {}
     for file in dict.fromkeys([*composed, target_file]):
         path = file.path
@@ -746,24 +626,16 @@ def guardrails_generate(
     click.secho(f"Added {accepted} gate(s) to {target}.", fg="green" if accepted else None)
 
 
-# Wide enough for the longest dry-run label ("would run"), so every gate id
-# starts in the same column whichever moment is being reported.
 _VALIDATE_LABEL_WIDTH = 9
 
 
 def _declared_in(result: GateResult) -> str:
-    """`` in <file>`` for a gate from a composed guardrail, empty for a single-file one."""
     return f" in {result.source}" if result.source else ""
 
 
 def _guardrails_probe_verifier(repo_root: Path, verifier: str, origin: GuardrailOrigin) -> str | None:
-    """Report why `otari hook` could not run this verifier gate's script, or None if it could.
-
-    Mirrors `_hook_run_check_verifier`'s own resolution, containment check
-    included, so validate and the real run agree on which scripts are
-    reachable. The one thing it adds is the executable bit: the real run
-    learns that from a failed exec and reports `error`, which blocks a
-    required gate, and an author would rather hear it here.
+    """Adds the executable-bit check to `_hook_run_check_verifier`'s resolution, since the real run
+    would report `error`, which blocks a required gate.
     """
     scope = _verifier_scope(repo_root, origin)
     try:
@@ -778,38 +650,15 @@ def _guardrails_probe_verifier(repo_root: Path, verifier: str, origin: Guardrail
 
 
 def _guardrails_repo_relative(repo_root: Path, path: str) -> tuple[str, str]:
-    """Spell one dry-run path the way `hook` spells it at each moment: (edit target, working tree).
-
-    Both are always present: a path with no spelling inside the repo is
-    refused outright above, and every other path has a PreToolUse moment now
-    that `hook` submits the lexical spelling as well as the resolved one.
-
-    A gate's globs are repo-relative POSIX, and matching `--path`
-    literally would report `quiet` for the absolute or `./`-prefixed spelling a
-    person naturally types while a real session matches it: a silent false
-    clean, which is the failure this whole command exists to remove.
-
-    The two spellings differ only for a symlink, and differ for a reason.
-    `hook`'s PreToolUse branch calls `.resolve()`, which is how an absolute
-    `file_path` becomes repo-relative and which follows a link on the way. Its
-    Stop branch reads `git status`, which reports the tracked name, link and
-    all. Using one spelling for both reports a gate forbidding the link's own
-    name as `quiet` at Stop, where a real session fails it.
-
-    Three spellings are tried for the working tree, in order, because a repo
-    can be named through an alias: purely lexical, then with the directory
-    resolved but the final name kept, then fully resolved. The middle one is
-    what an absolute path through an alias needs (`/tmp/repo/CLAUDE.md` where
-    the repo is really at `/private/tmp/repo`): without it the lexical attempt
-    fails, the fully resolved fallback follows the file's own link too, and
-    the Stop spelling silently becomes the link's target again.
+    """The PreToolUse branch resolves a symlink but Stop's `git status` reports the tracked name, so
+    a gate on the link's name needs both spellings.
     """
     candidate = repo_root / path
-    # normpath, not resolve: it collapses `.` and `..` lexically, which is what
-    # keeps a link's own name intact for the Stop spelling.
+    # normpath, not resolve: it collapses `.` and `..` lexically, which keeps a link's own name
+    # intact for the Stop spelling.
     lexical = Path(os.path.normpath(candidate))
-    # The directory resolved, the final name left alone: normalizes the repo's
-    # own alias without turning a symlinked file into its target.
+    # The directory is resolved but the final name left alone, so a symlinked file is not turned
+    # into its target.
     anchored = lexical.parent.resolve() / lexical.name
     resolved = candidate.resolve()
     root_resolved = repo_root.resolve()
@@ -822,19 +671,12 @@ def _guardrails_repo_relative(repo_root: Path, path: str) -> tuple[str, str]:
         raise click.ClickException(
             f"--path {path!r} is outside {repo_root}; a guardrail can only name paths inside the repo."
         )
-    # Falls back to the working-tree spelling, because `hook`'s own PreToolUse
-    # branch no longer abandons a target that resolves out of the repo: it
-    # submits the lexical spelling too (see _hook_evidence_paths), so the
-    # link's own name really is evaluated and a preview that skipped it would
-    # promise silence where a real session refuses. None is now reachable only
-    # when neither spelling lands inside the repo, and `working_tree` being
-    # non-None means at least one did.
+    # Falls back to the working-tree spelling since `hook` also submits the lexical spelling, so a
+    # symlink's own name is evaluated.
     return _guardrails_relative_to(resolved, root_resolved) or working_tree, working_tree
 
 
 class _DryRunMoment(NamedTuple):
-    """One hypothetical moment of a session: a heading to print it under, and the evidence it offers."""
-
     heading: str
     paths: list[str]
     path_source: RunsAt | None
@@ -843,23 +685,8 @@ class _DryRunMoment(NamedTuple):
 
 
 def _guardrails_dry_run(spec: PolicySpec, moment: _DryRunMoment, *, judge_gate_limit: int) -> None:
-    """Evaluate one hypothetical moment and print what each gate does there.
-
-    The evidence shape mirrors, field for field, what the matching branch of
-    `hook` submits for that event, so a gate that fires here fires there.
-
-    Judge and verifier gates at Stop are reported by whether `when_changed`
-    selects them, not by an outcome: each needs something actually run (a
-    model call, a script) that validate deliberately does not run. Naming
-    them anyway is the point, since a judge gate's cost is one model call per
-    session it applies to.
-
-    Both of those types carry a per-Stop cap, applied to the gates
-    `when_changed` selected, highest `priority` first. The preview applies the
-    same caps for the same reason it mirrors the evidence shape: a preview
-    that promises more model calls than the hook makes is wrong about
-    exactly the number it exists to report.
-    `judge_gate_limit` is the judge cap the hook runs with.
+    """Judge and verifier gates at Stop are reported by whether `when_changed` selects them, not by
+    outcome; the preview applies the hook's per-Stop caps.
     """
     try:
         check = check_policy(
@@ -876,10 +703,8 @@ def _guardrails_dry_run(spec: PolicySpec, moment: _DryRunMoment, *, judge_gate_l
     click.echo(moment.heading)
     changed = tuple(moment.paths)
 
-    # Which gates survive each cap, resolved up front so the loop below can
-    # report a gate `when_changed` selected but the cap then dropped. Mirrors
-    # _hook_collect_judge_verdicts/_hook_collect_check_verdicts: filter by
-    # when_changed, order by priority, then take the first N.
+    # Mirrors `_hook_collect_judge_verdicts`/`_hook_collect_check_verdicts`: filter by when_changed,
+    # order by priority, then take the first N.
     def applies(gate: JudgeGate | VerifierGate) -> bool:
         return not gate.when_changed or bool(matched_changed_paths(gate.when_changed, changed))
 
@@ -1024,9 +849,8 @@ def guardrails_validate(
     target = guardrail.name if guardrail_file_option is None else str(guardrail_file_option)
     spec = guardrail.spec
     origins = guardrail.origins
-    # The tree can only answer for a gate written for this repo. A user-level gate is written for every repo,
-    # so a glob there that matches nothing here is not a finding. `--guardrail-file` names one file and one tree,
-    # which is the author asserting that these should match here.
+    # A user-level gate is written for every repo, so a glob matching nothing here is not a finding;
+    # `--guardrail-file` asserts the files should match here.
     tree_gate_ids = (
         None
         if guardrail_file_option is not None
@@ -1040,8 +864,6 @@ def guardrails_validate(
         repo_files=_hook_repo_files(root),
         tree_gate_ids=tree_gate_ids,
     )
-    # `policy_id` is the composed set's own name where several files compose,
-    # which is `target` again; one file declares its own, worth showing.
     declared = "" if spec.policy_id == guardrail.name else f" {spec.policy_id},"
     composed = f" composed from {len(files)} files," if len(files) > 1 else ""
     click.echo(f"{target}:{declared}{composed} {len(spec.gates)} gate(s), schema {spec.schema_version}.")
@@ -1093,11 +915,6 @@ def guardrails_validate(
             ),
             judge_gate_limit=max_judges,
         )
-        # Conditional, unlike the Edit/Write moment above, so a guardrail with
-        # no read gate prints exactly what it printed before this moment
-        # existed. A path is dry-run at every moment its own guardrail can
-        # actually see it, and for a guardrail with no read gate that is not
-        # one of them.
         if checks_reads:
             _guardrails_dry_run(
                 spec,
@@ -1131,48 +948,34 @@ def guardrails_validate(
 
 
 class _CheckedGateType(Enum):
-    """Each member is a gate type that `otari guardrails check` can run against a change.
-
-    Each value is the gate's own `type`.
-    """
-
     JUDGE = "judge"
     PATH = "path"
     VERIFIER = "verifier"
 
 
-# The label for a gate that a change gives nothing to run against, in place of an outcome.
 _CANNOT_RUN = "cannot run"
 
-# Wide enough for every label a check prints, so every gate ID starts in the same column.
-# A check counts the gates that do not apply rather than printing them.
 _CHECK_LABEL_WIDTH = max(
     len(_CANNOT_RUN), *(len(outcome.value) for outcome in Outcome if outcome is not Outcome.NOT_APPLICABLE)
 )
 
-# Every Git call a check makes reads local objects, so this bounds a stuck process rather than a slow one.
+# Every Git call reads local objects, so this bounds a stuck process rather than a slow one.
 _GUARDRAILS_GIT_TIMEOUT_SECONDS = 30
 
 
 def _parse_checked_types(
     ctx: click.Context, param: click.Parameter, value: tuple[str, ...]
 ) -> frozenset[_CheckedGateType]:
-    """Parse `--type`: the gate types to run, every runnable type when none is named."""
     return frozenset(_CheckedGateType(name) for name in value) or frozenset(_CheckedGateType)
 
 
 def _parse_revision(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    """Refuse a revision that Git would read as an option."""
     if value is not None and value.startswith("-"):
         raise click.BadParameter(f"must name a commit, not an option (got {value!r}).")
     return value
 
 
 def _guardrails_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run one Git command in `repo_root`, or raise a `ClickException` when Git cannot run at all.
-
-    A non-zero exit is returned rather than raised, so the caller says what it means.
-    """
     try:
         return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
             ["git", *args],
@@ -1189,7 +992,6 @@ def _guardrails_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[
 
 
 def _guardrails_commit(repo_root: Path, revision: str, option: str) -> str:
-    """Return the full SHA of the commit `revision` names, or raise a `ClickException` naming `option`."""
     result = _guardrails_git(repo_root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
     if result.returncode != 0:
         raise click.ClickException(f"{option} {revision!r} names no commit in {repo_root}.")
@@ -1197,11 +999,8 @@ def _guardrails_commit(repo_root: Path, revision: str, option: str) -> str:
 
 
 def _guardrails_check_range(repo_root: Path, base: str, head: str | None) -> _DiffRange:
-    """Return the change since `head`, or else HEAD, left `base`.
-
-    The change starts at the merge base of the two.
-    It ends at `head`, or at the working tree when `head` is None.
-    A commit that reached `base` after the branch left it is not part of the change.
+    """The change starts at the merge base, so a commit that reached `base` after the branch left it
+    is not part of it.
     """
     head_commit = None if head is None else _guardrails_commit(repo_root, head, "--head")
     base_commit = _guardrails_commit(repo_root, base, "--base")
@@ -1215,10 +1014,7 @@ def _guardrails_check_range(repo_root: Path, base: str, head: str | None) -> _Di
 
 
 def _guardrails_changed_paths(repo_root: Path, diff_range: _DiffRange) -> list[str]:
-    """Return every path the change touches, deleted and untracked ones included.
-
-    A rename counts as both of its paths, so a gate over either one sees it.
-    """
+    """A rename counts as both of its paths, so a gate over either one sees it."""
     result = _guardrails_git(repo_root, "diff", "--name-only", "--no-renames", "-z", *diff_range.git_diff_args())
     if result.returncode != 0:
         raise click.ClickException(f"Could not list the changed paths: {result.stderr.strip()[:500]}")
@@ -1232,7 +1028,6 @@ def _guardrails_changed_paths(repo_root: Path, diff_range: _DiffRange) -> list[s
 
 
 def _echo_check_result(gate: GateSpec, result: GateResult, unable_reason: str | None = None) -> None:
-    """Print one gate's outcome, or why it cannot run, then why it did not pass and the detail behind it."""
     label = _CANNOT_RUN if unable_reason is not None else result.outcome.value
     color = None
     if unable_reason is not None:
@@ -1255,11 +1050,7 @@ def _echo_check_result(gate: GateSpec, result: GateResult, unable_reason: str | 
 def _echo_check_report(
     spec: PolicySpec, results: tuple[GateResult, ...], gate_types: frozenset[_CheckedGateType], head: str | None
 ) -> bool:
-    """Print each selected gate's result and a summary, and return whether a required gate did not pass.
-
-    A gate that cannot run against this change is reported as such, and never counts as a failure.
-    The command gates are listed only when `gate_types` does not narrow the run.
-    """
+    """A gate that cannot run against this change is reported as such and never counts as a failure."""
     selected = {gate_type.value for gate_type in gate_types}
     lists_command_gates = gate_types == frozenset(_CheckedGateType)
     results_by_id = {result.gate_id: result for result in results}

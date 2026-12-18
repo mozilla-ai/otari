@@ -1,11 +1,3 @@
-"""What a write through ``/api/v1/search-tools`` must obey, and the default it stores first.
-
-The instance rules of the web search design (names, entries, options, the
-lenient load) as a write meets them: refused in what the write sets, so an
-instance stored before the rules keeps working until it is edited. Each
-refusal is a ``SearchToolRefusedError``, a 422.
-"""
-
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -30,15 +22,12 @@ from gateway.services.tools._web_search import search_default_to_pin
 
 
 def _section(kind: ToolKind) -> str:
-    """The configuration file's map for ``kind``, as its messages name it."""
     return "search_tools" if kind == "search" else "fetch_tools"
 
 
 def blank_api_key_problem(kind: ToolKind, name: str, entry: Mapping[str, Any]) -> str | None:
-    """Why the entry is refused when it writes an ``api_key`` that came out blank, such as a variable left empty.
-
-    A provider whose key is optional would search with no key on such an
-    entry, on another account and allowance than the entry names.
+    """A provider whose key is optional would search with no key on such an entry, on another
+    account and allowance than the entry names.
     """
     api_key = entry.get("api_key")
     if not isinstance(api_key, str) or api_key.strip():
@@ -50,11 +39,8 @@ def blank_api_key_problem(kind: ToolKind, name: str, entry: Mapping[str, Any]) -
 def check_tool_entry(
     name: str, entry: Mapping[str, Any], *, kind: ToolKind, inherited_api_base: str | None = None
 ) -> None:
-    """Hold a dashboard-written instance to the rules the config file is held to.
-
-    The same validation startup runs on, per kind, so an instance saved here can
-    never be one that would refuse to boot from a config file. A ``searxng``
-    instance with no ``api_base`` is checked with the one it inherits.
+    """The same validation startup runs on, so an instance saved here can never be one that would
+    refuse to boot from a config file.
     """
     try:
         if kind == "search":
@@ -87,12 +73,8 @@ def check_tool_write(
     sets_options: bool,
     sets_fetch_tool: bool,
 ) -> None:
-    """Refuse what the instance rules let load but not be written.
-
-    Only in what the write sets: a search instance stored before the rules keeps
-    loading with its name and options, so a change that leaves them alone, such
-    as rotating its key, does not trip on them. A fetch instance's name is held
-    to the rules by its entry's own validation.
+    """Rules apply only to what the write sets, so an instance stored before them keeps loading and
+    a key rotation does not trip on them.
     """
     provider = str(entry.get("provider") or name)
     problems = instance_name_problems(name) if sets_name and kind == "search" else []
@@ -113,7 +95,6 @@ def check_tool_write(
 
 
 def check_kind_unchanged(name: str, kind: ToolKind, requested: ToolKind | None) -> None:
-    """Refuse an update that changes an instance's kind, so it never moves between the search and fetch maps."""
     if requested is not None and requested != kind:
         raise SearchToolRefusedError(
             f"'{name}' is a {kind} instance, and an instance's kind cannot change: delete it and create it "
@@ -122,11 +103,8 @@ def check_kind_unchanged(name: str, kind: ToolKind, requested: ToolKind | None) 
 
 
 def check_tool_name_is_free(config: GatewayConfig, name: str, kind: ToolKind) -> None:
-    """Refuse a name an instance of the other kind already has.
-
-    Names are unique across search and fetch instances, because the pricing key
-    ``<provider>:<instance>`` carries no capability. A stored instance may still
-    take the name of a config-file one of its own kind, which it then overrides.
+    """Names are unique across search and fetch instances, because the pricing key
+    ``<provider>:<instance>`` carries no capability.
     """
     other: ToolKind = "fetch" if kind == "search" else "search"
     if name in (config.fetch_tools if kind == "search" else config.search_tools):
@@ -137,17 +115,11 @@ def check_tool_name_is_free(config: GatewayConfig, name: str, kind: ToolKind) ->
 
 @dataclass(frozen=True)
 class DefaultPin:
-    """The ``web_search_default_tool`` a create stores before it adds a second search instance.
-
-    ``notice`` is what the create's response tells the operator about it.
-    """
-
     name: str
     notice: str
 
 
 def _pin_refusal(pinned: str, *, stored: bool) -> str:
-    """Why the create cannot pin ``pinned``, and how the operator gets past it."""
     way_out = (
         f"delete '{pinned}' and create it again under another name, since a stored name cannot change"
         if stored
@@ -161,13 +133,8 @@ def _pin_refusal(pinned: str, *, stored: bool) -> str:
 
 
 def default_to_pin(config: GatewayConfig, new_name: str, *, stored_names: Collection[str]) -> DefaultPin | None:
-    """The default a create of the search instance ``new_name`` stores first, if any.
-
-    When the one search instance is the in-loop default only because it is
-    alone, adding a second would turn in-loop search off, so the create names it
-    as the default in the same commit. An instance whose name is reserved cannot
-    be named, so that create is refused; ``stored_names`` says whether the way
-    out is to recreate the instance or to rename it in the configuration file.
+    """When one search instance is the in-loop default only by being alone, adding a second turns
+    in-loop search off, so the create names it default.
     """
     pinned = search_default_to_pin(config, new_name)
     if pinned is None:

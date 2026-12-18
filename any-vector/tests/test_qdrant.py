@@ -466,6 +466,7 @@ WRITES: list[tuple[str, Callable[[AnyVector], Any]]] = [
     ("delete", lambda store: store.delete("docs", ["a"])),
     ("delete_where", lambda store: store.delete_where("docs", eq("file_id", "f1"))),
     ("index", lambda store: store.create_collection("docs", dimension=2, indexed_keys=["page"])),
+    ("ensure_indexes", lambda store: store.ensure_indexes("docs", ["page"])),
 ]
 
 

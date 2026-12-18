@@ -192,9 +192,9 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- An organization owner or admin reaches every workspace. Making them a member
-  or viewer of the organization switches off, in the same way, every key billed
-  to them in the workspaces they are not a member of.
+- An organization owner or admin is a member of every workspace. Making them a
+  member or viewer of the organization switches off, in the same way, every key
+  billed to them in the workspaces they were not added to by name.
 - Making someone a viewer switches off the keys they made for themselves,
   including one the [setup guide](run-the-dashboard.md#the-setup-guide) gave
   them, and leaves alone keys an operator issued them. Promoted again, they can
@@ -269,8 +269,8 @@ owner can do.
 | `files:write` | Upload and delete files |
 | `batches:read` | List batches and read their results |
 | `batches:write` | Create and cancel batches |
-| `vector-stores:read` | List and read vector stores and the files attached to them |
-| `vector-stores:write` | Create, change and delete vector stores, and attach and remove files. Deleting deletes the chunks in the workspace's vector database |
+| `vector-stores:read` | List and read the vector stores the key reaches (shared ones, and its user's private ones) and the files attached to them |
+| `vector-stores:write` | Create vector stores, change and delete the ones the key reaches, and attach and remove their files. Deleting deletes the chunks in the workspace's vector database |
 | `web:search` | Search the web, directly or by declaring a search in a model call |
 | `web:fetch` | Fetch a web page, directly or by declaring a fetch in a model call |
 | `code:execute` | Run code, directly or by declaring a code run in a model call. Resuming a held container needs `files:read` as well |

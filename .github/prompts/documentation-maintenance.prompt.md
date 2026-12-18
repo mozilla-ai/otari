@@ -22,7 +22,7 @@ Keep documentation and AI guidance synchronized with the current repository.
    setting, a changed default, a removed route, a command that no longer
    exists, a file path that moved.
 3. Update with minimal, accurate edits. Include every fix, not just one.
-4. Validate with the commands below, then create a PR as
+4. Validate as the section below says, then create a PR as
    [automation-pr.prompt.md](automation-pr.prompt.md) describes.
 
 ## Guardrails
@@ -38,10 +38,12 @@ Keep documentation and AI guidance synchronized with the current repository.
 - A route docstring is carried into `docs/public/openapi.json`; if you edit
   one, regenerate it as AGENTS.md describes.
 
-## Validation commands
+## Validation
 
 - `uv run pytest tests/unit/test_docs_links.py`
-- `make lint`
-- `make openapi-check`, if you touched a route
+- `uv run python scripts/generate_openapi.py`, if you touched a route, with
+  the regenerated spec committed
+
+Run nothing else: CI runs the full suites on the PR.
 
 If no docs are out of date, say so and exit without creating a PR.

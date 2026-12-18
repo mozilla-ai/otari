@@ -8,8 +8,8 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
@@ -22,13 +22,16 @@ from any_vector import (
     DimensionMismatchError,
     DistanceMismatchError,
     NotFoundError,
+    and_,
     eq,
+    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import (
+    CallerKeyGoneError,
     ConnectionChangedError,
     ConnectionChangeRefusedError,
     ConnectionInUseError,
@@ -37,15 +40,20 @@ from gateway.exceptions.vector_stores_exceptions import (
     EmbeddingModelRequiredError,
     FileReadingRequiredError,
     ForgottenVectorStoreNotFoundError,
+    InferenceRequiredError,
     NoVectorDatabaseError,
+    OthersFilesBlockPrivateError,
+    PrivateStoreOwnerRequiredError,
     SharedDatabaseForgetRefusedError,
     VectorDatabaseConnectionNotFoundError,
     VectorDatabaseSettingRefusedError,
     VectorDatabaseUnavailableError,
+    VectorStoreBeingRemovedError,
     VectorStoreFileAlreadyAttachedError,
     VectorStoreFileNotFoundError,
     VectorStoreNotFoundError,
     VectorStoresDisabledError,
+    VisibilityChangeRefusedError,
 )
 from gateway.log_config import logger
 from gateway.models.tenancy import User, Workspace
@@ -55,14 +63,18 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreFileStatus,
     VectorStoreJobKind,
+    VectorStoreJobStatus,
+    VectorStoreVisibility,
     collection_name_for,
     new_vector_store_id,
 )
 from gateway.repositories.vector_stores import (
+    CallerGone,
     ConnectionAlreadyStored,
     FileAlreadyAttached,
     FileTally,
     PageCut,
+    StoreAudience,
     StoreGone,
     VectorStoreRepositories,
     WorkspaceGone,
@@ -72,6 +84,8 @@ from gateway.schemas.vector_stores import (
     FileCounts,
     ForgottenVectorStoreList,
     ForgottenVectorStorePublic,
+    ManagedVectorStore,
+    ManagedVectorStoreList,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -88,28 +102,26 @@ from gateway.schemas.vector_stores import (
     resolved_chunking,
 )
 from gateway.services.files import FileScope, could_name_a_file
-from gateway.services.secret_box import (
-    SecretBoxUnavailableError,
-    SecretDecryptionError,
-    decrypt_secret,
-    encrypt_secret,
-)
+from gateway.services.secret_box import SecretBoxUnavailableError, encrypt_secret
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     CLOSE_SECONDS,
     OPERATION_SECONDS,
+    SECRET_LABEL,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    opened,
+    operator_database,
     operator_identity,
+    tenant_database,
 )
+from gateway.services.vector_stores._ingestion import GENERATION_KEY
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
 # The metadata key every chunk carries, which a file's deletion filters on.
 FILE_ID_KEY = "file_id"
-
-_SECRET_LABEL = "vector database keys"
 
 # What a change of database or key resets: a test of the old one says nothing about the new.
 _NO_PROBE: dict[str, Any] = {
@@ -118,6 +130,9 @@ _NO_PROBE: dict[str, Any] = {
     "last_probe_error": None,
     "capabilities": None,
 }
+
+# How many of the files in the way a refusal to turn private names; it counts the rest.
+_OTHERS_FILES_NAMED = 5
 
 # Seconds the lookup of an address a tenant typed may take before it is refused.
 ADDRESS_CHECK_SECONDS = 10.0
@@ -131,9 +146,10 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # Lock order. Every transaction here that holds more than one lock takes them in
 # this order, the one account deletion and workspace deletion use, so no two
 # wait on each other: organization, identity, workspace, connection, store,
-# file. A row written with a foreign key holds a lock on the row it references,
-# so inserting a store counts as taking the workspace: a path that locks the
-# connection and then inserts one takes the workspace first.
+# file, job, then a forgotten store's record. A row written with a foreign key
+# holds a lock on the row it references, so inserting a store counts as taking
+# the workspace: a path that locks the connection and then inserts one takes the
+# workspace first.
 #
 # - connection PUT, PATCH, DELETE and the probe's save: organization, identity,
 #   workspace (the access recheck), then connection; a new connection is
@@ -141,17 +157,64 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # - forget: organization, identity, workspace (the recheck), store, then the
 #   record inserted under the workspace.
 # - store create: workspace, connection, then the store and its files inserted.
-# - store update, attach: store, then its files and jobs.
-# - file update: the attachment alone (its store is read, not locked).
-# - store delete, file remove, adoption: one kind of row each (the store with
-#   its files by cascade).
+# - store update (a change of visibility included), attach (a resume included):
+#   store, then its files and jobs.
+# - the ingestion worker (``_ingestion``): store (FOR KEY SHARE, which a path
+#   that locks the store waits on and another holder does not), file, then job;
+#   pinning the model and recording a collection then write to the store. Its
+#   retention sweep: file, then job.
+# - account deletion (``forget_creators``): the stores the account created or
+#   attached files to, in id order and FOR UPDATE, since a weaker lock would let
+#   it past a worker that has yet to write to the store; then those attachments
+#   and the forgotten records; then the user, whom a job queued under a held
+#   store references. It starts over if a record was added in between.
+# - file update: store (FOR KEY SHARE, so it and a change of visibility, which
+#   locks the store, take turns), then the attachment.
+# - file remove: store (the same way), then the attachment, held while its jobs
+#   are cancelled, and again while its chunk ids are read and it is deleted.
+# - store delete: the store, held while its jobs are cancelled. A manager's
+#   takes organization, identity and workspace (the recheck) before it.
+# - adopting the operator database's name: many stores at once, in id order, in a
+#   transaction that holds no store before it.
 #
 # Authority. A manager-only write (every connection write, the probe's save,
-# forget) asks the management rule again inside its own transaction, under
-# those locks, so a manager demoted or deleted after the first check cannot
-# commit. A store route is authorized by its key's scopes, checked once when
-# the key authenticates, as every other key-authenticated write in the gateway
-# is: a key revoked mid-request finishes that request and is refused by the next.
+# forget, the mark of a manager's delete) asks the management rule again inside
+# its own transaction, under those locks, so a manager demoted or deleted after
+# the first check cannot commit. A marked delete is not asked again: refusing
+# after the collection is dropped would leave a store with nothing behind it. A
+# store route is authorized by its
+# key's scopes, checked once when the key authenticates, as every other
+# key-authenticated write in the gateway is: a key revoked mid-request finishes
+# that request and is refused by the next.
+#
+# Reach. Which store a key reaches is decided in one place: ``_store`` reads
+# through the key's ``StoreAudience`` (its workspace, and its user for the
+# private stores that user created), whose SQL predicate lists and cursors use
+# too. A store a key does not reach is missing to it, 404, never 403. A
+# manager's paths (forget, the manager's list and delete) read every store of
+# the workspace and serve no file of any.
+#
+# The ingestion worker reads stores by id, as no caller, and needs no rule of
+# its own: a job is always for the user whose file it ingests, and a store turns
+# private only once every file in it is its creator's, so a private store holds
+# no other user's job. A creator whose key or account goes takes the key their
+# queued jobs act as, which fails those jobs with nothing embedded.
+#
+# Every write that depends on reaching a store reads it held, so it and a
+# change of visibility take turns: one that waited sees the store as the change
+# left it. A delete or a removal reached the store while holding it, and its
+# call to the database then runs with nothing held, so a change of visibility
+# that commits during that call does not stop it: the request was allowed when
+# it read the store.
+
+
+@contextmanager
+def _refusing_a_deleted_caller() -> Iterator[None]:
+    """Around a Unit of Work, so the refused write is rolled back first."""
+    try:
+        yield
+    except CallerGone:
+        raise CallerKeyGoneError from None
 
 
 class WorkspaceChecks(Protocol):
@@ -160,6 +223,8 @@ class WorkspaceChecks(Protocol):
     async def resolve_visible_workspace(self, *, user: User, workspace_id: uuid.UUID) -> Workspace: ...
 
     async def require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None: ...
+
+    async def has_workspace_management_access(self, *, user: User, workspace: Workspace) -> bool: ...
 
     async def lock_and_recheck_management(
         self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
@@ -182,7 +247,7 @@ class _Manager:
 
 
 class ReadableFiles(Protocol):
-    """The files domain's answer to whether a caller is served a stored file; ``FileService`` is one."""
+    """The files domain's answers about files; ``FileService`` is one."""
 
     async def stored_file(self, file_id: str, scope: FileScope) -> Any:
         """Return the file, or raise the files domain's not-found error."""
@@ -215,18 +280,36 @@ async def check_public_address(api_base: str) -> None:
 
 @dataclass(frozen=True)
 class StoreCaller:
-    """Who a vector store request acts for: the key's workspace, the user whose files it may attach, and
-    whether it may read files at all, which attaching needs since search will hand a file's text back.
+    """Who a vector store request acts for: the key's workspace, the user behind the key (None for a key with no
+    user), and whether it may read files at all, which attaching needs since search will hand a file's text back.
+
+    The user is whose files the key may attach, whose private stores it reaches, and who a store it creates
+    is recorded as created by. ``api_key_id`` is the key a file it attaches is
+    ingested on behalf of: the embedding calls are billed to it as its own calls
+    would be, which is why attaching also needs ``may_run_inference``.
+    ``client_country`` is the request's country, which those calls are checked
+    against later.
     """
 
     workspace_id: uuid.UUID
-    user_id: str
+    user_id: str | None
     may_read_files: bool
+    api_key_id: str | None = None
+    may_run_inference: bool = True
+    client_country: str | None = None
 
     @property
     def file_scope(self) -> FileScope:
-        """The files this caller may attach: its own, in its key's workspace, as the Files API serves them."""
-        return FileScope(user_id=self.user_id, workspace_id=self.workspace_id)
+        """The files this caller may attach: its own, in its key's workspace, as the Files API serves them.
+
+        A key with no user owns no file, so the empty owner matches none.
+        """
+        return FileScope(user_id=self.user_id or "", workspace_id=self.workspace_id)
+
+    @property
+    def audience(self) -> StoreAudience:
+        """The stores this caller reaches: the workspace's shared ones, and the private ones its user created."""
+        return StoreAudience(workspace_id=self.workspace_id, user_id=self.user_id)
 
 
 @dataclass(frozen=True)
@@ -327,7 +410,7 @@ def _encrypted(api_key: str | None) -> str | None:
     try:
         return encrypt_secret(api_key)
     except SecretBoxUnavailableError:
-        raise SecretBoxUnavailableTenancyError(_SECRET_LABEL) from None
+        raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
 
 
 class VectorStoreService:
@@ -537,6 +620,9 @@ class VectorStoreService:
             if connection is None:
                 await self._adopt_name(database)
             default_model, default_dimension = self._defaults(connection)
+        # No route mints a key with no user, but the column allows one, and no key could reach its private store.
+        if request.visibility == VectorStoreVisibility.PRIVATE.value and caller.user_id is None:
+            raise PrivateStoreOwnerRequiredError
         model = request.embedding_model or default_model
         if model is None:
             raise EmbeddingModelRequiredError
@@ -545,6 +631,7 @@ class VectorStoreService:
             dimension = default_dimension
         if request.file_ids:
             self._require_file_reading(caller)
+            self._require_inference(caller)
         for file_id in request.file_ids or ():
             await self._readable_files().stored_file(file_id, caller.file_scope)
 
@@ -554,7 +641,8 @@ class VectorStoreService:
             await self._ensure_collection(database, collection, dimension, caller.workspace_id)
         now = _now()
         try:
-            return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
+            with _refusing_a_deleted_caller():
+                return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
         except BaseException:
             # Cancellation included: a collection no committed store names would be found by nobody.
             if dimension is not None:
@@ -588,6 +676,8 @@ class VectorStoreService:
                 workspace_id=caller.workspace_id,
                 connection_id=database.connection_id,
                 operator_database=database.operator_identity,
+                created_by=caller.user_id,
+                visibility=request.visibility,
                 name=request.name,
                 metadata_=dict(request.metadata or {}),
                 expires_after=None if request.expires_after is None else request.expires_after.model_dump(),
@@ -597,22 +687,23 @@ class VectorStoreService:
                 collection_created=dimension is not None,
                 embedding_model=model,
                 embedding_dimension=dimension,
+                embedding_dimension_requested=request.embedding_dimension is not None,
             )
             chunking = resolved_chunking(request.chunking_strategy)
             for file_id in dict.fromkeys(request.file_ids or ()):
-                await self._attach(row.id, file_id, chunking=chunking, attributes=None)
+                await self._attach(row.id, file_id, chunking=chunking, attributes=None, caller=caller)
             return await self._public_store(row)
 
     async def list_stores(self, caller: StoreCaller, page: PageRequest) -> VectorStoreList:
-        """One page of the workspace's stores, in OpenAI's list shape."""
+        """One page of the stores the caller reaches, in OpenAI's list shape."""
         async with self._uow:
             cut = PageCut(
                 limit=page.limit,
                 ascending=page.order == "asc",
-                after=await self._store_cursor(page.after, caller),
-                before=await self._store_cursor(page.before, caller),
+                after=await self._store_cursor(page.after, caller.audience),
+                before=await self._store_cursor(page.before, caller.audience),
             )
-            rows = list(await self._repos.stores.page(caller.workspace_id, cut))
+            rows = list(await self._repos.stores.page(caller.audience, cut))
             has_more = len(rows) > page.limit
             rows = rows[: page.limit]
             if not cut.reads_forward:
@@ -639,13 +730,23 @@ class VectorStoreService:
     async def update_store(
         self, caller: StoreCaller, store_id: str, request: VectorStoreUpdateRequest
     ) -> VectorStoreObject:
-        """Change a store's name, metadata or expiry. Its embedding model is refused, not ignored."""
+        """Change a store's name, metadata, expiry or visibility. Its embedding model is refused, not ignored.
+
+        Only the store's creator changes its visibility; anyone else who
+        reaches the store may not (403), and nothing in the request is written.
+        A shared store turns private only once every file in it was attached by
+        its creator (409 otherwise): a colleague could no longer see or remove a
+        file they attached. The check runs under the
+        store's hold, which an attach also takes, so no file lands between the
+        check and the change.
+        """
         sent = request.model_fields_set
         if "embedding_model" in sent or "embedding_dimension" in sent:
             raise EmbeddingModelChangeRefusedError
         async with self._uow:
             # Locked, so the expiry written is computed from the policy that stays: one changed meanwhile is
-            # either seen here or waits for this write.
+            # either seen here or waits for this write. The lock also makes a change of visibility and every
+            # locked read that depends on it (an attach, another update) take turns.
             row = await self._store(caller, store_id, lock=True)
             now = _now()
             values: dict[str, Any] = _activity(row, now)
@@ -657,21 +758,128 @@ class VectorStoreService:
                 expires_after = request.expires_after
                 values["expires_after"] = None if expires_after is None else expires_after.model_dump()
                 values["expires_at"] = _expiry(expires_after, now)
+            if request.visibility is not None and request.visibility != row.visibility:
+                if row.created_by is None or row.created_by != caller.user_id:
+                    raise VisibilityChangeRefusedError
+                if row.removing_at is not None:
+                    # Whoever started the delete has to be able to finish it.
+                    raise VectorStoreBeingRemovedError
+                if request.visibility == VectorStoreVisibility.PRIVATE.value:
+                    await self._refuse_others_files(row.id, row.created_by)
+                values["visibility"] = request.visibility
             row = await self._repos.stores.change(row, values)
             return await self._public_store(row)
 
     async def delete_store(self, caller: StoreCaller, store_id: str) -> VectorStoreDeleted:
-        """Drop the store's collections in the tenant's database (a re-index's too), then the store and its rows."""
+        """Drop the store's collections in the tenant's database (a re-index's too), then the store and its rows.
+
+        Serialized with ingestion as a file's removal is (``remove_file``): the
+        store is marked and its jobs cancelled first, so no worker sends it
+        anything from then on. The recorded collections are then dropped, and
+        when that fails the rows stay, marked, for the same request to finish.
+        Once they are gone, and only if a worker ever sent the store anything, a
+        record of every collection it could have (``vector_store_leftovers``)
+        lets a later pass drop one a call sent before the mark created again. A
+        store with no recorded collection holds no chunks (a worker records the
+        collection before it writes), so it is deleted whether or not its
+        database answers; a collection a worker created without recording it is
+        dropped too, best effort, where the database resolves.
+        """
         async with self._uow:
-            row = await self._store(caller, store_id)
+            # Reached and marked under one hold, so a change of visibility comes wholly before or wholly after.
+            held = await self._store(caller, store_id, lock=True)
+            await self._mark_for_removal(held)
+            on_operator_database = held.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
+        return await self._finish_delete(store_id, caller.workspace_id)
+
+    async def list_managed_stores(
+        self, *, user: User, workspace_id: uuid.UUID, page: PageRequest
+    ) -> ManagedVectorStoreList:
+        """One page of every store of the workspace, private ones included. Workspace owners and admins only.
+
+        What a manager needs to delete or forget a store its creator can no
+        longer reach: that it exists, who created it, how much it holds. Never
+        its files or anything a file holds.
+        """
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
+        audience = StoreAudience.managing(manager.workspace_id)
+        async with self._uow:
+            cut = PageCut(
+                limit=page.limit,
+                ascending=page.order == "asc",
+                after=await self._store_cursor(page.after, audience),
+                before=await self._store_cursor(page.before, audience),
+            )
+            rows = list(await self._repos.stores.page(audience, cut))
+            has_more = len(rows) > page.limit
+            rows = rows[: page.limit]
+            if not cut.reads_forward:
+                rows.reverse()
+            tallies = await self._repos.files.tallies([row.id for row in rows])
+            data = [
+                ManagedVectorStore.of(
+                    row,
+                    file_count=sum(tallies[row.id].by_status.values()),
+                    usage_bytes=tallies[row.id].usage_bytes,
+                )
+                for row in rows
+            ]
+        return ManagedVectorStoreList(
+            data=data,
+            first_id=data[0].id if data else None,
+            last_id=data[-1].id if data else None,
+            has_more=has_more,
+        )
+
+    async def delete_managed_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> VectorStoreDeleted:
+        """Delete any store of the workspace, private ones included, as ``delete_store`` does. Owners and admins only.
+
+        So a store outlives its creator's access only until a manager deletes it.
+        """
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
+        if not could_be_an_id(store_id):
+            raise VectorStoreNotFoundError
+        async with self._uow:
+            await self._still_managing(manager)
+            held = await self._repos.stores.managed_locked(store_id, manager.workspace_id)
+            if held is None:
+                raise VectorStoreNotFoundError
+            await self._mark_for_removal(held)
+            on_operator_database = held.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
+        deleted = await self._finish_delete(store_id, manager.workspace_id)
+        logger.info(
+            "Vector store %s deleted in workspace %s by manager %s", store_id, manager.workspace_id, manager.user_id
+        )
+        return deleted
+
+    async def _mark_for_removal(self, held: VectorStore) -> None:
+        """Mark a store the caller holds as being deleted and cancel its jobs, so no worker sends it anything more."""
+        if held.removing_at is None:
+            await self._repos.stores.change(held, {"removing_at": _now()})
+        await self._repos.jobs.cancel_for_removal(held.id, None, _now())
+
+    async def _finish_delete(self, store_id: str, workspace_id: uuid.UUID) -> VectorStoreDeleted:
+        """Drop a marked store's collections, then its rows; see ``delete_store``. The caller was authorized already."""
+        unrecorded: str | None = None
+        async with self._uow:
+            # Read fresh, and by id alone, which the first read authorized: None once another request finished it.
+            row = await self._repos.stores.by_id_held(store_id)
+            if row is None:
+                return VectorStoreDeleted(id=store_id)
             collections = [row.collection_name] if row.collection_created else []
             if row.next_index_version is not None:
                 collections.append(collection_name_for(row.id, row.next_index_version))
-            # A store with no collection has nothing in the database, so it is deleted without one.
             database = await self._database_of_store(row) if collections else None
-            if database is None and row.connection_id is None:
-                await self._adopt_operator_name()
-        if database is not None:
+            if not row.collection_created:
+                unrecorded = row.collection_name
+                if database is None:
+                    with suppress(NoVectorDatabaseError, VectorDatabaseUnavailableError):
+                        database = await self._database_of_store(row)
+        if collections and database is not None:
             try:
                 async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                     for collection in collections:
@@ -679,9 +887,28 @@ class VectorStoreService:
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 logger.warning("Could not drop the collection of vector store %s: %s", store_id, failure_tag(exc))
                 raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
+        if unrecorded is not None and database is not None:
+            # Empty, if there at all: no worker writes before it records the collection.
+            await self._drop_quietly(
+                database, unrecorded, workspace_id, ends=asyncio.get_running_loop().time() + CLEANUP_SECONDS
+            )
         async with self._uow:
-            current = await self._repos.stores.in_workspace(store_id, caller.workspace_id)
+            # Whatever its visibility has become meanwhile: its collections are gone, so its row must go too.
+            current = await self._repos.stores.managed_locked(store_id, workspace_id)
             if current is not None:
+                names = [current.collection_name]
+                if current.next_index_version is not None:
+                    names.append(collection_name_for(current.id, current.next_index_version))
+                # A worker pins the store's model before it creates a collection or writes to one, so an unpinned
+                # store was never sent anything that could land after this.
+                if current.embedding_target is not None or current.next_index_version is not None:
+                    await self._repos.leftovers.add(
+                        workspace_id=current.workspace_id,
+                        vector_store_id=store_id,
+                        connection_id=current.connection_id,
+                        operator_database=current.operator_database,
+                        collection_names=names,
+                    )
                 await self._repos.stores.remove(current)
         return VectorStoreDeleted(id=store_id)
 
@@ -707,10 +934,12 @@ class VectorStoreService:
         async with self._uow:
             # Holds the workspace before the store, since the record is inserted under it: see the lock order above.
             await self._still_managing(manager)
-            store = await self._repos.stores.in_workspace_locked(store_id, manager.workspace_id)
+            store = await self._repos.stores.managed_locked(store_id, manager.workspace_id)
             if store is None:
                 raise VectorStoreNotFoundError
-            collections = [store.collection_name] if store.collection_created else []
+            # A worker pins the store's model before it creates the collection, and may not have recorded it yet.
+            may_exist = store.collection_created or store.embedding_target is not None
+            collections = [store.collection_name] if may_exist else []
             if store.next_index_version is not None:
                 collections.append(collection_name_for(store.id, store.next_index_version))
             where: dict[str, Any]
@@ -737,23 +966,31 @@ class VectorStoreService:
             record = await self._repos.forgotten.add(
                 workspace_id=manager.workspace_id,
                 vector_store_id=store.id,
-                vector_store_name=store.name,
+                # Managers read every record: a private store's name stays the creator's to know.
+                vector_store_name=store.name if store.visibility == VectorStoreVisibility.WORKSPACE.value else None,
                 collection_names=collections,
                 forgotten_by=str(manager.user_id),
+                created_by=store.created_by,
+                visibility=store.visibility,
                 **where,
             )
             await self._repos.stores.remove(store)
             logger.info(
                 "Vector store %s forgotten in workspace %s by user %s", store_id, manager.workspace_id, manager.user_id
             )
-            return ForgottenVectorStorePublic.of(record)
+            return ForgottenVectorStorePublic.of(record, names_creator=True)
 
     async def list_forgotten(
         self, *, user: User, workspace_id: uuid.UUID, page: PageRequest
     ) -> ForgottenVectorStoreList:
-        """One page of the records forgotten stores left in a workspace. Any member who sees the workspace."""
+        """One page of the records forgotten stores left in a workspace. Any member who sees the workspace.
+
+        A manager reads every record; anyone else, those of shared stores and of
+        the private stores they created, without whose store each was.
+        """
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
-        return await self._forgotten_page(workspace.id, page)
+        manages = await self._workspaces.has_workspace_management_access(user=user, workspace=workspace)
+        return await self._forgotten_page(workspace.id, page, member=None if manages else str(user.id))
 
     async def list_all_forgotten(
         self, page: PageRequest, *, workspace_id: uuid.UUID | None
@@ -764,20 +1001,22 @@ class VectorStoreService:
         """
         return await self._forgotten_page(workspace_id, page)
 
-    async def _forgotten_page(self, workspace_id: uuid.UUID | None, page: PageRequest) -> ForgottenVectorStoreList:
+    async def _forgotten_page(
+        self, workspace_id: uuid.UUID | None, page: PageRequest, *, member: str | None = None
+    ) -> ForgottenVectorStoreList:
         async with self._uow:
             cut = PageCut(
                 limit=page.limit,
                 ascending=page.order == "asc",
-                after=await self._forgotten_cursor(page.after, workspace_id),
-                before=await self._forgotten_cursor(page.before, workspace_id),
+                after=await self._forgotten_cursor(page.after, workspace_id, member),
+                before=await self._forgotten_cursor(page.before, workspace_id, member),
             )
-            rows = list(await self._repos.forgotten.page(workspace_id, cut))
+            rows = list(await self._repos.forgotten.page(workspace_id, cut, member=member))
         has_more = len(rows) > page.limit
         rows = rows[: page.limit]
         if not cut.reads_forward:
             rows.reverse()
-        data = [ForgottenVectorStorePublic.of(row) for row in rows]
+        data = [ForgottenVectorStorePublic.of(row, names_creator=member is None) for row in rows]
         return ForgottenVectorStoreList(
             data=data,
             first_id=str(data[0].id) if data else None,
@@ -786,7 +1025,7 @@ class VectorStoreService:
         )
 
     async def _forgotten_cursor(
-        self, record_id: str | None, workspace_id: uuid.UUID | None
+        self, record_id: str | None, workspace_id: uuid.UUID | None, member: str | None
     ) -> tuple[datetime, uuid.UUID] | None:
         if record_id is None:
             return None
@@ -794,7 +1033,7 @@ class VectorStoreService:
             parsed = uuid.UUID(record_id)
         except ValueError:
             raise ForgottenVectorStoreNotFoundError from None
-        cursor = await self._repos.forgotten.cursor_of(parsed, workspace_id)
+        cursor = await self._repos.forgotten.cursor_of(parsed, workspace_id, member=member)
         if cursor is None:
             raise ForgottenVectorStoreNotFoundError
         return cursor
@@ -804,21 +1043,29 @@ class VectorStoreService:
     async def attach_file(
         self, caller: StoreCaller, store_id: str, request: VectorStoreFileCreateRequest
     ) -> VectorStoreFileObject:
-        """Attach a file the caller may read: an ``in_progress`` row and a queued ingestion job, nothing more."""
+        """Attach a file the caller may read: an ``in_progress`` row and a queued ingestion job, which the
+        ingestion worker picks up. A failed file attached again as it was resumes instead (see ``_attach``).
+        """
         self._require_file_reading(caller)
+        self._require_inference(caller)
         async with self._uow:
             await self._store(caller, store_id)
         await self._readable_files().stored_file(request.file_id, caller.file_scope)
-        async with self._uow:
-            store = await self._store(caller, store_id, lock=True)
-            row = await self._attach(
-                store.id,
-                request.file_id,
-                chunking=resolved_chunking(request.chunking_strategy),
-                attributes=request.attributes,
-            )
-            await self._repos.stores.change(store, _activity(store, _now()))
-            return VectorStoreFileObject.of(row)
+        with _refusing_a_deleted_caller():
+            async with self._uow:
+                store = await self._store(caller, store_id, lock=True)
+                if store.removing_at is not None:
+                    raise VectorStoreBeingRemovedError
+                row = await self._attach(
+                    store.id,
+                    request.file_id,
+                    chunking=resolved_chunking(request.chunking_strategy),
+                    attributes=request.attributes,
+                    caller=caller,
+                    resume=request.chunking_strategy is None and request.attributes is None,
+                )
+                await self._repos.stores.change(store, _activity(store, _now()))
+                return VectorStoreFileObject.of(row)
 
     async def list_files(
         self, caller: StoreCaller, store_id: str, page: PageRequest, *, status: str | None
@@ -855,8 +1102,9 @@ class VectorStoreService:
     ) -> VectorStoreFileObject:
         """Replace an attached file's attributes, as Otari records them."""
         async with self._uow:
-            store = await self._store(caller, store_id)
-            # Locked, so a removal and new attachment of the same file meanwhile is not the one changed here.
+            # Store, then attachment, both held: a change of visibility meanwhile is seen, and a removal and new
+            # attachment of the same file meanwhile is not the one changed here.
+            store = await self._store(caller, store_id, hold=True)
             row = await self._attached(store.id, file_id, lock=True)
             row = await self._repos.files.change(row, {"attributes": request.attributes})
             return VectorStoreFileObject.of(row)
@@ -864,31 +1112,76 @@ class VectorStoreService:
     async def remove_file(self, caller: StoreCaller, store_id: str, file_id: str) -> VectorStoreFileDeleted:
         """Delete the file's chunks in the tenant's database, then its row, chunk ids and jobs.
 
-        Deletes by filter on ``file_id`` where the database can, and by the
-        recorded chunk ids otherwise. The file itself stays in the Files API.
+        The attachment is first marked as being removed and its jobs cancelled,
+        under the locks a worker takes before each call it sends the database,
+        so none is sent for it from then on. Its chunks are then deleted, those
+        of its own generations by filter where the database can and every
+        recorded id otherwise, and only once that succeeded do the rows go,
+        leaving a record of what a call sent before the mark could still land
+        (``vector_store_leftovers``). When the delete fails the rows stay,
+        marked, and the same request finishes it. A request that finds the
+        attachment already gone, or replaced, after another finished the
+        removal answers as that one did. The file itself stays in the Files API.
         """
         async with self._uow:
-            store = await self._store(caller, store_id)
-            found = await self._attached(store.id, file_id)
-            attached_at = found.created_at
-            collection = store.collection_name if store.collection_created else None
-            database = await self._database_of_store(store) if collection is not None else None
-            if database is None and store.connection_id is None:
-                await self._adopt_operator_name()
-            chunk_ids = list(await self._repos.chunks.ids_for_file(store.id, file_id))
-        if database is not None and collection is not None:
-            await self._delete_chunks(database, collection, file_id, chunk_ids)
+            # Reached and marked under one hold, so a change of visibility comes wholly before or wholly after.
+            store = await self._store(caller, store_id, hold=True)
+            held = await self._attached(store.id, file_id, lock=True)
+            if held.removing_at is None:
+                await self._repos.files.change(held, {"removing_at": _now()})
+            await self._repos.jobs.cancel_for_removal(store.id, file_id, _now())
+            # Which attachment this is: its jobs go with it, so one made again has others, whatever its timestamp.
+            jobs = await self._repos.jobs.ids_for_file(store.id, file_id)
+            on_operator_database = store.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
         async with self._uow:
-            # Only the attachment found above: one made again meanwhile is not this request's to remove.
-            await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
+            # Read fresh, and by id alone, which the first read authorized: None once another request finished it.
+            current = await self._repos.stores.by_id_held(store_id)
+            row = await self._repos.files.in_store_locked(store_id, file_id)
+            if current is None or row is None or await self._repos.jobs.ids_for_file(store_id, file_id) != jobs:
+                return VectorStoreFileDeleted(id=file_id)
+            collection = current.collection_name if current.collection_created else None
+            # Unresolvable, the removal fails here and the marked rows stay for the next try.
+            database = await self._database_of_store(current) if collection is not None else None
+            generations = sorted(
+                {
+                    *await self._repos.jobs.generations_for_file(store_id, file_id),
+                    *await self._repos.chunks.generations_for_file(store_id, file_id),
+                },
+                key=str,
+            )
+            # With no claim, no worker ever sent anything for the file, so nothing can land after this.
+            claimed = await self._repos.jobs.was_claimed(store_id, file_id)
+            leftover = {
+                "workspace_id": current.workspace_id,
+                "vector_store_id": store_id,
+                "file_id": file_id,
+                "connection_id": current.connection_id,
+                "operator_database": current.operator_database,
+                "collection_names": [current.collection_name],
+                "generations": [str(generation) for generation in generations],
+            }
+        chunk_ids: list[str] | None = None
+        if database is not None and collection is not None:
+            chunk_ids = await self._delete_chunks(database, collection, store_id, file_id, generations)
+        async with self._uow:
+            row = await self._repos.files.in_store_locked(store_id, file_id)
+            if row is not None and await self._repos.jobs.ids_for_file(store_id, file_id) == jobs:
+                if claimed:
+                    await self._repos.leftovers.add(**leftover, chunk_ids=chunk_ids)
+                await self._repos.files.remove(row)
         return VectorStoreFileDeleted(id=file_id)
-
-    # Helpers.
 
     @staticmethod
     def _require_file_reading(caller: StoreCaller) -> None:
         if not caller.may_read_files:
             raise FileReadingRequiredError
+
+    @staticmethod
+    def _require_inference(caller: StoreCaller) -> None:
+        if not caller.may_run_inference:
+            raise InferenceRequiredError
 
     def _readable_files(self) -> ReadableFiles:
         if self._files is None:
@@ -900,29 +1193,11 @@ class VectorStoreService:
         await self._workspaces.require_workspace_management_access(user=user, workspace=workspace)
         return workspace
 
-    @asynccontextmanager
-    async def _opened(
+    def _opened(
         self, database: ResolvedDatabase, *, deadline: float | None = None, ends: float | None = None
-    ) -> AsyncIterator[AnyVector]:
-        """A client of ``database`` for one operation, which must end within ``deadline`` seconds or by ``ends``.
-
-        The client's close is not inside that deadline: it runs once the
-        operation has ended, however it ended, on a short limit of its own, and
-        is abandoned with a log line if it stalls, so a stuck teardown never
-        holds a request past its deadline by more than that limit.
-        """
-        if ends is None:
-            ends = asyncio.get_running_loop().time() + (OPERATION_SECONDS if deadline is None else deadline)
-        client = self._databases.open(database)
-        try:
-            async with asyncio.timeout_at(ends):
-                yield client
-        finally:
-            try:
-                async with asyncio.timeout(CLOSE_SECONDS):
-                    await client.aclose()
-            except TimeoutError:
-                logger.warning("A vector database client did not close in time and was abandoned")
+    ) -> AbstractAsyncContextManager[AnyVector]:
+        """A client of ``database`` for one operation, bounded as ``opened`` says."""
+        return opened(self._databases, database, deadline=deadline, ends=ends, close_within=CLOSE_SECONDS)
 
     async def _still_managing(self, manager: _Manager) -> None:
         """Inside the write: hold the caller's organization, identity and workspace, and check access again.
@@ -954,18 +1229,25 @@ class VectorStoreService:
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
 
-    async def _store(self, caller: StoreCaller, store_id: str, *, lock: bool = False) -> VectorStore:
+    async def _store(
+        self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
+    ) -> VectorStore:
+        """The store, if the caller reaches it: ``lock`` to change or delete it, ``hold`` to write under it while
+        its visibility stays as read. Every key route reads its store here: see Reach above."""
         if not could_be_an_id(store_id):
             raise VectorStoreNotFoundError
         stores = self._repos.stores
-        row = await (
-            stores.in_workspace_locked(store_id, caller.workspace_id)
-            if lock
-            else stores.in_workspace(store_id, caller.workspace_id)
-        )
+        read = stores.reachable_locked if lock else stores.reachable_held if hold else stores.reachable
+        row = await read(store_id, caller.audience)
         if row is None:
             raise VectorStoreNotFoundError
         return row
+
+    async def _refuse_others_files(self, store_id: str, creator: str) -> None:
+        """Refuse while the store holds a file ``creator`` did not attach, naming some of them."""
+        named, total = await self._repos.files.attached_by_others(store_id, creator, limit=_OTHERS_FILES_NAMED)
+        if total:
+            raise OthersFilesBlockPrivateError(named, total)
 
     async def _attached(self, store_id: str, file_id: str, *, lock: bool = False) -> VectorStoreFile:
         if not could_be_an_id(file_id):
@@ -976,12 +1258,12 @@ class VectorStoreService:
             raise VectorStoreFileNotFoundError
         return row
 
-    async def _store_cursor(self, store_id: str | None, caller: StoreCaller) -> tuple[datetime, str] | None:
+    async def _store_cursor(self, store_id: str | None, audience: StoreAudience) -> tuple[datetime, str] | None:
         if store_id is None:
             return None
         if not could_be_an_id(store_id):
             raise VectorStoreNotFoundError
-        cursor = await self._repos.stores.cursor_of(store_id, caller.workspace_id)
+        cursor = await self._repos.stores.cursor_of(store_id, audience)
         if cursor is None:
             raise VectorStoreNotFoundError
         return cursor
@@ -1001,12 +1283,36 @@ class VectorStoreService:
         return VectorStoreObject.of(row, counts=_counts(tally), usage_bytes=tally.usage_bytes, now=_now())
 
     async def _attach(
-        self, store_id: str, file_id: str, *, chunking: dict[str, Any], attributes: dict[str, Any] | None
+        self,
+        store_id: str,
+        file_id: str,
+        *,
+        chunking: dict[str, Any],
+        attributes: dict[str, Any] | None,
+        caller: StoreCaller,
+        resume: bool = False,
     ) -> VectorStoreFile:
+        """Stage the attachment and its queued job, or, with ``resume``, requeue a failed one that may resume.
+
+        A file whose ingestion failed on something that may pass (a budget, an
+        outage) keeps the chunks already embedded and the job's checkpoint;
+        attaching it again with no chunking strategy or attributes of its own
+        requeues that job, for this caller, so it carries on after them. The
+        caller holds the store's lock, so the attachment and then its job are
+        locked after it, in the order above.
+        """
+        existing = await self._repos.files.in_store(store_id, file_id)
+        if existing is not None and existing.removing_at is not None:
+            raise VectorStoreBeingRemovedError
+        if existing is not None:
+            if resume and existing.status == VectorStoreFileStatus.FAILED:
+                return await self._resume(store_id, file_id, caller)
+            raise VectorStoreFileAlreadyAttachedError
         try:
             row = await self._repos.files.add(
                 vector_store_id=store_id,
                 file_id=file_id,
+                attached_by=caller.user_id,
                 status=VectorStoreFileStatus.IN_PROGRESS,
                 chunking_strategy=chunking,
                 attributes=attributes,
@@ -1015,8 +1321,60 @@ class VectorStoreService:
             raise VectorStoreFileAlreadyAttachedError from None
         except StoreGone:
             raise VectorStoreNotFoundError from None
-        await self._repos.jobs.enqueue(vector_store_id=store_id, file_id=file_id, kind=VectorStoreJobKind.INGEST_FILE)
+        await self._repos.jobs.enqueue(
+            vector_store_id=store_id,
+            workspace_id=caller.workspace_id,
+            file_id=file_id,
+            kind=VectorStoreJobKind.INGEST_FILE,
+            api_key_id=caller.api_key_id,
+            user_id=caller.user_id,
+            client_country=caller.client_country,
+        )
         return row
+
+    async def _resume(self, store_id: str, file_id: str, caller: StoreCaller) -> VectorStoreFile:
+        """Requeue a failed file's job so it carries on after its kept chunks, or refuse as already attached.
+
+        Requeued only as it was read, so the retention sweep deleting its kept
+        chunks and this resume cannot both go ahead.
+        """
+        existing = await self._repos.files.in_store_locked(store_id, file_id)
+        latest = await self._repos.jobs.latest_for_file(store_id, file_id)
+        job = None if latest is None or existing is None else await self._repos.jobs.locked(latest.id)
+        if (
+            existing is None
+            or existing.status != VectorStoreFileStatus.FAILED
+            or job is None
+            or job.status != VectorStoreJobStatus.FAILED
+            or not (job.checkpoint or {}).get("resumable")
+        ):
+            raise VectorStoreFileAlreadyAttachedError
+        now = _now()
+        requeued = await self._repos.jobs.requeue_kept(
+            job.id,
+            attempts=job.attempts,
+            kept_until=job.kept_until,
+            values={
+                "status": VectorStoreJobStatus.QUEUED,
+                # Its attempts so far no longer count, and the next claim still gets a number of its own.
+                "uncounted_attempts": job.attempts,
+                "kept_until": None,
+                "run_after": now,
+                "claimed_by": None,
+                "heartbeat_at": None,
+                "last_error": None,
+                "api_key_id": caller.api_key_id,
+                "user_id": caller.user_id,
+                "client_country": caller.client_country,
+                "updated_at": now,
+            },
+        )
+        if not requeued:
+            raise VectorStoreFileAlreadyAttachedError
+        return await self._repos.files.change(
+            existing,
+            {"status": VectorStoreFileStatus.IN_PROGRESS, "last_error_code": None, "last_error_message": None},
+        )
 
     def _defaults(self, connection: VectorDatabaseConnection | None) -> tuple[str | None, int | None]:
         """The embedding model a store gets when it names none, and that model's dimension."""
@@ -1040,7 +1398,6 @@ class VectorStoreService:
                 raise VectorDatabaseUnavailableError(
                     "the deployment's vector database is no longer configured"
                 ) from None
-            await self._adopt_name(database)
             if store.operator_database in (database.operator_identity, database.operator_address_identity):
                 return database
             raise VectorDatabaseUnavailableError(
@@ -1055,26 +1412,20 @@ class VectorStoreService:
             raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
 
     def _operator_database(self) -> ResolvedDatabase:
-        config = self._config
-        if config.vector_store_database_provider is None or not config.vector_store_database_url:
-            raise NoVectorDatabaseError
-        provider, url = config.vector_store_database_provider, config.vector_store_database_url
-        return ResolvedDatabase(
-            provider=provider,
-            api_base=url,
-            api_key=config.vector_store_database_api_key,
-            tenant_chosen=False,
-            operator_identity=operator_identity(provider, url, config.vector_store_database_name),
-            operator_address_identity=operator_identity(provider, url),
-        )
+        return operator_database(self._config)
 
     async def _adopt_operator_name(self) -> None:
-        """``_adopt_name`` for the operator database as configured, if one is."""
+        """``_adopt_name`` for the operator database as configured, if one is, in a transaction of its own.
+
+        It locks many stores, so it runs while no store is held: one held here and
+        wanted by an account deletion, which holds another, would deadlock.
+        """
         try:
             database = self._operator_database()
         except NoVectorDatabaseError:
             return
-        await self._adopt_name(database)
+        async with self._uow:
+            await self._adopt_name(database)
 
     async def _adopt_name(self, database: ResolvedDatabase) -> None:
         """Move the stores recorded by the operator database's address to its name.
@@ -1082,8 +1433,8 @@ class VectorStoreService:
         Those stores were made before the operator named the database, and that
         address is still the one configured, so they are on it. Recorded by the
         name, a later change of address keeps them. All of them move in one
-        statement, whichever store the request is about. Run in the caller's
-        Unit of Work, so it commits with the request.
+        statement, whichever store the request is about. The caller's Unit of
+        Work holds no store.
         """
         address, name = database.operator_address_identity, database.operator_identity
         if address is None or name is None or address == name:
@@ -1101,25 +1452,7 @@ class VectorStoreService:
     def _tenant_database(
         self, connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool
     ) -> ResolvedDatabase:
-        api_key = None
-        if connection.encrypted_api_key is not None:
-            try:
-                api_key = decrypt_secret(connection.encrypted_api_key)
-            except SecretBoxUnavailableError:
-                raise SecretBoxUnavailableTenancyError(_SECRET_LABEL) from None
-            except SecretDecryptionError:
-                raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
-        capabilities = None
-        if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
-            capabilities = tuple(connection.capabilities)
-        return ResolvedDatabase(
-            provider=connection.provider,
-            api_base=connection.api_base,
-            api_key=api_key,
-            tenant_chosen=True,
-            connection_id=connection.id,
-            capabilities=capabilities,
-        )
+        return tenant_database(connection, use_recorded_capabilities=use_recorded_capabilities)
 
     async def _ensure_collection(
         self, database: ResolvedDatabase, collection: str, dimension: int, workspace_id: uuid.UUID
@@ -1127,7 +1460,9 @@ class VectorStoreService:
         """Create the store's collection with its file index. Whatever fails once it may exist drops it again."""
         try:
             async with self._opened(database, deadline=OPERATION_SECONDS) as client:
-                await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
+                await client.create_collection(
+                    collection, dimension=dimension, indexed_keys=[FILE_ID_KEY, GENERATION_KEY]
+                )
         except (DimensionMismatchError, DistanceMismatchError) as exc:
             # It was there before this request, so it is not this request's to drop.
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
@@ -1183,7 +1518,7 @@ class VectorStoreService:
 
     async def _store_recorded(self, store_id: str, workspace_id: uuid.UUID) -> bool:
         async with self._uow:
-            return await self._repos.stores.in_workspace(store_id, workspace_id) is not None
+            return await self._repos.stores.managed(store_id, workspace_id) is not None
 
     async def _drop_quietly(
         self, database: ResolvedDatabase, collection: str, workspace_id: uuid.UUID, *, ends: float
@@ -1212,27 +1547,47 @@ class VectorStoreService:
             )
 
     async def _delete_chunks(
-        self, database: ResolvedDatabase, collection: str, file_id: str, chunk_ids: Sequence[str]
-    ) -> None:
-        """Delete one file's chunks. A collection that is already gone holds none, which is success.
+        self,
+        database: ResolvedDatabase,
+        collection: str,
+        store_id: str,
+        file_id: str,
+        generations: Sequence[uuid.UUID],
+    ) -> list[str] | None:
+        """Delete one attachment's chunks. A collection that is already gone holds none, which is success.
 
-        Only the delete itself may say so: a not-found while asking the database
-        what it can do is about the server, not the collection, and fails as
-        any other error does.
+        By filter on the file and its attachment's generations where the database can, by its recorded ids
+        otherwise, which are read only then and returned; None when it was by filter. Scoped to the generations,
+        so a removal that answers late cannot delete the chunks of an attachment of the same file made after
+        another request finished this one.
+
+        Only the delete, or indexing the keys it filters on, may say so: a
+        not-found while asking the database what it can do is about the server,
+        not the collection, and fails as any other error does.
         """
         try:
             async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
+                chunk_ids: list[str] | None = None
+                if not by_filter:
+                    async with self._uow:
+                        chunk_ids = list(await self._repos.chunks.ids_for_generations(store_id, file_id, generations))
                 try:
-                    if by_filter:
-                        await client.delete_where(collection, eq(FILE_ID_KEY, file_id))
+                    if by_filter and generations:
+                        markers = [str(generation) for generation in generations]
+                        # A collection created before chunks carried a generation does not index it.
+                        await client.ensure_indexes(collection, [FILE_ID_KEY, GENERATION_KEY])
+                        await client.delete_where(
+                            collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, markers))
+                        )
                     elif chunk_ids:
                         await client.delete(collection, chunk_ids)
                 except NotFoundError:
-                    return
+                    return chunk_ids
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             logger.warning("Could not delete the chunks of a vector store file: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
+        return chunk_ids
 
 
 async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:

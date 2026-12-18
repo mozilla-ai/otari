@@ -102,6 +102,8 @@ KEYWORD_SINCE = (1, 20)
 
 TEXT_FIELD = "text"
 UPSERT_BATCH = 256
+# What Qdrant validates a collection's vector size against.
+MAX_DIMENSION = 65_536
 # How many candidates each side of a hybrid search contributes to the fusion, per hit asked for.
 PREFETCH_FACTOR = 4
 PREFETCH_MIN = 20
@@ -167,6 +169,8 @@ class QdrantProvider(AnyVector):
         requires_api_key=False,
         tier="production",
         capabilities=frozenset(Capability),
+        max_dimension=MAX_DIMENSION,
+        upsert_batch=UPSERT_BATCH,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -251,10 +255,18 @@ class QdrantProvider(AnyVector):
             raise DistanceMismatchError(NAME, expected=found_distance.value, actual=distance.value)
         if Capability.KEYWORD_SEARCH in await self.capabilities():
             await self._ensure_keyword_index(name, schema.get(TEXT_FIELD), keyword_language)
-        for key in indexed_keys:
+        await self._index_missing(name, schema, indexed_keys)
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
+
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
+        # In strict mode Qdrant refuses a filter on a field with no index, a delete's included.
+        _, _, schema = await self._collection_info(name)
+        await self._index_missing(name, schema, keys)
+
+    async def _index_missing(self, name: str, schema: dict[str, Any], keys: list[str]) -> None:
+        for key in keys:
             if f"metadata.{key}" not in schema:
                 await self._create_index(name, f"metadata.{key}", "keyword")
-        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
 
     async def _ensure_keyword_index(self, collection: str, index: Any, language: str | None) -> None:
         """Build the BM25 index on ``text``, or repair one that does not score; refuse one for another language."""

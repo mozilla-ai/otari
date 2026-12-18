@@ -1,5 +1,3 @@
-"""`otari routing`: checks the router answers before touching a tool, records what it adds, and removes only that."""
-
 import json
 import shutil
 import subprocess
@@ -26,8 +24,6 @@ MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("ope
 
 
 class Gateway:
-    """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
-
     def __init__(
         self,
         *,
@@ -37,7 +33,6 @@ class Gateway:
         limits: list[dict[str, Any]] | None = None,
     ) -> None:
         self.limits = limits or []
-        # Path suffixes whose request the connection drops, and ones answered with a fixed status.
         self.drops: set[str] = set()
         self.statuses: dict[str, int] = {}
         self.router = router
@@ -77,8 +72,6 @@ class Gateway:
 
 
 class Tools:
-    """Stands in for the `claude` and `pi` CLIs, and acts on pi's settings the way pi does."""
-
     def __init__(self, pi_dir: Path) -> None:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
@@ -121,7 +114,6 @@ class Tools:
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
     def _write_marketplaces(self) -> None:
-        """What Claude Code does to settings.json when a marketplace is added or removed."""
         path = claude_user_settings_path()
         settings = json.loads(path.read_text()) if path.exists() else {}
         known = settings.setdefault("extraKnownMarketplaces", {})
@@ -251,6 +243,24 @@ def test_pi_gets_its_extensions_and_candidates_merged_into_its_own_settings(
     assert _manifest(home)["routing"]["pi"]["installed"] == ["npm:@mozilla-ai/pi-otari"]
 
 
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_pi_routing_rejects_malformed_package_metadata(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], extra: list[str]
+) -> None:
+    package = home / "pi" / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text("{invalid")
+    original = {"packages": list(otari_routing.PI_EXTENSIONS)}
+    (home / "pi" / "settings.json").write_text(json.dumps(original))
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi", *extra])
+
+    assert result.exit_code != 0 and "is not valid JSON" in result.output
+    assert _pi_settings(home) == original
+    assert ["pi", "update", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
+
+
 def test_an_old_pi_otari_is_updated_to_one_that_takes_catalog_ids(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
@@ -346,6 +356,7 @@ def test_a_key_without_router_access_is_replaced_after_approval(
     assert result.exit_code == 0, result.output
     assert approved[0]["open_browser"] is False
     assert KeyStore(URL).load() == NEW_KEY
+    assert "while online to save its model list for the new key" in result.output
     assert gateway.revoked == [KEY]
     configure = [stdin for argv, stdin in tools.calls if "configure" in argv]
     assert json.loads(configure[-1] or "")["otari_api_key"] == NEW_KEY

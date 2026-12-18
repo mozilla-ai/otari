@@ -1,22 +1,4 @@
-"""What the legacy search settings become in the breaking release that removes them.
-
-``web_search_provider`` and its key, set in the configuration file or the
-environment, name the Tavily or Brave account the in-loop search uses when no
-search tool is its default. They are deprecated, and that release refuses to
-start while they are set: :func:`provider_pair_warning` says what replaces them.
-
-``web_search_url`` and ``web_search_engines`` name the SearXNG instance and
-engines the in-loop search uses when no search tool is its default, and a
-``searxng`` search tool without an ``api_base`` or ``engines`` of its own
-inherits them. Both settings are deprecated. The breaking release that
-removes them converts a value stored through the dashboard into a stored
-search tool when that is unambiguous; a value in the configuration file or the
-environment, which otari cannot rewrite, stops the start until it is removed.
-:func:`legacy_search_settings_warnings` says, for each value in effect, which
-of the two happens and what an operator changes, through the dashboard for a
-stored value, to avoid a refusal. It names settings and tools, never a value:
-a URL can carry credentials.
-"""
+"""It names settings and tools, never a value, because a URL can carry credentials."""
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -39,7 +21,6 @@ from gateway.services.tools._search_tool_overlay import (
 )
 from gateway.services.tools._web_search import in_loop_default, legacy_search_instance, unnamed_direct_search_tool
 
-# The name the breaking release gives the search tool a stored web_search_url becomes, and its provider.
 CONVERTED_TOOL = "searxng"
 CONVERTED_PROVIDER = "searxng"
 
@@ -53,19 +34,15 @@ _OWN_FIELD = {"web_search_url": "api_base", "web_search_engines": "engines optio
 
 @dataclass(frozen=True)
 class LegacySearchValues:
-    """``web_search_url`` and ``web_search_engines`` from one source, ``""`` where that source sets none."""
-
     url: str = ""
     engines: str = ""
 
     @classmethod
     def of(cls, url: object, engines: object) -> "LegacySearchValues":
-        """The two values with surrounding blanks removed, ``None`` read as unset."""
         return cls(url=str(url or "").strip(), engines=str(engines or "").strip())
 
     @classmethod
     def in_effect(cls, config: GatewayConfig) -> "LegacySearchValues":
-        """The values ``config`` holds, with the environment as a fallback, as the in-loop search reads them."""
         return cls.of(
             config.web_search_url or otari_env("WEB_SEARCH_URL"),
             config.web_search_engines or otari_env("WEB_SEARCH_ENGINES"),
@@ -73,11 +50,6 @@ class LegacySearchValues:
 
 
 def provider_pair_warning(provider: str, *, searched: bool) -> str:
-    """What replaces ``web_search_provider`` and its key.
-
-    ``searched`` says a search runs on them: then a search tool named after the
-    provider, as the default, takes their place; else they are only unset.
-    """
     warning = (
         "web_search_provider is set in the configuration file or the environment (OTARI_WEB_SEARCH_PROVIDER). "
         f"{_REMOVAL} refuses to start while it is set. "
@@ -96,7 +68,6 @@ def provider_pair_warning(provider: str, *, searched: bool) -> str:
 
 
 def converted_engines(stored: LegacySearchValues) -> tuple[str, ...]:
-    """The engines the search tool a stored ``web_search_url`` becomes searches: the stored ones, else the four."""
     return _engine_list(stored.engines) or DEFAULT_SEARXNG_ENGINES
 
 
@@ -113,24 +84,6 @@ def legacy_search_settings_warnings(
     moves_unnamed_calls: bool,
     provider_pair_set: bool = False,
 ) -> list[str]:
-    """One warning per legacy SearXNG value in effect and per search tool that inherits one, in that order.
-
-    ``from_file`` holds the configuration file's and the environment's values,
-    ``stored`` the dashboard's, which win over them, and ``inherited`` the
-    values a ``searxng`` tool without its own takes: the settings' fields once
-    the stored values apply, which an empty stored value clears.
-    ``configured_tools`` and ``stored_tools`` are the search tools by name, a
-    stored one hiding a configured one of its name, and ``other_tool_names``
-    the names a fetch tool, or a stored row that did not load, holds.
-    ``url_is_in_loop_default`` says the in-loop search runs on
-    ``web_search_url``. ``conversion_sets_default`` says no
-    ``web_search_default_tool`` is in effect, so the conversion names the new
-    tool there; a provider pair, which the release refuses, does not count,
-    and ``provider_pair_set`` says one is set.
-    ``moves_unnamed_calls`` says the conversion would move the direct search
-    endpoint's calls that name no tool off the tool that serves them. Empty
-    when nothing legacy is in effect.
-    """
     url_source, engines_source = _sources(inherited, stored)
     url_inherited = _file_url_inherited(inherited, stored, {**configured_tools, **stored_tools})
     warnings = file_value_warnings(
@@ -183,7 +136,6 @@ def legacy_search_settings_warnings(
 def configured_tool_warnings(
     configured_tools: Mapping[str, Mapping[str, Any]], inherited: LegacySearchValues, stored: LegacySearchValues
 ) -> list[str]:
-    """The refusals of the configuration file's searxng tools that inherit a legacy value, which otari cannot copy."""
     url_source, engines_source = _sources(inherited, stored)
     return [
         f"search_tools.{name} in the configuration file inherits {setting}. The breaking release that removes "
@@ -200,12 +152,6 @@ def file_value_warnings(
     url_is_in_loop_default: bool | None,
     url_inherited: bool,
 ) -> list[str]:
-    """The refusals of the values in the configuration file or the environment, which need no stored tool.
-
-    ``url_is_in_loop_default`` is ``None`` when it cannot be told, and
-    ``url_inherited`` says a searxng search tool takes its address from the
-    file's ``web_search_url``.
-    """
     warnings: list[str] = []
     if from_file.url:
         warning = (
@@ -253,10 +199,8 @@ def _stored_url_conversion(
     sets_default: bool,
     moves_unnamed_calls: bool,
 ) -> tuple[str, bool]:
-    """What the breaking release does with a stored web_search_url, and whether it refuses to start over it."""
     engines = converted_engines(stored)
     holder = stored_tools.get(CONVERTED_TOOL) or configured_tools.get(CONVERTED_TOOL)
-    # Only a stored tool gets the stored values copied in; a configured one inheriting them is refused.
     holder_inherits = stored if CONVERTED_TOOL in stored_tools else LegacySearchValues()
     way_out = "rename that tool, or replace web_search_url with a searxng search tool through the dashboard."
     if CONVERTED_TOOL in other_tool_names:
@@ -305,7 +249,6 @@ def _stored_url_conversion(
 def _same_values(
     name: str, entry: Mapping[str, Any], inherited: LegacySearchValues, url: str, engines: tuple[str, ...]
 ) -> bool:
-    """Whether a search tool, with what it inherits, has the address and engines the conversion would give it."""
     options = entry.get("options")
     own = options if isinstance(options, Mapping) else {}
     api_base = inherited.url if inherits_web_search_url(name, entry) else str(entry.get("api_base") or "").strip()
@@ -320,7 +263,6 @@ def _same_values(
 def _file_url_inherited(
     inherited: LegacySearchValues, stored: LegacySearchValues, tools: Mapping[str, Mapping[str, Any]]
 ) -> bool:
-    """Whether a searxng search tool takes its address from a ``web_search_url`` that is not stored."""
     return bool(inherited.url) and not stored.url and any(inherits_web_search_url(n, e) for n, e in tools.items())
 
 
@@ -329,7 +271,6 @@ def _engine_list(value: object) -> tuple[str, ...]:
 
 
 def _engine_set(value: object) -> frozenset[str]:
-    """The engines a comma-separated value names, in any order."""
     return frozenset(_engine_list(value))
 
 
@@ -341,14 +282,12 @@ def _inherits_engines(name: str, entry: Mapping[str, Any]) -> bool:
 
 
 def _sources(inherited: LegacySearchValues, stored: LegacySearchValues) -> tuple[str, str]:
-    """Where the URL and the engines a searxng tool inherits come from: "stored", "file", or "" for none."""
     url_source = "stored" if stored.url else "file" if inherited.url else ""
     engines_source = "stored" if stored.engines else "file" if inherited.engines else ""
     return url_source, engines_source
 
 
 def _inherited(name: str, entry: Mapping[str, Any], url_source: str, engines_source: str) -> list[tuple[str, str]]:
-    """Each legacy setting the entry inherits, with the source of the value it takes."""
     inherited: list[tuple[str, str]] = []
     if url_source and inherits_web_search_url(name, entry):
         inherited.append(("web_search_url", url_source))
@@ -364,15 +303,6 @@ def warn_about_legacy_search_settings(
     stored_settings: Mapping[str, object],
     stored_tools_loaded: bool,
 ) -> None:
-    """Log what the breaking release does with the legacy search settings in effect, once stored tools have loaded.
-
-    ``from_file`` is read before the dashboard's stored settings apply, and
-    ``stored_settings`` are those settings. Whether the conversion moves the
-    direct endpoint's unnamed calls is found by picking their tool on
-    ``config`` and on a copy with the conversion applied. When the stored
-    tools did not load, only the configuration file's and the environment's
-    values are accounted for, since the rest depends on those tools.
-    """
     if config.web_search_provider_configured() and config.web_search_provider:
         searched = isinstance(in_loop_default(config), SynthesizedSearchInstance) or bool(
             legacy_search_instance(config)
@@ -383,8 +313,6 @@ def warn_about_legacy_search_settings(
     if not any((from_file.url, from_file.engines, stored.url, stored.engines, inherited.url, inherited.engines)):
         return
     if not stored_tools_loaded:
-        # The in-loop default may name a stored tool, and a stored tool may shadow a configured one,
-        # so without them neither can be told.
         configured = config_file_search_tools(config)
         warnings = file_value_warnings(
             from_file, stored, url_is_in_loop_default=None, url_inherited=False
@@ -420,11 +348,6 @@ def warn_about_legacy_search_settings(
 def _moves_unnamed_calls(
     config: GatewayConfig, stored: LegacySearchValues, sets_default: bool, stored_names: Collection[str]
 ) -> bool:
-    """Whether converting the stored web_search_url changes the tool a direct search naming none runs on.
-
-    A search that had no tool to run on before is not moved: the converted
-    tool serves it after. Nor is one on the legacy backend, which that release removes.
-    """
     if legacy_search_instance(config) is not None:
         return False
     before = unnamed_direct_search_tool(config)
@@ -435,7 +358,6 @@ def _moves_unnamed_calls(
         "api_base": stored.url,
         "options": {"engines": ",".join(converted_engines(stored))},
     }
-    # The stored tools get the stored values they inherit copied in, as the conversion does.
     tools = {
         name: _with_stored_copies(name, entry, stored) if name in stored_names else entry
         for name, entry in config.search_tools.items()
@@ -451,13 +373,11 @@ def _moves_unnamed_calls(
 
 
 def _searches_on_url(config: GatewayConfig) -> bool:
-    """Whether the in-loop search runs on ``web_search_url``, the backend the legacy settings describe."""
     in_loop = in_loop_default(config)
     return isinstance(in_loop, SynthesizedSearchInstance) and in_loop.provider == CONVERTED_PROVIDER
 
 
 def _with_stored_copies(name: str, entry: Mapping[str, Any], stored: LegacySearchValues) -> dict[str, Any]:
-    """A stored tool's entry with the stored values it inherits copied into its own fields."""
     copied = dict(entry)
     if stored.url and inherits_web_search_url(name, entry):
         copied["api_base"] = stored.url

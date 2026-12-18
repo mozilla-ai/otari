@@ -113,6 +113,9 @@ class _StubFiles:
         self.removed: list[str] = []
         self.discarded: list[str] = []
 
+    async def owner_exists(self, user_id: str) -> bool:
+        return True
+
     async def workspace_usage(self, workspace_id: uuid.UUID, *, excluding_purpose: str) -> tuple[int, int]:
         assert excluding_purpose == "code_execution_output"
         self.usage_reads.append(workspace_id)

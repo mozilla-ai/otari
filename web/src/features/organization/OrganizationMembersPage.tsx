@@ -6,17 +6,15 @@ import {
   FiDollarSign,
   FiEdit2,
   FiLayers,
-  FiSend,
   FiSlash,
   FiUserMinus,
   FiUserPlus,
-  FiXCircle,
 } from "react-icons/fi"
 
 import type {
-  BulkInviteOrganizationMembersResult,
+  BulkInvitations,
   InviteOrganizationMemberRequest,
-  InviteOrganizationMemberResult,
+  IssuedInvitation,
   MemberAttribution,
   MemberCeiling,
   MembershipRole,
@@ -57,6 +55,8 @@ import {
   accessLabel,
   ModelScopeControl,
 } from "@/features/models/ModelScopeControl"
+import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
+import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
   type LimitTarget,
@@ -79,10 +79,8 @@ import {
   useInviteOrganizationMember,
   useOrganizationContext,
   useOrganizationMembersPage,
-  useReissueOrganizationMemberInvitation,
   useRemoveOrganizationMember,
   useRestoreOrganizationMember,
-  useRevokeOrganizationMemberInvitation,
   useUpdateOrganizationMember,
 } from "@/shared/api/organizations"
 import { useUpdateUser } from "@/shared/api/users"
@@ -96,7 +94,7 @@ import {
 import { parseAddresses } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
-import { formatDateTime, formatUsd } from "@/shared/helpers/format"
+import { formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
@@ -111,6 +109,8 @@ import {
   canManage,
   ENDED_REASONS,
   grantableRoleOptions,
+  isManagementRole,
+  isPromotionToManager,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
@@ -227,102 +227,12 @@ function StatusMark({
   )
 }
 
-// An invited row whose link has passed its expiry, whether or not anyone opened it.
-function invitationExpired(member: OrganizationMember): boolean {
-  return (
-    member.status === "invited" &&
-    Boolean(member.invitation_expires_at) &&
-    new Date(member.invitation_expires_at ?? "").getTime() <= Date.now()
-  )
-}
-
-// After an invite or a reissue: whether it was emailed, and the link to share
-// when it was not. A delivered link goes to the invitee's mailbox alone. Where
-// signup is open, only an operator gets an unsent link back; anyone else's
-// invitee accepts from their pending invitations once signed in.
-function InvitationLinkDialog({
-  result,
-  isOpen,
-  onClose,
-  title,
-}: {
-  result: InviteOrganizationMemberResult
-  isOpen: boolean
-  onClose: () => void
-  title: string
-}) {
-  const acceptLink = result.accept_link
-    ? absoluteDashboardLink(result.accept_link)
-    : null
-  return (
-    <FormDialog
-      isOpen={isOpen}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-      title={title}
-      // Dismissable unless this is the only place the link is shown, in which
-      // case the acknowledgement is the way out rather than one of two.
-      isDismissable={!acceptLink}
-      submitLabel="Done"
-      hideCancel
-      onSubmit={onClose}
-      isPending={false}
-    >
-      <InfoBanner>
-        {result.mail_sent ? (
-          <>
-            An email with an accept link was sent to{" "}
-            <strong>{result.email}</strong>.
-          </>
-        ) : !acceptLink ? (
-          <>
-            {result.mail_limited
-              ? "Otari held the email back: this organization or this address has had its share of invitation emails for today. "
-              : "Otari did not send the email. "}
-            <strong>{result.email}</strong> will find the invitation once they
-            sign in with that address.
-          </>
-        ) : result.mail_limited ? (
-          <>
-            Otari held the email back: this organization or this address has had
-            its share of invitation emails for today. Share this link with{" "}
-            <strong>{result.email}</strong> yourself.
-          </>
-        ) : (
-          // Not "mail isn't configured": mail_sent is also false when a
-          // configured transport's send failed, and that copy would send an
-          // operator to debug a configuration that may be fine.
-          <>
-            Otari did not send the email. Share this link with{" "}
-            <strong>{result.email}</strong> yourself.
-          </>
-        )}
-      </InfoBanner>
-      {acceptLink ? (
-        <>
-          <CopyableValue value={acceptLink} label="Accept link">
-            <span className="break-all text-xs">{acceptLink}</span>
-          </CopyableValue>
-          <p className="text-xs text-muted">
-            Whoever opens it can join as {result.email}, and may choose its
-            first password, so send it only to them. It works once, until{" "}
-            {formatDateTime(result.expires_at)}. Lost it? Reissue the invitation
-            from the members list for a new one.
-          </p>
-        </>
-      ) : null}
-    </FormDialog>
-  )
-}
+const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
+const listNames = (names: string[]) => workspaceList.format(names)
 
 // Adding someone is an address plus a role, and optionally the workspaces to
-// drop them into once they accept. The membership lands `invited`. The accept
-// link is emailed where mail can be sent, and comes back to share only when
-// the email did not go out: the only way in on a deployment without mail,
-// since claiming an identity through signup needs mail and accepting with a
-// password does not. Where signup is open the link comes back to an operator
-// alone, which the bootstrap cannot say, so InvitationLinkDialog reads the
+// drop them into once they accept. A link comes back only where no message can
+// reach the invitee, which the bootstrap cannot say, so the dialog reads the
 // response rather than this form guessing.
 function InviteMemberForm({
   isOpen,
@@ -331,6 +241,7 @@ function InviteMemberForm({
   isOpen: boolean
   onClose: () => void
 }) {
+  const toast = useToast()
   const invite = useInviteOrganizationMember()
   const bulkInvite = useBulkInviteOrganizationMembers()
   const { mail } = useDeployment()
@@ -344,9 +255,8 @@ function InviteMemberForm({
   const roleOptions = grantableRoleOptions(
     useOrganizationContext().data?.role,
   ).map(({ value, label }) => ({ value, label }))
-  const [result, setResult] = useState<InviteOrganizationMemberResult>()
-  const [outcomes, setOutcomes] =
-    useState<BulkInviteOrganizationMembersResult>()
+  const [result, setResult] = useState<IssuedInvitation>()
+  const [outcomes, setOutcomes] = useState<BulkInvitations>()
   const addresses = parseAddresses(email)
 
   // Seeded once the workspace list answers, and only then: the default is a
@@ -403,22 +313,47 @@ function InviteMemberForm({
           : null,
     }
     if (addresses.length === 1) {
-      invite.mutate({ ...body, email: addresses[0] }, { onSuccess: setResult })
+      invite.mutate(
+        { ...body, email: addresses[0] },
+        {
+          onSuccess: (issued) => {
+            if (issued.accept_link !== null) {
+              setResult(issued)
+              return
+            }
+            // Nothing to hand over, so the only sign it worked is this.
+            toast.show({ title: "Invitation sent", description: issued.email })
+            onClose()
+          },
+        },
+      )
       return
     }
     bulkInvite.mutate(
       { ...body, emails: addresses },
-      { onSuccess: setOutcomes },
+      {
+        onSuccess: (answer) => {
+          const delivered =
+            answer.refused.length === 0 &&
+            answer.issued.every((one) => one.accept_link === null)
+          if (!delivered) {
+            setOutcomes(answer)
+            return
+          }
+          toast.show({
+            title: "Invitations sent",
+            description: `${answer.issued.length} addresses`,
+          })
+          onClose()
+        },
+      },
     )
   }
 
   if (outcomes) {
-    const { invited, failed } = outcomes
-    const unsent = invited.filter((one) => !one.mail_sent).length
-    const toShare = invited.filter(
-      (one) => !one.mail_sent && one.accept_link,
-    ).length
-    const limited = invited.some((one) => one.mail_limited)
+    const { issued, refused } = outcomes
+    // Only an address this deployment cannot reach carries a link.
+    const toShare = issued.filter((one) => one.accept_link !== null)
     return (
       <FormDialog
         isOpen={isOpen}
@@ -426,49 +361,36 @@ function InviteMemberForm({
           if (!open) onClose()
         }}
         title="Invitations"
-        // Same rule as the single result: a link that was not emailed is shown
-        // only here, so the acknowledgement is the way out.
-        isDismissable={toShare === 0}
+        isDismissable={toShare.length === 0}
         submitLabel="Done"
         hideCancel
         onSubmit={onClose}
         isPending={false}
       >
         <InfoBanner>
-          Invited {invited.length} of {invited.length + failed.length}.
-          {unsent > 0
-            ? ` Otari did not send ${unsent === 1 ? "one email" : `${unsent} emails`}; ${toShare > 0 ? "share those links yourself." : "those people find the invitation once they sign in."}`
-            : null}
-          {limited
-            ? " Some were held back because this organization or an address has had its share of invitation emails for today."
+          Invited {issued.length} of {issued.length + refused.length}.
+          {toShare.length > 0
+            ? ` This deployment cannot send ${toShare.length === 1 ? "one of them" : `${toShare.length} of them`}, so share ${toShare.length === 1 ? "that link" : "those links"} yourself.`
             : null}
         </InfoBanner>
         <ul className="flex flex-col gap-3">
-          {failed.map((one) => (
+          {refused.map((one) => (
             <li key={one.email} className="flex flex-col gap-1">
               <strong className="break-all text-sm">{one.email}</strong>
               <span className="text-xs text-danger">{one.detail}</span>
             </li>
           ))}
-          {invited.map((one) => (
-            <li key={one.invitation_id} className="flex flex-col gap-1">
+          {toShare.map((one) => (
+            <li key={one.invitation.id} className="flex flex-col gap-1">
               <strong className="break-all text-sm">{one.email}</strong>
-              {one.mail_sent ? (
-                <span className="text-xs text-muted">Email sent.</span>
-              ) : !one.accept_link ? (
-                <span className="text-xs text-muted">
-                  Not emailed. They find the invitation once they sign in.
+              <CopyableValue
+                value={absoluteDashboardLink(one.accept_link ?? "")}
+                label={`Accept link for ${one.email}`}
+              >
+                <span className="break-all text-xs">
+                  {absoluteDashboardLink(one.accept_link ?? "")}
                 </span>
-              ) : (
-                <CopyableValue
-                  value={absoluteDashboardLink(one.accept_link)}
-                  label={`Accept link for ${one.email}`}
-                >
-                  <span className="break-all text-xs">
-                    {absoluteDashboardLink(one.accept_link)}
-                  </span>
-                </CopyableValue>
-              )}
+              </CopyableValue>
             </li>
           ))}
         </ul>
@@ -476,10 +398,12 @@ function InviteMemberForm({
     )
   }
 
-  if (result) {
+  if (result?.accept_link) {
     return (
       <InvitationLinkDialog
-        result={result}
+        email={result.email}
+        acceptLink={result.accept_link}
+        expiresAt={result.invitation.expires_at}
         isOpen={isOpen}
         onClose={onClose}
         title="Invitation"
@@ -516,12 +440,12 @@ function InviteMemberForm({
           className="sm:col-span-2"
           description={
             mailDelivers(mail)
-              ? "One or more, separated by commas or new lines. An email with an accept link is sent here. The membership becomes active once they follow it."
-              : "One or more, separated by commas or new lines. Nothing this deployment emails reaches an inbox, so the result shows how they join: an accept link to share, or accepting once they sign in with this address."
+              ? "One or more, separated by commas or new lines. Otari sends each address a link. They join by opening it and accepting, signed in as that address."
+              : "One or more, separated by commas or new lines. Nothing this deployment sends reaches a mailbox, so the result hands you a link to pass on for each address."
           }
         />
         <Select
-          label="Role"
+          label="Organization role"
           value={role}
           onChange={(value) => setRole(asMembershipRole(value) ?? "member")}
           options={roleOptions}
@@ -534,7 +458,12 @@ function InviteMemberForm({
           <span className="text-xs text-muted">
             Granted once the invitation is accepted, not before.
           </span>
-          {workspaceIds.length === 0 ? (
+          {isManagementRole(role) ? (
+            <span className="text-caption">
+              They will be a member of every workspace. Selecting one gives them
+              its limit for each person, if it has one.
+            </span>
+          ) : workspaceIds.length === 0 ? (
             <span className="text-caption text-warning">
               With none selected they join the organization but no workspace,
               and will see nothing until someone assigns them one.
@@ -718,6 +647,20 @@ function MemberEditor({
     })
 
   const canSave = !saving && scopeValid && toolScopeValid
+  // A workspace viewer's own keys stop working, and leaving a workspace turns
+  // off every key billed to them there for good.
+  const keysStopIn = placements.flatMap((placement) =>
+    placement.role !== "viewer" &&
+    rows.get(placement.workspaceId)?.member &&
+    rows.get(placement.workspaceId)?.role === "viewer"
+      ? [placement.workspaceName]
+      : [],
+  )
+  const keysOffIn = placements.flatMap((placement) =>
+    rows.get(placement.workspaceId)?.member === false
+      ? [placement.workspaceName]
+      : [],
+  )
   // The workspace rows are a Map, which `JSON.stringify` flattens to `{}`, so
   // the guard is handed their entries. Both halves seed on mount and neither
   // changes on its own, so nothing here arms without a keystroke.
@@ -900,6 +843,14 @@ function MemberEditor({
 
       <div className="flex flex-col gap-2">
         <span className="text-body">Workspace access</span>
+        {isManagementRole(member.role) ? (
+          <span className="text-xs text-muted">
+            An organization {member.role} is a member of every workspace and
+            manages it, ticked or not. Tick one to limit what they spend there:
+            they get its limit for each person if it has one, or the budget you
+            pick.
+          </span>
+        ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
           <table className="w-full min-w-lg text-sm">
             <thead>
@@ -908,7 +859,7 @@ function MemberEditor({
                   Workspace
                 </th>
                 <th scope="col" className="py-1 font-medium">
-                  Role
+                  Workspace role
                 </th>
                 <th scope="col" className="py-1 font-medium">
                   Budget
@@ -935,7 +886,7 @@ function MemberEditor({
                     </td>
                     <td className="py-1.5">
                       <FilterSelect
-                        ariaLabel={`Role in ${workspace.name}`}
+                        ariaLabel={`Workspace role in ${workspace.name}`}
                         value={row.role}
                         onChange={(next) =>
                           setRow(workspace.id, { role: next })
@@ -961,12 +912,23 @@ function MemberEditor({
             </tbody>
           </table>
         </div>
+        {keysStopIn.length > 0 ? (
+          <span className="text-caption">
+            The API keys they created for themselves in {listNames(keysStopIn)}{" "}
+            stop working. They can turn them back on if they get a higher role
+            there again.
+          </span>
+        ) : null}
+        {keysOffIn.length > 0 ? (
+          <span className="text-caption">
+            Their API keys in {listNames(keysOffIn)} stop working, and stay off
+            if they are added back.
+          </span>
+        ) : null}
         <span className="text-xs text-muted">
-          Each workspace holds its own allowance, so someone in two workspaces
-          has two. The amount and the reset period belong to the budget, so
-          editing one moves everyone held to it; pick a different budget here to
-          change only this person. Adding them to a workspace that has a default
-          member budget gives them that budget unless another is chosen.
+          New members get the workspace’s default budget if it has one. Choosing
+          a different budget here changes only this person’s allowance in that
+          workspace.
         </span>
       </div>
     </FormDialog>
@@ -982,15 +944,19 @@ export function OrganizationMembersPage() {
   // NOTE: The query keeps the previous rows while the new key loads, so a cell can
   // be asked to render a row from another view and must read the row's own status
   // rather than this state.
+  const [view, setView] = useState<"members" | "invited">("members")
   const [endedReason, setEndedReason] = useState<EndedReason | "">("")
-  const members = useOrganizationMembersPage(page, pageSize, endedReason)
+  const showsMembers = view === "members"
+  const members = useOrganizationMembersPage(
+    page,
+    pageSize,
+    endedReason,
+    showsMembers,
+  )
   const update = useUpdateOrganizationMember()
   const remove = useRemoveOrganizationMember()
   const restore = useRestoreOrganizationMember()
-  const revoke = useRevokeOrganizationMemberInvitation()
-  const reissue = useReissueOrganizationMemberInvitation()
   const toast = useToast()
-  const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
   // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
   // are hidden, not dashed: a dash here means "no gateway identity yet".
@@ -1002,7 +968,12 @@ export function OrganizationMembersPage() {
   // A person's spend limit is set from their row's menu.
   const [limiting, setLimiting] = useState<LimitTarget>()
   const navigate = useNavigate()
-  const [revoking, setRevoking] = useState<OrganizationMember>()
+  // A promotion to admin or owner waits here for its confirmation.
+  const [promoting, setPromoting] = useState<{
+    member: OrganizationMember
+    role: MembershipRole
+  }>()
+  const promotion = useHeldDialogTarget(promoting)
   const [joining, setJoining] = useState(false)
   const [joinCount, setJoinCount] = useState(0)
 
@@ -1062,6 +1033,14 @@ export function OrganizationMembersPage() {
     [workspaceDefaults.data],
   )
   const activeContext: OrganizationContext | undefined = context.data
+  // The server refuses an admin who grants owner, so an admin is not offered it.
+  const grantable = useMemo(
+    () =>
+      new Set<string>(
+        grantableRoleOptions(activeContext?.role).map(({ value }) => value),
+      ),
+    [activeContext?.role],
+  )
   const manages = canManage(activeContext)
   const editing = useHeldDialogTarget(
     rows.find((row) => memberRowKey(row) === editingMember),
@@ -1112,7 +1091,7 @@ export function OrganizationMembersPage() {
       },
       {
         id: "role",
-        header: "Role",
+        header: "Organization role",
         placeholder: (
           <CellPlaceholder
             boxClassName="h-(--field-height)"
@@ -1134,15 +1113,23 @@ export function OrganizationMembersPage() {
               <FilterSelect
                 ariaLabel={
                   blocked
-                    ? `Role for ${memberLabel(member)} (${blocked})`
-                    : `Role for ${memberLabel(member)}`
+                    ? `Organization role for ${memberLabel(member)} (${blocked})`
+                    : `Organization role for ${memberLabel(member)}`
                 }
                 value={member.role}
                 disabled={Boolean(blocked) || update.isPending}
-                options={MEMBERSHIP_ROLE_OPTIONS}
+                // Their own role stays listed so the control can show it, even
+                // where the caller could not give it (an owner, seen by an admin).
+                options={MEMBERSHIP_ROLE_OPTIONS.filter(
+                  (option) =>
+                    option.value === member.role || grantable.has(option.value),
+                )}
                 onChange={(value) => {
                   const role = asMembershipRole(value)
-                  if (member.organization_member_id && role) {
+                  if (!member.organization_member_id || !role) return
+                  if (isPromotionToManager(member.role, role)) {
+                    setPromoting({ member, role })
+                  } else {
                     update.mutate({
                       id: member.organization_member_id,
                       body: { role },
@@ -1175,7 +1162,7 @@ export function OrganizationMembersPage() {
                 <StatusMark status="blocked" />
               ) : (
                 <StatusMark
-                  status={invitationExpired(member) ? "expired" : member.status}
+                  status={member.status}
                   reason={reason ?? undefined}
                 />
               )}
@@ -1199,7 +1186,13 @@ export function OrganizationMembersPage() {
           const placements = member.user_id
             ? (placementsByUser.get(member.user_id) ?? [])
             : []
-          if (placements.length === 0) {
+          const isEverywhere =
+            member.status === "active" && isManagementRole(member.role)
+          // Someone in every workspace has only the ones that limit them named.
+          const named = isEverywhere
+            ? placements.filter((one) => one.ceiling != null)
+            : placements
+          if (!isEverywhere && named.length === 0) {
             return <span className="text-caption">None</span>
           }
           // Names in prose rather than chips: a chip is a box, and a cell of
@@ -1209,12 +1202,15 @@ export function OrganizationMembersPage() {
           // fact beside it.
           return (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-              {placements.map((placement, index) => (
+              {isEverywhere ? (
+                <span className="text-foreground">Every workspace</span>
+              ) : null}
+              {named.map((placement, index) => (
                 <span
                   key={placement.workspaceId}
                   className="flex items-center gap-2"
                 >
-                  {index > 0 ? (
+                  {index > 0 || isEverywhere ? (
                     <span aria-hidden className="text-subtle">
                       ·
                     </span>
@@ -1267,38 +1263,6 @@ export function OrganizationMembersPage() {
             context: activeContext,
             members: rows,
           })
-          // An invited row's actions are about its link, expired or not: Reissue
-          // sends a new one (the way back for a lost link), Revoke withdraws
-          // it. It has nothing to demote or reassign yet, and Remove would do
-          // the wrong thing on a pending invitation.
-          if (member.status === "invited" && member.invitation_id) {
-            const invitationId = member.invitation_id
-            return (
-              <RowMenu
-                label={`Actions for ${memberLabel(member)}`}
-                actions={[
-                  {
-                    id: "reissue",
-                    label: "Reissue invitation",
-                    hint: "Sends a new link; the old one stops working",
-                    icon: FiSend,
-                    isDisabled: !manages || reissue.isPending,
-                    run: () =>
-                      reissue.mutate(invitationId, { onSuccess: setReissued }),
-                  },
-                  {
-                    id: "revoke",
-                    label: "Revoke invitation…",
-                    hint: "Withdraws the link before it is used",
-                    icon: FiXCircle,
-                    isDisabled: !manages,
-                    isDestructive: true,
-                    run: () => setRevoking(member),
-                  },
-                ]}
-              />
-            )
-          }
           // A membership that has already ended has nothing to remove, so its row
           // offers the one verb that puts it back and the one read that still
           // means something. Its role stays editable in the Role column, which
@@ -1353,8 +1317,11 @@ export function OrganizationMembersPage() {
                   ? [
                       {
                         id: "edit",
-                        label: "Edit…",
-                        hint: "Their role and the models they may call",
+                        label: "Edit member…",
+                        hint:
+                          isOperator && spendRow
+                            ? "Their workspaces, roles, budgets, model access and tool access"
+                            : "Their workspaces, roles and budgets",
                         icon: FiEdit2,
                         run: () => setEditingMember(memberRowKey(member)),
                       },
@@ -1447,6 +1414,7 @@ export function OrganizationMembersPage() {
     )
   }, [
     activeContext,
+    grantable,
     rows,
     update.isPending,
     update.mutate,
@@ -1456,8 +1424,6 @@ export function OrganizationMembersPage() {
     updateUser.mutate,
     updateUser.mutateAsync,
     toast,
-    reissue.isPending,
-    reissue.mutate,
     restore.isPending,
     restore.mutate,
     placementsByUser,
@@ -1491,13 +1457,14 @@ export function OrganizationMembersPage() {
         <Disclosure heading="How roles work">
           <div className="flex flex-col gap-2 text-sm text-muted">
             <p>
-              Roles are fixed. Owners and admins manage the organization (its
-              workspaces, provider keys, guardrails, pricing and this roster)
-              and read its usage in full, while members and viewers read the
-              workspaces they belong to. No role set here reaches the
-              deployment's own pages, such as Settings and Accounts, which
-              belong to whoever operates the gateway. A person's role inside one
-              workspace is set on People, with that workspace selected.
+              Roles are fixed. Owners and admins are members of every workspace.
+              They manage the organization (its workspaces, provider keys,
+              guardrails, pricing and this roster) and read its usage in full,
+              while members and viewers read the workspaces they belong to. No
+              role set here reaches the deployment's own pages, such as Settings
+              and Accounts, which belong to whoever operates the gateway. A
+              person's role inside one workspace can also be set on People, with
+              that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}
@@ -1513,9 +1480,9 @@ export function OrganizationMembersPage() {
         </Disclosure>
       </div>
 
-      {/* `remove.error`/`revoke.error` are deliberately absent: their confirm
-          dialogs render each mutation's error themselves, and listing it here
-          too paints the same message twice, once behind the open dialog. */}
+      {/* `remove.error` is deliberately absent: its confirm dialog renders the
+          error itself, and listing it here too paints the same message twice,
+          once behind the open dialog. */}
       <ErrorBanner
         error={
           context.error ??
@@ -1523,10 +1490,8 @@ export function OrganizationMembersPage() {
           update.error ??
           // The reads and the writes the row's own controls use. Without these a
           // failed roster renders the access, workspace and spend cells empty as
-          // though the member simply had none, and a refused Block or Reissue
-          // says nothing.
+          // though the member simply had none, and a refused Block says nothing.
           updateUser.error ??
-          reissue.error ??
           // Restore has no confirmation of its own, so its refusal, which is
           // the usual answer for a reason other than a removal, surfaces here.
           restore.error ??
@@ -1551,15 +1516,6 @@ export function OrganizationMembersPage() {
         isOpen={joining}
         onClose={() => setJoining(false)}
       />
-
-      {reissued ? (
-        <InvitationLinkDialog
-          result={reissued}
-          isOpen
-          onClose={() => setReissued(undefined)}
-          title="Invitation reissued"
-        />
-      ) : null}
 
       {/* Keyed on the row and the opening: its fields seed from the member on
           mount only, so the next Edit has to arrive at a fresh form. Kept
@@ -1589,19 +1545,30 @@ export function OrganizationMembersPage() {
         <div className="mb-3">
           <TabRow wraps>
             <Tab
-              isActive={!endedReason}
+              isActive={showsMembers && !endedReason}
               onPress={() => {
+                setView("members")
                 setEndedReason("")
                 setPage(0)
               }}
             >
               In the organization
             </Tab>
+            <Tab
+              isActive={view === "invited"}
+              onPress={() => {
+                setView("invited")
+                setPage(0)
+              }}
+            >
+              Invited
+            </Tab>
             {endedReasonTabs.map(([reason, words]) => (
               <Tab
                 key={reason}
-                isActive={endedReason === reason}
+                isActive={showsMembers && endedReason === reason}
                 onPress={() => {
+                  setView("members")
                   setEndedReason(reason)
                   setPage(0)
                 }}
@@ -1613,35 +1580,43 @@ export function OrganizationMembersPage() {
         </div>
       ) : null}
 
-      <TableScrollFrame className="otari-members-table">
-        <DataTable
-          mobileLayout="cards"
-          ariaLabel="Organization members"
-          columns={columns}
-          rows={rows}
-          getRowKey={memberRowKey}
-          isLoading={members.isLoading}
-          // In the default view the caller is a member, so there is a row at
-          // least. Any other view is empty until a membership ends that way.
-          loadingRows={1}
-          emptyContent={
-            endedReason ? ENDED_REASONS[endedReason].empty : "No members yet."
-          }
-        />
-      </TableScrollFrame>
-      <TablePagination
-        page={page}
-        pageSize={pageSize}
-        total={members.data?.count ?? null}
-        rowsOnPage={rows.length}
-        onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size)
-          setPage(0)
-        }}
-        isFetching={members.isFetching}
-        label="members"
-      />
+      {view === "invited" ? (
+        <OrganizationInvitationsTable />
+      ) : (
+        <>
+          <TableScrollFrame className="otari-members-table">
+            <DataTable
+              mobileLayout="cards"
+              ariaLabel="Organization members"
+              columns={columns}
+              rows={rows}
+              getRowKey={memberRowKey}
+              isLoading={members.isLoading}
+              // In the default view the caller is a member, so there is a row at
+              // least. Any other view is empty until a membership ends that way.
+              loadingRows={1}
+              emptyContent={
+                endedReason
+                  ? ENDED_REASONS[endedReason].empty
+                  : "No members yet."
+              }
+            />
+          </TableScrollFrame>
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={members.data?.count ?? null}
+            rowsOnPage={rows.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size)
+              setPage(0)
+            }}
+            isFetching={members.isFetching}
+            label="members"
+          />
+        </>
+      )}
 
       {limiting ? (
         <SetLimitDialog
@@ -1679,27 +1654,30 @@ export function OrganizationMembersPage() {
       />
 
       <ConfirmDialog
-        isOpen={revoking !== undefined}
+        isOpen={promotion.isOpen}
         onOpenChange={(open) => {
-          if (!open) setRevoking(undefined)
+          if (!open) setPromoting(undefined)
         }}
-        heading="Revoke invitation"
+        heading={`Make ${promotion.held ? memberLabel(promotion.held.member) : ""} an organization ${promotion.held?.role ?? ""}?`}
         body={
-          <>
-            Revoke the invitation to{" "}
-            <strong>{revoking ? memberLabel(revoking) : ""}</strong>? Their
-            accept link stops working, and the membership is suspended rather
-            than deleted. Inviting the same address again revives it.
-          </>
+          promotion.held?.role === "owner"
+            ? "Owners are members of every workspace in this organization and manage all of them, along with people, limits, providers and billing. They can also make other people owners."
+            : "Admins are members of every workspace in this organization and manage all of them. They can also manage people, limits, providers and billing."
         }
-        confirmLabel="Revoke invitation"
-        isPending={revoke.isPending}
-        error={revoke.error}
+        confirmLabel={
+          promotion.held?.role === "owner" ? "Make owner" : "Make admin"
+        }
+        confirmVariant="primary"
+        isPending={update.isPending}
         onConfirm={() => {
-          if (revoking?.invitation_id) {
-            revoke.mutate(revoking.invitation_id, {
-              onSuccess: () => setRevoking(undefined),
-            })
+          const id = promoting?.member.organization_member_id
+          if (id && promoting) {
+            // Closed either way: a refusal shows in the page's banner, beside
+            // the role it left unchanged.
+            update.mutate(
+              { id, body: { role: promoting.role } },
+              { onSettled: () => setPromoting(undefined) },
+            )
           }
         }}
       />

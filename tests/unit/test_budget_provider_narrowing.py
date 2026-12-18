@@ -1,5 +1,3 @@
-"""Guards on the ``provider_key_id`` field of the three create bodies that narrow to a provider."""
-
 from typing import Any
 
 import pytest

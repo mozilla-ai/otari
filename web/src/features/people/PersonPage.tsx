@@ -9,6 +9,7 @@ import { KpiStrip } from "@/design-system/metrics/KpiStrip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import {
   canManageWorkspace,
+  isManagementRole,
   membershipLabel,
 } from "@/features/organization/roles"
 import {
@@ -92,10 +93,19 @@ export function PersonPage({ personId }: { personId: string }) {
   const viewerLimit = person.isInvited
     ? undefined
     : orgRoleNote(person.role, workspaceRole)
-  // Usage and sessions reach a member or viewer for their own workspaces only.
+  const managedUsageOnly =
+    !person.isOutsideView &&
+    !person.isInvited &&
+    !isManagementRole(context?.role) &&
+    person.member.organization_member_id !== context?.organization_member_id
   const hidden = person.isOutsideView ? "—" : undefined
-  const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
-  const teams = person.teams.length > 0 ? person.teams.join(", ") : undefined
+  const hiddenWhy = person.isOutsideView ? "Private" : undefined
+  const teams =
+    !person.isInvited && isManagementRole(person.role)
+      ? "Every workspace"
+      : person.teams.length > 0
+        ? `${person.teams.join(", ")} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
+        : ""
   const lastUsed = activeKeysOf(keys.data ?? [], person.member, now)
     .map((key) => key.last_used_at)
     .filter((at): at is string => typeof at === "string")
@@ -146,9 +156,7 @@ export function PersonPage({ personId }: { personId: string }) {
                 (selected && workspaceRole
                   ? `${membershipLabel(workspaceRole)} in ${selected.name}`
                   : ""),
-              teams
-                ? `${teams} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
-                : "",
+              teams,
               person.email,
             ]
               .filter(Boolean)
@@ -166,6 +174,11 @@ export function PersonPage({ personId }: { personId: string }) {
       />
       <ErrorBanner error={people.error} />
 
+      {managedUsageOnly ? (
+        <p className="text-body text-muted">
+          Usage includes only the workspaces you manage.
+        </p>
+      ) : null}
       <KpiStrip isEmpty={false} columns={hasSessions ? 5 : 4}>
         <KpiCell
           label="Spent this month"
@@ -264,9 +277,7 @@ export function PersonPage({ personId }: { personId: string }) {
       ) : (
         <p className="text-body text-muted">
           {person.isOutsideView
-            ? hasSessions
-              ? "Their models and sessions are in workspaces you are not in."
-              : "Their models are in workspaces you are not in."
+            ? "You can only see another person’s usage in workspaces you manage."
             : hasSessions
               ? "No sessions yet."
               : "No requests yet."}

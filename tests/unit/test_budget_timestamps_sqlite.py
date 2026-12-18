@@ -1,10 +1,6 @@
-"""The budget gate's timestamps stay UTC-aware on SQLite, the OSS edition's default engine.
-
-SQLite has no timestamp type, so a plain ``DateTime(timezone=True)`` column
-reads back naive, and comparing it to the aware ``now`` the gate computes raises
-``TypeError``. Every integration test runs on PostgreSQL, which hands back an
-aware value, so the engine where this fails had no coverage: a user on any budget
-with a reset period got a 500 on every request.
+"""SQLite has no timestamp type, so a plain ``DateTime(timezone=True)`` column reads back naive, and
+comparing it to the aware ``now`` raises ``TypeError``. Integration tests run on PostgreSQL,
+which returns aware values.
 """
 
 import asyncio
@@ -27,7 +23,6 @@ T = TypeVar("T")
 
 
 def _run(scenario: Callable[[AsyncSession], Awaitable[T]]) -> T:
-    """Create the schema on a fresh in-memory SQLite database and run one scenario."""
 
     async def main() -> T:
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -97,7 +92,6 @@ def test_the_gate_rolls_a_period_that_has_ended(alignment: str | None) -> None:
 
 
 def test_the_gate_timestamps_read_back_utc_aware() -> None:
-    """Every column the gate compares against ``now``, read off the database rather than the identity map."""
     moment = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
 
     async def scenario(session: AsyncSession) -> list[datetime | None]:

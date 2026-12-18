@@ -30,6 +30,8 @@ class _Collection:
     distance: str
     points: dict[str, dict[str, Any]] = field(default_factory=dict)
     payload_schema: dict[str, Any] = field(default_factory=dict)
+    # Strict mode's refusal of an update whose filter names a field with no index.
+    refuses_unindexed_updates: bool = False
 
 
 def _answer(result: Any, status: int = 200) -> httpx.Response:
@@ -115,6 +117,10 @@ class FakeQdrant:
         if route == ("DELETE", ""):
             del self.collections[name]
             return _answer(True)
+        if route == ("PATCH", ""):
+            strict = body["strict_mode_config"]
+            collection.refuses_unindexed_updates = strict["enabled"] and not strict["unindexed_filtering_update"]
+            return _answer(True)
         if route == ("PUT", "/index"):
             return self._index(collection, body)
         if route == ("PUT", "/points"):
@@ -198,6 +204,9 @@ class FakeQdrant:
             for id in body["points"]:
                 collection.points.pop(str(id), None)
         else:
+            named = {clause["key"] for clause in body["filter"].get("must", []) if "key" in clause}
+            if collection.refuses_unindexed_updates and (missing := sorted(named - set(collection.payload_schema))):
+                return _fail(400, f'Bad request: Index required but not found for "{missing[0]}"')
             for id in [id for id, point in collection.points.items() if _filter(point["payload"], body["filter"])]:
                 del collection.points[id]
         return _answer({"operation_id": 1, "status": self.write_status})

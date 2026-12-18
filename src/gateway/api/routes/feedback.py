@@ -1,5 +1,3 @@
-"""Authenticated, user-initiated product feedback."""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -62,7 +60,6 @@ async def submit_feedback(
     """Send feedback privately to the Otari team."""
     body = await _read_submission(request)
     reply_to = service.reply_to(body.share_email, session_identity.email if session_identity else None)
-    # After validation, so a body that never leaves the gateway costs no send.
     limiter: RateLimiter | None = getattr(request.app.state, "feedback_rate_limiter", None)
     if limiter is not None:
         try:
@@ -78,13 +75,9 @@ async def submit_feedback(
     except FeedbackDeliveryError as exc:
         details = {
             413: "Feedback is too large.",
-            # This gateway already checked the message by the receiver's rules,
-            # so a refusal of a send with an address is the address, as from a
-            # receiver that does not know the field yet.
             422: UNSHAREABLE_EMAIL if reply_to is not None else "Check the feedback text.",
             429: "Please wait before sending more feedback.",
         }
-        # Any other status an adapter raises is a delivery it could not confirm.
         status_code = exc.status_code if exc.status_code in details else status.HTTP_503_SERVICE_UNAVAILABLE
         detail = details.get(status_code, "We could not confirm delivery. Please try again.")
         headers = {"Retry-After": str(exc.retry_after)} if status_code == 429 and exc.retry_after is not None else None
