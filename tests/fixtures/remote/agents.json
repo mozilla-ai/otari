@@ -1,0 +1,15 @@
+{
+  "description": "What a runner advertises for one agent.",
+  "agents": [
+    {
+      "agent": "fake",
+      "label": "Fake agent",
+      "capabilities": {
+        "interrupt": true,
+        "steer": false,
+        "resume": true,
+        "approvals": true
+      }
+    }
+  ]
+}

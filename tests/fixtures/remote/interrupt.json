@@ -1,0 +1,103 @@
+{
+  "description": "A turn is interrupted and the session takes the next message.",
+  "final_state": "ready",
+  "events": [
+    {
+      "schema_version": 1,
+      "event_id": "evt_0001",
+      "session_id": "rs_01",
+      "sequence": 1,
+      "type": "session.created",
+      "occurred_at": "2026-12-17T10:00:01Z",
+      "payload": {
+        "runner_id": "rn_laptop",
+        "project_id": "prj_otari",
+        "agent": "pi",
+        "model": "otari/claude-sonnet"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0002",
+      "session_id": "rs_01",
+      "sequence": 2,
+      "type": "session.ready",
+      "occurred_at": "2026-12-17T10:00:02Z",
+      "payload": {
+        "native_session_id": "0b9f3e2a-pi"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0003",
+      "session_id": "rs_01",
+      "sequence": 3,
+      "type": "turn.started",
+      "occurred_at": "2026-12-17T10:00:03Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "command_id": "cmd_client_0001",
+        "text": "Refactor the router"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0004",
+      "session_id": "rs_01",
+      "sequence": 4,
+      "type": "agent.message.delta",
+      "occurred_at": "2026-12-17T10:00:04Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "message_id": "msg_01",
+        "text": "Starting with"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0005",
+      "session_id": "rs_01",
+      "sequence": 5,
+      "type": "turn.interrupted",
+      "occurred_at": "2026-12-17T10:00:05Z",
+      "turn_id": "turn_01",
+      "payload": {}
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0006",
+      "session_id": "rs_01",
+      "sequence": 6,
+      "type": "turn.started",
+      "occurred_at": "2026-12-17T10:00:06Z",
+      "turn_id": "turn_02",
+      "payload": {
+        "command_id": "cmd_client_0002",
+        "text": "Only rename the module"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0007",
+      "session_id": "rs_01",
+      "sequence": 7,
+      "type": "agent.message",
+      "occurred_at": "2026-12-17T10:00:07Z",
+      "turn_id": "turn_02",
+      "payload": {
+        "message_id": "msg_02",
+        "text": "Renamed."
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0008",
+      "session_id": "rs_01",
+      "sequence": 8,
+      "type": "turn.completed",
+      "occurred_at": "2026-12-17T10:00:08Z",
+      "turn_id": "turn_02",
+      "payload": {}
+    }
+  ]
+}

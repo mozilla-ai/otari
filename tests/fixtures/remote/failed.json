@@ -1,0 +1,76 @@
+{
+  "description": "A turn fails and the session stays usable; then the agent exits for good, so the session fails and is closed.",
+  "final_state": "closed",
+  "events": [
+    {
+      "schema_version": 1,
+      "event_id": "evt_0001",
+      "session_id": "rs_01",
+      "sequence": 1,
+      "type": "session.created",
+      "occurred_at": "2026-12-17T10:00:01Z",
+      "payload": {
+        "runner_id": "rn_laptop",
+        "project_id": "prj_otari",
+        "agent": "pi",
+        "model": "otari/claude-sonnet"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0002",
+      "session_id": "rs_01",
+      "sequence": 2,
+      "type": "session.ready",
+      "occurred_at": "2026-12-17T10:00:02Z",
+      "payload": {
+        "native_session_id": "0b9f3e2a-pi"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0003",
+      "session_id": "rs_01",
+      "sequence": 3,
+      "type": "turn.started",
+      "occurred_at": "2026-12-17T10:00:03Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "command_id": "cmd_client_0001",
+        "text": "Summarize the changelog"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0004",
+      "session_id": "rs_01",
+      "sequence": 4,
+      "type": "turn.failed",
+      "occurred_at": "2026-12-17T10:00:04Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "error": "provider_unavailable"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0005",
+      "session_id": "rs_01",
+      "sequence": 5,
+      "type": "session.failed",
+      "occurred_at": "2026-12-17T10:00:05Z",
+      "payload": {
+        "error": "agent_exited"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0006",
+      "session_id": "rs_01",
+      "sequence": 6,
+      "type": "session.closed",
+      "occurred_at": "2026-12-17T10:00:06Z",
+      "payload": {}
+    }
+  ]
+}
