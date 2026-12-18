@@ -201,9 +201,9 @@ Later linked sign-ins leave the password and verification alone, unless the
 address has since lost its proof (an operator's
 [password link](#deployment-wide-account-administration) passed on rather than
 mailed does that). Then the sign-in proves the address again and removes what
-was set up before it: the password, any verification or reset link, and **every**
-session, passkey and personal access token the account holds, whatever opened
-them. The callback response flags that (`password_removed`), and the dashboard
+was set up before it: the password, any verification or reset link, the stored
+IP agreement, and **every** session, passkey and personal access token the
+account holds, whatever opened them. The callback response flags that (`password_removed`), and the dashboard
 warns the person before they continue.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the
