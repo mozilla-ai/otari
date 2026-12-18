@@ -900,8 +900,9 @@ however long the check took.
 A store with no completed file the Files API still serves, whose collection
 Otari has not created yet, or none of whose files the filter matches, answers an
 empty page without embedding the query. In a [very large store](#which-chunks-count)
-a filter that matches no file is found out only after the query is embedded and
-billed.
+a filter that matches no file, or a store none of whose files the Files API
+still serves, is found out only after the query is embedded and billed: the
+bounded walk of the store's files can stop before it finds that out.
 Errors answer without your database's own text. The query's embedding is billed
 even when the search then fails, and the usage row carries the `Otari-Request-ID` the error
 response does:
@@ -1028,10 +1029,18 @@ When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
 call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
-An embedding already sent to the provider is never cut off: it finishes and is
-charged, so a call can run past its deadline by at most one embedding call,
-which `provider_request_timeout_seconds` bounds. One the deadline overtakes
-before it is sent is not sent, and its hold is given back.
+Work already under way when the deadline passes finishes first, so a call can
+run past it by the longest of these waits, plus up to 5 seconds to close the
+store's database connection:
+
+- an embedding already sent, which `provider_request_timeout_seconds` bounds.
+  It is charged when the provider answers; one the provider fails or that times
+  out takes the usual error path, with a failed usage row and its hold given
+  back.
+- readying the store's database before the embedding is sent, which
+  `vector_store_search_timeout_sec` bounds. Nothing is then sent or charged,
+  and the hold is given back.
+
 A store whose deletion starts after the request was admitted, or whose embedding
 model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
 deadline) does the model get a short tool error such as
@@ -1056,9 +1065,9 @@ search has run. Otari does not add `file_citation` annotations yet: the answer's
 `annotations` list is present and gets none from this tool, and citations placed
 where the answer uses a passage are planned.
 
-**Billing.** A call embeds the query once per embedding model and requested
-dimensions among the stores it searches, so stores that share both share one
-embedding; stores of one model at different dimensions each get their own. Each embedding is
+**Billing.** A call embeds the query at most once per embedding model and
+requested dimensions among the stores it searches (a call whose stores are all
+empty embeds nothing), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The
