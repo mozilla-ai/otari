@@ -65,6 +65,8 @@ export function useInvitationActions(): {
   actionsFor: (invitation: OrganizationInvitation) => RowMenuAction[]
   dialogs: ReactNode
   error: Error | null
+  /** A resend is on its way; its answer opens a dialog this caller renders. */
+  isPending: boolean
 } {
   const [canceling, setCanceling] = useState<OrganizationInvitation>()
   const [resent, setResent] = useState<IssuedInvitation>()
@@ -157,5 +159,10 @@ export function useInvitationActions(): {
     </>
   )
 
-  return { actionsFor, dialogs, error: resend.error }
+  return {
+    actionsFor,
+    dialogs,
+    error: resend.error,
+    isPending: resend.isPending,
+  }
 }

@@ -496,7 +496,7 @@ const RESEND_SETTLE = 5_000
  * allows.
  */
 export function untilNextResend(
-  page: OrganizationInvitations | undefined,
+  page: { data: readonly OrganizationInvitation[] } | undefined,
 ): number | false {
   const waits = (page?.data ?? [])
     .map((one) => one.resend.available_at)
@@ -584,6 +584,10 @@ export function useOrganizationInvitationsTo(
       return { addresses: asked, invitations: page.data }
     },
     placeholderData: keepPreviousData,
+    refetchInterval: (query) =>
+      untilNextResend(
+        query.state.data && { data: query.state.data.invitations },
+      ),
     enabled: asked.length > 0,
   })
 }

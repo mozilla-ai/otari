@@ -400,7 +400,8 @@ export function AddPeopleDialog({
           isDismissable={!hasLinks}
           submitLabel="Done"
           hideCancel
-          isPending={false}
+          isPending={actions.isPending}
+          error={actions.error}
           onSubmit={close}
         >
           <ul
@@ -478,7 +479,7 @@ export function AddPeopleDialog({
         title={`Add people to ${workspaceName}`}
         description="People already in the organization are added right away."
         submitLabel={submitLabel(plan)}
-        isPending={isPending}
+        isPending={isPending || actions.isPending}
         isSubmitDisabled={isChecking}
         error={lookup.error ?? actions.error}
         isDirty={entries.length > 0}

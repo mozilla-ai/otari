@@ -95,6 +95,7 @@ async function renderPeople(
     invitations = [] as OrganizationInvitation[],
     // Addresses someone else invites between the dialog's lookup and submit.
     invitedMeanwhile = [] as string[],
+    resend = "answers" as "answers" | "hangs" | "fails",
   } = {},
 ) {
   window.localStorage.setItem("otari.dashboard.selectedWorkspace", selected)
@@ -162,6 +163,13 @@ async function renderPeople(
       if (method === "DELETE") {
         held.splice(index, 1)
         return new Response(null, { status: 204 })
+      }
+      if (resend === "hangs") return new Promise<Response>(() => {})
+      if (resend === "fails") {
+        return Response.json(
+          { detail: "This invitation cannot be sent again yet." },
+          { status: 409 },
+        )
       }
       return Response.json({
         accept_link:
@@ -1114,6 +1122,51 @@ describe("People", () => {
       await within(result).findByRole("button", {
         name: "Cancel invitation for lee@example.com",
       }),
+    ).toBeVisible()
+  })
+
+  it.each([
+    ["fails", "says why Send again failed on the result"],
+    ["hangs", "stays open while Send again from the result is on its way"],
+  ] as const)("%s: %s", async (resend, _title) => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      invitedMeanwhile: ["lee@example.com"],
+      resend,
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "lee@example.com")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("lee@example.com· To be invited"),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    await user.click(
+      await within(result).findByRole("button", {
+        name: "Send again for lee@example.com",
+      }),
+    )
+
+    if (resend === "fails") {
+      expect(
+        await within(result).findByText(
+          "This invitation cannot be sent again yet.",
+        ),
+      ).toBeVisible()
+      return
+    }
+    await user.click(within(result).getByRole("button", { name: "Done" }))
+    expect(
+      screen.getByRole("dialog", { name: "0 of 1 added to Platform" }),
     ).toBeVisible()
   })
 
