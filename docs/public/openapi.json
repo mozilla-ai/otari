@@ -66580,7 +66580,7 @@
     },
     "/api/v1/tools": {
       "get": {
-        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
+        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched, except file search (`otari_file_search`, and OpenAI's\n`file_search` naming the caller's vector stores), which the Responses API\nruns here without listing it. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
         "operationId": "tools-list_tools",
         "responses": {
           "200": {

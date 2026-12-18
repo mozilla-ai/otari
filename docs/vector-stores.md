@@ -1056,8 +1056,9 @@ search has run. Otari does not add `file_citation` annotations yet: the answer's
 `annotations` list is present and gets none from this tool, and citations placed
 where the answer uses a passage are planned.
 
-**Billing.** A call embeds the query once per embedding model among the stores
-it searches, so stores sharing a model share one embedding. Each embedding is
+**Billing.** A call embeds the query once per embedding model and requested
+dimensions among the stores it searches, so stores that share both share one
+embedding; stores of one model at different dimensions each get their own. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The

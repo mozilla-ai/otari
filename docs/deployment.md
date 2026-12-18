@@ -202,6 +202,13 @@ vector database after their deletion. Anything that did stays there with nothing
 in Otari pointing at it, so check the collections the records name first, or
 keep a copy of the table.
 
+## Upgrading to the file search tool
+
+As for any release, stop every instance of the older version before the first
+new one starts: an older instance does not know the file search tool's usage
+rows or its `otari_fs_` items, so it would count those rows in a request's
+status and send those items, replayed in `input`, to the provider.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country
