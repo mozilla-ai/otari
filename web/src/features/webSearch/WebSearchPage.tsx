@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import type { SearchToolsResponse } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import {
   PAGE_SIZE_OPTIONS,
@@ -114,6 +115,10 @@ export function WebSearchPage() {
   const setDefault = useUpdateToolSettings()
   const [dialog, setDialog] = useState<ToolDialogState>({ type: "none" })
   const [openCount, setOpenCount] = useState(0)
+  const [dialogInventory, setDialogInventory] = useState<{
+    search: SearchToolsResponse
+    fetch: SearchToolsResponse
+  }>()
   const dialogKind =
     dialog.type === "add"
       ? dialog.kind
@@ -129,8 +134,23 @@ export function WebSearchPage() {
     "fetch",
     needsInventory && !completeFetchPage,
   )
-  const searchInventory = completeSearchPage ?? searchInventoryQuery.data
-  const fetchInventory = completeFetchPage ?? fetchInventoryQuery.data
+  const currentSearchInventory = completeSearchPage ?? searchInventoryQuery.data
+  const currentFetchInventory = completeFetchPage ?? fetchInventoryQuery.data
+  // A create can make the first page incomplete before the full inventory arrives.
+  if (
+    needsInventory &&
+    currentSearchInventory &&
+    currentFetchInventory &&
+    (dialogInventory?.search !== currentSearchInventory ||
+      dialogInventory.fetch !== currentFetchInventory)
+  ) {
+    setDialogInventory({
+      search: currentSearchInventory,
+      fetch: currentFetchInventory,
+    })
+  }
+  const searchInventory = currentSearchInventory ?? dialogInventory?.search
+  const fetchInventory = currentFetchInventory ?? dialogInventory?.fetch
   const inventoryError =
     (!searchInventory && searchInventoryQuery.error) ||
     (!fetchInventory && fetchInventoryQuery.error)
@@ -205,10 +225,14 @@ export function WebSearchPage() {
     (settings.data?.require_pricing !== true ||
       reads.every((read) => !read.isPending))
   const openAdd = (kind: WebToolKind) => {
+    setDialogInventory(undefined)
     setOpenCount((count) => count + 1)
     setDialog({ type: "add", kind })
   }
-  const close = () => setDialog({ type: "none" })
+  const close = () => {
+    setDialogInventory(undefined)
+    setDialog({ type: "none" })
+  }
   const priceRow = (
     kind: ToolRateRow["kind"],
     modelKey: string,
