@@ -2,6 +2,8 @@ import { useId } from "react"
 
 import { Button } from "@/design-system/actions/Button"
 
+import { type AgentContext, errorPrompt } from "./agentPrompt"
+import { CopyForAgent } from "./CopyForAgent"
 import type { Failure, FailureAction, FailureFacts } from "./failure"
 import { adviceFor } from "./failure"
 import { ProviderMessage } from "./ProviderMessage"
@@ -23,10 +25,12 @@ const ACTION_PATH: Record<FailureAction["to"], string> = {
 // records, its sentence, one next step (the error catalog's where an entry
 // matches the provider's message), and the provider's text behind a disclosure.
 export function FailureBlock({
+  context,
   failure,
   facts,
   message,
 }: {
+  context?: AgentContext
   failure: Failure
   facts: FailureFacts
   /** The stored error text; null when the usage row could not be read. */
@@ -73,25 +77,28 @@ export function FailureBlock({
           {advice.next}
         </p>
       ) : null}
-      {action?.to === "billing" && openAction ? (
-        <Button
-          size="sm"
-          variant="primary"
-          className="self-start"
-          onPress={openAction}
-        >
-          {action.label}
-        </Button>
-      ) : null}
-      {action?.to === "routing" && openAction ? (
-        <button
-          type="button"
-          onClick={openAction}
-          className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
-        >
-          {action.label}
-        </button>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <CopyForAgent text={errorPrompt(facts, message, context)} />
+        {action?.to === "billing" && openAction ? (
+          <Button
+            size="sm"
+            variant="primary"
+            className="self-start"
+            onPress={openAction}
+          >
+            {action.label}
+          </Button>
+        ) : null}
+        {action?.to === "routing" && openAction ? (
+          <button
+            type="button"
+            onClick={openAction}
+            className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
+          >
+            {action.label}
+          </button>
+        ) : null}
+      </div>
       {message !== null &&
       (message ||
         (failure.kind !== "disconnected" && failure.kind !== "not_sent")) ? (

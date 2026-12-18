@@ -88,6 +88,8 @@ export interface RateRow {
 export interface GatewayEvent {
   /** The span the event is about, selected in the tree when the row is picked. */
   spanId: string
+  /** A fallback opens the answer but copies the attempt that failed. */
+  failureSpanId?: string
   at: string | null
   word: string
   tone: ChipTone
@@ -555,6 +557,7 @@ function fallbackEvent(
   const policy = answer.attributes["otari.routing.policy"]
   return {
     spanId: answer.span_id,
+    failureSpanId: failed.span_id,
     at: at(failed),
     word: "Fallback",
     tone: "warning",

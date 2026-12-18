@@ -4,6 +4,7 @@ import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { RequestDetail } from "@/features/activity/RequestDetail"
 import { RequestLogLink } from "@/features/activity/RequestLogLink"
 import { useRequestGroups } from "@/shared/api/usage"
+import { type AgentContext, withUsage } from "./agentPrompt"
 import { FailureBlock } from "./FailureBlock"
 import { classifyFailure, type FailureFacts } from "./failure"
 
@@ -14,6 +15,7 @@ import { classifyFailure, type FailureFacts } from "./failure"
  * summary stands in, with a link to look for the row on the log.
  */
 export function GatewayCall({
+  context,
   attemptId,
   requestGroupId,
   startMs,
@@ -22,6 +24,7 @@ export function GatewayCall({
   failure,
 }: {
   /** What the span recorded of why the call failed, when it did. */
+  context?: AgentContext
   failure?: FailureFacts
   /** The call's span id, which is its usage row's id. */
   attemptId: string
@@ -38,19 +41,10 @@ export function GatewayCall({
   }
   const entry = group.data?.find((row) => row.id === attemptId)
   // The usage row is the record: where it was read, its status, code and cost win.
-  const facts = failure
-    ? entry
-      ? {
-          ...failure,
-          statusCode: entry.status_code ?? failure.statusCode,
-          errorCode: entry.error_code ?? failure.errorCode,
-          errorReason: entry.error_reason ?? failure.errorReason,
-          cost: entry.cost,
-        }
-      : failure
-    : undefined
+  const facts = failure ? withUsage(failure, entry) : undefined
   const block = facts ? (
     <FailureBlock
+      context={context && { ...context, endpoint: entry?.endpoint }}
       failure={classifyFailure(facts, !!entry?.error_message)}
       facts={facts}
       message={entry ? (entry.error_message ?? "") : null}

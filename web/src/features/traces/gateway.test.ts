@@ -143,6 +143,7 @@ describe("gatewayEvents", () => {
       "OpenAI returned HTTP 429, so routing tried its next model. The next request went back to gpt-5.",
     )
     expect(fallback.requests).toBe("request 2")
+    expect(fallback.failureSpanId).toBe("llm-2a")
     expect(blocked).toMatchObject({
       tone: "danger",
       title: "Blocked by the pii guardrail",

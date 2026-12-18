@@ -47,6 +47,7 @@ interface ObservationFields {
   /** A tool call that returned an error to the agent, which read it like any other result. */
   returnedError?: boolean
   statusMessage?: string
+  turnNumber?: number
   /** A gateway call that failed or was cut: what Otari recorded of why. */
   failure?: FailureFacts
   /** Names the failure in the tree and the timeline, in place of the level's chip. */

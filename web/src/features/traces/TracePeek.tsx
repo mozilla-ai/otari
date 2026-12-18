@@ -13,6 +13,7 @@ import { HarnessMark } from "@/shared/components/marks/BrandMark"
 import { PeekPanel, ResizeHandle } from "@/shared/components/PeekPanel"
 import { hasHarnessMark, hasLanguageMark } from "@/shared/helpers/brandMarkKeys"
 import { formatMoney, formatNumber, formatPct } from "@/shared/helpers/format"
+import { agentContext } from "./agentPrompt"
 import { CostCard } from "./CostCard"
 import { ExplainCard } from "./ExplainCard"
 import type { NoInput } from "./explain"
@@ -825,7 +826,7 @@ export function TracePeek({
               ) : !observation && trace.gateway ? (
                 <GatewayPanel
                   gateway={trace.gateway}
-                  startedAt={trace.timestamp}
+                  trace={trace}
                   onSelect={reveal}
                 />
               ) : observation?.gate ? (
@@ -835,6 +836,8 @@ export function TracePeek({
                   {observation.requestGroupId &&
                   observation.timing !== "unavailable" ? (
                     <GatewayCall
+                      key={observation.id}
+                      context={agentContext(trace, observation)}
                       attemptId={observation.id}
                       requestGroupId={observation.requestGroupId}
                       startMs={

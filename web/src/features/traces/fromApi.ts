@@ -297,6 +297,7 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           cost: turn.cost > 0 ? turn.cost : undefined,
           noInput: TURN_NO_INPUT,
           isRollup: true,
+          turnNumber: turn.index + 1,
           metadata: {
             State: turn.state,
             "Model requests": String(turn.llm_calls),
@@ -576,12 +577,14 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
       chip.tone === "danger" ? 3 : chip.tone === "neutral" ? 2 : 1
     for (const o of observations) {
       if (!o.failure || !o.chip) continue
+      if (tree.turns.length === 1) o.turnNumber = tree.turns[0].turn.index + 1
       const chip = o.failure.answer
         ? { label: "Fell back", tone: "warning" as const }
         : o.chip
       let above = rows.get(o.parentObservationId ?? "")
       while (above) {
         if (above.isRollup) {
+          o.turnNumber = above.turnNumber
           const held = turnChips.get(above.id)
           if (!held || rank(chip) > rank(held)) turnChips.set(above.id, chip)
         }

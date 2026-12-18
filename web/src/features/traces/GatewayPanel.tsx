@@ -4,8 +4,15 @@ import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { SpendMeter } from "@/design-system/metrics/SpendMeter"
 import { useApiKeyCeiling } from "@/shared/api/budgets"
 import { useDeploymentOperator } from "@/shared/api/organizations"
+import { useRequestGroups } from "@/shared/api/usage"
 import { formatPct, formatUsd } from "@/shared/helpers/format"
-
+import {
+  agentContext,
+  errorPrompt,
+  eventPrompt,
+  withUsage,
+} from "./agentPrompt"
+import { CopyForAgent } from "./CopyForAgent"
 import { CostByTool } from "./CostByTool"
 import { GatewayEventRow } from "./GatewayEventRow"
 import type { GatewayEvent } from "./gateway"
@@ -68,15 +75,27 @@ const COMPACT_AFTER = 2
 const SHOWN = 5
 
 function SteppedIn({
+  trace,
   events,
   onSelect,
 }: {
+  trace: Trace
   events: GatewayEvent[]
   onSelect: (spanId: string) => void
 }) {
   const [isAllShown, setAllShown] = useState(false)
   const openBilling = useRouteLink("/organization/billing")
   const shown = isAllShown ? events : events.slice(0, SHOWN)
+  const spans = new Map(trace.observations.map((span) => [span.id, span]))
+  const rows = shown.map((event) => ({
+    event,
+    span: spans.get(event.failureSpanId ?? event.spanId),
+  }))
+  const groups = rows.flatMap(({ span }) =>
+    span?.failure && span.requestGroupId ? [span.requestGroupId] : [],
+  )
+  const usage = useRequestGroups(groups)
+  const entries = new Map(usage.data?.map((entry) => [entry.id, entry]))
   return (
     <section className="flex flex-col gap-1.5">
       <h3 className="text-overline">
@@ -90,29 +109,49 @@ function SteppedIn({
         </p>
       ) : (
         <ul className="@container flex flex-col border-t border-border">
-          {shown.map((event) => (
-            <li
-              key={`${event.spanId}-${event.word}`}
-              className="flex flex-col border-b border-border"
-            >
-              <GatewayEventRow
-                event={event}
-                isCompact={
-                  events.length > COMPACT_AFTER && event.requests !== undefined
-                }
-                onSelect={onSelect}
-              />
-              {event.action?.to === "billing" && openBilling ? (
-                <button
-                  type="button"
-                  onClick={openBilling}
-                  className="mb-2 ml-[10.25rem] @max-md:ml-2 min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
-                >
-                  {event.action.label}
-                </button>
-              ) : null}
-            </li>
-          ))}
+          {rows.map(({ event, span }) => {
+            const entry = span && entries.get(span.id)
+            const context = agentContext(trace, span, event)
+            const prompt = span?.failure
+              ? errorPrompt(
+                  withUsage(span.failure, entry),
+                  entry?.error_message ?? null,
+                  { ...context, endpoint: entry?.endpoint },
+                )
+              : eventPrompt(event, context)
+            return (
+              <li
+                key={`${event.spanId}-${event.word}`}
+                className="flex flex-col border-b border-border"
+              >
+                <GatewayEventRow
+                  event={event}
+                  isCompact={events.length > COMPACT_AFTER && event.requests !== undefined}
+                  onSelect={onSelect}
+                />
+                <div className="mb-2 flex flex-wrap items-center gap-2 pl-2 @md:pl-[7.25rem]">
+                  <CopyForAgent
+                    text={prompt}
+                    isDisabled={
+                      !!span?.requestGroupId &&
+                      !!span.failure &&
+                      usage.isFetching &&
+                      !entry
+                    }
+                  />
+                  {event.action?.to === "billing" && openBilling ? (
+                    <button
+                      type="button"
+                      onClick={openBilling}
+                      className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
+                    >
+                      {event.action.label}
+                    </button>
+                  ) : null}
+                </div>
+              </li>
+            )
+          })}
         </ul>
       )}
       {events.length > SHOWN && !isAllShown ? (
@@ -133,10 +172,11 @@ function SteppedIn({
 // response content, so there is no trace-level input or output to show instead.
 export function GatewayPanel({
   gateway,
+  trace,
   onSelect,
 }: {
   gateway: Gateway
-  startedAt: string
+  trace: Trace
   onSelect: (spanId: string) => void
 }) {
   return (
@@ -159,7 +199,12 @@ export function GatewayPanel({
           onSelect={onSelect}
         />
       ) : null}
-      <SteppedIn events={gateway.events} onSelect={onSelect} />
+      <SteppedIn
+        key={trace.id}
+        trace={trace}
+        events={gateway.events}
+        onSelect={onSelect}
+      />
     </>
   )
 }
