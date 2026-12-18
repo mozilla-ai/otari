@@ -1,15 +1,18 @@
-"""`otari runner configure`, `status`, `agents` and `projects add/remove`: what a client such as the
-macOS app drives instead of editing the runner's files itself.
+"""`otari runner configure`, `status`, `agents`, `projects add/remove` and `service`: what a client such
+as the macOS app drives instead of editing the runner's files itself.
 """
 
 import json
+import plistlib
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from otari_agent.cli import cli as otari
+from otari_agent.remote import service
 
 KEY = "otari-sk-runner-0123456789abcdef"
 
@@ -142,3 +145,97 @@ def test_installing_an_agent_without_its_installer_says_what_is_missing(home: Pa
 
     assert result.exit_code != 0
     assert "npm is not installed" in result.output
+
+
+class _Launchctl:
+    """Stands in for launchctl: records each call and answers ``print`` as a running job would."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.loaded = False
+
+    def __call__(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(arguments)
+        if arguments[0] == "bootstrap":
+            self.loaded = True
+        if arguments[0] == "bootout":
+            was, self.loaded = self.loaded, False
+            return subprocess.CompletedProcess(arguments, 0 if was else 3, "", "")
+        if arguments[0] == "print":
+            out = "\tstate = running\n\tpid = 4242\n" if self.loaded else ""
+            return subprocess.CompletedProcess(arguments, 0 if self.loaded else 113, out, "")
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+
+@pytest.fixture
+def launchctl(monkeypatch: pytest.MonkeyPatch) -> _Launchctl:
+    fake = _Launchctl()
+    monkeypatch.setattr(service, "_launchctl", fake)
+    monkeypatch.setattr(service.sys, "platform", "darwin")
+    return fake
+
+
+def _ready_to_serve(home: Path) -> None:
+    (home / "app").mkdir()
+    assert CliRunner().invoke(otari, ["runner", "projects", "add", "app", str(home / "app")]).exit_code == 0
+    configured = CliRunner().invoke(
+        otari,
+        ["runner", "configure", "--url", "https://otari.example.com", "--agent", "fake", "--key-stdin"],
+        input=KEY,
+    )
+    assert configured.exit_code == 0, configured.output
+
+
+def test_the_service_runs_the_saved_runner_without_its_key(home: Path, launchctl: _Launchctl) -> None:
+    _ready_to_serve(home)
+
+    result = CliRunner().invoke(otari, ["runner", "service", "start", "--path", "/opt/agents/bin:/usr/bin"])
+
+    assert result.exit_code == 0, result.output
+    plist = (home / "Library" / "LaunchAgents" / "ai.otari.runner.plist").read_bytes()
+    job = plistlib.loads(plist)
+    assert KEY.encode() not in plist
+    assert job["ProgramArguments"][1:] == ["runner", "start"]
+    assert job["EnvironmentVariables"]["PATH"] == "/opt/agents/bin:/usr/bin"
+    assert job["EnvironmentVariables"]["OTARI_SETUP_HOME"] == str(home)
+    assert job["KeepAlive"] == {"SuccessfulExit": False}
+    assert launchctl.calls[-1][0] == "bootstrap"
+    assert _status()["service"] | {"log_path": None} == {
+        "supported": True,
+        "installed": True,
+        "running": True,
+        "pid": 4242,
+        "last_exit_code": None,
+        "log_path": None,
+    }
+
+
+def test_the_service_will_not_start_a_runner_that_would_fail(home: Path, launchctl: _Launchctl) -> None:
+    result = CliRunner().invoke(otari, ["runner", "service", "start"])
+
+    assert result.exit_code != 0
+    assert "no key is stored" in result.output
+    assert "no projects" in result.output
+    assert launchctl.calls == []
+
+
+def test_stopping_the_service_keeps_it_from_starting_at_login(home: Path, launchctl: _Launchctl) -> None:
+    _ready_to_serve(home)
+    CliRunner().invoke(otari, ["runner", "service", "start"])
+
+    result = CliRunner().invoke(otari, ["runner", "service", "stop"])
+
+    assert result.exit_code == 0, result.output
+    assert not (home / "Library" / "LaunchAgents" / "ai.otari.runner.plist").exists()
+    assert _status()["service"]["running"] is False
+
+
+def test_the_service_is_offered_on_macos_only(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service.sys, "platform", "linux")
+    _ready_to_serve(home)
+
+    result = CliRunner().invoke(otari, ["runner", "service", "start"])
+
+    assert result.exit_code != 0
+    assert "macOS only" in result.output
+    assert _status()["service"]["supported"] is False
