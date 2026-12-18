@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import sys
@@ -23,6 +25,9 @@ _HARNESS_SKILL_DIRS: dict[str, tuple[str, str]] = {
 _SKILLS_PREFIX = "skills/"
 # Holds an empty folder in the tree; a harness has no use for it.
 _FOLDER_KEEPER = ".keep"
+_SKILL_FILE = "SKILL.md"
+# Records, in the skills folder, a digest of each skill as sync last installed it.
+_MANIFEST = ".otari-skills.json"
 
 
 class _Client:
@@ -95,15 +100,44 @@ def _within(root: Path, relative: str) -> Path:
     return target
 
 
-def _install_skill(client: _Client, root: Path, skill: str, entries: list[dict[str, Any]], *, shared: bool) -> int:
-    """Download one skill into a fresh folder and put it in place of the old one, and return its file count.
+def _digest(folder: Path) -> str:
+    """One hash over every file in ``folder``, by relative path and content."""
+    digest = hashlib.sha256()
+    for local in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(local.relative_to(folder).as_posix().encode())
+        digest.update(hashlib.sha256(local.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _read_manifest(root: Path) -> dict[str, str]:
+    try:
+        installed = json.loads((root / _MANIFEST).read_text())["skills"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {str(skill): str(digest) for skill, digest in installed.items()} if isinstance(installed, dict) else {}
+
+
+def _write_manifest(root: Path, installed: dict[str, str]) -> None:
+    staged = root / f"{_MANIFEST}.{uuid.uuid4().hex}"
+    staged.write_text(json.dumps({"skills": dict(sorted(installed.items()))}, indent=2) + "\n")
+    os.replace(staged, root / _MANIFEST)
+
+
+def _skill_folder(root: Path, skill: str) -> Path:
+    """The folder ``skill`` installs to, refusing a name that is not a single folder directly in ``root``."""
+    target = _within(root, skill)
+    if target.parent != root:
+        raise click.ClickException(f"refusing to write outside {root}: {skill}")
+    return target
+
+
+def _install_skill(client: _Client, root: Path, skill: str, entries: list[dict[str, Any]], *, shared: bool) -> str:
+    """Download one skill into a fresh folder and put it in place of the old one, and return its digest.
 
     The swap is two renames, so a skill is either the old copy or the new one
     whole; a download that fails leaves the old copy as it was.
     """
-    target = _within(root, skill)
-    if target.parent != root:
-        raise click.ClickException(f"refusing to write outside {root}: {skill}")
+    target = _skill_folder(root, skill)
     staging = Path(tempfile.mkdtemp(prefix=f".{skill}.", dir=root))
     try:
         for entry in entries:
@@ -111,10 +145,11 @@ def _install_skill(client: _Client, root: Path, skill: str, entries: list[dict[s
             local = _within(staging, relative)
             local.parent.mkdir(parents=True, exist_ok=True)
             local.write_bytes(client.read(entry["path"], shared=shared))
+        digest = _digest(staging)
         _swap_into_place(staging, target)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return len(entries)
+    return digest
 
 
 def _swap_into_place(staging: Path, target: Path) -> None:
@@ -205,13 +240,20 @@ def rm(path: str, url: str, api_key: str | None) -> None:
 @click.option("--harness", type=click.Choice(sorted(_HARNESS_SKILL_DIRS)), help="Harness whose skills folder to fill.")
 @click.option("--global", "user_level", is_flag=True, help="Use the harness's per-user folder, not the project's.")
 @click.option("--dest", type=click.Path(file_okay=False, path_type=Path), help="Write to this folder instead.")
+@click.option("--overwrite", is_flag=True, help="Replace local skills sync did not install, or that were edited.")
 @_connection
-def sync_skills(harness: str | None, user_level: bool, dest: Path | None, url: str, api_key: str | None) -> None:
+def sync_skills(
+    harness: str | None, user_level: bool, dest: Path | None, overwrite: bool, url: str, api_key: str | None
+) -> None:
     """Copy every skill in Otari Files into a harness's skills folder.
 
-    The workspace's shared skills come too. Where you keep a skill of the same name, yours is copied instead.
-    Each skill replaces its local copy whole, once all of it has downloaded; a skill that fails is reported
-    and left as it was, the rest still sync, and the command then exits nonzero.
+    The workspace's shared skills come too. Where you keep a skill of the same name with its own SKILL.md, yours
+    is copied instead. Each skill replaces its local copy whole, once all of it has downloaded; a skill that fails
+    is reported and left as it was, the rest still sync, and the command then exits nonzero.
+
+    A local folder is replaced only if sync installed it and it is unchanged since; any other is skipped and
+    named, unless --overwrite is passed. A skill removed from Otari Files is never deleted locally: sync names
+    the copies it installed that are no longer upstream.
     """
     if dest is None:
         if harness is None:
@@ -230,16 +272,40 @@ def sync_skills(harness: str | None, user_level: bool, dest: Path | None, url: s
             if skill is None or entry["path"].rsplit("/", 1)[-1] == _FOLDER_KEEPER:
                 continue
             found.setdefault(skill, []).append(entry)
-        skills.update({skill: (entries, shared) for skill, entries in found.items()})
+        for skill, entries in found.items():
+            # A personal folder that is not a skill must not hide a shared one that is.
+            if skill in skills and not any(e["path"] == f"{_SKILLS_PREFIX}{skill}/{_SKILL_FILE}" for e in entries):
+                continue
+            skills[skill] = (entries, shared)
+    installed = _read_manifest(root)
     count = 0
+    synced = 0
     failed: list[str] = []
+    skipped: list[str] = []
     for skill, (entries, shared) in sorted(skills.items()):
         try:
-            count += _install_skill(client, root, skill, entries, shared=shared)
+            target = _skill_folder(root, skill)
+            if target.exists() and not overwrite and installed.get(skill) != _digest(target):
+                skipped.append(skill)
+                continue
+            installed[skill] = _install_skill(client, root, skill, entries, shared=shared)
         except (click.ClickException, OSError) as exc:
             message = exc.format_message() if isinstance(exc, click.ClickException) else str(exc)
             click.echo(f"failed to sync skill {skill}: {message}", err=True)
             failed.append(skill)
-    click.echo(f"synced {count} file(s) in {len(skills) - len(failed)} skill(s) into {root}")
+            continue
+        count += len(entries)
+        synced += 1
+    stale = sorted(skill for skill in installed if skill not in skills and (root / skill).is_dir())
+    _write_manifest(root, {skill: digest for skill, digest in installed.items() if (root / skill).is_dir()})
+    click.echo(f"synced {count} file(s) in {synced} skill(s) into {root}")
+    if skipped:
+        click.echo(
+            f"skipped {len(skipped)} local skill(s) sync did not install or that were edited: {', '.join(skipped)}"
+            " (pass --overwrite to replace them)",
+            err=True,
+        )
+    if stale:
+        click.echo(f"no longer in Otari Files, left in place: {', '.join(stale)}", err=True)
     if failed:
         raise click.ClickException(f"{len(failed)} skill(s) failed to sync: {', '.join(failed)}")

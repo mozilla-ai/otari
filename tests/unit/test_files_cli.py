@@ -67,22 +67,84 @@ def test_sync_copies_skills_and_your_own_replaces_a_shared_one(fake: type[_FakeC
     assert not (tmp_path / "README.md").exists()
 
 
+def _listing(dest: Path) -> list[str]:
+    return sorted(p.name for p in dest.iterdir() if p.name != files_cli._MANIFEST)
+
+
 def test_a_resync_replaces_a_skill_s_old_files(fake: type[_FakeClient], tmp_path: Path) -> None:
-    old = tmp_path / "style"
-    old.mkdir()
-    (old / "stale.md").write_bytes(b"gone upstream")
+    fake.own = {"skills/style/SKILL.md": b"old", "skills/style/stale.md": b"gone upstream"}
+    assert _sync(tmp_path).exit_code == 0
     fake.own = {"skills/style/SKILL.md": b"new"}
 
     assert _sync(tmp_path).exit_code == 0
 
-    assert sorted(p.name for p in old.iterdir()) == ["SKILL.md"]
-    assert [p.name for p in tmp_path.iterdir()] == ["style"]
+    assert sorted(p.name for p in (tmp_path / "style").iterdir()) == ["SKILL.md"]
+    assert _listing(tmp_path) == ["style"]
+
+
+def test_a_local_folder_sync_did_not_install_is_skipped_unless_overwrite(
+    fake: type[_FakeClient], tmp_path: Path
+) -> None:
+    mine = tmp_path / "style"
+    mine.mkdir()
+    (mine / "SKILL.md").write_bytes(b"local only")
+    fake.own = {"skills/style/SKILL.md": b"upstream"}
+
+    result = _sync(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert "skipped 1 local skill(s)" in result.output
+    assert "style" in result.output
+    assert (mine / "SKILL.md").read_bytes() == b"local only"
+
+    result = CliRunner().invoke(files_group, ["sync-skills", "--dest", str(tmp_path), "--api-key", "k", "--overwrite"])
+
+    assert result.exit_code == 0, result.output
+    assert (mine / "SKILL.md").read_bytes() == b"upstream"
+
+
+def test_an_installed_skill_edited_locally_is_skipped(fake: type[_FakeClient], tmp_path: Path) -> None:
+    fake.own = {"skills/style/SKILL.md": b"v1"}
+    assert _sync(tmp_path).exit_code == 0
+    (tmp_path / "style" / "SKILL.md").write_bytes(b"my edit")
+    fake.own = {"skills/style/SKILL.md": b"v2"}
+
+    result = _sync(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert "skipped 1 local skill(s)" in result.output
+    assert (tmp_path / "style" / "SKILL.md").read_bytes() == b"my edit"
+
+
+def test_a_personal_folder_without_a_skill_file_does_not_hide_a_shared_skill(
+    fake: type[_FakeClient], tmp_path: Path
+) -> None:
+    fake.shared = {"skills/review/SKILL.md": b"shared review"}
+    fake.own = {"skills/review/notes.md": b"my notes"}
+
+    assert _sync(tmp_path).exit_code == 0
+
+    assert (tmp_path / "review" / "SKILL.md").read_bytes() == b"shared review"
+    assert not (tmp_path / "review" / "notes.md").exists()
+
+
+def test_a_skill_removed_upstream_is_named_and_left_in_place(fake: type[_FakeClient], tmp_path: Path) -> None:
+    fake.shared = {"skills/review/SKILL.md": b"shared review"}
+    assert _sync(tmp_path).exit_code == 0
+    fake.shared = {}
+
+    result = _sync(tmp_path)
+
+    assert result.exit_code == 0, result.output
+    assert "synced 0 file(s)" in result.output
+    assert "no longer in Otari Files, left in place: review" in result.output
+    assert (tmp_path / "review" / "SKILL.md").read_bytes() == b"shared review"
 
 
 def test_a_skill_that_fails_is_left_as_it_was_and_the_rest_still_sync(fake: type[_FakeClient], tmp_path: Path) -> None:
+    fake.own = {"skills/broken/SKILL.md": b"the copy from last time"}
+    assert _sync(tmp_path).exit_code == 0
     kept = tmp_path / "broken"
-    kept.mkdir()
-    (kept / "SKILL.md").write_bytes(b"the copy from last time")
     fake.own = {
         "skills/broken/SKILL.md": b"new",
         "skills/broken/z-part.md": b"unreadable",
@@ -99,7 +161,7 @@ def test_a_skill_that_fails_is_left_as_it_was_and_the_rest_still_sync(fake: type
     assert not (kept / "z-part.md").exists()
     assert (tmp_path / "fine" / "SKILL.md").read_bytes() == b"fine"
     # No staging folder is left behind.
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["broken", "fine"]
+    assert _listing(tmp_path) == ["broken", "fine"]
 
 
 @pytest.mark.parametrize(

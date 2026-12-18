@@ -63,10 +63,17 @@ otari files sync-skills --harness opencode
 ```
 
 The workspace's shared skills are copied too, and your own skill of the same
-name replaces a shared one. Each skill is downloaded whole before it replaces
-the local copy, so a skill that fails to download stays as it was; the others
-still sync, and the command reports the failures and exits nonzero. A `.keep`
-file, which holds an empty folder, is not copied. `--harness` takes `opencode`, `pi`, `claude` or `codex`, `--global` picks the
+name replaces a shared one if it has its own `SKILL.md`. Each skill is
+downloaded whole before it replaces the local copy, so a skill that fails to
+download stays as it was; the others still sync, and the command reports the
+failures and exits nonzero. A `.keep` file, which holds an empty folder, is not
+copied.
+
+Sync only replaces a local skill folder it installed itself and that is
+unchanged since, which it tracks in `.otari-skills.json` in the skills folder.
+Any other folder of the same name is skipped and named; `--overwrite` replaces
+it. A skill removed from Otari Files is never deleted locally: sync names the
+copies it installed that are no longer there, and you remove them. `--harness` takes `opencode`, `pi`, `claude` or `codex`, `--global` picks the
 harness's per-user folder over the project's, and `--dest` names any other
 folder. This is the way in for a harness that does not speak MCP, such as pi.
 
