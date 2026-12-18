@@ -147,8 +147,12 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return found.first() is not None
 
     async def reachable(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
-        """A store by id, only when ``audience`` reaches it."""
-        result = await self.db.execute(select(VectorStore).where(VectorStore.id == store_id, audience.predicate()))
+        """A store by id, only when ``audience`` reaches it, read fresh."""
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(VectorStore.id == store_id, audience.predicate())
+            .execution_options(populate_existing=True)
+        )
         return result.scalar_one_or_none()
 
     async def reachable_locked(self, store_id: str, audience: StoreAudience) -> VectorStore | None:

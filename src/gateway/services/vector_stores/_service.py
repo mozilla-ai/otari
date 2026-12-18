@@ -110,6 +110,7 @@ from gateway.services.vector_stores._database import (
     SECRET_LABEL,
     ResolvedDatabase,
     VectorDatabaseOpener,
+    database_of_store,
     failure_reason,
     failure_tag,
     opened,
@@ -189,10 +190,11 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 #
 # Reach. Which store a key reaches is decided in one place: ``_store`` reads
 # through the key's ``StoreAudience`` (its workspace, and its user for the
-# private stores that user created), whose SQL predicate lists and cursors use
-# too. A store a key does not reach is missing to it, 404, never 403. A
-# manager's paths (forget, the manager's list and delete) read every store of
-# the workspace and serve no file of any.
+# private stores that user created), whose SQL predicate lists, cursors and
+# search (``_search``, which locks nothing) use too. A store a key does not
+# reach is missing to it, 404, never 403. A manager's paths (forget, the
+# manager's list and delete) read every store of the workspace and serve no
+# file of any.
 #
 # The ingestion worker reads stores by id, as no caller, and needs no rule of
 # its own: a job is always for the user whose file it ingests, and a store turns
@@ -1390,26 +1392,10 @@ class VectorStoreService:
 
     async def _database_of_store(self, store: VectorStore) -> ResolvedDatabase:
         """The database a store was created on: its connection row, or the operator's."""
-        if store.connection_id is None:
-            try:
-                database = self._operator_database()
-            except NoVectorDatabaseError:
-                # A store that exists is not being created: its database is unavailable, and nothing changes.
-                raise VectorDatabaseUnavailableError(
-                    "the deployment's vector database is no longer configured"
-                ) from None
-            if store.operator_database in (database.operator_identity, database.operator_address_identity):
-                return database
-            raise VectorDatabaseUnavailableError(
-                "the deployment's vector database has changed since this store was created"
-            )
-        connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
-        if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
-            raise NoVectorDatabaseError
-        try:
-            return self._tenant_database(connection, use_recorded_capabilities=True)
-        except SecretBoxUnavailableTenancyError:
-            raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
+        connection = None
+        if store.connection_id is not None:
+            connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
+        return database_of_store(self._config, store, connection)
 
     def _operator_database(self) -> ResolvedDatabase:
         return operator_database(self._config)

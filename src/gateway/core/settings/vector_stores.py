@@ -58,6 +58,16 @@ class VectorStoreSettings(BaseModel):
             "or unset it whenever the model changes: it is read as the new model's."
         ),
     )
+    vector_store_search_timeout_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=30.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "The longest the vector database part of one search may take, every call it makes included, closing "
+            "the connection afterwards aside. A search that runs over before its query is embedded answers 504 "
+            "unbilled; one that runs over after answers 504 and its query is still billed."
+        ),
+    )
 
     vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
         default=True,

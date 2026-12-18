@@ -202,6 +202,11 @@ workspace. The workspace's managers can list and delete any store, private ones
 included, through routes that show none of a private one's files. Account deletion, in the identity domain, clears the creator through
 an interface it defines (`CreatedRecords`) and leaves the store private.
 
+Search embeds the query through an interface the caller supplies
+(`QueryEmbedder`), so the route, or a model's tool, decides how it is billed. It
+asks the files domain, through `LiveFiles`, which of the store's files are still
+served, reads under the same rule on who reaches a store, and locks nothing.
+
 Built in the target shape from the start.
 
 ### Shared

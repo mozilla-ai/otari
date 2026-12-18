@@ -227,6 +227,7 @@ _SETTING_NAMES = frozenset(
         "vector_store_ingestion_max_file_bytes",
         "vector_store_ingestion_max_running_per_workspace",
         "vector_store_ingestion_poll_interval_sec",
+        "vector_store_search_timeout_sec",
         "vision_describe_max_tokens",
         "vision_describe_model",
         "vision_strategy",
