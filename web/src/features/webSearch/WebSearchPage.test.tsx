@@ -505,6 +505,54 @@ describe("WebSearchPage", () => {
     ).toBeInTheDocument()
   })
 
+  it("shows a config fetch tool when its stored override is deleted between pages", async () => {
+    const user = userEvent.setup()
+    const fallback = {
+      ...FETCH_TOOLS.config[0],
+      name: "tabstack",
+      provider: "tabstack",
+    }
+    const fetchTools = withFullFirstPage({
+      ...FETCH_TOOLS,
+      config: [...FETCH_TOOLS.config, { ...fallback, shadowed: true }],
+    })
+    mockApi({
+      settings: { web_fetch_default_tool: fallback.name },
+      fetchTools,
+      toolPages: {
+        fetch: {
+          0: {
+            ...fetchTools,
+            stored: fetchTools.stored.slice(0, 25),
+            has_more: true,
+          },
+          25: {
+            ...fetchTools,
+            stored: [],
+            stored_total: 25,
+            config: [...FETCH_TOOLS.config, fallback],
+          },
+        },
+      },
+    })
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    await pickOption(user, "Provider", "exa", dialog)
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+    await pickOption(user, "Enrich with", "tabstack", dialog)
+  })
+
   it("keeps the tool form closed until the dialog inventory can be loaded", async () => {
     const user = userEvent.setup()
     mockApi({

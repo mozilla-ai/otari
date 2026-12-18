@@ -194,7 +194,6 @@ export function useSearchTools(
     queryKey: [SEARCH_TOOLS, kind],
     queryFn: async (): Promise<SearchToolsResponse> => {
       let page = await fetchSearchTools(kind)
-      const config = page.config
       const stored = new Map(page.stored.map((tool) => [tool.name, tool]))
       let skip = 0
       while (page.has_more) {
@@ -207,7 +206,7 @@ export function useSearchTools(
       }
       return {
         stored: [...stored.values()],
-        config: config.map((tool) =>
+        config: page.config.map((tool) =>
           stored.has(tool.name) ? { ...tool, shadowed: true } : tool,
         ),
         stored_total: stored.size,
