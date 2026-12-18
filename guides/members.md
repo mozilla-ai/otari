@@ -163,6 +163,18 @@ again from the same row. Verifying before then does not extend the proof.
 
 **Delivery.** Where mail is set up, Otari emails the accept link. When the email does not go out (no mail, a failed send, or a mail limit), the dashboard shows the link to share by hand. A link that was emailed is never shown to the inviter. The email names the inviter by name and address. Where [signup is open](https://docs.otari.ai/self-hosting/configuration#signup), only a deployment operator is shown a link: opening one accepts for the invitee, so anyone else's invitee signs in with that address and accepts from their pending invitations instead. When that invitee cannot sign in yet and the email did not go out, the inviter sends a new one with **Reissue** once mail can go out again. On a deployment with no mail and no Google or GitHub, an invitee who cannot sign in gets a password link from a deployment operator.
 
+**Who sees them.** Organization owners and admins see every invitation the
+organization has sent and nobody has answered, including ones that have
+expired. An owner or admin of a workspace who does not manage the organization
+sees the invitations that bring someone into that workspace: those that name it,
+and those for an organization owner or admin, who will be in every workspace.
+They see only their own workspace's role in each invitation, never the other
+workspaces it names. They cannot resend or cancel an invitation; an
+organization owner or admin does that. Every invitation shows who last sent it.
+Through the API, `GET /organizations/me/member-invitations` takes
+`workspace_id` for one workspace's invitations and `email` (repeatable, up to
+100) for given addresses.
+
 **Mail limits.** Over any 24 hours, an organization can send only so many
 invitation emails, and an address can receive only so many from all organizations
 together. An invitation over a limit is still created, and its link is shown to
