@@ -8,6 +8,7 @@ allowlist and usage row), and the check of each hit against Otari's jobs.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -675,3 +676,34 @@ def test_a_request_budget_counts_the_request_once_and_each_embedding_is_still_ch
     assert customer.current_requests == 1
     assert customer.reserved_requests == 0
     assert customer.spend >= sum(row.cost or 0 for row in embedded)
+
+
+def test_an_embedding_the_deadline_overtakes_is_finished_and_charged(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+
+    async def slow(**kwargs: Any) -> Any:
+        await asyncio.sleep(0.6)
+        return await embeddings(**kwargs)
+
+    with (
+        patch("gateway.api.routes.embeddings.aembedding", new=slow),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (timeout)"
+    assert embeddings.inputs == [[_QUERY]]
+    (row,) = _usage_rows(test_db)
+    assert row.status == "success"
+    assert row.prompt_tokens == 9

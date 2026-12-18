@@ -14,6 +14,7 @@ from fastapi import HTTPException, status
 from pydantic import TypeAdapter, ValidationError
 
 from gateway.core.error_codes import BUDGET_EXCEEDED, error_code_of
+from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchStoreNotFoundError
 from gateway.exceptions.vector_stores_exceptions import (
@@ -109,7 +110,10 @@ class _SharedEmbeddings:
                 raise
 
         try:
-            answer = await self._embedder.embed_query(target, text, dimensions=dimensions, before_sending=prepare)
+            # The call's deadline cannot cancel an embedding once started: the provider bills it, so it is charged.
+            answer = await run_to_completion(
+                self._embedder.embed_query(target, text, dimensions=dimensions, before_sending=prepare)
+            )
         except Exception as exc:
             if exc not in own:
                 self._answers[key] = exc
