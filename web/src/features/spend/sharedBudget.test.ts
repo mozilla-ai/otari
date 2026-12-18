@@ -78,6 +78,7 @@ describe("budgetSharedWith", () => {
       workspaces: ["Design", "Support"],
       otherLimits: 0,
       isOwnTotal: false,
+      ownProviderDefaults: 0,
     })
   })
 
@@ -90,7 +91,12 @@ describe("budgetSharedWith", () => {
           budget_id: "b-1",
         }),
       ]),
-    ).toEqual({ workspaces: ["Support"], otherLimits: 1, isOwnTotal: false })
+    ).toEqual({
+      workspaces: ["Support"],
+      otherLimits: 1,
+      isOwnTotal: false,
+      ownProviderDefaults: 0,
+    })
   })
 
   it("names this workspace's own total when the budget is that too", () => {
@@ -102,7 +108,39 @@ describe("budgetSharedWith", () => {
           budget_id: "b-1",
         }),
       ]),
-    ).toEqual({ workspaces: ["Support"], otherLimits: 0, isOwnTotal: true })
+    ).toEqual({
+      workspaces: ["Support"],
+      otherLimits: 0,
+      isOwnTotal: true,
+      ownProviderDefaults: 0,
+    })
+  })
+
+  it("counts this workspace's default for one provider key on the same budget", () => {
+    const sharing = budgetSharedWith({
+      budgetId: "b-1",
+      workspaceId: "w-research",
+      defaults: [
+        {
+          workspaceId: "w-research",
+          default: workspaceBudgetDefault({ budget_id: "b-1" }),
+        },
+        {
+          workspaceId: "w-research",
+          default: workspaceBudgetDefault({
+            budget_id: "b-1",
+            provider_key_id: "pk-1",
+          }),
+        },
+      ],
+      ceilings: [],
+      members: [],
+      workspaceName: (id) => NAMES[id] ?? id,
+    })
+    expect(sharing.ownProviderDefaults).toBe(1)
+    expect(sharedBudgetWords(sharing, "Research")).toBe(
+      "This budget is also Research’s default limit for one provider key. Saving changes that limit too.",
+    )
   })
 })
 
@@ -110,7 +148,12 @@ describe("sharedBudgetWords", () => {
   it("says nothing for a budget nothing else holds", () => {
     expect(
       sharedBudgetWords(
-        { workspaces: [], otherLimits: 0, isOwnTotal: false },
+        {
+          workspaces: [],
+          otherLimits: 0,
+          isOwnTotal: false,
+          ownProviderDefaults: 0,
+        },
         "Research",
       ),
     ).toBe("")
@@ -119,7 +162,12 @@ describe("sharedBudgetWords", () => {
   it("names one other workspace", () => {
     expect(
       sharedBudgetWords(
-        { workspaces: ["Support"], otherLimits: 0, isOwnTotal: false },
+        {
+          workspaces: ["Support"],
+          otherLimits: 0,
+          isOwnTotal: false,
+          ownProviderDefaults: 0,
+        },
         "Research",
       ),
     ).toBe(
@@ -130,7 +178,12 @@ describe("sharedBudgetWords", () => {
   it("adds limits outside a workspace", () => {
     expect(
       sharedBudgetWords(
-        { workspaces: ["Support"], otherLimits: 2, isOwnTotal: false },
+        {
+          workspaces: ["Support"],
+          otherLimits: 2,
+          isOwnTotal: false,
+          ownProviderDefaults: 0,
+        },
         "Research",
       ),
     ).toBe(
@@ -141,7 +194,12 @@ describe("sharedBudgetWords", () => {
   it("names this workspace's own total first", () => {
     expect(
       sharedBudgetWords(
-        { workspaces: [], otherLimits: 0, isOwnTotal: true },
+        {
+          workspaces: [],
+          otherLimits: 0,
+          isOwnTotal: true,
+          ownProviderDefaults: 0,
+        },
         "Research",
       ),
     ).toBe(

@@ -487,6 +487,41 @@ describe("WorkspaceDefaultLimit", () => {
     expect(writes).toEqual([])
   })
 
+  it("closes the removal rather than move it when its workspace leaves the list", async () => {
+    const { writes } = mockApi({ defaults: [weekly] })
+    const both = [
+      { id: WORKSPACE, name: "Platform" },
+      { id: "w-data", name: "Data" },
+    ]
+    let setWorkspaces: (next: typeof both) => void = () => {}
+    function Harness() {
+      const [workspaces, set] = useState(both)
+      setWorkspaces = set
+      return <WorkspaceDefaultLimit workspaces={workspaces} />
+    }
+    await renderWithRouter(
+      <QueryClientProvider client={new QueryClient()}>
+        <Harness />
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    await pickOption(user, "Workspace whose default limit to show", "Platform")
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Remove default limit…" }),
+    )
+    await screen.findByRole("alertdialog")
+
+    act(() => setWorkspaces(both.slice(1)))
+    expect(
+      await screen.findByText("Default limit for each person added to Data"),
+    ).toBeInTheDocument()
+    await screen.findByText("$40.00 a week")
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(writes).toEqual([])
+  })
+
   it("opens an existing default on its own period, not on a month", async () => {
     mockApi({ defaults: [weekly] })
     const user = await renderLimit()

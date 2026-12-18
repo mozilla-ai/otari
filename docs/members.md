@@ -105,7 +105,8 @@ they have there stop working, and giving the role back does not turn those keys
 on again. To keep their access to a workspace, add them to it in **Edit member**
 first.
 In a workspace they keep where they end up a viewer, the keys they made for
-themselves stop too. [Who manages which keys](api-keys.md#who-manages-which-keys)
+themselves stop too, except keys from before Otari recorded who made them, which
+keep working. [Who manages which keys](api-keys.md#who-manages-which-keys)
 has the details.
 
 The menu at the end of a member's row offers:

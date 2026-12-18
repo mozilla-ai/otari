@@ -14,7 +14,9 @@ import {
 import { perWords } from "@/features/spend/limits"
 import {
   budgetSharedWith,
+  isBudgetShared,
   sharedBudgetWords,
+  UNSHARED,
 } from "@/features/spend/sharedBudget"
 import {
   useAllSpendCeilings,
@@ -75,7 +77,9 @@ export function WorkspaceDefaultLimit({
     error: unknown
   }>()
   const error = failure?.workspaceId === workspaceId ? failure.error : undefined
-  const [isRemoving, setRemoving] = useState(false)
+  // Bound like the editor: the confirmation must not move to another workspace.
+  const [removingId, setRemovingId] = useState("")
+  const isRemoving = removingId !== "" && removingId === workspaceId
   // Read while the editor is open: a default holds a budget, which other
   // workspaces and limits may hold too, and the editor names them.
   const hasDefault = (defaults.data ?? []).some(
@@ -124,9 +128,8 @@ export function WorkspaceDefaultLimit({
               .find((place) => place.workspace_id === id)?.workspace_name ??
             "another workspace",
         })
-      : { workspaces: [], otherLimits: 0, isOwnTotal: false }
-  const isShared =
-    sharing.workspaces.length + sharing.otherLimits > 0 || sharing.isOwnTotal
+      : UNSHARED
+  const isShared = isBudgetShared(sharing)
 
   const save = async (amount: number) => {
     if (!workspaceId) return
@@ -174,7 +177,7 @@ export function WorkspaceDefaultLimit({
       setFailure({ workspaceId, error: caught })
       return
     }
-    setRemoving(false)
+    setRemovingId("")
     // Best effort once the default is gone: the people it reached keep their
     // limits, which hold the budget, and the server refuses to delete a budget
     // in use. Only an unused one goes, and one left behind caps nobody.
@@ -229,7 +232,7 @@ export function WorkspaceDefaultLimit({
               isDestructive
               onPress={() => {
                 setFailure(undefined)
-                setRemoving(true)
+                setRemovingId(workspaceId ?? "")
               }}
             />
           </RowActionRow>
@@ -257,7 +260,7 @@ export function WorkspaceDefaultLimit({
       <ConfirmDialog
         isOpen={isRemoving && current !== undefined}
         onOpenChange={(open) => {
-          if (!open) setRemoving(false)
+          if (!open) setRemovingId("")
         }}
         heading={`Remove ${workspace}’s default limit?`}
         body={`People added to ${workspace} from now on will not get it. Everyone added so far keeps the limit they have now.`}

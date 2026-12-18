@@ -26,7 +26,7 @@ export function budgetSharedWith({
   ceilings: readonly OrganizationSpendCeiling[]
   members: readonly OrganizationMember[]
   workspaceName: (id: string) => string
-}): { workspaces: string[]; otherLimits: number; isOwnTotal: boolean } {
+}): SharedBudget {
   const placementWorkspace = new Map<string, string>()
   for (const member of members) {
     for (const place of member.workspaces ?? []) {
@@ -36,10 +36,12 @@ export function budgetSharedWith({
   const others = new Set<string>()
   let otherLimits = 0
   let isOwnTotal = false
+  let ownProviderDefaults = 0
   for (const row of defaults) {
-    if (row.default.budget_id === budgetId && row.workspaceId !== workspaceId) {
-      others.add(row.workspaceId)
-    }
+    if (row.default.budget_id !== budgetId) continue
+    if (row.workspaceId !== workspaceId) others.add(row.workspaceId)
+    // The per-person limits such a default gave are named with it.
+    else if (row.default.provider_key_id !== null) ownProviderDefaults += 1
   }
   for (const ceiling of ceilings) {
     if (ceiling.budget_id !== budgetId) continue
@@ -64,28 +66,61 @@ export function budgetSharedWith({
       .sort((a, b) => a.localeCompare(b)),
     otherLimits,
     isOwnTotal,
+    ownProviderDefaults,
   }
+}
+
+export interface SharedBudget {
+  workspaces: string[]
+  otherLimits: number
+  isOwnTotal: boolean
+  /** Defaults of this workspace for a single provider key that hold it too. */
+  ownProviderDefaults: number
+}
+
+export const UNSHARED: SharedBudget = {
+  workspaces: [],
+  otherLimits: 0,
+  isOwnTotal: false,
+  ownProviderDefaults: 0,
+}
+
+export function isBudgetShared(sharing: SharedBudget): boolean {
+  return sharedCount(sharing) > 0
+}
+
+function sharedCount({
+  workspaces,
+  otherLimits,
+  isOwnTotal,
+  ownProviderDefaults,
+}: SharedBudget): number {
+  return (
+    workspaces.length + otherLimits + (isOwnTotal ? 1 : 0) + ownProviderDefaults
+  )
 }
 
 /** What saving also changes, or "" when the budget is this workspace's alone. */
 export function sharedBudgetWords(
-  {
-    workspaces,
-    otherLimits,
-    isOwnTotal,
-  }: {
-    workspaces: readonly string[]
-    otherLimits: number
-    isOwnTotal: boolean
-  },
+  sharing: SharedBudget,
   workspace: string,
 ): string {
+  const { workspaces, otherLimits, isOwnTotal, ownProviderDefaults } = sharing
   const lead = (said: boolean, first: string, next: string) =>
     said ? next : first
   const parts: string[] = []
   if (isOwnTotal) {
     parts.push(
       `This budget is also ${workspace}’s limit for the whole workspace.`,
+    )
+  }
+  if (ownProviderDefaults > 0) {
+    parts.push(
+      `${lead(parts.length > 0, "This budget is also", "It is also")} ${workspace}’s default limit for ${
+        ownProviderDefaults === 1
+          ? "one provider key"
+          : `${ownProviderDefaults} provider keys`
+      }.`,
     )
   }
   if (workspaces.length > 0) {
@@ -100,7 +135,7 @@ export function sharedBudgetWords(
       }, on an API key or across the organization.`,
     )
   }
-  const count = workspaces.length + otherLimits + (isOwnTotal ? 1 : 0)
+  const count = sharedCount(sharing)
   return parts.length > 0
     ? `${parts.join(" ")} Saving changes ${count === 1 ? "that limit" : "those limits"} too.`
     : ""
