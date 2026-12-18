@@ -31,7 +31,7 @@ from openai.types.responses import (
     ResponseTextDeltaEvent,
     ResponseUsage,
 )
-from openai.types.responses.response import IncompleteDetails
+from openai.types.responses.response import IncompleteDetails, ToolUsage, ToolUsageWebSearch
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from openresponses_types.types import InputTokensDetails as BridgedInputTokensDetails
 
@@ -569,6 +569,29 @@ async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.Monk
     first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
     first.usage = with_provider_web_searches(first.usage, 1)
     responses = iter([first, _response(output=[_provider_search("ws_2")])])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_adds_every_rounds_top_level_provider_searches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each round reports its count beside usage, and a final round reporting none still carries earlier rounds."""
+    first = _response(output=[_function_call("c1", "fetch_url", "{}")])
+    first.tool_usage = ToolUsage.model_construct(web_search=ToolUsageWebSearch(num_requests=2))
+    final = _response(output=[])
+    final.tool_usage = ToolUsage.model_construct(web_search=ToolUsageWebSearch(num_requests=0))
+    responses = iter([first, final])
 
     async def fake_aresponses(**kwargs: Any) -> Response:
         return next(responses)
