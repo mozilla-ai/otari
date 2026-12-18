@@ -67,6 +67,8 @@ export function useInvitationActions(): {
   error: Error | null
   /** A resend is on its way; its answer opens a dialog this caller renders. */
   isPending: boolean
+  /** Forgets the last resend's error. */
+  reset: () => void
 } {
   const [canceling, setCanceling] = useState<OrganizationInvitation>()
   const [resent, setResent] = useState<IssuedInvitation>()
@@ -164,5 +166,6 @@ export function useInvitationActions(): {
     dialogs,
     error: resend.error,
     isPending: resend.isPending,
+    reset: resend.reset,
   }
 }

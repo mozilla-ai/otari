@@ -1170,6 +1170,54 @@ describe("People", () => {
     ).toBeVisible()
   })
 
+  it("forgets a failed Send again once the addresses change, and on a new submit", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "fails",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const failure = "This invitation cannot be sent again yet."
+    await addEntry(user, dialog, "li@example.com")
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+    expect(await within(dialog).findByText(failure)).toBeVisible()
+
+    await addEntry(user, dialog, "bob@example.com")
+    expect(within(dialog).queryByText(failure)).toBeNull()
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("bob@example.com· To be invited"),
+    )
+
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+    expect(await within(dialog).findByText(failure)).toBeVisible()
+    await user.click(within(dialog).getByRole("button", { name: /^Invite/ }))
+    const result = await screen.findByRole("dialog", {
+      name: "Added to Platform",
+    })
+    expect(within(result).queryByText(failure)).toBeNull()
+  })
+
   it("opens a person's sessions in their workspace, for an owner who was not added to it", async () => {
     const user = userEvent.setup()
     await renderPeople("owner", "ws-platform", {

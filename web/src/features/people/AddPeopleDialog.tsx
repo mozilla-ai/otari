@@ -294,6 +294,7 @@ export function AddPeopleDialog({
   const choose = (next: string[]) => {
     const added = next.filter((entry) => !entries.includes(entry))
     const removed = entries.filter((entry) => !next.includes(entry))
+    actions.reset()
     setEntries(next)
     setAnnouncement(
       added.length > 0
@@ -322,6 +323,7 @@ export function AddPeopleDialog({
   }
 
   const close = () => {
+    actions.reset()
     onOpenChange(false)
     setEntries([])
     setQuery("")
@@ -336,6 +338,7 @@ export function AddPeopleDialog({
   const submit = async () => {
     setChecked(true)
     if (problem || isChecking) return
+    actions.reset()
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],
     )
@@ -400,7 +403,8 @@ export function AddPeopleDialog({
           isDismissable={!hasLinks}
           submitLabel="Done"
           hideCancel
-          isPending={actions.isPending}
+          isPending={false}
+          isCloseBlocked={actions.isPending}
           error={actions.error}
           onSubmit={close}
         >
@@ -479,7 +483,8 @@ export function AddPeopleDialog({
         title={`Add people to ${workspaceName}`}
         description="People already in the organization are added right away."
         submitLabel={submitLabel(plan)}
-        isPending={isPending || actions.isPending}
+        isPending={isPending}
+        isCloseBlocked={actions.isPending}
         isSubmitDisabled={isChecking}
         error={lookup.error ?? actions.error}
         isDirty={entries.length > 0}
