@@ -110,6 +110,25 @@ otari runner start
 An option given to `otari runner start`, or `OTARI_RUNNER_KEY`, still wins over
 what was saved.
 
+### Run it in the background on macOS
+
+Once its settings and key are saved, the runner can run as a LaunchAgent: it
+keeps running after you close the terminal, starts again at login, and restarts
+after a crash.
+
+```bash
+otari runner service start
+otari runner service stop
+```
+
+`service start` first checks that a key is stored, that projects are listed
+and that each saved agent is ready, and says what is missing otherwise. It
+gives the runner this shell's `PATH`, so it finds the agents and `git` you
+have; pass `--path` to give another one. The LaunchAgent names no key: the
+runner reads it from your Keychain. Its log is `~/Library/Logs/Otari/runner.log`.
+`service stop` stops the runner, so its sessions fail with `runner_stopped`,
+and keeps it from starting at login.
+
 ### Check and install agents
 
 `otari runner status` shows the gateway, whether a key is stored, the projects,

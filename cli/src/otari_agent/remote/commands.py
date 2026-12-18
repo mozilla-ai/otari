@@ -16,8 +16,8 @@ from typing import Any
 import click
 import httpx
 
-from otari_agent._common import SetupError, state_dir
-from otari_agent.remote import contract
+from otari_agent._common import SetupError, otari_binary_path, state_dir
+from otari_agent.remote import contract, service
 from otari_agent.remote.adapters import AgentAdapter
 from otari_agent.remote.agents import CATALOG, agent_status
 from otari_agent.remote.client import encrypted_or_local
@@ -151,6 +151,8 @@ def status_command(as_json: bool) -> None:
         click.echo(f"Project: {project['id']}\t{project['path']}")
     for agent in report["agents"]:
         click.echo(f"Agent: {agent['name']}\t{'ready' if agent['offered'] else agent['problem']}")
+    if report["service"]["supported"]:
+        click.echo(f"Service: {'running' if report['service']['running'] else 'not running'}")
 
 
 def _status() -> dict[str, Any]:
@@ -176,6 +178,7 @@ def _status() -> dict[str, Any]:
         "projects": projects,
         "projects_error": projects_error,
         "agents": [agent_status(kind) for kind in CATALOG.values()],
+        "service": service.status(),
     }
 
 
@@ -202,6 +205,50 @@ def install_agent_command(name: str) -> None:
     if done.returncode:
         raise click.ClickException(f"{' '.join(kind.install)} exited with {done.returncode}.")
     click.echo(f"{kind.label} is installed. Connect it to Otari with: otari setup --tool {name}", err=True)
+
+
+@runner.group("service")
+def service_command() -> None:
+    """Run the runner in the background on macOS, starting again at login and after a crash."""
+
+
+@service_command.command("start")
+@click.option(
+    "--path",
+    "search_path",
+    help="The PATH the runner finds agents and git on. Default: this shell's PATH.",
+)
+def service_start_command(search_path: str | None) -> None:
+    """Start the runner with its saved settings, now and at every login. The log is ~/Library/Logs/Otari/runner.log."""
+    report = _status()
+    problems = []
+    if not report["key_stored"]:
+        problems.append("no key is stored: run `otari runner configure --key-stdin`")
+    if report["projects_error"] or not report["projects"]:
+        problems.append(report["projects_error"] or "no projects: run `otari runner projects add`")
+    agents = {agent["name"]: agent for agent in report["agents"]}
+    problems.extend(
+        f"{name}: {agents[name]['problem']}"
+        for name in report["agents_offered"]
+        if name in agents and not agents[name]["offered"]
+    )
+    if problems:
+        raise click.ClickException("The runner would not start: " + "; ".join(problems))
+    try:
+        service.start(otari_binary_path(), search_path or os.environ.get("PATH", ""))
+    except service.ServiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"The runner is running. Its log is {service.log_path()}.", err=True)
+
+
+@service_command.command("stop")
+def service_stop_command() -> None:
+    """Stop the runner and keep it from starting at login. Its sessions fail with runner_stopped."""
+    try:
+        stopped = service.stop()
+    except service.ServiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("The runner is stopped." if stopped else "The runner was not running as a service.", err=True)
 
 
 def _default_label() -> str:
