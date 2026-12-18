@@ -12,9 +12,9 @@ Three parts take part in a session:
   only makes outgoing requests to the gateway, so it needs no open port.
 - **The gateway** is an Otari you run, with Remote turned on. It records each
   session's events, sealed, and passes commands to the runner.
-- **Clients** are the dashboard's **Remote** page and `otari remote` in a
-  terminal. Each one shows the whole session from its start and stays in step
-  with the others.
+- **Clients** are the dashboard's **Remote** page, `otari remote` in a
+  terminal, and the Otari Remote extension for VS Code. Each one shows the
+  whole session from its start and stays in step with the others.
 
 Only you can see or drive your sessions. Another member of the same workspace,
 an operator, or the master key cannot.
@@ -215,6 +215,37 @@ commands:
 The other commands are `otari remote runners`, `otari remote sessions`,
 `otari remote attach <session id>` and `otari remote close <session id>`.
 
+### From VS Code
+
+The Otari Remote extension lives in
+[`integrations/vscode-remote`](https://github.com/mozilla-ai/otari/tree/main/integrations/vscode-remote).
+It is not on the Marketplace yet, so build and install it from a checkout:
+
+```bash
+cd integrations/vscode-remote
+pnpm install
+pnpm package
+code --install-extension build/otari-remote.vsix
+```
+
+Run **Otari Remote: Connect to Gateway**. It asks for the gateway's URL and a
+`remote:control` key, checks them against the gateway, and keeps the key in VS
+Code's secret storage. As in the terminal, the key goes over plain HTTP only to
+the same machine: for a plain HTTP gateway elsewhere, Connect to Gateway asks
+before it turns on **Otari Remote: Allow Http**. Prefer https.
+
+The Otari icon in the activity bar lists your sessions. **Start Session** asks
+for the runner, project, agent, mode and model, and puts a project named like
+the open folder first. Each session opens in an editor tab with the
+conversation, **Approve** and **Deny** on a waiting tool call, the mode,
+**Review changes**, **Interrupt** and **Close session**. **Open diff** shows a
+review's diff in a read-only editor. When a session waits for your approval,
+the status bar says so.
+
+The extension is a client of the gateway like the dashboard. The agent still
+runs on the runner, and the extension does not read or continue other
+extensions' chat sessions.
+
 ### Move between clients
 
 Every client shows the same session. Attach from the terminal, open the same
@@ -255,8 +286,8 @@ expired, is refused.
 
 ## Review what changed
 
-**Review changes** in the dashboard, or `/review` in the terminal, asks the
-runner what changed in the session's project. The answer shows in the
+**Review changes** in the dashboard or VS Code, or `/review` in the terminal,
+asks the runner what changed in the session's project. The answer shows in the
 conversation:
 
 - the branch and the last commit;
@@ -276,8 +307,8 @@ when it left something out. A project that is not a Git repository answers
 `not_a_repository`. One review of a session runs at a time.
 
 Control characters and right-to-left overrides can make a file name or a line
-of code read as something else. The dashboard shows each one as a visible
-mark, and the terminal leaves them out.
+of code read as something else. The dashboard and VS Code show each one as a
+visible mark, and the terminal leaves them out.
 
 ## When something drops
 

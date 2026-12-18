@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  // The dashboard's formatter and recommended rules (web/biome.jsonc).
+  "formatter": { "indentStyle": "space", "lineWidth": 120 },
+  "javascript": {
+    "formatter": { "quoteStyle": "double", "semicolons": "asNeeded" },
+    "globals": ["acquireVsCodeApi"]
+  },
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "files": {
+    "includes": ["src/**", "test/**", "media/*.js", "media/*.css", "esbuild.mjs"]
+  }
+}
