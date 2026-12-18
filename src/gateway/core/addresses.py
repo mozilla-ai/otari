@@ -32,6 +32,9 @@ def normalized_address(value: str) -> str | None:
             domain = idna.encode(domain, uts46=True, transitional=False).decode("ascii")
         except (idna.IDNAError, UnicodeError):
             return candidate
+        # The mapping turns a full stop such as U+3002 into ".", which can leave an empty label.
+        if "" in domain.split("."):
+            return None
         return f"{local}@{domain}"
     return candidate
 

@@ -147,6 +147,10 @@ def test_an_internationalized_domain_is_stored_as_punycode() -> None:
     assert stored_address("x@münchen.de") == "x@xn--mnchen-3ya.de"
 
 
+def test_a_domain_that_punycodes_to_a_trailing_dot_is_refused() -> None:
+    assert stored_address("x@example.com\u3002") is None
+
+
 def test_two_different_addresses_are_not_the_same_address() -> None:
     assert same_address("ada@example.com", "bob@example.com") is False
 
