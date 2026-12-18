@@ -63,6 +63,7 @@ from gateway.services.tools._file_search_seam import (
     FileSearchResult,
     FileSearchSource,
 )
+from gateway.services.tools._file_search_stores import VectorStoreFileSearch
 from gateway.services.tools._legacy_search_settings import LegacySearchValues, warn_about_legacy_search_settings
 from gateway.services.tools._loop_limits import MAX_TOOL_ITERATIONS_CAP
 from gateway.services.tools._mcp_admission import (
@@ -264,6 +265,7 @@ __all__ = [
     "FileSearchResult",
     "FileSearchSource",
     "ResponsesFileSearchRendering",
+    "VectorStoreFileSearch",
     "CODE_EXECUTION_HEADER",
     "CODE_EXECUTION_TOOL",
     "CODE_INTERPRETER_CALL_ID_PREFIX",

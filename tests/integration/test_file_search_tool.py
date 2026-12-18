@@ -1362,14 +1362,14 @@ def test_a_call_past_its_deadline_keeps_what_the_stores_already_searched_found(
     monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.5)  # type: ignore[attr-defined]
     reached: list[str] = []
 
-    async def search_one(self: Any, search: Any, embedder: Any, store_id: str, query: str, options: Any) -> Any:
+    async def search_one(self: Any, store_id: str, query: str, options: Any) -> Any:
         reached.append(store_id)
         if store_id == stalled:
             await asyncio.sleep(30)
         return FileSearchResult(hits=[_hit()], store_id=store_id)
 
     with (
-        patch("gateway.api.routes._file_search_tool._KeyFileSearch._search_one", new=search_one),
+        patch("gateway.services.tools._file_search_stores.VectorStoreFileSearch._one", new=search_one),
         _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
     ):
         response = client.post(f"{API_ROOT}/responses", json=_body(quick, stalled, never), headers=api_key_header)
@@ -1392,7 +1392,7 @@ def test_a_call_whose_deadline_runs_out_before_any_store_answers_fails(
         await asyncio.sleep(30)
 
     with (
-        patch("gateway.api.routes._file_search_tool._KeyFileSearch._search_one", new=stalls),
+        patch("gateway.services.tools._file_search_stores.VectorStoreFileSearch._one", new=stalls),
         _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
     ):
         response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)

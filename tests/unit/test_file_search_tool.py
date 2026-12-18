@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from gateway.api.routes._file_search_tool import _SharedEmbeddings
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
@@ -20,6 +19,7 @@ from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSea
 from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
 from gateway.services.tools._file_search_declaration import read_file_search_declaration
 from gateway.services.tools._file_search_responses import RENDERING
+from gateway.services.tools._file_search_stores import _SharedEmbeddings
 from gateway.services.tools._native import Dialect, NativeCall
 from gateway.services.tools._registry import native_rendering
 from gateway.services.tools._use_budget import ToolUseBudget
