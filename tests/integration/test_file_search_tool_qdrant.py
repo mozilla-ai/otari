@@ -20,7 +20,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
-from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
+from gateway.api.deps import build_vector_store_ingestion
+from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT
 
 from .conftest import MODEL_NAME
@@ -72,7 +73,7 @@ def test_a_model_reads_the_known_sentence_from_an_ingested_file(
         )
         assert attached.status_code == 200, attached.text
 
-        worker = build_vector_store_ingestion(app, app.state.config)
+        worker = build_vector_store_ingestion(app, app.state.config, GatewayEmbedder(app, app.state.config))
         portal = client.portal
         assert portal is not None
         query = "who feeds the gulls at the lighthouse"
