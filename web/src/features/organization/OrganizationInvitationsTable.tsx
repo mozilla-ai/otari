@@ -32,6 +32,8 @@ function resendRefusal(
   availableAt: string | null,
 ): string {
   switch (refusal) {
+    case "organization_admins_only":
+      return "Only an organization owner or admin can send it again."
     case "owner_role":
       return "An owner invitation is an owner's to send again."
     case "sso_enforced":

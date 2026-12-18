@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -35,7 +35,12 @@ from gateway.models.tenancy import (
     WorkspaceMemberRole,
 )
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
-from gateway.repositories.organizations import NewInvitation, OrganizationRepositories, SendRequest
+from gateway.repositories.organizations import (
+    InvitationFilter,
+    NewInvitation,
+    OrganizationRepositories,
+    SendRequest,
+)
 from gateway.services.mail import Mailer
 from gateway.services.organizations._blocked_addresses import BlockedAddresses
 from gateway.services.organizations._claimed_domains import ClaimedDomain, proven_domains
@@ -114,11 +119,21 @@ class ResendOffer:
 
 
 @dataclass(frozen=True, kw_only=True)
+class InvitationSender:
+    email: str | None
+    full_name: str | None
+    user_id: uuid.UUID
+
+
+@dataclass(frozen=True, kw_only=True)
 class InvitationEntry:
+    """``invited_by`` is whoever last sent it, and is absent once their account is gone."""
+
     created_at: datetime
     email: str
     expires_at: datetime
     id: uuid.UUID
+    invited_by: InvitationSender | None
     resend: ResendOffer
     role: OrganizationMemberRole
     state: InvitationState
@@ -152,6 +167,26 @@ class OwnClaimedDomains(Protocol):
     """
 
     async def for_organization(self, organization_id: uuid.UUID) -> list[ClaimedDomain]: ...
+
+
+class WorkspaceManagers(Protocol):
+    """Answers on the session the service's Unit of Work holds, so the answer and the read it admits
+    share one transaction.
+    """
+
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Reader:
+    """Who reads a list of invitations, and how much of each they may see.
+
+    ``only_workspace`` is set for a reader who manages that workspace and not the organization: they
+    see that workspace's placement alone, and no invitation offers them a resend.
+    """
+
+    role: OrganizationMemberRole | None
+    only_workspace: uuid.UUID | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -195,8 +230,10 @@ class Invitations:
         mailer: Mailer,
         policy: InvitationPolicy,
         store: RateLimitStorePort,
+        workspace_managers: WorkspaceManagers,
     ) -> None:
         self._uow = uow
+        self._identities = repositories.identities
         self._invitations = repositories.invitations
         self._members = repositories.members
         self._organizations = repositories.organizations
@@ -206,6 +243,7 @@ class Invitations:
         self._domains = domains
         self._mailer = mailer
         self._policy = policy
+        self._workspace_managers = workspace_managers
         self._limits = InvitationLimits(
             store,
             per_day=policy.per_day,
@@ -282,20 +320,51 @@ class Invitations:
             ],
         )
 
-    async def page(self, by: ActingMember, *, skip: int, limit: int) -> tuple[list[InvitationEntry], int]:
-        """Raises a bare ``ValueError`` for a negative ``skip``, so a caller must validate it or
+    async def page(
+        self,
+        by: ActingMember,
+        *,
+        skip: int,
+        limit: int,
+        workspace_id: uuid.UUID | None = None,
+        emails: Sequence[str] | None = None,
+    ) -> tuple[list[InvitationEntry], int]:
+        """An organization owner or admin reads every invitation. A manager of ``workspace_id`` who
+        does not manage the organization reads those to that workspace, and only that workspace's
+        placement in each.
+
+        Raises a bare ``ValueError`` for a negative ``skip``, so a caller must validate it or
         that error reaches a client unhandled.
         """
         if skip < 0:
             msg = "skip must not be negative"
             raise ValueError(msg)
+        if emails is not None and len(emails) > MAX_BULK_INVITATIONS:
+            raise InvitationRequestTooLargeError.too_many_addresses(MAX_BULK_INVITATIONS)
         limit = max(1, min(limit, MAX_INVITATION_PAGE_SIZE))
         now = self._clock()
         async with self._uow:
-            role = await self._require_management(by)
+            reader = await self._require_reader(by, workspace_id)
             sso_enforced = await self._organizations.is_sso_enforced(by.organization_id)
-            rows, total = await self._invitations.list_for_organization(by.organization_id, skip=skip, limit=limit)
-        return [self._entry(row, now=now, role=role, sso_enforced=sso_enforced) for row in rows], total
+            rows, total = await self._invitations.list_for_organization(
+                by.organization_id,
+                skip=skip,
+                limit=limit,
+                where=InvitationFilter(emails=emails, workspace_id=workspace_id),
+            )
+            senders = await self._senders(
+                {row.invited_by_user_id for row in rows if row.invited_by_user_id is not None}
+            )
+        return [
+            self._entry(
+                row,
+                now=now,
+                reader=reader,
+                sender=senders.get(row.invited_by_user_id) if row.invited_by_user_id is not None else None,
+                sso_enforced=sso_enforced,
+            )
+            for row in rows
+        ], total
 
     async def cancel(self, by: ActingMember, invitation_id: uuid.UUID) -> None:
         async with self._uow:
@@ -360,6 +429,7 @@ class Invitations:
                     if invitation.send_count > self._policy.resend_limit:
                         raise InvitationResendLimitError()
                     raise InvitationResendTooSoonError(invitation.last_send_requested_at + self._policy.resend_wait)
+                senders = await self._senders([by.user_id])
 
             # Kept only after the commit: a failure during it must give the count back.
             admission.keep()
@@ -367,7 +437,13 @@ class Invitations:
         return IssuedInvitation(
             accept_link=mint.accept_link,
             email=invitation.email,
-            invitation=self._entry(invitation, now=now, role=role, sso_enforced=False),
+            invitation=self._entry(
+                invitation,
+                now=now,
+                reader=_Reader(role=role),
+                sender=senders.get(by.user_id),
+                sso_enforced=False,
+            ),
         )
 
     async def address_notes(self, by: ActingMember, emails: Sequence[str]) -> list[AddressNote]:
@@ -472,6 +548,7 @@ class Invitations:
                 )
             )
         rows = await self._invitations.add_many(news)
+        sender = (await self._senders([by.user_id])).get(by.user_id)
         issued_by_address = {row.email: row for row in rows}
         for address, candidate in to_write:
             row = issued_by_address.get(address)
@@ -481,7 +558,7 @@ class Invitations:
             candidate.outcome = IssuedInvitation(
                 accept_link=candidate.mint.accept_link,
                 email=candidate.typed_email,
-                invitation=self._entry(row, now=now, role=role, sso_enforced=False),
+                invitation=self._entry(row, now=now, reader=_Reader(role=role), sender=sender, sso_enforced=False),
             )
 
     async def _require_management(self, by: ActingMember) -> OrganizationMemberRole:
@@ -489,6 +566,29 @@ class Invitations:
         if role is None or role not in MANAGEMENT_ROLES:
             raise NotAuthorizedError()
         return role
+
+    async def _senders(self, user_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, InvitationSender]:
+        """An account since deleted is absent."""
+        return {
+            user.id: InvitationSender(email=user.email, full_name=user.full_name, user_id=user.id)
+            for user in await self._identities.get_by_ids(user_ids)
+        }
+
+    async def _require_reader(self, by: ActingMember, workspace_id: uuid.UUID | None) -> _Reader:
+        role = await self._members.active_role(by.organization_id, by.user_id)
+        if role is None:
+            raise NotAuthorizedError()
+        if workspace_id is not None and not await self._workspaces.get_by_organization_and_ids(
+            by.organization_id, [workspace_id]
+        ):
+            raise WorkspaceNotFoundError(workspace_id)
+        if role in MANAGEMENT_ROLES:
+            return _Reader(role=role)
+        if workspace_id is not None and await self._workspace_managers.manages_workspace(
+            user_id=by.user_id, workspace_id=workspace_id
+        ):
+            return _Reader(role=None, only_workspace=workspace_id)
+        raise NotAuthorizedError()
 
     async def _require_inviter(self, by: ActingMember, offer: InvitationOffer) -> OrganizationMemberRole:
         role = await self._require_management(by)
@@ -535,15 +635,17 @@ class Invitations:
         row: OrganizationInvitation,
         *,
         now: datetime,
-        role: OrganizationMemberRole,
+        reader: _Reader,
         sso_enforced: bool,
     ) -> ResendOffer:
-        """What a resend of ``row`` would answer a caller holding ``role``, from the state read here.
+        """What a resend of ``row`` would answer ``reader``, from the state read here.
 
         The refusals are read in the order ``resend`` itself raises them, so the one reported is
         the one that caller would meet.
         """
-        if row.role == OWNER_ROLE and role != OWNER_ROLE:
+        if reader.role not in MANAGEMENT_ROLES:
+            return ResendOffer(available_at=None, refusal=ResendRefusal.ORGANIZATION_ADMINS_ONLY)
+        if row.role == OWNER_ROLE and reader.role != OWNER_ROLE:
             return ResendOffer(available_at=None, refusal=ResendRefusal.OWNER_ROLE)
         if sso_enforced:
             return ResendOffer(available_at=None, refusal=ResendRefusal.SSO_ENFORCED)
@@ -559,23 +661,26 @@ class Invitations:
         row: OrganizationInvitation,
         *,
         now: datetime,
-        role: OrganizationMemberRole,
+        reader: _Reader,
+        sender: InvitationSender | None,
         sso_enforced: bool,
     ) -> InvitationEntry:
         # ``state`` ignores ``declined_at`` on purpose: a decline is recorded quietly, so a declined
         # invitation reads like one nobody answered.
         state = InvitationState.EXPIRED if row.expires_at <= now else InvitationState.PENDING
-        resend = self._resend_offer(row, now=now, role=role, sso_enforced=sso_enforced)
+        resend = self._resend_offer(row, now=now, reader=reader, sso_enforced=sso_enforced)
         workspaces = tuple(
             OfferedWorkspace(role=assignment["role"], workspace_id=workspace_id)
             for assignment in row.workspace_assignments
             if (workspace_id := workspace_id_of(assignment)) is not None
+            and reader.only_workspace in (None, workspace_id)
         )
         return InvitationEntry(
             created_at=row.created_at,
             email=row.email,
             expires_at=row.expires_at,
             id=row.id,
+            invited_by=sender,
             resend=resend,
             role=row.role,
             state=state,

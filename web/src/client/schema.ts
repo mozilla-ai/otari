@@ -4853,9 +4853,12 @@ export interface paths {
          * List Active Organization Member Invitations
          * @description List the unanswered invitations of the caller's active organization, oldest first.
          *
-         *     Organization owners and admins only. An invitation stays listed once its
-         *     deadline has passed, so an admin can see what lapsed and give it a fresh
-         *     link.
+         *     Organization owners and admins read every invitation. An owner or admin of
+         *     a workspace who does not manage the organization may read those to their
+         *     workspace by passing ``workspace_id``: each shows that workspace's placement
+         *     alone, and ``resend`` refuses them with ``organization_admins_only``. An
+         *     invitation stays listed once its deadline has passed, so an admin can see
+         *     what lapsed and give it a fresh link.
          *
          *     ``resend`` answers this caller rather than the organization: the owner-only
          *     rule reads the caller's role, so one answer does not serve two callers.
@@ -17334,6 +17337,28 @@ export interface components {
             refusal: components["schemas"]["ResendRefusal"] | null;
         };
         /**
+         * InvitationSenderPublic
+         * @description The account that last sent an invitation, named as the organization's roster names it.
+         */
+        InvitationSenderPublic: {
+            /**
+             * Email
+             * @description The sender's address.
+             */
+            email: string | null;
+            /**
+             * Full Name
+             * @description The sender's name, where they gave one.
+             */
+            full_name: string | null;
+            /**
+             * User Id
+             * Format: uuid
+             * @description The sender's account.
+             */
+            user_id: string;
+        };
+        /**
          * InvitationState
          * @description The state an invitation is shown in, to the organization's own admin.
          *
@@ -20808,6 +20833,8 @@ export interface components {
              * @description The invitation, for canceling or resending it.
              */
             id: string;
+            /** @description Who last sent the invitation, or null once their account no longer exists. */
+            invited_by: components["schemas"]["InvitationSenderPublic"] | null;
             /** @description Whether this caller may resend this invitation. */
             resend: components["schemas"]["InvitationResendPublic"];
             /**
@@ -20820,7 +20847,7 @@ export interface components {
             state: components["schemas"]["InvitationState"];
             /**
              * Workspaces
-             * @description The workspaces the invitation offers.
+             * @description The workspaces the invitation offers. A caller reading as a manager of one workspace sees that workspace's placement alone.
              */
             workspaces: components["schemas"]["InvitationWorkspacePublic"][];
         };
@@ -23218,7 +23245,7 @@ export interface components {
          *     NOTE: Every member is the organization's own data, so a list of invitations may carry one.
          * @enum {string}
          */
-        ResendRefusal: "limit_spent" | "owner_role" | "sso_enforced" | "too_soon";
+        ResendRefusal: "limit_spent" | "organization_admins_only" | "owner_role" | "sso_enforced" | "too_soon";
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
             /**
@@ -36614,6 +36641,10 @@ export interface operations {
                 skip?: number;
                 /** @description Maximum number of records to return */
                 limit?: number;
+                /** @description Only the invitations whose invitee will be in this workspace once they join: those that offer it, and those that offer the organization's owner or admin role. */
+                workspace_id?: string | null;
+                /** @description Only the invitations to these addresses. Repeat the parameter for several. */
+                email?: string[] | null;
             };
             header?: never;
             path?: never;

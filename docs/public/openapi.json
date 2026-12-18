@@ -14247,6 +14247,48 @@
         "title": "InvitationResendPublic",
         "type": "object"
       },
+      "InvitationSenderPublic": {
+        "description": "The account that last sent an invitation, named as the organization's roster names it.",
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sender's address.",
+            "title": "Email"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sender's name, where they gave one.",
+            "title": "Full Name"
+          },
+          "user_id": {
+            "description": "The sender's account.",
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "full_name",
+          "user_id"
+        ],
+        "title": "InvitationSenderPublic",
+        "type": "object"
+      },
       "InvitationState": {
         "description": "The state an invitation is shown in, to the organization's own admin.\n\nNOTE: This is not whether the invitation can be accepted.\nA declined invitation is still shown as pending.",
         "enum": [
@@ -21388,6 +21430,17 @@
             "title": "Id",
             "type": "string"
           },
+          "invited_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvitationSenderPublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who last sent the invitation, or null once their account no longer exists."
+          },
           "resend": {
             "$ref": "#/components/schemas/InvitationResendPublic",
             "description": "Whether this caller may resend this invitation."
@@ -21408,7 +21461,7 @@
             "description": "Whether the invitation is still within its deadline."
           },
           "workspaces": {
-            "description": "The workspaces the invitation offers.",
+            "description": "The workspaces the invitation offers. A caller reading as a manager of one workspace sees that workspace's placement alone.",
             "items": {
               "$ref": "#/components/schemas/InvitationWorkspacePublic"
             },
@@ -21421,6 +21474,7 @@
           "email",
           "expires_at",
           "id",
+          "invited_by",
           "resend",
           "role",
           "state",
@@ -26292,6 +26346,7 @@
         "description": "Why a resend of an invitation is unavailable to the admin who asked for it.\n\nNOTE: Every member is the organization's own data, so a list of invitations may carry one.",
         "enum": [
           "limit_spent",
+          "organization_admins_only",
           "owner_role",
           "sso_enforced",
           "too_soon"
@@ -54048,7 +54103,7 @@
     },
     "/api/v1/organizations/me/member-invitations": {
       "get": {
-        "description": "List the unanswered invitations of the caller's active organization, oldest first.\n\nOrganization owners and admins only. An invitation stays listed once its\ndeadline has passed, so an admin can see what lapsed and give it a fresh\nlink.\n\n``resend`` answers this caller rather than the organization: the owner-only\nrule reads the caller's role, so one answer does not serve two callers.",
+        "description": "List the unanswered invitations of the caller's active organization, oldest first.\n\nOrganization owners and admins read every invitation. An owner or admin of\na workspace who does not manage the organization may read those to their\nworkspace by passing ``workspace_id``: each shows that workspace's placement\nalone, and ``resend`` refuses them with ``organization_admins_only``. An\ninvitation stays listed once its deadline has passed, so an admin can see\nwhat lapsed and give it a fresh link.\n\n``resend`` answers this caller rather than the organization: the owner-only\nrule reads the caller's role, so one answer does not serve two callers.",
         "operationId": "organizations-list_active_organization_member_invitations",
         "parameters": [
           {
@@ -54076,6 +54131,47 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Only the invitations whose invitee will be in this workspace once they join: those that offer it, and those that offer the organization's owner or admin role.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the invitations whose invitee will be in this workspace once they join: those that offer it, and those that offer the organization's owner or admin role.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only the invitations to these addresses. Repeat the parameter for several.",
+            "in": "query",
+            "name": "email",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the invitations to these addresses. Repeat the parameter for several.",
+              "title": "Email"
             }
           }
         ],
