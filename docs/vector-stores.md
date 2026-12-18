@@ -788,13 +788,13 @@ with `search_mode` in the body:
 
 | `search_mode` | What runs |
 | --- | --- |
-| `auto` (default) | Hybrid where the database supports it and no `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, or the database refuses hybrid search during the search, it falls back to vector search. |
+| `auto` (default) | Hybrid where the database supports it and no positive `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, or the database refuses hybrid search during the search, it falls back to vector search. |
 | `hybrid` | Hybrid, or 400 where the database cannot run it; 409 when the collection's keyword index cannot serve. |
 | `vector` | Vector search only. |
 
 A hybrid score is a rank fusion's, small and not a similarity, which is why
-`ranking_options.score_threshold` turns `auto` into vector search and is refused
-(400) with `hybrid`. A vector score is your database's similarity.
+a positive `ranking_options.score_threshold` turns `auto` into vector search
+and is refused (400) with `hybrid`. A vector score is your database's similarity.
 
 ### Filters
 
@@ -815,7 +815,9 @@ Values are compared by type: the string `"1"`, the number `1` and `true` are
 three different values, and strings match exactly, case included. Numbers match
 by what they are worth, so `1` matches `1.0`. A number of 2^53 or more
 (9,007,199,254,740,992), either side of zero, is refused (400), and one stored
-on a file matches nothing: send a large id as a string. So is a string longer
+on a file matches nothing: send a large id as a string. A number nearer to 0
+than 1e-50, other than 0, is refused too (400): SQLite reads some of them as
+the number next to them, so two different values would match. So is a string longer
 than 512 characters (400), since no attribute holds one; OpenAI documents no
 such limit on a filter. A file without the attribute
 matches no comparison on it, under `eq` and `in` alike: inside `or` it can still

@@ -92,7 +92,9 @@ def json_member_in(
 
     Decoded values are compared, by type: ``"1"``, ``1`` and ``true`` stay apart,
     and ``1`` is ``1.0``. An absent key matches nothing. Numbers must lie strictly
-    between -(2**53) and 2**53, past which SQLite and PostgreSQL round differently.
+    between -(2**53) and 2**53, past which SQLite and PostgreSQL round differently,
+    and be 0 or at least 1e-50 either side of it: SQLite 3.50 reads some numbers
+    nearer to 0 than about 1e-84 as their neighbor, so two of them compare equal.
     """
     if dialect == "postgresql":
         wanted = literal(_respelled(json.dumps(list(values))), Text)

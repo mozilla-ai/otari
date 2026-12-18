@@ -17,6 +17,8 @@ MAX_IN_VALUES = 100
 # Every whole number below this is exact as a float. From it on, SQLite rounds where PostgreSQL does not, so the two
 # would match different files.
 _NUMBER_BOUND = 2**53
+# Nearer to 0 than this, SQLite reads some numbers as their neighbor, so two different numbers would match each other.
+_NUMBER_FLOOR = 1e-50
 
 
 def check_filter(search_filter: SearchFilter) -> None:
@@ -63,3 +65,5 @@ def _check_comparison(node: ComparisonFilter, path: str) -> None:
         )
     if any(isinstance(value, int | float) and abs(value) >= _NUMBER_BOUND for value in values):
         raise VectorStoreSearchRefusedError(f"{path}: a number is too large; it must be under 2^53 either side of 0")
+    if any(isinstance(value, float) and 0 < abs(value) < _NUMBER_FLOOR for value in values):
+        raise VectorStoreSearchRefusedError(f"{path}: a number other than 0 must be at least 1e-50 either side of 0")

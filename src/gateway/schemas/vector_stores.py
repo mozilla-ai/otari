@@ -583,9 +583,9 @@ class VectorStoreSearchRequest(BaseModel):
     search_mode: Literal["auto", "hybrid", "vector"] = Field(
         default="auto",
         description=(
-            "Otari's own. auto runs hybrid search where the database supports it and no score_threshold is set, "
-            "and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the "
-            "database cannot run it or a score_threshold is set."
+            "Otari's own. auto runs hybrid search where the database supports it and no positive score_threshold "
+            "is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 "
+            "where the database cannot run it or a positive score_threshold is set."
         ),
     )
 

@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -37,6 +38,8 @@ from gateway.services.vector_stores._search import MAX_FETCH
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
 _API_KEY = os.environ.get("ANY_VECTOR_QDRANT_API_KEY") or None
+if _URL and _API_KEY and urlsplit(_URL).scheme != "https" and urlsplit(_URL).hostname not in ("localhost", "127.0.0.1"):
+    raise pytest.UsageError("ANY_VECTOR_QDRANT_API_KEY is only sent over https or to this machine")
 _ATTRIBUTES = {"team": "facilities", "year": 2026, "floor": "second", "open": True, "rating": 4.5}
 
 pytestmark = pytest.mark.skipif(not _URL, reason="set ANY_VECTOR_QDRANT_URL to run against a live Qdrant")

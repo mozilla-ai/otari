@@ -95,7 +95,7 @@ def test_a_number_no_database_compares_exactly_is_refused(value: float) -> None:
     assert "too large" in _refusal({"type": "in", "key": "a", "value": [1, value]})
 
 
-@pytest.mark.parametrize("value", [2**53 - 1, 1 - 2**53, float(2**53 - 1), 5e-324])
+@pytest.mark.parametrize("value", [2**53 - 1, 1 - 2**53, float(2**53 - 1), 1e-50])
 def test_the_largest_and_smallest_numbers_pass(value: float) -> None:
     _check({"type": "eq", "key": "a", "value": value})
 
@@ -187,3 +187,14 @@ def test_a_string_longer_than_any_attribute_holds_is_refused() -> None:
     _check({"type": "eq", "key": "a", "value": "x" * 512})
     assert "512" in _refusal({"type": "eq", "key": "a", "value": "x" * 513})
     assert "512" in _refusal({"type": "in", "key": "a", "value": ["b", "x" * 513]})
+
+
+@pytest.mark.parametrize("value", [-4.462095865269502e-308, 5e-324, 9.99e-51, -1e-300])
+def test_a_number_nearer_to_zero_than_any_database_compares_exactly_is_refused(value: float) -> None:
+    assert "1e-50" in _refusal({"type": "eq", "key": "a", "value": value})
+    assert "1e-50" in _refusal({"type": "in", "key": "a", "value": [1, value]})
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.0, 1e-50, -1e-50, 0.1])
+def test_zero_and_numbers_from_1e_minus_50_are_accepted(value: float) -> None:
+    _check({"type": "eq", "key": "a", "value": value})

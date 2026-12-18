@@ -27230,7 +27230,7 @@ export interface components {
             rewrite_query: boolean;
             /**
              * Search Mode
-             * @description Otari's own. auto runs hybrid search where the database supports it and no score_threshold is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the database cannot run it or a score_threshold is set.
+             * @description Otari's own. auto runs hybrid search where the database supports it and no positive score_threshold is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the database cannot run it or a positive score_threshold is set.
              * @default auto
              * @enum {string}
              */

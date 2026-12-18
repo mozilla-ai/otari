@@ -32,7 +32,7 @@ passes from the tenant's database to the caller.
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -232,13 +232,13 @@ class _Target:
     embedding_dimension: int | None
     dimension_requested: bool
     database: ResolvedDatabase
-    # The live generations of the files the search is for, or None when there were too many to name.
-    generations: tuple[str, ...] | None
+    # The live generation of each file the search is for, by file id, or None when there were too many to name.
+    named: Mapping[str, str] | None
     # The caller's filter on the files' attributes, applied again to what the database returns.
     matching: SearchFilter | None
 
     def database_filter(self) -> Filter | None:
-        return None if self.generations is None else in_(GENERATION_KEY, list(self.generations))
+        return None if self.named is None else in_(GENERATION_KEY, list(self.named.values()))
 
 
 def query_text(query: str | Sequence[str]) -> str:
@@ -550,13 +550,13 @@ class VectorStoreSearch:
         if target.embedding_dimension is not None and len(embedded.vector) != target.embedding_dimension:
             raise _mismatched(span, mode, usage)
         try:
-            return await self._gather(client, deadline, caller, target, embedded, text, mode, options)
+            return await self._gather(client, deadline, caller, target, embedded, text, opened, options)
         except (VectorStoreSearchRefusedError, VectorStoreNotFoundError, VectorStoreBeingRemovedError) as exc:
             exc.charged = usage
-            _outcome(span, "refused", mode)
+            _outcome(span, "refused", opened.mode)
             raise
         except AnyVectorError as exc:
-            raise _failed(span, exc, mode=mode, usage=usage) from None
+            raise _failed(span, exc, mode=opened.mode, usage=usage) from None
 
     async def _prepare(
         self, span: trace.Span, opened: _Opened, deadline: _Deadline, target: _Target, options: SearchOptions
@@ -603,7 +603,7 @@ class VectorStoreSearch:
         against ``MAX_WALK_SECONDS``. A file that changes after its page was read is
         treated as one that changes while the query is embedded: ``_served`` decides.
         """
-        generations: list[str] = []
+        generations: dict[str, str] = {}
         examined = 0
         spent = 0.0
         after: str | None = None
@@ -615,7 +615,7 @@ class VectorStoreSearch:
                 if not store.collection_created or store.embedding_target is None:
                     return None
                 page, live = await self._page(store, matching, after)
-                generations.extend(live)
+                generations.update(live)
                 examined += len(page)
                 too_many = len(generations) > MAX_GENERATIONS
                 last = len(page) < _FILES_PAGE
@@ -624,26 +624,26 @@ class VectorStoreSearch:
                 spent += self._clock() - started
                 # A page is not cut short, so the walk can run past its budget by the page it is reading.
                 if too_many or last or examined >= MAX_FILES_EXAMINED or spent >= MAX_WALK_SECONDS:
-                    named = tuple(generations) if last and not too_many else None
+                    named = generations if last and not too_many else None
                     return await self._target_of(store, store.embedding_target, named, matching)
                 after = page[-1].file_id
 
     async def _page(
         self, store: VectorStore, matching: SearchFilter | None, after: str | None
-    ) -> tuple[Sequence[PublishedFile], list[str]]:
-        """A page of the store's published files, and the live generations of those that match."""
+    ) -> tuple[Sequence[PublishedFile], dict[str, str]]:
+        """A page of the store's published files, and the live generation of each that matches, by file id."""
         page = await self._repos.files.published(
             store.id, store.index_version, matching=matching, after=after, limit=_FILES_PAGE
         )
         matches = {row.file_id: str(row.published_generation) for row in page if row.matches}
         live = await self._files.live_among(matches, workspace_id=store.workspace_id) if matches else set()
-        return page, [generation for file_id, generation in matches.items() if file_id in live]
+        return page, {file_id: generation for file_id, generation in matches.items() if file_id in live}
 
     async def _target_of(
         self,
         store: VectorStore,
         embedding_target: str,
-        generations: tuple[str, ...] | None,
+        named: Mapping[str, str] | None,
         matching: SearchFilter | None,
     ) -> _Target:
         connection = None
@@ -658,14 +658,14 @@ class VectorStoreSearch:
             embedding_dimension=store.embedding_dimension,
             dimension_requested=store.embedding_dimension_requested,
             database=database_of_store(self._config, store, connection),
-            generations=generations,
+            named=named,
             matching=matching,
         )
 
     @staticmethod
     async def _mode(client: AnyVector, options: SearchOptions) -> SearchMode:
         """Which search to run: hybrid where asked or, for ``auto``, where the database can and no threshold is set."""
-        if options.mode == "vector":
+        if options.mode == "vector" or (options.mode == "auto" and options.score_threshold > 0):
             return "vector"
         hybrid = Capability.HYBRID_SEARCH in await client.capabilities()
         if options.mode == "hybrid":
@@ -674,7 +674,7 @@ class VectorStoreSearch:
                     "the vector database cannot run hybrid search; use search_mode vector or auto"
                 )
             return "hybrid"
-        return "hybrid" if hybrid and options.score_threshold <= 0 else "vector"
+        return "hybrid" if hybrid else "vector"
 
     async def _gather(
         self,
@@ -684,9 +684,11 @@ class VectorStoreSearch:
         target: _Target,
         embedded: EmbeddedQuery,
         text: str,
-        mode: SearchMode,
+        opened: _Opened,
         options: SearchOptions,
     ) -> StoreSearchResult:
+        """Search, over-fetching as needed; a fall back to vector search is recorded on ``opened`` for the caller."""
+        mode: SearchMode = opened.mode or "vector"
         wanted = options.max_num_results
         search_filter = target.database_filter()
         threshold = options.score_threshold
@@ -708,7 +710,7 @@ class VectorStoreSearch:
                     # The database cannot serve keywords as asked; auto falls back to the vectors alone.
                     reason = exc.tag if isinstance(exc, KeywordIndexError) else "capability"
                     logger.warning("Hybrid search fell back to vector search: %s", reason)
-                    mode = "vector"
+                    mode = opened.mode = "vector"
                     raw = await self._ask(client, deadline, target, embedded.vector, text, mode, limit, search_filter)
                 finally:
                     database_seconds += time.monotonic() - started
@@ -775,7 +777,7 @@ class VectorStoreSearch:
             store = await self._reached(caller, target.store_id)
             files = await self._repos.files.published_among(
                 target.store_id,
-                {file_id for _hit, file_id, _generation in claimed},
+                {file_id for _hit, file_id, _generation in claimed} | set(target.named or ()),
                 target.index_version,
                 matching=target.matching,
             )
@@ -794,7 +796,7 @@ class VectorStoreSearch:
                 continue
             if generation != marker:
                 # Where no generation was named, an old one is only what a finished replacement left to be cleaned.
-                replaced = replaced or target.generations is not None
+                replaced = replaced or target.named is not None
                 continue
             filename = hit.metadata.get(_FILENAME_KEY)
             chunk_index = hit.metadata.get(_CHUNK_INDEX_KEY)
@@ -808,4 +810,9 @@ class VectorStoreSearch:
                     chunk_index=chunk_index if isinstance(chunk_index, int) else None,
                 )
             )
+        # A named file published again since has new chunks this search did not ask for, even with no old hit back.
+        replaced = replaced or any(
+            published.get(file_id, (generation,))[0] != generation
+            for file_id, generation in (target.named or {}).items()
+        )
         return served, replaced, took

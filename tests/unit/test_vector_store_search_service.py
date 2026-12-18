@@ -993,3 +993,67 @@ async def test_a_page_counts_only_the_time_spent_inside_its_block(monkeypatch: p
     await search.search(_caller(), _STORE, "q", _DOCS, _Embedder())
     assert client.filters[0] is not None
     assert world.pages == 4
+
+
+@pytest.mark.parametrize(
+    ("change", "incomplete"),
+    [("replaced", True), ("detached", False), ("nothing", False)],
+)
+@pytest.mark.asyncio
+async def test_a_named_file_replaced_while_the_query_is_embedded_makes_the_page_incomplete_even_with_no_old_hit(
+    change: str, incomplete: bool
+) -> None:
+    """The replaced file's old chunks are gone by the time the database is asked, so no hit of it comes back."""
+    world, embedder = _World(), _Embedder()
+    world.published[(_STORE, "file-2")] = (1, uuid.uuid4())
+    world.live.add("file-2")
+    client = _Client(hits=[_hit("file-2", world.published[(_STORE, "file-2")][1])])
+
+    def meanwhile() -> None:
+        if change == "replaced":
+            world.published[(_STORE, "file-1")] = (1, uuid.uuid4())
+        elif change == "detached":
+            del world.published[(_STORE, "file-1")]
+
+    embedder.meanwhile = meanwhile
+    result = await _search(client, world).search(
+        _caller(), _STORE, "q", SearchOptions(mode="vector", max_num_results=5), embedder
+    )
+    assert [hit.file_id for hit in result.hits] == ["file-2"]
+    assert client.filters[0] is not None
+    assert result.incomplete is incomplete
+
+
+def _database_seconds(mode: str) -> float:
+    return REGISTRY.get_sample_value("gateway_vector_store_search_database_seconds_count", {"mode": mode}) or 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_auto_falls_back_to_vector_search_is_counted_as_vector_everywhere() -> None:
+    client = _Client(
+        hits=[_hit()],
+        hybrid_fails_with=KeywordIndexError("qdrant", 400, "keyword_index_missing"),
+        fail_with=ProviderError("qdrant", None, "network"),
+    )
+    before = _searches("failed", "vector"), _searches("failed", "hybrid"), _database_seconds("vector")
+    with pytest.raises(VectorDatabaseUnavailableError):
+        await _search(client).search(_caller(), _STORE, "q", SearchOptions(), _Embedder())
+    after = _searches("failed", "vector"), _searches("failed", "hybrid"), _database_seconds("vector")
+    assert after == (before[0] + 1, before[1], before[2] + 1)
+
+
+@pytest.mark.asyncio
+async def test_auto_with_a_score_threshold_runs_vector_search_without_asking_what_the_database_can_do() -> None:
+    client = _Client(hits=[_hit()], capabilities_fail_with=ProviderError("qdrant", None, "network"))
+    options = SearchOptions(score_threshold=0.5)
+    result = await _search(client).search(_caller(), _STORE, "q", options, _Embedder())
+    assert result.mode == "vector"
+    for mode in ("auto", "hybrid"):
+        with pytest.raises(VectorDatabaseUnavailableError):
+            await _search(client).search(_caller(), _STORE, "q", SearchOptions(mode=mode), _Embedder())
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), 0.0])
+def test_the_search_timeout_is_a_finite_positive_number(value: float) -> None:
+    with pytest.raises(ValueError, match="vector_store_search_timeout_sec"):
+        GatewayConfig(database_url="sqlite+aiosqlite:///:memory:", vector_store_search_timeout_sec=value)

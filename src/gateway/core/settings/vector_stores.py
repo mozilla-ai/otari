@@ -61,9 +61,11 @@ class VectorStoreSettings(BaseModel):
     vector_store_search_timeout_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
         default=30.0,
         gt=0,
+        allow_inf_nan=False,
         description=(
-            "The longest the vector database part of one search may take, every call it makes included. A search "
-            "that runs over answers 504, and its query, already embedded, is still billed."
+            "The longest the vector database part of one search may take, every call it makes included, closing "
+            "the connection afterwards aside. A search that runs over before its query is embedded answers 504 "
+            "unbilled; one that runs over after answers 504 and its query is still billed."
         ),
     )
 
