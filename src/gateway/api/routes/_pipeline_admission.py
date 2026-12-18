@@ -118,6 +118,7 @@ from gateway.ports.billing_port import (
     BillingPort,
     InsufficientFundsError,
     InvocationFacts,
+    actor_user_id_for,
 )
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
 from gateway.rate_limit import (
@@ -157,7 +158,6 @@ from gateway.services.inference import (
     Replay,
     StillInFlight,
     UnknownCaller,
-    actor_user_id_for,
     admit_deployment_paid,
     billed_model,
     describe_port_error,

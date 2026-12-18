@@ -306,7 +306,7 @@ from gateway.repositories.users_repository import get_active_user
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
-from gateway.services.files import FileBackends, FileService, SandboxFileBridge, StagedFile
+from gateway.services.files import FileBackends, FileService, OwnerAllowances, SandboxFileBridge, StagedFile
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
@@ -933,11 +933,21 @@ def get_file_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    billing: BillingPortDep,
 ) -> FileService:
     backends = _file_backends(request)
     if backends is None:
         raise RuntimeError("Files are served only where this build binds a file store")
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        OwnerAllowances(
+            billing, partial(organization_for_workspace_id, db), WorkspaceRepository(db).get_ids_by_organization
+        ),
+    )
 
 
 FileServiceDep = Annotated[FileService, Depends(get_file_service)]
@@ -948,11 +958,21 @@ async def get_optional_file_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
+    billing: BillingPortDep,
 ) -> FileService | None:
     backends = _file_backends(request)
     if backends is None:
         return None
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        OwnerAllowances(
+            billing, partial(organization_for_workspace_id, db), WorkspaceRepository(db).get_ids_by_organization
+        ),
+    )
 
 
 OptionalFileServiceDep = Annotated[FileService | None, Depends(get_optional_file_service)]

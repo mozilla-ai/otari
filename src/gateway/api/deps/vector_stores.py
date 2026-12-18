@@ -12,6 +12,7 @@ from starlette.applications import Starlette
 
 from gateway.api.deps._base import UnitOfWorkDep, get_config
 from gateway.api.deps.organizations import WorkspaceAccessDep
+from gateway.api.deps.ports import BillingPortDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -45,11 +46,12 @@ async def _optional_files(
     config: Annotated[GatewayConfig, Depends(get_config)],
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
+    billing: BillingPortDep,
 ) -> FileService | None:
     # Imported here because the package root imports this module.
     from gateway.api.deps import get_optional_file_service  # noqa: PLC0415
 
-    return await get_optional_file_service(request, config, db, uow)
+    return await get_optional_file_service(request, config, db, uow, billing)
 
 
 def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
