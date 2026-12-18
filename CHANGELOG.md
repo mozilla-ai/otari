@@ -4,6 +4,35 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.79.0](https://github.com/mozilla-ai/otari/releases/tag/v0.79.0) - 2026-12-18
+
+
+
+### Bug Fixes
+
+- **dashboard:** Warn before a demotion stops API keys in [#4115](https://github.com/mozilla-ai/otari/pull/4115) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`93de548`](https://github.com/mozilla-ai/otari/commit/93de5486ae25d499d8185893713cbf3088d64eb9))
+- **web:** Link each session's date to its trace on one line by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`c5a2c88`](https://github.com/mozilla-ai/otari/commit/c5a2c88714f66c95be76dd4f7db84591e2ef0cd6))
+- **web:** Say when a task is over budget and keep its figures on the row line by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`40da4ef`](https://github.com/mozilla-ai/otari/commit/40da4ef54cb55e11c96f2515fd73c81c631da946))
+- **web:** Line up the columns of a task's model and session tables by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`4d15328`](https://github.com/mozilla-ai/otari/commit/4d15328e1931305533f3778eb783a686493901f0))
+- **catalog:** Show every hosted provider even when no models are visible in [#4226](https://github.com/mozilla-ai/otari/pull/4226) by [@tbille](https://github.com/tbille) ([`d316d30`](https://github.com/mozilla-ai/otari/commit/d316d30aa7d32705e50a2711d4898a81a8b3d804))
+
+
+### Features
+
+- **cli:** Map more model families to a provider on import in [#4220](https://github.com/mozilla-ai/otari/pull/4220) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`14da97c`](https://github.com/mozilla-ai/otari/commit/14da97cd6ca14a0aef119b20a645fbcf6029ee86))
+- **vector-stores:** Search a vector store in [#4219](https://github.com/mozilla-ai/otari/pull/4219) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`abb747f`](https://github.com/mozilla-ai/otari/commit/abb747fc6a26a96bcea1bb0162566088e8f33994))
+- **organizations:** Let workspace managers read invitations in [#4223](https://github.com/mozilla-ai/otari/pull/4223) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`40ab38c`](https://github.com/mozilla-ai/otari/commit/40ab38c3ce7eec2748ba35f76c72444a65611cac))
+- **web:** Edit a task budget in a dialog from the row menu by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`33f1447`](https://github.com/mozilla-ai/otari/commit/33f14471bbfde4ed6255e17ad1c81e223e5fb66c))
+- **web:** Link a task's model names to the model catalog in [#4221](https://github.com/mozilla-ai/otari/pull/4221) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`9a612a4`](https://github.com/mozilla-ai/otari/commit/9a612a40a8962242a43aa2ac943ef5be27a0081e))
+- **vector-stores:** Add file search to the Responses API in [#4225](https://github.com/mozilla-ai/otari/pull/4225) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`d559f91`](https://github.com/mozilla-ai/otari/commit/d559f9138a6f90dd6b0efc0490a5bf0b29d0e0d2))
+
+
+### Performance
+
+- **usage:** Keep an hourly rollup of the usage log in [#4102](https://github.com/mozilla-ai/otari/pull/4102) by [@daavoo](https://github.com/daavoo) ([`7274182`](https://github.com/mozilla-ai/otari/commit/72741828496f046ab64d08fdceab8f492a1d4b22))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.78.0...v0.79.0
 ## [0.78.0](https://github.com/mozilla-ai/otari/releases/tag/v0.78.0) - 2026-12-18
 
 
