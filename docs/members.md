@@ -327,7 +327,7 @@ so it is deliberately limited.
 - **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
-- **Other organizations cannot add, invite or reissue an invitation to** an
+- **Other organizations cannot add or invite** an
   address at a proven domain while its proof is current. Only a deployment
   operator can.
 
