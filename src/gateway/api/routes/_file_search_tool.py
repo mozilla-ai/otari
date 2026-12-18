@@ -205,7 +205,7 @@ class _KeyFileSearch:
         # A deployment that serves no files holds no vector stores, so every id is someone else's.
         if not self._source.config.files_api_enabled:
             return frozenset()
-        return await self._source.stores.reachable_store_ids(self._caller, store_ids)
+        return frozenset(await self._source.stores.reachable_store_ids(self._caller, store_ids))
 
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
         if not self._source.config.files_api_enabled:
@@ -215,10 +215,13 @@ class _KeyFileSearch:
             VectorStoreSearch.check_options(_search_options(options))
         except VectorStoreSearchRefusedError as exc:
             raise FileSearchDeclarationError(str(exc)) from None
-        owned = await self._source.stores.reachable_store_ids(self._caller, store_ids)
+        reached = await self._source.stores.reachable_store_ids(self._caller, store_ids)
         for store_id in store_ids:
-            if store_id not in owned:
+            if store_id not in reached:
                 raise FileSearchStoreNotFoundError(store_id)
+        # After every id is known reached, so the answer never tells of a store the caller cannot reach.
+        if any(reached[store_id] for store_id in store_ids):
+            raise VectorStoreBeingRemovedError
 
     async def search(self, store_ids: Sequence[str], query: str, options: FileSearchOptions) -> list[FileSearchResult]:
         source = self._source

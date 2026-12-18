@@ -411,6 +411,60 @@ def test_a_store_of_another_workspace_is_refused_before_the_model_runs(
     assert not sent and not fake.asked
 
 
+def _being_deleted(test_db: Session, store_id: str) -> None:
+    row = test_db.get(VectorStore, store_id)
+    assert row is not None
+    row.removing_at = datetime.now(UTC)
+    test_db.commit()
+
+
+@pytest.mark.parametrize("tool_type", ["file_search", "otari_file_search"])
+def test_a_store_being_deleted_is_refused_before_the_model_runs(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    test_db: Session,
+    tool_type: str,
+) -> None:
+    headers = _budgeted_key(client, master_key_header, "fs-deleting")
+    key = test_db.execute(select(APIKey).where(APIKey.user_id == "fs-deleting")).scalar_one()
+    kept, deleting = (_store(test_db, key.workspace_id, created_by=key.user_id) for _ in range(2))
+    _being_deleted(test_db, deleting)
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(kept, deleting, tool_type=tool_type), headers=headers
+        )
+
+    assert response.status_code == 409, response.text
+    assert "being deleted" in response.text
+    assert not sent and not fake.asked
+    _assert_nothing_held(db_session_factory, "fs-deleting")
+
+
+def test_a_store_the_caller_cannot_reach_is_refused_before_one_being_deleted_is_told(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session, store_id: str
+) -> None:
+    private = _colleagues_store(test_db, api_key_obj, "private")
+    _being_deleted(test_db, private)
+    _being_deleted(test_db, store_id)
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
+        alone = client.post(
+            f"{API_ROOT}/responses", json=_body(private, tool_type="otari_file_search"), headers=api_key_header
+        )
+        beside_own = client.post(
+            f"{API_ROOT}/responses",
+            json=_body(store_id, private, tool_type="otari_file_search"),
+            headers=api_key_header,
+        )
+        openais = client.post(f"{API_ROOT}/responses", json=_body(store_id, private), headers=api_key_header)
+
+    assert alone.status_code == beside_own.status_code == 404, (alone.text, beside_own.text)
+    assert "being deleted" not in alone.text + beside_own.text
+    assert openais.status_code == 400, openais.text
+    assert "mixes" in openais.text
+    assert not sent and not fake.asked
+
+
 def test_a_colleagues_private_store_is_as_absent_as_an_unknown_one(
     client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session, store_id: str
 ) -> None:
@@ -1175,7 +1229,7 @@ def test_ids_are_looked_up_in_one_query(
     owned = VectorStoreService.reachable_store_ids
     calls: list[Any] = []
 
-    async def counted(self: Any, caller: Any, store_ids: Any) -> frozenset[str]:
+    async def counted(self: Any, caller: Any, store_ids: Any) -> dict[str, bool]:
         calls.append(list(store_ids))
         return await owned(self, caller, store_ids)
 

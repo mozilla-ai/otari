@@ -725,10 +725,13 @@ class VectorStoreService:
             has_more=has_more,
         )
 
-    async def reachable_store_ids(self, caller: StoreCaller, store_ids: Collection[str]) -> frozenset[str]:
-        """Which of ``store_ids`` name a store the caller reaches: one of another member that is private is not."""
+    async def reachable_store_ids(self, caller: StoreCaller, store_ids: Collection[str]) -> dict[str, bool]:
+        """Which of ``store_ids`` name a store the caller reaches, each with whether a delete of it has started.
+
+        A private store of another member is not reached.
+        """
         async with self._uow:
-            return frozenset(await self._repos.stores.reachable_among(store_ids, caller.audience))
+            return await self._repos.stores.reachable_among(store_ids, caller.audience)
 
     async def get_store(self, caller: StoreCaller, store_id: str) -> VectorStoreObject:
         async with self._uow:

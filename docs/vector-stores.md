@@ -989,7 +989,10 @@ function tool of the caller's own named `otari_file_search` answers 400.
 
 **Checked before the model runs.** Every store must be one the calling key
 [reaches](#who-reaches-a-store): an unknown id, another workspace's store and
-another member's private store all answer 404, and the model is never called. The key needs `vector-stores:read`, `files:read`
+another member's private store all answer 404, and the model is never called.
+A store the key reaches whose deletion has started answers 409, as search does;
+that is checked only once every id is known to be reached, so it never tells of
+a store the key cannot reach. The key needs `vector-stores:read`, `files:read`
 (the tool hands the model the files' text) and `inference:run`, or the request
 answers 403; for `otari_file_search` that is checked before any budget is held.
 A master key cannot use the tool, since a store belongs to a key's workspace.
@@ -1025,8 +1028,8 @@ When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
 call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
-A store being deleted, or one whose embedding model no longer resolves, fails
-too. Only when every store fails (an unreachable database, a refused embedding, the
+A store whose deletion starts after the request was admitted, or whose embedding
+model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
 deadline) does the model get a short tool error such as
 `[tool error] file search failed (<reason>)`. Either way the request goes on.
 
@@ -1053,7 +1056,8 @@ billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The
 request counted once against the rate limit when it arrived, and its embeddings
-are not counted again. Each embedding writes one usage row in the request's group, labeled
+are not counted again: the budget pays for each one, and `file_search_max_calls`
+bounds how many calls make them. Each embedding writes one usage row in the request's group, labeled
 `/v1/embeddings/file_search`, and the response keeps its own `Otari-Request-ID`.
 `GET /api/v1/usage/requests/{id}` adds those rows' cost to the request's but
 reads the request's status from its own rows alone, so a poll mid-stream does

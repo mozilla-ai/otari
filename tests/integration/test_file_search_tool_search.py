@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -27,6 +28,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.models.vector_stores import VectorStore
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.vector_stores import VectorStoreService
 
 from .conftest import ALL_KEY_SCOPES, MODEL_NAME
 from .test_file_search_tool import (
@@ -532,3 +534,33 @@ def test_each_embedding_model_is_embedded_once_and_a_failing_store_leaves_the_ot
     assert sorted(embeddings.models) == ["text-embedding-3-large", "text-embedding-3-small"]
     assert len(_usage_rows(test_db)) == 2
     assert _search_item(response)["status"] == "incomplete"
+
+
+def test_a_store_whose_deletion_starts_after_admission_fails_that_store(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    row = test_db.get(VectorStore, store)
+    assert row is not None
+    row.removing_at = datetime.now(UTC)
+    test_db.commit()
+
+    async def admitted_before_the_delete(_service: Any, _caller: Any, store_ids: Any) -> dict[str, bool]:
+        return dict.fromkeys(store_ids, False)
+
+    with (
+        patch.object(VectorStoreService, "reachable_store_ids", new=admitted_before_the_delete),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (store_being_removed)"
+    assert _search_item(response)["status"] == "failed"
+    assert embeddings.inputs == []
