@@ -4,6 +4,57 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.78.0](https://github.com/mozilla-ai/otari/releases/tag/v0.78.0) - 2026-12-18
+
+
+
+### Bug Fixes
+
+- **setup:** Flag Hermes providers that cannot filter the model picker in [#4139](https://github.com/mozilla-ai/otari/pull/4139) by [@jigjigjig](https://github.com/jigjigjig) ([`103d08a`](https://github.com/mozilla-ai/otari/commit/103d08aa8ea3a595761c06658e97a37ff0221ddc))
+- **setup:** Update unpinned Pi extensions for model picker filtering in [#4138](https://github.com/mozilla-ai/otari/pull/4138) by [@jigjigjig](https://github.com/jigjigjig) ([`2415915`](https://github.com/mozilla-ai/otari/commit/24159152f54975773afda169b3625812a9104486))
+- **opencode:** Flag plugins that overlap Otari model discovery in [#4140](https://github.com/mozilla-ai/otari/pull/4140) by [@jigjigjig](https://github.com/jigjigjig) ([`be7c095`](https://github.com/mozilla-ai/otari/commit/be7c0951e9ad5b93b300fdfb4084c3fe41e6af00))
+- **gateway:** Country-gate renamed decision providers, unblock provider-named aliases, honor choice env overrides in [#4144](https://github.com/mozilla-ai/otari/pull/4144) by [@jigjigjig](https://github.com/jigjigjig) ([`2205427`](https://github.com/mozilla-ai/otari/commit/22054279196e8f465a6ef3a2b20f270fcd8d84e8))
+- **gateway:** Keep streamed checks and replay aligned with a finished answer in [#4150](https://github.com/mozilla-ai/otari/pull/4150) by [@jigjigjig](https://github.com/jigjigjig) ([`c5b4493`](https://github.com/mozilla-ai/otari/commit/c5b449381d4b6d5d1b44954d1061945783593466))
+- **billing:** Settle side calls, refusals and interrupted requests where they ran and at what they cost in [#4156](https://github.com/mozilla-ai/otari/pull/4156) by [@jigjigjig](https://github.com/jigjigjig) ([`42c97c9`](https://github.com/mozilla-ai/otari/commit/42c97c9d8eac31e5c1a013ee8511131fc310b0be))
+- **gateway:** Clean up refused claims and cancelled uploads in [#4146](https://github.com/mozilla-ai/otari/pull/4146) by [@jigjigjig](https://github.com/jigjigjig) ([`d77fb2a`](https://github.com/mozilla-ai/otari/commit/d77fb2a80101a1da0c6baa4e63185ab6b77f3395))
+- **budgets:** Give back a hold whose usage row, ledger grow or ledger commit fails in [#4143](https://github.com/mozilla-ai/otari/pull/4143) by [@jigjigjig](https://github.com/jigjigjig) ([`5e6909a`](https://github.com/mozilla-ai/otari/commit/5e6909acae92789c09c4ddd14b842d0f86879bad))
+- **cli:** Tell the agent its task budget on the first prompt in [#4155](https://github.com/mozilla-ai/otari/pull/4155) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`1096662`](https://github.com/mozilla-ai/otari/commit/1096662369ff19a9f2eae6f92749fcd42ffe2dbf))
+- **auth:** Drop access that a role change, block, or replay should end in [#4147](https://github.com/mozilla-ai/otari/pull/4147) by [@jigjigjig](https://github.com/jigjigjig) ([`1f4237f`](https://github.com/mozilla-ai/otari/commit/1f4237ffe62a7a5fa5b2df4b038f94f2aed040d4))
+- **budgets:** Hold spend caps from file upload through spend in [#4152](https://github.com/mozilla-ai/otari/pull/4152) by [@jigjigjig](https://github.com/jigjigjig) ([`aeb318b`](https://github.com/mozilla-ai/otari/commit/aeb318b5faf8c52f45932dd8662c23ede98942be))
+- **pricing:** Show and route the rate that is already in force in [#4148](https://github.com/mozilla-ai/otari/pull/4148) by [@jigjigjig](https://github.com/jigjigjig) ([`94f4985`](https://github.com/mozilla-ai/otari/commit/94f4985fe4055a36bb21225bfbce48132afbaa21))
+- **organizations:** Carry an invitee's address and return path into sign-up in [#4119](https://github.com/mozilla-ai/otari/pull/4119) by [@peteski22](https://github.com/peteski22) ([`b8e51db`](https://github.com/mozilla-ai/otari/commit/b8e51db549ebef28164b3c7a3bd77d0868d6eb67))
+- **cli:** Pause the agent before a step passes its task budget in [#4158](https://github.com/mozilla-ai/otari/pull/4158) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`d7643ac`](https://github.com/mozilla-ai/otari/commit/d7643acfe84ac3e835a6548ae293e346424a7ef4))
+- **gateway:** Keep pasted secrets out of view and honor address rules in [#4149](https://github.com/mozilla-ai/otari/pull/4149) by [@jigjigjig](https://github.com/jigjigjig) ([`11c764b`](https://github.com/mozilla-ai/otari/commit/11c764b438e59a8762528f567228825e493dddfa))
+- **web:** Open API keys from /settings/api-keys, where oh-my-pi's login links by [@jigjigjig](https://github.com/jigjigjig) ([`61d21ab`](https://github.com/mozilla-ai/otari/commit/61d21abb501d56c32ac6b31b076c9779eaea3c0d))
+- **web:** Open /settings/api-keys to every role and keep its query in [#4172](https://github.com/mozilla-ai/otari/pull/4172) by [@jigjigjig](https://github.com/jigjigjig) ([`ef1f4be`](https://github.com/mozilla-ai/otari/commit/ef1f4be321b895379e7dd650855c784caa4f67c4))
+- **web:** Hide user columns and filters in a workspace with one member in [#4177](https://github.com/mozilla-ai/otari/pull/4177) by [@jigjigjig](https://github.com/jigjigjig) ([`c506bf9`](https://github.com/mozilla-ai/otari/commit/c506bf9e9e72bc7b95b33c4135561460271a6c9c))
+- **langchain:** Send HTTPX's default User-Agent on media requests and bump to 0.3.0 in [#4199](https://github.com/mozilla-ai/otari/pull/4199) by [@tbille](https://github.com/tbille) ([`15d1703`](https://github.com/mozilla-ai/otari/commit/15d1703f7c09e4709af61f266ac5a781f1ab5de9))
+- **codex:** Bridge namespaced functions and route search per provider in [#4201](https://github.com/mozilla-ai/otari/pull/4201) by [@tbille](https://github.com/tbille) ([`db9d0eb`](https://github.com/mozilla-ai/otari/commit/db9d0eb026b35a6abe9fade53e3942aa66c97571))
+
+
+### Features
+
+- **cli:** Tell the agent the budget of its branch by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`047e0de`](https://github.com/mozilla-ai/otari/commit/047e0dedfbe9aeebc47c1f7af25777d49ba31cfc))
+- **cli:** Add otari task to read and set a branch's budget by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`edd42f7`](https://github.com/mozilla-ai/otari/commit/edd42f7daa385d6940e2df301ebca3a8c09070e5))
+- **traces:** Show logos for DeepSeek Harness, gptel and SDK aliases, and keep the Otari logo for Otari's clients in [#4142](https://github.com/mozilla-ai/otari/pull/4142) by [@tbille](https://github.com/tbille) ([`b83a3d4`](https://github.com/mozilla-ai/otari/commit/b83a3d4e49b3f251cffa182b4043073df3aa2341))
+- **dashboard:** Show and set a task's budget on the tasks tab in [#4042](https://github.com/mozilla-ai/otari/pull/4042) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`539dad2`](https://github.com/mozilla-ai/otari/commit/539dad258abb527915db701118903589c6fac7af))
+- **organizations:** Say why an invitation resend is unavailable by [@peteski22](https://github.com/peteski22) ([`4745793`](https://github.com/mozilla-ai/otari/commit/47457931b3bd175e4a20126947cb82115255d295))
+- **organizations:** List invitations and decline one over the new flow by [@peteski22](https://github.com/peteski22) ([`b6e8e93`](https://github.com/mozilla-ai/otari/commit/b6e8e9304e0f264a19fc301df0c66707d5043650))
+- **BREAKING:** **organizations:** Switch invitations to the new flow by [@peteski22](https://github.com/peteski22) ([`1f3d916`](https://github.com/mozilla-ai/otari/commit/1f3d916160d98bdba4c280d7423ade2c7ae7ca55))
+- **BREAKING:** **organizations:** Clear what the old invitation flow left by [@peteski22](https://github.com/peteski22) ([`7498afc`](https://github.com/mozilla-ai/otari/commit/7498afc0d3c83339609eb3ebb026cfa4f4832064))
+- **BREAKING:** **organizations:** Drop the invitation mail limit per organization by [@peteski22](https://github.com/peteski22) ([`24debe8`](https://github.com/mozilla-ai/otari/commit/24debe8c318c6ff6d92813a74e98c459cf8a8379))
+- **organizations:** List the addresses waiting on an invitation by [@peteski22](https://github.com/peteski22) ([`e4a2944`](https://github.com/mozilla-ai/otari/commit/e4a294402b2e23008ec84d0e8987e83b4f74504a))
+- **BREAKING:** **organizations:** Rename the cross-organization invitation limit by [@peteski22](https://github.com/peteski22) ([`7cde832`](https://github.com/mozilla-ai/otari/commit/7cde83292e08b95c9b43a783ff2444e6f4dfcd3e))
+- **langchain:** Add an Otari sandbox backend for Deep Agents in [#4157](https://github.com/mozilla-ai/otari/pull/4157) by [@tbille](https://github.com/tbille) ([`6ea4e83`](https://github.com/mozilla-ai/otari/commit/6ea4e83a553dbec1577760906cd71f3bad3f4f39))
+- **langchain:** Retrieve web documents and summarize chat usage in [#4160](https://github.com/mozilla-ai/otari/pull/4160) by [@tbille](https://github.com/tbille) ([`85ccc13`](https://github.com/mozilla-ai/otari/commit/85ccc1367d9cbf2ec6ae5ebe20f505f043fdb755))
+- **langchain:** Add image and speech tools and a transcription loader in [#4163](https://github.com/mozilla-ai/otari/pull/4163) by [@tbille](https://github.com/tbille) ([`59c5ee3`](https://github.com/mozilla-ai/otari/commit/59c5ee3f9bf6a3ee6af42c991e23530d501e1295))
+- **langchain:** Add agent attribution, routing and moderation middleware in [#4161](https://github.com/mozilla-ai/otari/pull/4161) by [@tbille](https://github.com/tbille) ([`fc56f73`](https://github.com/mozilla-ai/otari/commit/fc56f73379c7756db546c499f9aadbafa0cd8574))
+- **BREAKING:** **langchain:** Add MCP tools and require trusted HTTP gateways in [#4162](https://github.com/mozilla-ai/otari/pull/4162) by [@tbille](https://github.com/tbille) ([`715d158`](https://github.com/mozilla-ai/otari/commit/715d158d1dc0bdc168811b84a5574c9071ccb209))
+- **web:** Remember the trace view's Tree or Timeline choice in [#4175](https://github.com/mozilla-ai/otari/pull/4175) by [@jigjigjig](https://github.com/jigjigjig) ([`075453e`](https://github.com/mozilla-ai/otari/commit/075453e3b3adfd144498aca75ca8987855798edb))
+- **web:** Remember the last time range on Activity, Requests and Sessions in [#4174](https://github.com/mozilla-ai/otari/pull/4174) by [@jigjigjig](https://github.com/jigjigjig) ([`f3c85e4`](https://github.com/mozilla-ai/otari/commit/f3c85e4f79813b03626d54a338121c62fe2de7b7))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.77.0...v0.78.0
 ## [0.77.0](https://github.com/mozilla-ai/otari/releases/tag/v0.77.0) - 2026-12-17
 
 
