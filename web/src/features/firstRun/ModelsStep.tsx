@@ -69,9 +69,6 @@ export function ModelsStep({
             {VENDORS}
           </p>
           <div className="bg-primary-subtle flex flex-col gap-0.5 px-4 pt-3.5 pb-4 md:px-6">
-            <p className="text-caption text-emphasis text-primary-subtle-foreground text-pretty">
-              New accounts start with $2 of credit.
-            </p>
             <p className="text-caption text-pretty">
               Charged per request from your otari.ai wallet. What you send there
               leaves this gateway.

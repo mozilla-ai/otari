@@ -24,6 +24,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'tests/unit/**'
       # The bundle these tests are served.
       - 'web/**'
@@ -37,6 +38,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'tests/unit/**'
       - 'web/**'
       - 'pyproject.toml'
@@ -57,6 +59,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: "3.14"
 
     - name: Install Python deps

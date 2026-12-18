@@ -39,7 +39,7 @@ attribution and per-user budgets. Deleting or deactivating a user blocks future
 access but keeps historical usage.
 
 **Account settings** holds the name you are known by in the account menu, the
-organization roster and the user column of Sessions. Someone added by address has
+organization's member list and the user column of Sessions. Someone invited has
 no name until they set one; with no name, you are shown by your sign-in address.
 
 Signing in can also add you to an organization that has proven your email
@@ -66,6 +66,15 @@ single sign-on connection. Its usage and the rest of its configuration stay
 attached to it.
 In an organization other people use, you lose only your membership.
 Invitations to your address are withdrawn in every organization.
+Vector stores you created are not deleted, since their chunks are in a
+workspace's vector database, which deleting an account never reaches. Your
+private stores stay private, reached by no key, until one of the workspace's
+owners or admins deletes them, which removes their chunks, or forgets them,
+which removes Otari's records and can leave the chunks. If nobody else is active
+in the organization, nobody is left to do either, and the chunks stay until
+someone removes them in the vector database directly: delete your stores before
+your account if you want them gone (see
+[Vector stores](vector-stores.md#who-reaches-a-store)).
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap
@@ -138,20 +147,34 @@ mail links need. With it `false`:
 Otari links each provider account to one Otari account by the provider's ID for
 the person, not by address:
 
-- An account has at most one link per provider, so it can link one Google and
-  one GitHub account.
+- A second provider is refused rather than linked. A different sign-in method is
+  a different account, and because one address belongs to one account, that
+  second account needs a second address.
+- An account a provider signs in is refused a password:
+  `PUT /api/v1/auth/password` answers `409`. An account that holds both already
+  can still change the password it has.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
-- There is no way to remove a link yet. A person whose provider account was
-  replaced signs in with a password or passkey instead.
+- There is no way to remove a link yet, so a person whose provider account was
+  replaced cannot sign in. The refusal names the account they already hold
+  rather than admitting the new identity.
 
-**First sign-in.** The provider account is linked to the Otari account holding
-the address the provider verified. If no account holds it, `open_signup`
-decides, as for [signup](#signup):
+**First sign-in.** An address is not a way in, so a first sign-in reaches an
+existing account only where this provider is already how that account signs in.
+That is an account nobody has claimed, meaning one that holds no password and no
+verified address, as an invitee's does until they claim it, or an account that names
+this provider and holds no password, which is how a sign-in made before Otari
+stored the provider's ID left one. Any other account is refused, and the person
+is told which way that is, so most refusals need nobody else. See
+[When a provider sign-in is refused](provider-sign-in-refused.md) for the three
+it gives and the one case that has no repair yet.
 
-- Disabled: the sign-in is refused. So is one on an account an owner or admin
-  added or invited whose address nobody has verified, unless it is still an
-  active member or has an invitation it can accept.
+Where no account holds the address, `open_signup` decides, as for
+[signup](#signup):
+
+- Disabled: the sign-in is refused. So is one on an account an organization
+  invited whose address nobody has verified, unless it is still an active
+  member or has an invitation it can accept.
 - Enabled: Otari creates an account with its own organization and workspace,
   with no verification email, since the provider verified the address.
 
@@ -165,36 +188,36 @@ decides, as for [signup](#signup):
   credentials gets 502. Only a code the provider calls invalid, expired or
   spent gets 400.
 
-**What a first sign-in replaces.** On an address that is unverified, or one an
-organization supplied (see [Invitations](members.md#invitations)), the
-first sign-in marks it verified and removes what was set up before: the
-password, any verification or reset link, sessions signed in with that
-password, and passkeys registered from one. On an unverified address it also
-replaces the signup display name with the provider's, and renames the
-organization signup created after it, unless someone else belongs to it.
-
-The callback response flags this (`password_removed`), and the dashboard warns
-the person before they continue. They can set a new password from their
-account page. A password on an already verified address is kept, with its
-sessions and passkeys.
+**What a first sign-in records.** On an address nobody has verified, or one an
+organization supplied (see [Invitations](members.md#invitations)), the first
+sign-in marks it verified. On an unverified address it also replaces the signup
+display name with the provider's, and renames the organization signup created
+after it, unless someone else belongs to it. It removes no password, because an
+account that holds one is not an account it can reach, but it does clear any
+pending verification or reset link, end the sessions and delete the passkeys,
+since none of those was set up by somebody the provider has now vouched for.
 
 Later linked sign-ins leave the password and verification alone, unless the
 address has since lost its proof (an operator's
 [password link](#deployment-wide-account-administration) passed on rather than
 mailed does that). Then the sign-in proves the address again and removes what
-was set up through the passed-on link.
+was set up before it: the password, any verification or reset link, the stored
+IP agreement, and **every** session, passkey and personal access token the
+account holds, whatever opened them. The callback response flags that (`password_removed`), and the dashboard
+warns the person before they continue.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the
-first way in to one an owner or admin added or invited, needs the person to
-accept the terms. The dashboard asks before sending them to the provider and
-returns the acceptance with the callback (`terms_accepted`). Without it, the
+first way in to one an organization still wants, needs the person to accept
+the terms. The dashboard shows a notice under the provider buttons that
+continuing accepts them, and returns the acceptance with the callback
+(`terms_accepted`). Without it, the
 sign-in is refused with `terms_not_accepted` and nothing is kept (no account,
 organization, workspace, link or session). Sign-ins to an already claimed
 account, or through an already linked provider account, do not ask.
 
-A sign-in that creates an account, or is the first way in to one an owner or
-admin added, is reported as a signup to the deployment's growth integration,
-like the other signup paths.
+A sign-in that creates an account, or is the first way in to one an
+organization still wants, is reported as a signup to the deployment's growth
+integration, like the other signup paths.
 
 ### Signup
 
@@ -220,14 +243,44 @@ can sign up with an address they do not hold:
 With `terms_url` set, signup is refused unless the terms are accepted, with the
 form or with a provider (see [OAuth sign-in](#oauth-sign-in-google-and-github)).
 
+A deployment can reject addresses from known disposable email domains during
+email signup, including for invited addresses. The API returns HTTP 400 with
+code `disposable_email_address`. The signup page displays “Try a different
+email address. This one appears to be temporary.” On otari.ai, contact support
+if you think your address was blocked by mistake. Existing accounts and Google
+or GitHub sign-in are unaffected. Standalone Otari imposes no additional
+address restriction by default.
+
+Where `ip_consent_providers` lists a provider, every way in offers an optional
+checkbox: to use that provider's models, the person agrees that the deployment
+stores their IP address and its country. The signup form, a Google, GitHub or
+SSO sign-in, a first password through an invitation link and a password reset
+all carry it. The box starts unchecked, and a way in works the same without it.
+Only a checked box stores anything: the address of that request, its country
+and the time, on the account. Nothing else records an address.
+
+The account page offers the same checkbox, for somebody who skipped it at
+signup or wants to withdraw it. Checking it again replaces the stored address
+with the current one. Unchecking it erases the address and the country.
+Deleting the account deletes them too. The country is read as it is for
+[supported countries](configuration.md#supported-countries), so it is empty with
+no country source, and behind a proxy the address is the proxy's own unless
+`forwarded_allow_ips` trusts it. See [IP consent](configuration.md#ip-consent)
+for which providers wait for the agreement.
+
+A deployment can also ask an email signup to pass a challenge, such as a
+CAPTCHA, before anything else is checked. The signup page sends the challenge's
+token as `challenge_token`, and a signup it does not admit is refused with HTTP
+403 and code `signup_verification_required`. Standalone Otari asks for none.
+
 What an unknown address does depends on `open_signup`:
 
 - `false` (default), for a single-tenant deployment: signup only completes an
-  identity an owner or admin added or invited, and only while it is still
-  wanted (an active member or a pending invitee). Revoking the invitation or
-  removing the member also stops any verification or reset link minted before.
-  Creating an organization requires an active membership in one, so a removed
-  member cannot make themselves a tenant.
+  identity an organization still wants, which is an active member or an invitee
+  with a pending invitation. Revoking the invitation or removing the member also
+  stops any verification or reset link minted before. Creating an organization
+  requires an active membership in one, so a removed member cannot make
+  themselves a tenant.
 - `true`, for many tenants: an unknown address is registered with its own
   organization and workspace. So is an address an organization no longer wants
   (invitation revoked, declined or expired, or member removed) when its owner
@@ -242,14 +295,13 @@ What an unknown address does depends on `open_signup`:
 
 Signup never sets a password on an already verified address (the state a
 Google or GitHub sign-in leaves). Instead it mails the address a notice saying
-it already has an account and how it signs in. A provider-only person adds a
-password from **Account settings** while signed in.
+it already has an account and how it signs in.
 
 #### Forgot your password?
 
 "Forgot your password?" mails a link to set or reset the password of an
-address that has one, or of one an owner or admin added or invited that nobody
-has signed in to yet.
+address that has one, or of one an organization still wants, an active member or
+an invitee with a pending invitation, that nobody has signed in to yet.
 
 - Completing it verifies the address. Where the address was unverified or
   unproved, it also ends every session and removes every passkey set up
@@ -259,8 +311,9 @@ has signed in to yet.
 - With `open_signup` disabled, an unverified address gets a link, and the link
   completes, only while it is an active member or has an invitation it can
   accept.
-- Where terms are published and the account accepted none, the reset page asks
-  for them.
+- Where terms are published, the reset page says that setting the password
+  accepts them, and the gateway records that acceptance for an account that
+  accepted none.
 - An address that signs in only through a provider gets no link, but the same
   notice signup sends.
 
@@ -376,10 +429,10 @@ Entries match case-insensitively, and an internationalized domain matches in
 either spelling. `*.` and `@` mark a domain, so they are refused in front of an
 address.
 
-A blocked address cannot sign up, be added to or invited into an organization,
-accept an earlier invitation, or sign in by password, passkey or provider.
-Links mailed before the block are refused as invalid, and an operator cannot
-send it a password link.
+A blocked address cannot sign up, be invited into an organization, accept an
+earlier invitation, or sign in by password, passkey or provider. Links mailed
+before the block are refused as invalid, and an operator cannot send it a
+password link.
 
 - Signup, resending verification and password reset answer as for an unknown
   address and send nothing, so the block is not revealed.

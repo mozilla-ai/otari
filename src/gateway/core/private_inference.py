@@ -1,8 +1,5 @@
-"""The providers that serve models inside attested enclaves, and how a client reaches them privately.
-
-A provider is private here because Otari has a relay for its protocol, not because
-an operator says so: the client verifies the enclave and encrypts each request for
-it, and the relay forwards what it cannot read. Each entry is added with its relay.
+"""A provider is private because Otari has a relay for its protocol, not because an operator says
+so.
 """
 
 from dataclasses import dataclass
@@ -14,8 +11,6 @@ from gateway.core.config import API_ROOT
 
 @dataclass(frozen=True)
 class PrivateProvider:
-    """One provider's private route."""
-
     instance: str
     """The instance its relay serves: the relay reads every request as ``<instance>:<model>``."""
     protocol: str
@@ -31,12 +26,10 @@ PRIVATE_PROVIDERS: dict[str, PrivateProvider] = {
 
 
 def is_private_provider(provider_type: str) -> bool:
-    """Whether ``provider_type`` serves only through its relay, whatever instance it is configured as."""
     return provider_type.lower() in PRIVATE_PROVIDERS
 
 
 def private_route(provider_type: str, instance: str) -> PrivateProvider | None:
-    """The route to an offering on ``instance``, or None where it is not private or its relay does not serve it."""
     route = PRIVATE_PROVIDERS.get(provider_type.lower())
     return route if route is not None and instance.lower() == route.instance else None
 

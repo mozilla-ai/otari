@@ -54,6 +54,8 @@ SELF_AUTHENTICATING = {
     ("GET", f"{API_ROOT}/mcp/servers"),
     ("GET", f"{API_ROOT}/mcp/servers/{{mcp_server_id}}/tools"),
     ("POST", f"{API_ROOT}/mcp/execute"),
+    # Only where the deployment sets ``metrics_require_api_key``.
+    ("GET", "/metrics"),
 }
 
 # Read-only discovery a client needs before it can do anything, which every key may reach.
@@ -92,6 +94,9 @@ def app(tmp_path_factory: pytest.TempPathFactory, monkeypatch_module: pytest.Mon
         federation_issuers=[FederationIssuer(issuer="https://scopes.invalid")],
         federation_audiences=["https://scopes.invalid"],
         feedback_enabled=True,
+        # Gated, so the scrape takes a key the way a deployment that asks for it does.
+        enable_metrics=True,
+        metrics_require_api_key=True,
     )
     return create_app(config)
 
@@ -158,7 +163,8 @@ def test_the_openapi_document_publishes_each_declaration(app: FastAPI) -> None:
     paths: dict[str, Any] = app.openapi()["paths"]
     for (method, path), route in _routes(app):
         declared = declared_key_scope(route)
-        if isinstance(declared, UndeclaredKeyScope):
+        # The scrape is left out of the document: it serves the exposition format, not the API.
+        if isinstance(declared, UndeclaredKeyScope) or (method, path) == ("GET", "/metrics"):
             continue
         published = paths[path.replace(":path", "")][method.lower()]
         assert published[KEY_SCOPE_EXTENSION] == ([] if declared is None else [declared.value]), (method, path)

@@ -28,6 +28,7 @@ import { useHomeAccount } from "@/features/home/overlayHomeAccount"
 import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell, SharePlaceholder } from "@/features/home/ShareCell"
 import { workspaceSearch } from "@/features/observe/viewWorkspace"
+import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { RouterSavingsTile } from "@/features/routerSavings/RouterSavingsTile"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
@@ -81,11 +82,12 @@ import {
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
 /** Rows shown before the rest folds behind "Show all". */
 const TOP_ROWS = 5
 
-type Cut = "people" | "keys" | "models" | "providers" | "workspaces"
+type Cut = "people" | "keys" | "models" | "providers" | "tasks" | "workspaces"
 
 const CUTS: {
   value: Cut
@@ -128,6 +130,8 @@ const CUTS: {
     plural: "providers",
     filter: "provider",
   },
+  // One Git branch of one repository, drawn by `ReceiptsBreakdown`.
+  { value: "tasks", label: "Tasks", noun: "Task", plural: "tasks" },
   {
     value: "workspaces",
     label: "Workspaces",
@@ -160,21 +164,49 @@ function paceLine(limit: AppliedLimit, now: number): string {
     : line
 }
 
-function LimitCell({ row }: { row: SpendRow }) {
+function LimitCell({
+  row,
+  workspaceId,
+  workspaceName,
+}: {
+  row: SpendRow
+  /** The workspace the page is filtered to, or "" for all of them. */
+  workspaceId: string
+  workspaceName: string
+}) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
   }
   const limit = row.limits.binding
-  if (!limit) return <span className="text-muted">No limit</span>
+  if (!limit) {
+    const { manager } = row
+    if (
+      workspaceId &&
+      row.workspaceIds &&
+      row.isMember &&
+      !row.workspaceIds.includes(workspaceId)
+    ) {
+      return <span className="text-muted">Not in {workspaceName}</span>
+    }
+    const isInherited =
+      manager &&
+      !row.limits.hasOtherLimit &&
+      (workspaceId
+        ? !manager.addedTo.includes(workspaceId)
+        : manager.addedTo.length === 0)
+    return (
+      <span className="text-muted">
+        {isInherited
+          ? `No personal limit: organization ${manager.role}`
+          : "No limit"}
+      </span>
+    )
+  }
   const more = row.limits.count - 1
-  // Whose limit it is when a person has one of their own or shares one, then
-  // how many others reach the row: the one shown is the closest to its cap.
+  // Whether it is a person's own limit or on them in one workspace, then how
+  // many others reach the row: the one shown is the closest to its cap.
   const note = [
-    limit.origin
-      ? `everyone ${limit.origin}`
-      : row.id.startsWith("person:")
-        ? "their own"
-        : undefined,
+    limit.origin ?? (row.id.startsWith("person:") ? "their own" : undefined),
     more > 0 ? `${more} more` : undefined,
   ]
     .filter(Boolean)
@@ -209,8 +241,7 @@ const GRAPHIC_SLOT = <span aria-hidden />
  * the limit, and where it went, with the limit each person, key and workspace
  * works under on its own row.
  *
- * Each band answers one question. Needs attention (`TeamAttentionBand`) is
- * held back until it reads each row's scope right; it is not mounted.
+ * Each band answers one question:
  * - The figures: how much, against what limit, how many requests failed (or
  *   a figure the edition adds, `overlayHomeAccount.tsx`), and how much of the
  *   team is using it.
@@ -227,7 +258,7 @@ export function TeamHome({
   const [now, refreshClock] = usePageClock()
   const navigate = useNavigate()
   const { get, patch } = useUrlState(URL_DEFAULTS)
-  const { select } = useSelectedWorkspace()
+  const { select, selected } = useSelectedWorkspace()
   const workspaces = useWorkspaces()
   // A tile the edition that holds the organization's money adds, in place of
   // Failures; none in this build.
@@ -251,7 +282,22 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
-  const cuts = CUTS.filter((one) => one.value !== "workspaces" || hasWorkspaces)
+  const isPeopleHeld =
+    spend.reads.roster === "loading" ||
+    (!isTeam && spend.reads.usage === "loading")
+  const hasPeople =
+    isTeam ||
+    spend.reads.roster === "failed" ||
+    spend.reads.usage === "failed" ||
+    spend.hasOtherSpenders
+  const hasSurface = useSurfaces()
+  const cuts = CUTS.filter(
+    (one) =>
+      (one.value !== "people" || hasPeople || isPeopleHeld) &&
+      (one.value !== "workspaces" || hasWorkspaces) &&
+      (one.value !== "tasks" || hasSurface("receipts")),
+  )
+  const offered = cuts.filter((one) => one.value !== "people" || hasPeople)
   const shownCut = breakdownCut({
     chosen: cuts.find((one) => one.value === get("by"))?.value,
     roster: spend.reads.roster,
@@ -266,7 +312,6 @@ export function TeamHome({
   // A deployment that records no sessions serves no route to count them, and
   // has none to open. Over the page's own scope: a workspace it picked, or
   // every one.
-  const hasSurface = useSurfaces()
   const hasSessions = hasSurface("traces")
   const hasRequests = hasSurface("usage")
   const sessions = useTraceCount(
@@ -275,18 +320,22 @@ export function TeamHome({
   )
 
   const total = spend.totals?.cost ?? 0
+  // The Tasks cut draws its own table, from its own read.
   const rows: SpendRow[] =
-    cut.value === "people"
-      ? spend.people
-      : cut.value === "keys"
-        ? spend.keys
-        : cut.value === "models"
-          ? spend.models
-          : cut.value === "providers"
-            ? spend.providers
-            : byWorkspace.rows
+    cut.value === "tasks"
+      ? []
+      : cut.value === "people"
+        ? spend.people
+        : cut.value === "keys"
+          ? spend.keys
+          : cut.value === "models"
+            ? spend.models
+            : cut.value === "providers"
+              ? spend.providers
+              : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
+  const isCutHeld = isPeopleHeld && cut.value === "people"
   // A workspace's own total is the whole organization's when none is picked.
   const tableTotal =
     cut.value === "workspaces"
@@ -311,7 +360,7 @@ export function TeamHome({
         : Math.min(knownRows, TOP_ROWS)
   const topModels = useTopModels({
     rows: visible,
-    cut: cut.value,
+    cut: cut.value === "tasks" ? "models" : cut.value,
     window,
     workspaceId,
   })
@@ -334,26 +383,43 @@ export function TeamHome({
   const workspaceFor = async (row: SpendRow): Promise<string | undefined> => {
     if (workspaceId) return workspaceId
     // A model's or a provider's spend is in any workspace, so every one is a
-    // candidate; a person's or a key's are the ones they are in.
-    const candidates =
-      row.workspaceIds ?? (workspaces.data ?? []).map((one) => one.id)
+    // candidate, as for an organization owner or admin, the ones they were
+    // added to first; anyone else's or a key's are the ones they are in.
+    const candidates = row.workspaceIds ?? [
+      ...new Set([
+        ...(row.manager?.addedTo ?? []),
+        ...(workspaces.data ?? []).map((one) => one.id),
+      ]),
+    ]
     const { filter } = cut
     if (candidates.length <= 1 || !filter) return candidates[0]
-    const costs = await Promise.all(
+    const uses = await Promise.all(
       candidates.map((candidate) => {
         const params = new URLSearchParams({
           workspace_id: candidate,
           ...usageRange(window),
           bucket: "day",
           dimensions: "none",
+          include_series: "false",
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)
-          .then((summary) => summary.totals.cost)
+          .then(({ totals }) => ({
+            cost: totals.cost,
+            requests: totals.request_count,
+          }))
           .catch(() => undefined)
       }),
     )
-    return busiestWorkspace(candidates, costs)
+    // Nothing anywhere points to no workspace, so stay unless they were added
+    // to one. With a read failed, what they used may be there, so stay.
+    if (
+      row.manager &&
+      uses.every((use) => !use || (use.cost === 0 && use.requests === 0))
+    ) {
+      return uses.includes(undefined) ? undefined : row.manager.addedTo[0]
+    }
+    return busiestWorkspace(candidates, uses)
   }
 
   const open = async (row: SpendRow) => {
@@ -425,12 +491,18 @@ export function TeamHome({
         run: () => {
           const home = row.workspaceIds?.[0]
           if (home) select(home)
-          void navigate({ to: "/keys" })
+          // Not the caller's own list, which the page opens on.
+          void navigate({ to: "/keys", search: { scope: "all" } })
         },
       })
     }
     return actions
   }
+
+  const scopeName = workspaceId
+    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
+      "this workspace")
+    : "all workspaces"
 
   const columns: DataTableColumn<SpendRow>[] = [
     {
@@ -530,7 +602,13 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} />,
+            cell: (row) => (
+              <LimitCell
+                row={row}
+                workspaceId={workspaceId}
+                workspaceName={scopeName}
+              />
+            ),
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),
@@ -552,13 +630,9 @@ export function TeamHome({
   // The people of the scope the figures cover: a picked workspace's members,
   // or the whole organization's.
   const inScope = workspaceId
-    ? members.filter((row) => row.workspaceIds?.includes(workspaceId))
+    ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
-  const scopeName = workspaceId
-    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
-      "this workspace")
-    : "all workspaces"
   const isActiveKnown =
     spend.reads.roster === "ready" && spend.reads.usage === "ready"
   // A figure with no read behind it: still coming, or not coming.
@@ -584,6 +658,7 @@ export function TeamHome({
               value={period}
               onChange={(next) => {
                 refreshClock()
+                rememberPeriod(next)
                 patch({ period: next })
               }}
             />
@@ -608,7 +683,8 @@ export function TeamHome({
       <ErrorBanner
         error={
           spend.error ??
-          (cut.value === "workspaces" ? byWorkspace.error : undefined)
+          (cut.value === "workspaces" ? byWorkspace.error : undefined) ??
+          (isTeam ? workspaces.error : undefined)
         }
       />
       <KpiStrip isEmpty={false} columns={5}>
@@ -768,95 +844,124 @@ export function TeamHome({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <h2 className="text-title">Where it went</h2>
-            {/* A segmented track holds four choices at most, and a phone
+            {/* A segmented track holds five choices at most, and a phone
               fits three at a larger text size. */}
-            {cuts.length > (isMobile ? 3 : 4) ? (
+            {offered.length > (isMobile ? 3 : 5) ? (
               <FilterSelect
                 ariaLabel="Break down by"
                 value={cut.value}
                 onChange={pickCut}
-                options={cuts}
+                options={offered}
               />
             ) : (
               <Segmented
                 label="Break down by"
                 size="md"
-                options={cuts}
-                value={shownCut ?? ""}
+                options={offered}
+                value={isCutHeld ? "" : (shownCut ?? "")}
                 onChange={pickCut}
               />
             )}
           </div>
         </div>
-        {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}
-        <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
-          {/* Loading in the fallback cut's shape until the roster says which
-              cut leads. */}
-          <DataTable
-            key={cut.value}
-            ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
-            columns={columns}
-            rows={isLoading || shownCut === undefined ? [] : visible}
-            getRowKey={(row) => row.id}
-            isLoading={isLoading || shownCut === undefined}
-            loadingRows={loadingRows}
-            emptyContent={
-              <EmptyMessage>
-                {isTableFailed
-                  ? "Could not load"
-                  : period === "6m"
-                    ? "Nothing was spent in this window."
-                    : "Nothing was spent in this window. Pick a longer one above."}
-              </EmptyMessage>
-            }
-            onRowAction={
-              canOpenRows
-                ? (key) => {
-                    const row = rows.find((one) => one.id === key)
-                    if (row?.filterKey) void open(row)
-                  }
-                : undefined
-            }
-            // A row that opens nothing (the rest, summed) keeps the arrow.
-            rowClassName={(row) =>
-              row.filterKey ? undefined : "cursor-default!"
-            }
-            mobileLayout="cards"
+        {isTeam && cut.value === "people" ? (
+          <WorkspaceDefaultLimit
+            key={workspaceId}
+            workspaces={(workspaces.data ?? []).filter(
+              (one) => !workspaceId || one.id === workspaceId,
+            )}
           />
-        </TableScrollFrame>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-sm">
-          {!isLoading && hidden > 0 ? (
-            <button
-              type="button"
-              onClick={() => setShowingAll(true)}
-              className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-            >
-              Show all {rows.length} {cut.plural}
-            </button>
-          ) : (
-            <span />
-          )}
-          <span className="text-muted">
-            {!canOpenRows
-              ? null
-              : cut.value === "workspaces"
-                ? "A row opens that workspace’s people."
-                : cut.value === "providers"
-                  ? "A row opens its requests."
-                  : "A row opens its sessions."}
-          </span>
-        </div>
+        ) : null}
+        {cut.value === "tasks" ? (
+          <ReceiptsBreakdown
+            filters={{
+              ...usageRange(window),
+              workspace_id: workspaceId || undefined,
+            }}
+            windowWords={windowWords(window)}
+          />
+        ) : (
+          <>
+            <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
+              {/* Loading in the fallback cut's shape until the roster says which
+              cut leads. */}
+              <DataTable
+                key={cut.value}
+                ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
+                columns={columns}
+                rows={
+                  isLoading || isCutHeld || shownCut === undefined
+                    ? []
+                    : visible
+                }
+                getRowKey={(row) => row.id}
+                isLoading={isLoading || isCutHeld || shownCut === undefined}
+                loadingRows={loadingRows}
+                emptyContent={
+                  <EmptyMessage>
+                    {isTableFailed
+                      ? "Could not load"
+                      : period === "6m"
+                        ? "Nothing was spent in this window."
+                        : "Nothing was spent in this window. Pick a longer one above."}
+                  </EmptyMessage>
+                }
+                onRowAction={
+                  canOpenRows
+                    ? (key) => {
+                        const row = rows.find((one) => one.id === key)
+                        if (row?.filterKey) void open(row)
+                      }
+                    : undefined
+                }
+                // A row that opens nothing (the rest, summed) keeps the arrow.
+                rowClassName={(row) =>
+                  row.filterKey ? undefined : "cursor-default!"
+                }
+                mobileLayout="cards"
+              />
+            </TableScrollFrame>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-sm">
+              {!isLoading && hidden > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowingAll(true)}
+                  className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+                >
+                  Show all {rows.length} {cut.plural}
+                </button>
+              ) : (
+                <span />
+              )}
+              <span className="text-muted">
+                {!canOpenRows
+                  ? null
+                  : cut.value === "workspaces"
+                    ? "A row opens that workspace’s people."
+                    : cut.value === "providers"
+                      ? "A row opens its requests."
+                      : "A row opens its sessions."}
+              </span>
+            </div>
+          </>
+        )}
         {isTeam || spend.isLoading || spend.reads.roster !== "ready" ? null : (
           <p className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-sm">
             <span className="text-muted">
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
             </span>
+            {/* People adds to the selected workspace, so the one this page is
+                narrowed to is selected first; with none selected, the
+                organization's own invitations are the way in. */}
             <Link
-              to="/organization/members"
+              to={selected ? "/people" : "/organization/members"}
+              onClick={() => {
+                if (workspaceId) select(workspaceId)
+              }}
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
-              Invite people
+              {selected ? "Add people" : "Invite people"}
             </Link>
           </p>
         )}

@@ -17,9 +17,14 @@ What it makes:
 - **Member.** A plain member of Acme: reads the catalog at Acme's rates,
   makes their own API keys, sees their own usage.
 
-Both Acme people are added to the roster, then claimed through signup and
-verified from the link the console mail transport writes to the gateway log,
-which is the path a real invitee walks with real mail.
+Both Acme people are invited and accept, then claim a password through signup
+and verify it, which is the path a real invitee walks.
+
+NOTE: No mail setting completes this seed today. The accept link is returned
+only where the deployment cannot mail it, while signup refuses outright where
+it cannot, so the two halves want opposite settings. Both want the same thing
+instead: a mail sink this script can read, and an accept step that reads the
+invitation out of it rather than out of the response.
 """
 
 from __future__ import annotations
@@ -108,20 +113,51 @@ def active_workspaces() -> list[str]:
     return [str(row["id"]) for row in rows or []]
 
 
-def add_member(email: str, role: str, workspaces: list[str]) -> None:
-    """Add to the active organization, and into its workspaces at the same rank.
+def member_status(email: str) -> str | None:
+    """The status of ``email``'s membership in the active organization, or None if it has none."""
+    status, payload = call("GET", "/v1/organizations/me/members?skip=0&limit=100")
+    must(status, payload, "listing members")
+    rows = payload["data"] if isinstance(payload, dict) and "data" in payload else payload
+    for row in rows or []:
+        if row.get("email") == email:
+            return str(row.get("status"))
+    return None
+
+
+def admit_member(email: str, role: str, workspaces: list[str]) -> None:
+    """Invite into the active organization and accept, landing in its workspaces at the same rank.
 
     An organization membership alone leaves a person with no workspace, and a
-    workspace is where a key, a usage row and the Models page live.
+    workspace is where a key, a usage row and the Models page live. The parked
+    workspace assignments are applied by the acceptance, so an invitation left
+    unaccepted leaves the person without one.
+
+    NOTE: The accept link comes back in the response only where this deployment
+    cannot mail it. A deployment that can mail it sends the invitation to a
+    mailbox this script cannot read, and the seed stops rather than report a
+    member it did not finish admitting. Signing up needs that same mail,
+    though, so see the module note: neither setting gets through both halves.
     """
+    held = member_status(email)
+    if held == "active":
+        return
+    if held is not None:
+        sys.exit(f"seed: {email} is already {held} here from an earlier run; re-run with --reset")
     body = {
         "email": email,
         "role": role,
         "workspace_assignments": [{"workspace_id": workspace_id, "role": role} for workspace_id in workspaces],
     }
-    status, payload = call("POST", "/v1/organizations/me/members", body)
-    # 409 is the address already on the roster from an earlier run.
-    must(status, payload, f"adding {email}", 201, 409)
+    status, payload = call("POST", "/v1/organizations/me/member-invitations", body)
+    must(status, payload, f"inviting {email}")
+    link = payload.get("accept_link") if isinstance(payload, dict) else None
+    if not link:
+        sys.exit(
+            f"seed: the invitation for {email} was mailed, so this script cannot accept it. "
+            "It needs a mail sink to read, which is the same thing the signup step needs."
+        )
+    accepted, result = call("POST", "/v1/invitations/accept", {"token": link.split("token=")[1]}, auth=False)
+    must(accepted, result, f"admitting {email}")
 
 
 def signup_and_verify(email: str) -> None:
@@ -167,8 +203,8 @@ def main() -> None:
     # the sign-in checks below would still call a success.
     must(*switch_to(acme), "switching to Acme")
     workspaces = active_workspaces()
-    add_member(ACME_ADMIN, "admin", workspaces)
-    add_member(ACME_MEMBER, "member", workspaces)
+    admit_member(ACME_ADMIN, "admin", workspaces)
+    admit_member(ACME_MEMBER, "member", workspaces)
     must(*switch_to(home), "switching back to the operator's own organization")
     for email in (ACME_ADMIN, ACME_MEMBER):
         signup_and_verify(email)

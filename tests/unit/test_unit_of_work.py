@@ -4,6 +4,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, cast
@@ -39,7 +40,7 @@ from gateway.models.tenancy import OAuthPendingState
 from gateway.models.tools import SandboxContainer
 from gateway.ports.code_execution_port import CodeExecutionPort
 from gateway.repositories.base_repository import BaseRepository
-from gateway.services.code_execution import SandboxContainerRegistry
+from gateway.services.code_execution import ContainerLease, SandboxContainerRegistry
 from gateway.services.files import SandboxFileBridge
 
 
@@ -401,7 +402,17 @@ async def test_a_sandbox_collaborator_joins_the_step_the_request_has_open(notes_
         commits = _count_commits(session)
         async with uow:
             await _write(session_for(uow), "request step")
-            await registry.release("otari_cntr_unknown")
+            now = datetime.now(UTC)
+            await registry.release(
+                ContainerLease(
+                    container_id="otari_cntr_unknown",
+                    provider="local",
+                    provider_session_id="session",
+                    expires_at=now,
+                    hard_expires_at=now,
+                    claimed_until=now,
+                )
+            )
             assert commits() == 0
             assert await _committed_bodies() == []
 

@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness } from "@/client"
 import { useAuth } from "@/features/auth/AuthContext"
 import { Login } from "@/features/auth/Login"
+import { rememberSignInAddress } from "@/features/auth/signInAddress"
 import {
   readSignInReason,
   rememberSignInReason,
 } from "@/features/auth/signInReason"
+import { readReturnTo, rememberReturnTo } from "@/features/auth/signupReturn"
 import { API_ROOT } from "@/shared/api/client"
+import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
@@ -269,7 +272,7 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // Signup still stands: a member an admin added by address claims it here.
+    // Signup still stands: a member an organization invited claims it here.
     // Asserted before Help opens, because the open popover is a dialog and
     // takes the rest of the page out of the accessibility tree behind it.
     expect(
@@ -284,10 +287,6 @@ describe("Login", () => {
     expect(screen.queryByRole("link", { name: /verification link/ })).toBeNull()
   })
 
-  // otari-ai#2100. A deployment publishes both typed credentials whenever a
-  // member holds a password on one its operator never claimed, and the screen
-  // used to render the pair as either/or: the master-key box, and nowhere to
-  // put the password that would have worked.
   it("shows the password form when both typed credentials are published", () => {
     render(
       <Mounted signInMethods={["master_key", "password"]}>
@@ -486,8 +485,6 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // The master-key box is gone, per otari-ai#1716: presenting it here would
-    // ask for the one credential this deployment's sign-in no longer takes.
     expect(screen.queryByLabelText("Master key")).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText("Email"), "operator@example.com")
@@ -931,7 +928,7 @@ describe("Login", () => {
     expect(fetchMock).toHaveBeenCalled()
   })
 
-  it("refuses a new credential while a prior sign-out's revocation is still in flight (#557)", async () => {
+  it("refuses a new credential while a prior sign-out's revocation is still in flight", async () => {
     window.localStorage.setItem("otari.dashboard.hasSession", "1")
 
     let resolveDelete!: () => void
@@ -1041,8 +1038,6 @@ describe("the telemetry the sign-in screen records", () => {
   })
 
   it("separates a password sign-in from a master-key one", async () => {
-    // The two credentials a deployment can offer are one funnel with two paths,
-    // and a claim (otari#649) moves every later sign-in from one to the other.
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonResponse({ expires_at: "2026-07-30T00:00:00Z" }),
     )
@@ -1284,10 +1279,6 @@ describe("Login with a passkey", () => {
   }
 
   it("blocks a password sign-in while a ceremony is still open", async () => {
-    // The system sheet covers the page but the form behind it is still live and
-    // Enter still submits, so without a guard a passkey and a password sign-in
-    // race and whichever cookie lands second wins. The same hazard the
-    // sign-out guard exists for (#557), arriving from the other direction.
     let releaseCeremony: (value: unknown) => void = () => {}
     const get = vi.fn(
       () =>
@@ -1724,18 +1715,6 @@ describe("Login with a passkey", () => {
     })
 
     it("does not let a password submit while an OAuth redirect is still in flight", async () => {
-      // The same hazard the passkey guard exists for (#557, from the other
-      // direction), and worse here: an OAuth attempt ends by leaving the page,
-      // so a password accepted meanwhile mints a session the provider's
-      // callback then replaces with a session for whichever identity that
-      // account resolves to.
-      //
-      // This pins the pair, not either half. The disabled submit button is what
-      // actually stops the Enter below, since a browser will not submit a form
-      // whose submit control is disabled; `submit()`'s own `pendingProvider`
-      // check is belt-and-braces for a submit that does not go through the
-      // button. Reverting one still passes here, which is worth knowing before
-      // reading a green run as proof of the guard alone.
       const assign = stubNavigation()
       let releaseAuthorize: (value: Response) => void = () => {}
       const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -1986,5 +1965,156 @@ describe("Login, provider first", () => {
     expect(
       screen.queryByRole("button", { name: "Sign in with your company (SSO)" }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("Login, opened on an app approval", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&state=abc123"
+
+  // The screen asks the public app endpoint for the name the consent page will
+  // show, and the sign-in itself posts elsewhere, so the stand-in answers by
+  // path. `null` stands for a gateway that does not know this client at all.
+  function answerNetwork(appName: string | null) {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/oauth/apps/clients")) {
+        return appName === null
+          ? new Response(JSON.stringify({ detail: "Unknown app" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            })
+          : jsonResponse({ name: appName })
+      }
+      return jsonResponse({ expires_at: "2026-07-30T00:00:00Z" })
+    })
+  }
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", APPROVAL)
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/")
+    vi.restoreAllMocks()
+  })
+
+  it("says which app the sign-in is for", async () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      await screen.findByText("Sign in to approve Otari CLI."),
+    ).toBeInTheDocument()
+  })
+
+  it("still says what is happening where the gateway does not know the app", async () => {
+    const fetchMock = answerNetwork(null)
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(screen.getByText("Sign in to approve this app.")).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("hands the approval to sign-up, so a new account finishes where it started", () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute(
+      "href",
+      `/signup?returnTo=${encodeURIComponent(APPROVAL)}`,
+    )
+  })
+
+  it("sends an invitee to sign-up with their address and the way back", () => {
+    // The sign-in screen renders at the invitation's own URL, so "create an
+    // account" has to come back here. The token rides in the fragment and must
+    // not reach the query, which a browser does send.
+    window.history.replaceState(null, "", "/accept-invitation#token=shared.abc")
+    rememberSignInAddress("ada@example.com")
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    const href = screen
+      .getByRole("link", { name: /Create an account/ })
+      .getAttribute("href")
+    expect(href).toContain(
+      `returnTo=${encodeURIComponent("/accept-invitation")}`,
+    )
+    expect(href).toContain(`email=${encodeURIComponent("ada@example.com")}`)
+    expect(href).not.toContain("token")
+  })
+
+  it("leaves a plain sign-in on the plain sign-up page", () => {
+    window.history.replaceState(null, "", "/")
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute("href", "/signup")
+    expect(screen.getByText("One account for every model.")).toBeInTheDocument()
+  })
+})
+
+describe("Login, after an abandoned sign-up", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&state=abc123"
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/")
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("lands a later normal sign-in on the home page, not the abandoned approval", async () => {
+    // The visitor started signing up for an approval and never confirmed the
+    // address. The page they were going to must not decide where this
+    // unrelated sign-in ends.
+    rememberReturnTo(`/signup?returnTo=${encodeURIComponent(APPROVAL)}`)
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ expires_at: "2026-07-30T00:00:00Z" }),
+    )
+    const user = userEvent.setup()
+    render(
+      <Mounted signInMethods={["password"]}>
+        <Harness />
+      </Mounted>,
+    )
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Sign in" }))
+
+    expect(await screen.findByText("SIGNED IN")).toBeInTheDocument()
+    expect(currentRoute()).toBe("/")
+    expect(readReturnTo()).toBe("")
   })
 })

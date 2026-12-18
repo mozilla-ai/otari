@@ -5,8 +5,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlmodel import SQLModel, col
 
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
@@ -14,6 +15,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.email_domains import blocklist_entry
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
+    OAuthAccountSignsInAnotherWayError,
     OAuthEmailNotVerifiedError,
     OAuthIdentityLinkConflictError,
     OAuthIdentityUnknownError,
@@ -59,6 +61,7 @@ from gateway.services.tenancy import (
     forget_unproven_access,
 )
 from gateway.services.tenancy.provisioning_service import DEFAULT_WORKSPACE_NAME
+from gateway.types.client_origin import ClientOrigin
 
 from .tenancy_helpers import (
     create_member,
@@ -723,6 +726,37 @@ async def test_any_policy_that_reports_a_new_account_is_held_to_the_published_te
     assert signed_in.account.terms_accepted_at is not None
 
 
+@pytest.mark.parametrize(
+    ("new_account", "ip_consent", "expected"),
+    [
+        (True, True, ("203.0.113.9", "FR")),
+        (False, True, ("203.0.113.9", "FR")),
+        (True, False, (None, None)),
+    ],
+    ids=["new-account", "existing-account", "no-consent"],
+)
+async def test_a_sign_in_records_its_origin_only_with_ip_consent(
+    async_db: AsyncSession, new_account: bool, ip_consent: bool, expected: tuple[str | None, str | None]
+) -> None:
+    organization = await create_organization(async_db, slug="acme")
+    account = await UserRepository(async_db).create_local_identity(
+        email="ada@example.com", full_name="Ada", active_organization_id=organization.id
+    )
+    await async_db.commit()
+    service = _service_with(async_db, UnitOfWork(async_db), _ReturnsAccount(account, new_account=new_account))
+
+    signed_in = await service.sign_in_with_oauth(
+        _verified("google", "ada@example.com"),
+        ip_consent=ip_consent,
+        origin=ClientOrigin(client_ip="203.0.113.9", country="FR"),
+    )
+
+    await async_db.refresh(signed_in.account)
+    assert (signed_in.account.consent_ip, signed_in.account.consent_country) == expected
+    assert (signed_in.account.ip_consented_at is not None) is ip_consent
+    assert (signed_in.account.signup_ip, signed_in.account.signup_country) == (None, None)
+
+
 async def _squatted(db: AsyncSession, email: str) -> User:
     """An address a stranger signed up with under open signup and never verified."""
     registration = await OrganizationService(db, **membership_writes(db)).provision_signup_tenancy(
@@ -752,60 +786,45 @@ async def _organization_name(db: AsyncSession, organization_id: object) -> str:
     return organization.name
 
 
-async def test_taking_back_a_squatted_address_drops_the_strangers_name_and_renames_their_organization(
+async def test_a_provider_does_not_take_over_the_account_a_squatter_holds(
     async_db: AsyncSession,
 ) -> None:
+    """Asserting an address is not a way into the account that holds it, whoever set that account up.
+
+    The squatter cannot sign in either, because the address is unverified. The address's owner takes
+    the account back through a password reset, which the mailbox answers for, rather than through a
+    provider that only reports the address.
+    """
     squatted = await _squatted(async_db, "ada@example.com")
     organization_id = squatted.default_organization_id
+
+    with pytest.raises(OAuthAccountSignsInAnotherWayError):
+        await _service(async_db, open_signup=True).sign_in_with_oauth(
+            _named("google", "ada@example.com", "Ada Lovelace")
+        )
+
+    # The refusal rolled back, which expired the account the fixture holds.
+    await async_db.refresh(squatted)
+    assert squatted.full_name == "Mallory Squat"
+    assert squatted.hashed_password is not None
+    assert squatted.oauth_provider is None
     assert await _organization_name(async_db, organization_id) == "Mallory Squat's organization"
-
-    signed_in = await _service(async_db, open_signup=True).sign_in_with_oauth(
-        _named("google", "ada@example.com", "Ada Lovelace")
-    )
-
-    assert signed_in.active_organization_id == organization_id
-    assert signed_in.account.full_name == "Ada Lovelace"
-    assert signed_in.account.hashed_password is None
-    assert await _organization_name(async_db, organization_id) == "Ada Lovelace's organization"
-
-
-async def test_taking_back_a_squatted_address_names_the_organization_from_the_address_without_a_provider_name(
-    async_db: AsyncSession,
-) -> None:
-    squatted = await _squatted(async_db, "ada@example.com")
-
-    signed_in = await _service(async_db, open_signup=True).sign_in_with_oauth(_named("google", "ada@example.com", None))
-
-    assert signed_in.account.full_name is None
-    assert await _organization_name(async_db, squatted.default_organization_id) == "ada's organization"
-
-
-async def test_taking_back_a_squatted_address_keeps_the_name_of_an_organization_someone_else_belongs_to(
-    async_db: AsyncSession,
-) -> None:
-    squatted = await _squatted(async_db, "ada@example.com")
-    organization = await async_db.get(Organization, squatted.default_organization_id)
-    assert organization is not None
-    await create_member(async_db, organization, role="member", full_name="Grace")
-    await async_db.commit()
-
-    signed_in = await _service(async_db, open_signup=True).sign_in_with_oauth(
-        _named("google", "ada@example.com", "Ada Lovelace")
-    )
-
-    assert signed_in.account.full_name == "Ada Lovelace"
-    assert await _organization_name(async_db, organization.id) == "Mallory Squat's organization"
 
 
 async def _former_member(db: AsyncSession, email: str, *, proved: bool) -> tuple[User, Organization]:
-    """An account an organization added and then removed, whose address its owner proved, or did not."""
+    """An account an organization added and then removed, which signs in with a provider.
+
+    It names the provider and holds no link row, which is how a sign-in made before the provider's own
+    id for the person was stored left an account, and is the one shape a sign-in with no link row may
+    reach on an account somebody already holds.
+    """
     organization = await create_organization(db, slug="acme")
     account = await UserRepository(db).create_local_identity(
         email=email, full_name="Ada", active_organization_id=organization.id
     )
     account.email_verified_at = datetime.now(UTC)
     account.email_proven_at = account.email_verified_at if proved else None
-    account.hashed_password = "member-hash"  # pragma: allowlist secret
+    account.oauth_provider = "google"
     db.add(account)
     await OrganizationMemberRepository(db).create_membership(
         organization_id=organization.id, user_id=account.id, role="member", status="suspended"
@@ -851,3 +870,23 @@ async def test_a_proven_address_that_lost_its_last_membership_signs_in_to_no_org
     assert signed_in.account.full_name == "Ada"
     # The row says what the response says: the sign-in reached no organization, so it names none.
     assert signed_in.account.active_organization_id is None
+
+
+async def test_a_reset_token_read_can_replace_what_the_session_already_loaded(
+    async_db: AsyncSession, db_session: Session
+) -> None:
+    """The read a reset makes under the row lock, which has to see a signup that committed meanwhile."""
+    token_hash = "a" * 64
+    async_db.add(User(email="ada@example.com", password_reset_token_hash=token_hash))
+    await async_db.commit()
+    users = UserRepository(async_db)
+    loaded = await users.get_by_reset_token_hash(token_hash)
+    assert loaded is not None
+
+    db_session.execute(text("UPDATE \"user\" SET signup_country = 'DE' WHERE email = 'ada@example.com'"))
+    db_session.commit()
+
+    assert (await users.get_by_reset_token_hash(token_hash)) is loaded
+    assert loaded.signup_country is None
+    await users.get_by_reset_token_hash(token_hash, populate_existing=True)
+    assert loaded.signup_country == "DE"

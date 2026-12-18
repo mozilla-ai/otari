@@ -55,7 +55,7 @@ def membership_writes(db: AsyncSession) -> MembershipWrites:
 NO_TERMS = InvitationClaimSettings(terms_url=None)
 
 # No invitation mail limit, for a test that is not about it.
-NO_MAIL_LIMIT = InvitationMailLimit(None, per_organization=None, per_address=None)
+NO_MAIL_LIMIT = InvitationMailLimit(None, per_address=None)
 
 
 class _NoBlockedAddresses:
@@ -125,10 +125,12 @@ async def create_member(
     *,
     role: str,
     full_name: str,
+    email: str | None = None,
 ) -> User:
     user = await UserRepository(db).create_local_identity(
         full_name=full_name,
         active_organization_id=organization.id,
+        email=email,
     )
     await OrganizationMemberRepository(db).create_membership(
         organization_id=organization.id,

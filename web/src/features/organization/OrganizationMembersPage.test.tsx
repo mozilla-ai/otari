@@ -3,7 +3,6 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import type {
   Budget,
   DeploymentBootstrap,
@@ -12,11 +11,13 @@ import type {
   ScopedBudget,
   User,
   Workspace,
+  WorkspaceBudgetDefault,
   WorkspaceMember,
 } from "@/client"
 import { OrganizationMembersPage } from "@/features/organization/OrganizationMembersPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   bootstrap,
   budget,
@@ -25,6 +26,7 @@ import {
   scopedBudget,
   user,
   workspace,
+  workspaceBudgetDefault,
   workspaceMember,
 } from "@/tests/fixtures"
 import {
@@ -33,6 +35,7 @@ import {
   pressRowAction,
 } from "@/tests/rowMenu"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { ENDED_REASONS } from "./roles"
 
 interface Request {
   url: string
@@ -66,6 +69,16 @@ function mockApi(opts: {
   // each", which the editor writes to.
   workspaceMembers?: Record<string, WorkspaceMember[]>
   scopedBudgets?: ScopedBudget[]
+  // What each workspace hands a new member, keyed by workspace id. A join
+  // materializes a ceiling under each, as the server's budget listener does.
+  workspaceDefaults?: Record<string, WorkspaceBudgetDefault[]>
+  // Held until resolved, so a test can open the editor before the defaults land.
+  defaultsGate?: Promise<void>
+  // A returning member's ceiling, keyed by workspace id: a join gives it back
+  // in place of the default, as the server keeps the membership's ceilings.
+  keptCeilings?: Record<string, string>
+  // Workspaces whose default fails to read.
+  defaultsFailFor?: string[]
   // The editor picks a budget rather than typing an amount, so the list has to
   // be served for the picker to have anything in it.
   budgets?: Budget[]
@@ -75,6 +88,9 @@ function mockApi(opts: {
   // What a tenant's picker offers instead: the organization's own budgets. Its
   // ceilings are `scopedBudgets`, read through the organization's surface.
   organizationBudgets?: Budget[]
+  // The other view of the member list: the memberships that grant nothing. The
+  // two views are exclusive, as the route's are, so a row belongs to one list.
+  endedMembers?: OrganizationMember[]
 }) {
   const context = opts.context ?? organizationContext()
   const members = opts.members ?? [organizationMember()]
@@ -82,6 +98,7 @@ function mockApi(opts: {
   const users = opts.users ?? []
   const workspaceMembers = opts.workspaceMembers ?? {}
   const scopedBudgets = opts.scopedBudgets ?? []
+  const workspaceDefaults = opts.workspaceDefaults ?? {}
   const budgetList = opts.budgets ?? []
   const catalogModels = (opts.models ?? []).map((id) => ({
     id,
@@ -89,12 +106,9 @@ function mockApi(opts: {
     owned_by: id.split(":")[0],
   }))
   const organizationBudgets = opts.organizationBudgets ?? []
+  const endedMembers = opts.endedMembers ?? []
   const requests: Request[] = []
 
-  // The join the gateway does now (otari#1381), so a test still describes the
-  // world in its parts: which workspaces exist, who is in them, what each
-  // membership is capped at, and what the gateway identity behind a member has
-  // spent. The page reads the result off the row rather than assembling it.
   const ceilingFor = (membershipId: string) =>
     scopedBudgets.find(
       (budget) =>
@@ -171,11 +185,54 @@ function mockApi(opts: {
         method === "DELETE" ? 204 : 200,
       )
     }
+    if (url.includes("/member-budget-policies")) {
+      if (opts.defaultsGate) await opts.defaultsGate
+      const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
+      if (opts.defaultsFailFor?.includes(id)) {
+        return jsonResponse({ detail: "unavailable" }, 500)
+      }
+      const rows = workspaceDefaults[id] ?? []
+      return jsonResponse({ data: rows, count: rows.length })
+    }
     if (url.includes("/members") && url.includes(`${API_ROOT}/workspaces/`)) {
       const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
       const roster = workspaceMembers[id] ?? []
       if (method === "GET") {
         return jsonResponse({ data: roster, count: roster.length })
+      }
+      if (method === "POST" && opts.workspaceDefaults) {
+        const userId = url.split("/members/")[1]?.split("?")[0] ?? ""
+        const joinedRow = workspaceMember({
+          id: `joined-${id}`,
+          workspace_id: id,
+          user_id: userId,
+          role: "member",
+        })
+        workspaceMembers[id] = [...roster, joinedRow]
+        const kept = opts.keptCeilings?.[id]
+        if (kept && !workspaceDefaults[id]?.length) {
+          scopedBudgets.push(
+            scopedBudget({
+              id: `kept-${id}`,
+              scope_type: "workspace_member",
+              scope_id: joinedRow.id,
+              provider_key_id: null,
+              budget_id: kept,
+            }),
+          )
+        }
+        for (const fallback of workspaceDefaults[id] ?? []) {
+          scopedBudgets.push(
+            scopedBudget({
+              id: kept ? `kept-${id}` : `materialized-${fallback.id}`,
+              scope_type: "workspace_member",
+              scope_id: joinedRow.id,
+              provider_key_id: fallback.provider_key_id,
+              budget_id: kept ?? fallback.budget_id,
+            }),
+          )
+        }
+        return jsonResponse(joinedRow, 201)
       }
       return jsonResponse(roster[0] ?? {})
     }
@@ -192,21 +249,14 @@ function mockApi(opts: {
     if (url.includes(`${API_ROOT}/organizations/me/member-invitations`)) {
       if (method === "POST") {
         return jsonResponse(
-          opts.inviteResult ?? {
-            invitation_id: "invitation-1",
-            organization_member_id: "invited-membership",
-            email: "new@example.com",
-            role: "member",
-            status: "invited",
-            mail_sent: false,
-            accept_link: "/#/accept-invitation?token=abc123",
-            expires_at: "2026-01-08T00:00:00+00:00",
-            created_at: "2026-01-01T00:00:00+00:00",
-          },
+          opts.inviteResult ??
+            issuedInvitation("new@example.com", {
+              acceptLink: "/#/accept-invitation?token=abc123",
+            }),
           201,
         )
       }
-      return jsonResponse({ message: "Invitation revoked" })
+      return new Response(null, { status: 204 })
     }
     if (url.includes(`${API_ROOT}/organizations/me/budgets`)) {
       return jsonResponse({
@@ -223,16 +273,25 @@ function mockApi(opts: {
       }
       return jsonResponse(scopedBudgets[0] ?? {}, method === "POST" ? 201 : 200)
     }
+    if (url.includes("/restore")) {
+      return jsonResponse(endedMembers[0] ?? members[0])
+    }
     if (url.includes(`${API_ROOT}/organizations/me/members`)) {
       if (method === "GET") {
-        // The window, like the route: a test that ignored it could not tell a
-        // paged read from a read of everything.
+        // The window and the view, like the route: a test that ignored either
+        // could not tell a paged read from a read of everything, nor one view of
+        // the list from another. The reason filters as the server filters, so a
+        // test puts every ended row in one list and presses the tab it wants.
         const params = new URL(url, "http://localhost").searchParams
         const skip = Number(params.get("skip") ?? 0)
         const limit = Number(params.get("limit") ?? 100)
+        const reason = params.get("ended")
+        const listed = reason
+          ? endedMembers.filter((one) => one.ended_reason === reason)
+          : members
         return jsonResponse({
-          data: members.slice(skip, skip + limit).map(joined),
-          count: members.length,
+          data: listed.slice(skip, skip + limit).map(joined),
+          count: listed.length,
         })
       }
       if (method === "POST") {
@@ -258,9 +317,32 @@ function renderPage(
   })
   return render(
     <DeploymentProvider value={bootstrap(bootstrapOverrides)}>
-      <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <ToastProvider>{ui}</ToastProvider>
+      </QueryClientProvider>
     </DeploymentProvider>,
   )
+}
+
+/** One issued invitation. A link comes back only where no message can be sent. */
+function issuedInvitation(
+  email: string,
+  { acceptLink = null }: { acceptLink?: string | null } = {},
+) {
+  return {
+    email,
+    accept_link: acceptLink,
+    invitation: {
+      id: "invitation-1",
+      email,
+      role: "member",
+      state: "pending",
+      created_at: "2026-01-01T00:00:00+00:00",
+      expires_at: "2026-01-08T00:00:00+00:00",
+      resend: { available_at: null, refusal: null },
+      workspaces: [],
+    },
+  }
 }
 
 const OWNER = organizationMember({
@@ -300,7 +382,9 @@ describe("OrganizationMembersPage", () => {
 
     expect(await screen.findByText("Analyst")).toBeInTheDocument()
     expect(screen.getByText("analyst@example.com")).toBeInTheDocument()
-    expect(selectTrigger("Role for Analyst")).toHaveTextContent("Member")
+    expect(selectTrigger("Organization role for Analyst")).toHaveTextContent(
+      "Member",
+    )
   })
 
   it("changes a member's role through the membership endpoint", async () => {
@@ -309,13 +393,196 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pickOption(user, "Role for Analyst", "Admin")
+    await pickOption(user, "Organization role for Analyst", "Viewer")
 
     const patch = requests.find((request) => request.method === "PATCH")
     expect(patch?.url).toContain(
       `${API_ROOT}/organizations/me/members/analyst-membership`,
     )
-    expect(patch?.body).toEqual({ role: "admin" })
+    expect(patch?.body).toEqual({ role: "viewer" })
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  })
+
+  it("asks before making someone an organization admin", async () => {
+    const requests = mockApi({ members: [OWNER, ANALYST] })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pickOption(user, "Organization role for Analyst", "Admin")
+
+    const confirm = await screen.findByRole("alertdialog")
+    expect(confirm).toHaveTextContent("Make Analyst an organization admin?")
+    expect(confirm).toHaveTextContent(/members of every workspace/)
+    expect(requests.some((request) => request.method === "PATCH")).toBe(false)
+
+    await user.click(
+      within(confirm).getByRole("button", { name: "Make admin" }),
+    )
+    await waitFor(() =>
+      expect(
+        requests.find((request) => request.method === "PATCH")?.body,
+      ).toEqual({ role: "admin" }),
+    )
+  })
+
+  it("leaves the role alone when the promotion is cancelled", async () => {
+    const requests = mockApi({ members: [OWNER, ANALYST] })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pickOption(user, "Organization role for Analyst", "Owner")
+    const confirm = await screen.findByRole("alertdialog")
+    expect(confirm).toHaveTextContent("Make Analyst an organization owner?")
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    )
+    expect(requests.some((request) => request.method === "PATCH")).toBe(false)
+    expect(selectTrigger("Organization role for Analyst")).toHaveTextContent(
+      "Member",
+    )
+  })
+
+  describe("taking the admin role away", () => {
+    const ADMIN = organizationMember({
+      ...ANALYST,
+      role: "admin",
+    })
+    const RESEARCH = workspace({ id: SECOND, name: "Research" })
+    const DESIGN = workspace({
+      id: "77777777-7777-7777-7777-777777777777",
+      name: "Design",
+    })
+    const inResearch = (role: "member" | "viewer" = "member") => ({
+      [SECOND]: [
+        workspaceMember({
+          id: "membership-1",
+          workspace_id: SECOND,
+          user_id: ADMIN.user_id as string,
+          role,
+        }),
+      ],
+    })
+
+    async function demote(
+      opts: Parameters<typeof mockApi>[0],
+      role: "Member" | "Viewer",
+    ) {
+      const requests = mockApi({
+        members: [OWNER, ADMIN],
+        workspaces: [RESEARCH, DESIGN],
+        workspaceMembers: inResearch(),
+        ...opts,
+      })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+      await screen.findByText("Analyst")
+      await pickOption(actor, "Organization role for Analyst", role)
+      return { requests, actor }
+    }
+    const isPatched = (requests: Request[]) =>
+      requests.some((request) => request.method === "PATCH")
+
+    it("names the workspaces they lose and the keys that stay off, before saving", async () => {
+      const { requests, actor } = await demote({}, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      expect(confirm).toHaveTextContent("Make Analyst an organization member?")
+      await waitFor(() =>
+        expect(confirm).toHaveTextContent(
+          "They will lose access to Design. Any API keys they have there will stop working. Restoring the Admin role will not turn those keys back on.",
+        ),
+      )
+      expect(confirm).not.toHaveTextContent("Research")
+      expect(isPatched(requests)).toBe(false)
+
+      await actor.click(
+        within(confirm).getByRole("button", { name: "Make member" }),
+      )
+      await waitFor(() =>
+        expect(
+          requests.find((request) => request.method === "PATCH")?.body,
+        ).toEqual({ role: "member" }),
+      )
+      // Budget defaults are the editor's read, not this confirmation's.
+      expect(
+        requests.some(({ url }) => url.includes("member-budget-policies")),
+      ).toBe(false)
+    })
+
+    it("leaves the role alone when it is cancelled", async () => {
+      const { requests, actor } = await demote({}, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      await actor.click(within(confirm).getByRole("button", { name: "Cancel" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      expect(isPatched(requests)).toBe(false)
+    })
+
+    it("says a viewer's own keys stop where they were added too, and can come back", async () => {
+      await demote({}, "Viewer")
+      const confirm = await screen.findByRole("alertdialog")
+      await waitFor(() =>
+        expect(confirm).toHaveTextContent(
+          "Any API keys they created for themselves in Research will stop working. They can turn those keys back on if they get a higher role again.",
+        ),
+      )
+      expect(confirm).toHaveTextContent("They will lose access to Design")
+    })
+
+    it("reads the workspaces and the roster again rather than trusting what it has", async () => {
+      const { requests } = await demote({}, "Member")
+      await waitFor(() =>
+        expect(
+          requests.filter(({ url }) =>
+            url.includes("/organizations/me/members?"),
+          ),
+        ).toHaveLength(2),
+      )
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+        "They will lose access to Design",
+      )
+    })
+
+    it("holds the change until it can name what they lose", async () => {
+      let answer = () => {}
+      const workspacesGate = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      await demote({ workspacesGate }, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      expect(confirm).toHaveTextContent("Checking which workspaces they lose…")
+      expect(
+        within(confirm).getByRole("button", { name: "Make member" }),
+      ).toBeDisabled()
+      answer()
+      await waitFor(() =>
+        expect(
+          within(confirm).getByRole("button", { name: "Make member" }),
+        ).toBeEnabled(),
+      )
+    })
+  })
+
+  it("does not offer an admin Owner in a member's role picker", async () => {
+    mockApi({
+      context: organizationContext({ role: "admin" }),
+      members: [OWNER, ANALYST],
+    })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await user.click(selectTrigger("Organization role for Analyst"))
+    const listbox = await screen.findByRole("listbox")
+    expect(
+      within(listbox)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Admin", "Member", "Viewer"])
   })
 
   it("locks the last active owner's membership rather than letting it be cleared", async () => {
@@ -332,7 +599,7 @@ describe("OrganizationMembersPage", () => {
     // would reach.
     expect(
       within(owner).getByLabelText(
-        /Role for Operator \(This is the last active owner/,
+        /Organization role for Operator \(This is the last active owner/,
       ),
     ).toBeDisabled()
     expect(await getRowMenuItem(user, /^Remove…/, owner)).toHaveAttribute(
@@ -391,7 +658,7 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     await user.type(screen.getByLabelText("Email addresses"), "ada@example.com")
-    await pickOption(user, "Role", "Admin")
+    await pickOption(user, "Organization role", "Admin")
     // Ticked by default, since a member in no workspace can reach nothing.
     expect(await screen.findByLabelText("Production")).toBeChecked()
     await user.click(
@@ -411,6 +678,29 @@ describe("OrganizationMembersPage", () => {
     })
   })
 
+  it("tells who invites an admin to no workspace that they will be in every one", async () => {
+    mockApi({
+      members: [OWNER],
+      workspaces: [workspace({ id: "ws-1", name: "Production" })],
+    })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Invite member" }),
+    )
+    await user.click(await screen.findByLabelText("Production"))
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(/no workspace, and will see nothing/)
+
+    await pickOption(user, "Organization role", "Admin")
+    expect(dialog).toHaveTextContent(/will be a member of every workspace/)
+    expect(dialog).not.toHaveTextContent(/will see nothing/)
+
+    await user.click(screen.getByLabelText("Production"))
+    expect(dialog).toHaveTextContent(/will be a member of every workspace/)
+  })
+
   it("never offers an admin Owner, which only an owner may grant", async () => {
     mockApi({
       context: organizationContext({ role: "admin" }),
@@ -423,7 +713,9 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: /Role/ }),
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /Organization role/,
+      }),
     )
     const listbox = await screen.findByRole("listbox")
     expect(
@@ -445,7 +737,7 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     await user.type(screen.getByLabelText("Email addresses"), "ada@example.com")
-    await pickOption(user, "Role", "Viewer")
+    await pickOption(user, "Organization role", "Viewer")
     expect(await screen.findByLabelText("Production")).toBeChecked()
     await user.click(
       within(screen.getByRole("dialog")).getByRole("button", {
@@ -591,7 +883,7 @@ describe("OrganizationMembersPage", () => {
     const analyst = rowFor("Analyst")
     expect(
       within(analyst).getByLabelText(
-        /Role for Analyst \(Only organization owners and admins/,
+        /Organization role for Analyst \(Only organization owners and admins/,
       ),
     ).toBeDisabled()
     expect(await getRowMenuItem(user, /^Remove…/, analyst)).toHaveAttribute(
@@ -656,7 +948,7 @@ describe("OrganizationMembersPage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Invite member" }),
     )
-    await pickOption(user, "Role", "Admin")
+    await pickOption(user, "Organization role", "Admin")
 
     // Through Cancel: in jsdom focus lands on `<body>` after picking from a
     // `Select`, so a keystroke reaches nothing.
@@ -721,12 +1013,10 @@ describe("OrganizationMembersPage", () => {
       role: "member",
     })
 
-    // mail_sent is false in the mocked response, which with a transport
-    // configured means the send itself failed. The dialog says the email did
-    // not go out rather than claiming it did, and the link the server left
-    // relative is made absolute so it can be pasted anywhere.
+    // A link comes back only where no message can reach the invitee. The server
+    // leaves it relative, and the dialog makes it absolute so it can be pasted.
     expect(
-      await screen.findByText(/Otari did not send the email/),
+      await screen.findByText(/cannot send the invitation/),
     ).toBeInTheDocument()
     expect(
       screen.getByText(
@@ -735,23 +1025,10 @@ describe("OrganizationMembersPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("confirms the send, and offers no link, when the email went out", async () => {
-    // A delivered link goes to the invitee's mailbox alone, so the server
-    // returns none. The acknowledgement is one way out of two here, since a
-    // delivered invitation leaves nothing behind that only this dialog holds.
+  it("closes without a dialog where the deployment sends the invitation itself", async () => {
     mockApi({
       members: [OWNER],
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "ada@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: true,
-        accept_link: null,
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
+      inviteResult: issuedInvitation("ada@example.com"),
     })
     const user = userEvent.setup()
     renderPage(<OrganizationMembersPage />, { mail: "delivers" })
@@ -766,93 +1043,30 @@ describe("OrganizationMembersPage", () => {
       }),
     )
 
-    const sent = await screen.findByText(
-      /An email with an accept link was sent/,
-    )
-    expect(within(sent).getByText("ada@example.com")).toBeInTheDocument()
-    expect(screen.queryByText(/Otari did not send the email/)).toBeNull()
-    expect(screen.queryByText(/#\/accept-invitation/)).toBeNull()
-
-    const dialog = screen.getByRole("dialog")
-    expect(
-      within(dialog).getByRole("heading", { name: "Invitation" }),
-    ).toBeInTheDocument()
-    expect(
-      within(dialog).getByRole("button", { name: "Done" }),
-    ).toBeInTheDocument()
-    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull()
-
-    await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  })
-
-  it("says the invitee finds the invitation by signing in when no link comes back", async () => {
-    // Where anyone can create an organization, the server returns an unsent
-    // link to an operator alone, since opening it accepts for the invitee. A
-    // failed send to a non-operator's invitee therefore leaves nothing to share.
-    mockApi({
-      members: [OWNER],
-      context: organizationContext({ deployment_operator: false }),
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "ada@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: false,
-        accept_link: null,
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
-    })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />, {
-      mail: "delivers",
-      open_signup: true,
-    })
-
-    await user.click(
-      await screen.findByRole("button", { name: "Invite member" }),
-    )
-    await user.type(screen.getByLabelText("Email addresses"), "ada@example.com")
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Invite member",
-      }),
-    )
-
-    expect(
-      await screen.findByText(/will find the invitation once they/),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/Share this link/)).toBeNull()
     expect(screen.queryByText(/#\/accept-invitation/)).toBeNull()
-
-    // Nothing is shown only here, so the dialog dismisses like any other.
-    await user.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(await screen.findByText("Invitation sent")).toBeInTheDocument()
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument()
   })
 
   it("invites several addresses in one call and reports each one", async () => {
-    const invitation = (email: string, mailSent: boolean) => ({
-      invitation_id: `invitation-${email}`,
-      organization_member_id: `membership-${email}`,
-      email,
-      role: "member",
-      status: "invited",
-      mail_sent: mailSent,
-      accept_link: mailSent ? null : `/#/accept-invitation?token=${email}`,
-      expires_at: "2026-01-08T00:00:00+00:00",
-      created_at: "2026-01-01T00:00:00+00:00",
-    })
     const requests = mockApi({
       members: [OWNER],
       workspaces: [workspace({ id: "ws-1", name: "Production" })],
       bulkInviteResult: {
-        invited: [
-          invitation("ada@example.com", true),
-          invitation("bob@example.com", false),
+        issued: [
+          issuedInvitation("ada@example.com"),
+          issuedInvitation("bob@example.com", {
+            acceptLink: "/#/accept-invitation?token=bob@example.com",
+          }),
         ],
-        failed: [{ email: "taken@example.com", detail: "Already a member" }],
+        refused: [
+          {
+            code: "already_a_member",
+            email: "taken@example.com",
+            detail: "Already a member",
+          },
+        ],
       },
     })
     const user = userEvent.setup()
@@ -886,8 +1100,7 @@ describe("OrganizationMembersPage", () => {
       workspace_assignments: [{ workspace_id: "ws-1", role: "member" }],
     })
     expect(screen.getByText("Already a member")).toBeInTheDocument()
-    expect(screen.getByText("Email sent.")).toBeInTheDocument()
-    // Only the address whose email did not go out gets a link to share.
+    // Only the address this deployment cannot reach gets a link to hand over.
     expect(
       screen.getByText(
         `${window.location.origin}${window.location.pathname}#/accept-invitation?token=bob@example.com`,
@@ -905,9 +1118,7 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     expect(
-      screen.getByText(
-        /an accept link to share, or accepting once they sign in/,
-      ),
+      screen.getByText(/hands you a link to pass on for each address/),
     ).toBeInTheDocument()
   })
 
@@ -920,141 +1131,11 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     expect(
-      screen.getByText(/An email with an accept link is sent here/),
-    ).toBeInTheDocument()
-  })
-
-  it("offers Revoke instead of Remove for an invited row, and revokes through the invitation endpoint", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      role: "member",
-      status: "invited",
-      invitation_id: "invitation-1",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(await findRowMenuItem(user, /^Remove/, row)).toBeNull()
-    await pressRowAction(user, /^Revoke invitation…/, row)
-    await user.click(screen.getByRole("button", { name: "Revoke invitation" }))
-
-    const revoke = requests.find((request) => request.method === "DELETE")
-    expect(revoke?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1`,
-    )
-  })
-
-  it("reissues a lost link and shows the new one to share", async () => {
-    const invited = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "pending@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2999-01-01T00:00:00+00:00",
-    })
-    const requests = mockApi({ members: [OWNER, invited] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("pending@example.com")
-    const row = rowFor("pending@example.com")
-    expect(within(row).getByText("INVITED")).toBeInTheDocument()
-    await pressRowAction(user, /^Reissue invitation/, row)
-
-    const reissue = requests.find((request) => request.method === "POST")
-    expect(reissue?.url).toContain(
-      `${API_ROOT}/organizations/me/member-invitations/invitation-1/reissue`,
-    )
-    expect(
-      await screen.findByRole("dialog", { name: "Invitation reissued" }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        `${window.location.origin}${window.location.pathname}#/accept-invitation?token=abc123`,
-      ),
-    ).toBeInTheDocument()
-  })
-
-  it("shows an invitation that expired, with Reissue and Revoke still on offer", async () => {
-    // Opening an expired link records the expiry, and the row then offered
-    // Edit and Remove with nothing saying the link was dead.
-    const expired = organizationMember({
-      organization_member_id: "invited-membership",
-      user_id: "cccccccc-0000-0000-0000-000000000000",
-      email: "late@example.com",
-      full_name: null,
-      status: "invited",
-      invitation_id: "invitation-1",
-      invitation_expires_at: "2020-01-01T00:00:00+00:00",
-    })
-    mockApi({ members: [OWNER, expired] })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await screen.findByText("late@example.com")
-    const row = rowFor("late@example.com")
-    expect(within(row).getByText("INVITE EXPIRED")).toBeInTheDocument()
-    expect(
-      await getRowMenuItem(user, /^Revoke invitation…/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(
-      await getRowMenuItem(user, /^Reissue invitation/, row),
-    ).not.toHaveAttribute("aria-disabled", "true")
-    await user.keyboard("{Escape}")
-    expect(await findRowMenuItem(user, /^Edit/, row)).toBeNull()
-  })
-
-  it("says when the email was held back by the invitation mail limit", async () => {
-    mockApi({
-      inviteResult: {
-        invitation_id: "invitation-1",
-        organization_member_id: "invited-membership",
-        email: "new@example.com",
-        role: "member",
-        status: "invited",
-        mail_sent: false,
-        mail_limited: true,
-        accept_link: "/#/accept-invitation?token=abc123",
-        expires_at: "2026-01-08T00:00:00+00:00",
-        created_at: "2026-01-01T00:00:00+00:00",
-      },
-    })
-    const user = userEvent.setup()
-    renderPage(<OrganizationMembersPage />)
-
-    await user.click(
-      await screen.findByRole("button", { name: "Invite member" }),
-    )
-    await user.type(screen.getByLabelText(/Email addresses/), "new@example.com")
-    await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Invite member",
-      }),
-    )
-
-    expect(
-      await screen.findByText(/had its share of invitation emails for today/),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        `${window.location.origin}${window.location.pathname}#/accept-invitation?token=abc123`,
-      ),
+      screen.getByText(/Otari sends each address a link/),
     ).toBeInTheDocument()
   })
 
   it("asks for a page of the roster rather than walking it", async () => {
-    // The other half of otari#1381: with the row carrying its own workspaces,
-    // ceilings and spend, the table has nothing left to join against and can
-    // ask for the window it shows.
     const requests = mockApi({
       members: Array.from({ length: 30 }, (_, index) =>
         organizationMember({
@@ -1106,10 +1187,6 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("reads the roster alone, and the rest only when the editor opens", async () => {
-    // otari#1381. The table used to fetch seven collections and join them in
-    // the browser: every gateway identity, every workspace, a roster per
-    // workspace, every budget and every ceiling. The row carries what it needs
-    // now, and the three the editor wants are asked for when it opens.
     const requests = mockApi({
       context: organizationContext({ deployment_operator: true }),
       members: [ANALYST],
@@ -1243,7 +1320,7 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("leaves the spend cells empty for a member with no spend row", async () => {
-    // A member added by address before any key was issued has no `users` row, so
+    // An invited member before any key was issued has no `users` row, so
     // there is nothing to report. Empty rather than zero: zero would claim they
     // are on the gateway and have spent nothing.
     mockApi({
@@ -1294,19 +1371,183 @@ describe("OrganizationMembersPage", () => {
     expect(patch?.body).toEqual({ blocked: true })
   })
 
+  it("undoes a block from its toast", async () => {
+    const requests = mockApi({
+      members: [OWNER, ANALYST],
+      users: [
+        user({
+          user_id: ANALYST.attribution_user_id as string,
+          blocked: false,
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Block/, rowFor("Analyst"))
+    expect(await screen.findByText("Member blocked")).toBeInTheDocument()
+    await actor.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter(
+            (r) => r.method === "PATCH" && r.url.includes(`${API_ROOT}/users/`),
+          )
+          .map((r) => r.body),
+      ).toEqual([{ blocked: true }, { blocked: false }]),
+    )
+  })
+
+  it("keeps a horizontal swipe past the workspace table's edge inside it", async () => {
+    mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    await screen.findByRole("dialog", { name: "Edit member" })
+
+    // jsdom lays nothing out, so the table's own container is the only reachable
+    // expression of "this table scrolls sideways and stops at its edge" rather
+    // than chaining a swipe into browser history.
+    expect(screen.getByText("Workspace access").nextElementSibling).toHaveClass(
+      "overflow-x-auto",
+      "overscroll-x-contain",
+    )
+  })
+
   it("opens the member editor in a dialog, naming the member", async () => {
     mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
     const actor = userEvent.setup()
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
 
-    // A dialog rather than a band above the roster: the row keeps its place,
-    // and the page under it does not shift by the height of a form
-    // (otari-ai#2125).
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
+  })
+
+  it("says an organization admin is a member of every workspace, whatever is ticked", async () => {
+    mockApi({
+      members: [OWNER, { ...ANALYST, role: "admin" }],
+      workspaces: [workspace()],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).toHaveTextContent(
+      /An organization admin is a member of every workspace and manages it, ticked or not/,
+    )
+  })
+
+  it("names every workspace as an organization admin's, with the limits they have", async () => {
+    mockApi({
+      members: [OWNER, { ...ANALYST, role: "admin" }],
+      workspaces: [
+        workspace({ id: "ws-1", name: "Production" }),
+        workspace({ id: "ws-2", name: "Research" }),
+        workspace({ id: "ws-3", name: "Staging" }),
+      ],
+      workspaceMembers: Object.fromEntries(
+        ["ws-1", "ws-2", "ws-3"].map((id) => [
+          id,
+          [workspaceMember({ id: `in-${id}`, user_id: ANALYST.user_id ?? "" })],
+        ]),
+      ),
+      scopedBudgets: [
+        scopedBudget({
+          scope_type: "workspace_member",
+          scope_id: "in-ws-1",
+          max_budget: 40,
+        }),
+        // A limit on tokens alone has no dollar amount.
+        scopedBudget({
+          scope_type: "workspace_member",
+          scope_id: "in-ws-3",
+          max_budget: null,
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(rowFor("Analyst")).toHaveTextContent(
+      /Every workspace·Production\$40\.00·Staging/,
+    )
+    expect(rowFor("Analyst")).not.toHaveTextContent(/Research/)
+  })
+
+  it("leaves the organization-admin line out for a member", async () => {
+    mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/is a member of every workspace/)
+  })
+
+  it("warns that making someone a workspace viewer stops their keys there", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/stop working/)
+    await pickOption(actor, "Workspace role in Default Workspace", "Viewer")
+    expect(dialog).toHaveTextContent(
+      "The API keys they created for themselves in Default Workspace stop working.",
+    )
+  })
+
+  it("warns that taking someone out of a workspace turns off their keys there", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/stay off/)
+    await actor.click(
+      within(dialog).getByRole("checkbox", { name: "Default Workspace" }),
+    )
+    expect(dialog).toHaveTextContent(
+      "Their API keys in Default Workspace stop working, and stay off if they are added back.",
+    )
   })
 
   it("edits model access, workspace membership and the workspace budget in one save", async () => {
@@ -1350,7 +1591,7 @@ describe("OrganizationMembersPage", () => {
 
     await screen.findByText("Analyst")
     const row = rowFor("Analyst")
-    await pressRowAction(actor, /^Edit…/, row)
+    await pressRowAction(actor, /^Edit member…/, row)
     await screen.findByText("Workspace access")
 
     // Already in Default Workspace on the Small budget; move to Large and join
@@ -1430,7 +1671,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     await pickOption(actor, "Budget in Default Workspace", "Large")
     await actor.click(screen.getByRole("button", { name: "Save" }))
@@ -1478,7 +1719,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     await actor.click(selectTrigger("Budget in Default Workspace"))
@@ -1519,10 +1760,6 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
   )
 
   it("asks for none of the deployment-wide reads", async () => {
-    // /api/v1/users, /api/v1/budgets and /api/v1/scoped-budgets have refused a tenant
-    // since #821. An organization owner is one, so the page must not ask: the
-    // refusals rendered as "this endpoint requires deployment operator access"
-    // across a page that is theirs (otari#838).
     const requests = mockApi({
       members: [OWNER, ANALYST],
       context: organizationContext({ deployment_operator: false }),
@@ -1565,7 +1802,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     expect(screen.queryAllByText("All models")).toHaveLength(0)
     expect(screen.queryByText("Spend")).not.toBeInTheDocument()
     // What is theirs stays.
-    expect(screen.getByText("Role")).toBeInTheDocument()
+    expect(screen.getByText("Organization role")).toBeInTheDocument()
     expect(screen.getByText("Workspaces")).toBeInTheDocument()
   })
 
@@ -1582,10 +1819,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     ).not.toBeInTheDocument()
   })
 
-  it("sets a member's ceiling on the organization's surface (otari-ai#2394)", async () => {
-    // The Spend & budgets page sends an owner here to cap a member, so the
-    // Budget column is theirs too, written through the organization's own
-    // ceilings rather than /api/v1/scoped-budgets, which refuses them (#821).
+  it("sets a member's ceiling on the organization's surface", async () => {
     const requests = mockApi({
       members: [OWNER, ANALYST],
       workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
@@ -1618,7 +1852,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     await pickOption(actor, "Budget in Default Workspace", "Team cap")
     await actor.click(screen.getByRole("button", { name: "Save" }))
@@ -1671,11 +1905,223 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     expect(selectTrigger("Budget in Default Workspace")).toHaveTextContent(
       "Set by the deployment",
     )
+  })
+
+  describe("adding someone to a workspace with a default budget", () => {
+    const TEAM_DEFAULT = workspaceBudgetDefault({
+      id: "bravo-default",
+      workspace_id: SECOND,
+      budget_id: "team-bud",
+      name: "Team default",
+    })
+
+    function mockJoin(
+      gate?: Promise<void>,
+      kept?: Record<string, string>,
+      defaultsFailFor?: string[],
+    ) {
+      return mockApi({
+        members: [OWNER, ANALYST],
+        workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
+        workspaceMembers: {
+          "44444444-4444-4444-4444-444444444444": [
+            workspaceMember({
+              id: "membership-1",
+              user_id: ANALYST.user_id as string,
+              role: "member",
+            }),
+          ],
+        },
+        organizationBudgets: [
+          budget({ budget_id: "team-bud", name: "Team default" }),
+          budget({ budget_id: "big-bud", name: "Big", max_budget: 500 }),
+        ],
+        workspaceDefaults: { [SECOND]: [TEAM_DEFAULT] },
+        defaultsGate: gate,
+        keptCeilings: kept,
+        defaultsFailFor,
+        context: organizationContext({ deployment_operator: false }),
+      })
+    }
+
+    const ceilingWrites = (requests: Request[]) =>
+      requests.filter(
+        (r) =>
+          r.method !== "GET" &&
+          r.url.includes(`${API_ROOT}/organizations/me/spend-ceilings`),
+      )
+
+    async function joinBravo(actor: ReturnType<typeof userEvent.setup>) {
+      await screen.findByText("Analyst")
+      await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+      await screen.findByText("Workspace access")
+      await actor.click(screen.getByLabelText("Bravo"))
+    }
+
+    async function save(actor: ReturnType<typeof userEvent.setup>) {
+      await actor.click(screen.getByRole("button", { name: "Save" }))
+      await waitFor(() =>
+        expect(screen.queryByText("Workspace access")).not.toBeInTheDocument(),
+      )
+    }
+
+    it("keeps the budget joining gave them", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+        /Team default.*\(workspace default\)/,
+      )
+      await save(actor)
+
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.url.includes(`${API_ROOT}/workspaces/${SECOND}/members/`),
+        ),
+      ).toBe(true)
+      expect(ceilingWrites(requests)).toEqual([])
+    })
+
+    it("shows the default even when it arrives after the editor opens", async () => {
+      let release = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const requests = mockJoin(gate)
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      release()
+      await waitFor(() =>
+        expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+          /\(workspace default\)/,
+        ),
+      )
+      await save(actor)
+
+      expect(ceilingWrites(requests)).toEqual([])
+    })
+
+    it("removes it only when No ceiling is picked", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await pickOption(actor, "Budget in Bravo", "No ceiling")
+      await save(actor)
+
+      expect(
+        ceilingWrites(requests).map((r) => [r.method, r.url.split("/").pop()]),
+      ).toEqual([["DELETE", "materialized-bravo-default"]])
+    })
+
+    it("moves them onto another budget when one is picked", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await pickOption(actor, "Budget in Bravo", "Big")
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.method).toBe("PATCH")
+      expect(writes[0]?.url).toContain("materialized-bravo-default")
+      expect(writes[0]?.body).toEqual({ budget_id: "big-bud" })
+    })
+
+    it("puts a returning member on the budget the dialog showed", async () => {
+      // Joining gives a returning member back the ceiling they had, which the
+      // dialog cannot know about; the save makes it the budget the row showed.
+      const requests = mockJoin(undefined, { [SECOND]: "big-bud" })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+        /Team default.*\(workspace default\)/,
+      )
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.method).toBe("PATCH")
+      expect(writes[0]?.url).toContain(`kept-${SECOND}`)
+      expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
+    })
+
+    it("writes a loaded default when another workspace's default fails to read", async () => {
+      const requests = mockJoin(undefined, { [SECOND]: "big-bud" }, [
+        "44444444-4444-4444-4444-444444444444",
+      ])
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
+    })
+
+    it("removes a returning member's ceiling where the workspace has no default", async () => {
+      // Read and empty is known; another workspace's failed read does not
+      // make this one unknown.
+      const requests = mockApi({
+        members: [OWNER, ANALYST],
+        workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
+        workspaceMembers: {
+          "44444444-4444-4444-4444-444444444444": [
+            workspaceMember({
+              id: "membership-1",
+              user_id: ANALYST.user_id as string,
+              role: "member",
+            }),
+          ],
+        },
+        organizationBudgets: [
+          budget({ budget_id: "big-bud", name: "Big", max_budget: 500 }),
+        ],
+        workspaceDefaults: { [SECOND]: [] },
+        keptCeilings: { [SECOND]: "big-bud" },
+        defaultsFailFor: ["44444444-4444-4444-4444-444444444444"],
+        context: organizationContext({ deployment_operator: false }),
+      })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent("No ceiling")
+      await save(actor)
+
+      expect(
+        ceilingWrites(requests).map((r) => [r.method, r.url.split("/").pop()]),
+      ).toEqual([["DELETE", `kept-${SECOND}`]])
+    })
+
+    it("leaves a returning member's deployment-set ceiling alone", async () => {
+      const requests = mockJoin(undefined, { [SECOND]: "deployment-bud" })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await save(actor)
+
+      expect(ceilingWrites(requests)).toEqual([])
+    })
   })
 
   it("withholds model access in the editor rather than denying it exists", async () => {
@@ -1692,7 +2138,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     expect(screen.queryByText(/Model access/)).not.toBeInTheDocument()
@@ -1710,11 +2156,11 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     expect(screen.getByText(/Model access/)).toBeInTheDocument()
-    expect(screen.getByText(/pick a different budget here/)).toBeInTheDocument()
+    expect(screen.getByText(/changes only this person/)).toBeInTheDocument()
   })
 
   it("keeps Save off while the tool access names no tool to select", async () => {
@@ -1730,7 +2176,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     await actor.click(screen.getByRole("button", { name: "No tool" }))
@@ -1750,6 +2196,228 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     await screen.findByText("Analyst")
     expect((await screen.findAllByText("All models")).length).toBeGreaterThan(0)
     expect(screen.getByText("Spend")).toBeInTheDocument()
+  })
+
+  it("asks the server for the removed memberships when the Removed tab is pressed", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER, ANALYST],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Analyst")
+
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+
+    await screen.findByText("Gone")
+    expect(screen.queryByText("Analyst")).not.toBeInTheDocument()
+    expect(screen.getByText("Removed by an owner or admin")).toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("/organizations/me/members") &&
+          request.url.includes("ended=removed_by_admin"),
+      ),
+    ).toBe(true)
+  })
+
+  it("presses only the tab whose list is showing", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    const inTheOrganization = screen.getByRole("button", {
+      name: "In the organization",
+    })
+    const invited = screen.getByRole("button", { name: "Invited" })
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "true")
+    expect(invited).toHaveAttribute("aria-pressed", "false")
+
+    await actor.click(invited)
+
+    expect(invited).toHaveAttribute("aria-pressed", "true")
+    expect(inTheOrganization).toHaveAttribute("aria-pressed", "false")
+  })
+
+  it("offers one tab per way a membership ends", async () => {
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.getByRole("button", { name: "In the organization" }),
+    ).toBeInTheDocument()
+    for (const words of Object.values(ENDED_REASONS)) {
+      expect(
+        screen.getByRole("button", { name: words.label }),
+      ).toBeInTheDocument()
+    }
+  })
+
+  it("shows each ended tab only the memberships that ended its way", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "removed-membership",
+          full_name: "Removed Person",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.queryByText("Removed Person")).not.toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("ended=invitation_declined"),
+      ),
+    ).toBe(true)
+  })
+
+  it("names an ended row by what ended it, not by its status", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.getByText("DECLINED")).toBeInTheDocument()
+    expect(screen.queryByText("SUSPENDED")).not.toBeInTheDocument()
+  })
+
+  it("says what each ended tab is empty of, in its own words", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER] })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Revoked" }))
+
+    expect(
+      await screen.findByText("No invitation has been revoked."),
+    ).toBeInTheDocument()
+  })
+
+  it("puts a removed member back through the restore route", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+    await screen.findByText("Gone")
+
+    await actor.click(
+      within(rowFor("Gone")).getByRole("button", { name: /Actions for/ }),
+    )
+    await actor.click(screen.getByRole("menuitem", { name: /Restore/ }))
+
+    await waitFor(() =>
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.url.endsWith(
+              "/organizations/me/members/gone-membership/restore",
+            ),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("refuses Restore for a membership nobody removed, and says why", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+    await screen.findByText("Declined Person")
+
+    await actor.click(
+      within(rowFor("Declined Person")).getByRole("button", {
+        name: /Actions for/,
+      }),
+    )
+
+    expect(screen.getByRole("menuitem", { name: /Restore/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    )
+    expect(screen.getByText(/inviting them again/)).toBeInTheDocument()
+  })
+
+  it("offers no ended-membership tab to a member who cannot manage the organization", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      context: organizationContext({ role: "viewer" }),
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.queryByRole("button", { name: "Removed" }),
+    ).not.toBeInTheDocument()
   })
 
   it("keeps the intro to the essentials and puts the rest behind How roles work", async () => {

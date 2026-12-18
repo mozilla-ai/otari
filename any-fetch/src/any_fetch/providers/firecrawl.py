@@ -46,12 +46,14 @@ Firecrawl credit costs from $0.0006 (Scale, billed yearly) to $0.005 (Hobby's
 extra credits).
 """
 
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_fetch._api import AnyFetch
-from any_fetch._errors import ProviderError, safe_tag
+from any_fetch._errors import safe_tag
+from any_fetch._response import read_json_object, unexpected_response
 from any_fetch._types import FetchedPage, FetchError, OptionSpec, ProviderMetadata
 
 DEFAULT_PARSERS: list[Any] = [{"type": "pdf", "maxPages": 100}, "image"]
@@ -187,7 +189,7 @@ class FirecrawlProvider(AnyFetch):
         endpoint = f"{(self._api_base or '').rstrip('/')}/v2/scrape"
         headers = {"Authorization": f"Bearer {self._api_key or ''}"}
         response = await self._http.request("POST", endpoint, json=payload, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         success = body.get("success")
         if not isinstance(success, bool):
             raise _unexpected(response)
@@ -223,24 +225,12 @@ class FirecrawlProvider(AnyFetch):
         )
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Firecrawl answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        tag = _STATUS_TAGS.get(status) or (safe_tag(body.get("code")) if isinstance(body, dict) else None)
-        raise ProviderError(FirecrawlProvider.METADATA.name, status, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(FirecrawlProvider.METADATA.name, status, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status when it has one, else Firecrawl's ``code``."""
+    return _STATUS_TAGS.get(status) or safe_tag(body.get("code"))
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(FirecrawlProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, FirecrawlProvider.METADATA.name)
 
 
 def _title(title: Any, response: httpx.Response) -> str:

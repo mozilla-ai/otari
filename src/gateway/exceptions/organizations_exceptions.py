@@ -1,5 +1,3 @@
-"""Errors the organization and workspace surfaces raise, and the HTTP status each carries."""
-
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -21,25 +19,16 @@ class OrganizationNotFoundError(TenancyNotFoundError):
 
 
 class NoActiveOrganizationError(TenancyNotFoundError):
-    """The caller is an active member of no organization, so there is no organization for them to act in."""
-
     def __init__(self) -> None:
         super().__init__("You are not an active member of any organization")
 
 
 class InvitationAddressMismatchError(TenancyForbiddenError):
-    """An invitation opened by an account that does not hold the invited address.
-
-    Names the address, because the person reading it holds the link that was sent there.
-    """
-
     def __init__(self, invited_email: object):
         super().__init__(f"This invitation is for {invited_email}. Sign in as that address to accept it.")
 
 
 class InvitationNeedsSsoSignInError(TenancyForbiddenError):
-    """An invitation to an organization whose members sign in through its own connection."""
-
     def __init__(self, invited_email: object):
         super().__init__(
             f"Sign in through this organization's own connection as {invited_email} to accept this invitation."
@@ -47,11 +36,6 @@ class InvitationNeedsSsoSignInError(TenancyForbiddenError):
 
 
 class InvitationNoLongerValidError(TenancyNotFoundError):
-    """An invitation link cannot be used: it was never one, or it expired, was declined, cancelled or blocked.
-
-    One answer for every case, so the link tells its holder nothing about which.
-    """
-
     def __init__(self) -> None:
         super().__init__("This invitation is no longer valid")
 
@@ -86,13 +70,10 @@ class NotAuthorizedError(TenancyForbiddenError):
         super().__init__(message)
 
 
-class MembershipUpdateError(TenancyValidationError):
-    """A membership change the organization's own rules refuse (e.g. the last owner)."""
+class MembershipUpdateError(TenancyValidationError): ...
 
 
 class AccountDeletionLastOwnerError(TenancyConflictError):
-    """An account deletion that would leave an organization with members and no owner."""
-
     def __init__(self, organization_names: list[str]) -> None:
         super().__init__(
             "Make another member an owner of "
@@ -102,8 +83,6 @@ class AccountDeletionLastOwnerError(TenancyConflictError):
 
 
 class AccountDeletionMembershipsChangedError(TenancyConflictError):
-    """The account gained an organization membership during deletion."""
-
     def __init__(self) -> None:
         super().__init__("Your organization memberships changed during account deletion. Try again.")
 
@@ -124,35 +103,22 @@ class OrganizationMemberAlreadyExistsError(TenancyConflictError):
 
 
 class OrganizationMemberDeactivatedError(TenancyConflictError):
-    """An address whose account is deactivated, so a membership would grant nothing it could use.
-
-    The message does not say why: on a deployment with many tenants, the admin
-    asking is not the one who deactivated the account, and the account's state
-    is not theirs to learn.
+    """The message does not say why: on a multi-tenant deployment the admin asking is not the one
+    who deactivated the account, and its state is not theirs to learn.
     """
 
     def __init__(self, identifier: object):
-        super().__init__(f"{identifier} cannot be added to or invited into this organization")
+        super().__init__(f"{identifier} cannot hold a membership in this organization")
 
 
 class OrganizationMemberAddressUnresolvedError(TenancyConflictError):
-    """Another write took and then released an address while it was being added or invited."""
-
     def __init__(self, identifier: object):
-        super().__init__(f"{identifier} changed while it was being added. Try again.")
+        super().__init__(f"{identifier} changed while it was being invited. Try again.")
 
 
 class OrganizationMemberAddressUnprovenError(TenancyConflictError):
-    """An address only another organization recorded, added or invited by a different one.
-
-    A password chosen through an invitation link is the inviting organization's
-    word for the address, and that organization's admins held the link. Letting a
-    second organization take it as a member would hand them its access.
-
-    The message says what would lift the refusal and nothing about the other
-    organization, which is another tenant's business. It names the address rather
-    than the caller, because the refusal is about somebody else's account: an
-    admin who reads it otherwise tries to reset their own password.
+    """A password set through an invitation link is only the inviting organization's word for the
+    address, so a second organization must not take it.
     """
 
     error_code = MEMBER_ADDRESS_UNPROVEN
@@ -160,40 +126,37 @@ class OrganizationMemberAddressUnprovenError(TenancyConflictError):
     def __init__(self, identifier: object):
         super().__init__(
             f"{identifier} has an account here whose address nobody has proved yet, so this organization "
-            "cannot add or invite it. Nothing about your own account needs to change: ask the person who "
+            "cannot invite it. Nothing about your own account needs to change: ask the person who "
             f'holds {identifier} to sign in with a provider, or to choose a password through "Forgot your '
             'password?", and then invite them again.'
         )
 
 
 class OrganizationMemberDomainClaimedError(TenancyConflictError):
-    """An address at an email domain another organization has proven, added or invited by a different one.
-
-    The message names neither the other organization nor how to reach it, which
-    is another tenant's business.
+    """The message names neither the other organization nor how to reach it, which is another
+    tenant's business.
     """
 
     def __init__(self, identifier: object):
         super().__init__(
             f"{identifier} is at an email domain another organization has verified, so only that "
-            "organization can add or invite it"
+            "organization can invite it"
         )
 
 
-class DirectMemberAddUnavailableError(TenancyForbiddenError):
-    """Adding a member without an invitation, on a deployment where anyone may create an organization."""
-
-    def __init__(self) -> None:
-        super().__init__("Members join an organization on this deployment by invitation. Invite the address instead.")
-
-
-class MembershipActivationNeedsAcceptanceError(TenancyForbiddenError):
-    """Making active a membership its holder never accepted, on a deployment where anyone may create an organization."""
-
+class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
     def __init__(self) -> None:
         super().__init__(
-            "This member never accepted an invitation, and members join an organization on this deployment "
-            "by accepting one. Invite the address again instead."
+            "This member has an invitation to accept, and accepting it is what makes the membership active, "
+            "together with the workspaces it offers. Reissue the invitation first if it has expired."
+        )
+
+
+class SuspendedMembershipNeedsInvitationError(TenancyConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "A membership is made active again only where an owner or admin removed it and its holder has "
+            "not refused an offer since. Invite the address again instead."
         )
 
 
@@ -203,33 +166,20 @@ class OrganizationDomainNotFoundError(TenancyNotFoundError):
 
 
 class OrganizationDomainAlreadyClaimedError(TenancyConflictError):
-    """Verifying a claim is refused while another organization's proof is live.
-
-    The message does not name that organization.
-    """
+    """The message does not name the other organization."""
 
     def __init__(self, domain: str):
         super().__init__(f"'{domain}' is already claimed")
 
 
 class OrganizationDomainClaimedHereError(TenancyConflictError):
-    """This organization already holds a claim on the domain.
-
-    Distinct from ``OrganizationDomainAlreadyClaimedError``, which is about
-    somebody else's proven claim and deliberately says nothing about who: this
-    one is about the caller's own row, which they can already see and act on, so
-    it names the situation plainly.
-    """
-
     def __init__(self, domain: str):
         super().__init__(f"'{domain}' is already claimed by this organization")
 
 
 class TooManyOrganizationDomainsError(TenancyValidationError):
-    """The organization is at its claim ceiling.
-
-    A ceiling exists because every unverified claim is a name this deployment
-    will run an outbound DNS query against on demand.
+    """Every unverified claim is a name this deployment will run an outbound DNS query against on
+    demand.
     """
 
     def __init__(self, limit: int):
@@ -237,8 +187,6 @@ class TooManyOrganizationDomainsError(TenancyValidationError):
 
 
 class OrganizationDomainNotVerifiedError(TenancyValidationError):
-    """The expected TXT record was not found at the claimed domain."""
-
     def __init__(self, domain: str):
         super().__init__(
             f"No matching TXT record was found at {domain}. Publish the record shown for this "
@@ -252,13 +200,6 @@ class UnregistrableDomainError(TenancyValidationError):
 
 
 class PublicEmailDomainError(TenancyValidationError):
-    """A free provider cannot be claimed, whoever proves what.
-
-    Separate from ``UnregistrableDomainError`` because the two need different
-    things from the admin: one is a typo to correct, the other is a domain that
-    will never be allowed however it is spelled.
-    """
-
     def __init__(self, domain: str):
         super().__init__(
             f"'{domain}' is a public email provider and cannot be claimed for auto-join. "
@@ -267,26 +208,13 @@ class PublicEmailDomainError(TenancyValidationError):
 
 
 class InvitationAlreadyPendingError(TenancyConflictError):
-    """The address already has a live, unexpired invitation, so a fresh one is refused rather than piled on.
-
-    Distinct from ``OrganizationMemberAlreadyExistsError``: that message says
-    "already an active member", which is false for an address that is only
-    ``invited``. Resending is reissuing that invitation, which the message
-    says; once the existing invitation's own expiry has passed, a fresh invite
-    supersedes it directly instead of raising this.
-    """
-
     def __init__(self, identifier: object):
         super().__init__(f"{identifier} already has a pending invitation. Reissue it to send a new link.")
 
 
 class WorkspaceNameRequiredError(TenancyValidationError):
-    """A workspace name that is absent, null, or blank once trimmed.
-
-    ``Workspace.name`` is NOT NULL and carries no minimum length, and SQLModel
-    skips validation when constructing a table instance, so without this a
-    ``{"name": null}`` update reaches the column as a NOT NULL violation and a
-    ``{"name": ""}`` create stores a nameless workspace.
+    """``Workspace.name`` is NOT NULL with no minimum length and SQLModel skips validation on table
+    instances, so ``""`` would store a nameless workspace.
     """
 
     def __init__(self) -> None:
@@ -294,22 +222,16 @@ class WorkspaceNameRequiredError(TenancyValidationError):
 
 
 class ForeignTenancyError(TenancyError):
-    """The database holds organizations this deployment did not provision.
-
-    A 500 rather than a client error, because nothing the caller sent is wrong:
-    the deployment is pointed at a database it cannot serve, and that is an
-    operator's problem to fix before any request can succeed.
+    """A 500 rather than a client error: nothing the caller sent is wrong, the deployment is pointed
+    at a database it cannot serve.
     """
 
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
 class OrganizationNameRequiredError(TenancyValidationError):
-    """An organization name that is absent, null, or blank once trimmed.
-
-    The request's ``min_length=1`` admits a single space, so this is what stops a
-    whitespace-only rename from reaching the column, in the same way
-    ``WorkspaceNameRequiredError`` does for a workspace.
+    """The request's ``min_length=1`` admits a single space, so this stops a whitespace-only rename
+    from reaching the column.
     """
 
     def __init__(self) -> None:
@@ -317,10 +239,8 @@ class OrganizationNameRequiredError(TenancyValidationError):
 
 
 class OrganizationNameInvalidError(TenancyValidationError):
-    """An organization name carrying a control character, such as a line break.
-
-    The name travels into invitation emails, where a line break could start a
-    line the inviter wrote rather than the deployment.
+    """The name travels into invitation emails, where a line break could start a line the inviter
+    wrote rather than the deployment.
     """
 
     def __init__(self) -> None:
@@ -328,14 +248,8 @@ class OrganizationNameInvalidError(TenancyValidationError):
 
 
 class OrganizationSlugUnavailableError(TenancyConflictError):
-    """A created organization's derived slug collided with one already stored.
-
-    The slug is the name reduced to a stem plus four random bytes, so two
-    organizations may share a name and a collision needs the same stem *and*
-    the same suffix. Reported rather than retried because retrying means
-    rolling back the whole unit of work (the organization, the owner
-    membership, and the first workspace) to change one column, and the caller
-    can simply send the request again.
+    """Reported rather than retried: retrying means rolling back the whole unit of work
+    (organization, owner membership, first workspace) to change one column.
     """
 
     def __init__(self) -> None:
@@ -343,12 +257,8 @@ class OrganizationSlugUnavailableError(TenancyConflictError):
 
 
 class WorkspaceInUseError(TenancyConflictError):
-    """A workspace still holds request-plane rows, which are ON DELETE RESTRICT.
-
-    Keys, usage, aliases and policies are restricted rather than cascaded on
-    purpose: a workspace is a billing scope, and deleting one should not take
-    the record of what was spent in it with it. So this is a real refusal with a
-    real reason, not the integrity error escaping as a 500.
+    """Restricted rather than cascaded on purpose: a workspace is a billing scope, and deleting one
+    should not take the record of what was spent in it.
     """
 
     status_code = status.HTTP_409_CONFLICT
@@ -361,20 +271,30 @@ class WorkspaceInUseError(TenancyConflictError):
         )
 
 
-class LastWorkspaceError(TenancyValidationError):
-    """Deleting this workspace would leave the organization without one."""
+_ON_THE_DEPLOYMENTS_DATABASE = (
+    "One on the deployment's own database cannot be forgotten while that database is configured: if deleting it "
+    "fails, the operator follows 'Forgetting a store whose database is gone' in the vector stores documentation."
+)
 
+
+class WorkspaceHoldsVectorStoresError(TenancyConflictError):
+    status_code = status.HTTP_409_CONFLICT
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This workspace still holds vector stores, private ones included. A workspace owner or admin finds "
+            "them all at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes them there, which "
+            "removes their chunks from the vector database, or forgets the ones whose database is gone for good. "
+            + _ON_THE_DEPLOYMENTS_DATABASE
+        )
+
+
+class LastWorkspaceError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__("An organization keeps at least one workspace; create another before deleting this one")
 
 
 class OrganizationInUseError(TenancyConflictError):
-    """An organization's workspaces still hold request-plane rows, which are ON DELETE RESTRICT.
-
-    ``WorkspaceInUseError``'s rule one level up: only an organization nothing has
-    been recorded against can go.
-    """
-
     status_code = status.HTTP_409_CONFLICT
 
     def __init__(self) -> None:
@@ -384,27 +304,31 @@ class OrganizationInUseError(TenancyConflictError):
         )
 
 
-class LastOrganizationError(TenancyValidationError):
-    """Deleting this organization would leave the caller in none."""
+class OrganizationHoldsVectorStoresError(TenancyConflictError):
+    status_code = status.HTTP_409_CONFLICT
 
+    def __init__(self) -> None:
+        super().__init__(
+            "This organization's workspaces still hold vector stores, private ones included. A workspace owner "
+            "or admin finds each workspace's at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes "
+            "them there, which removes their chunks from the vector database, or forgets the ones whose "
+            "database is gone for good. " + _ON_THE_DEPLOYMENTS_DATABASE
+        )
+
+
+class LastOrganizationError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__("Deleting this organization would leave you with no organization to act in")
 
 
 class DefaultOrganizationDeletionError(TenancyValidationError):
-    """The organization first boot provisions is the deployment's own, and stays."""
-
     def __init__(self) -> None:
         super().__init__("The deployment's default organization cannot be deleted")
 
 
 class InvitationNotFoundError(TenancyNotFoundError):
-    """No invitation matches the token or id given.
-
-    One status for "wrong token", "unknown id", and "someone else's
-    invitation", for the same reason ``TenancyNotFoundError`` gives every
-    cross-tenant lookup one status: distinguishing them would let a caller
-    probe for which is true.
+    """One status for a wrong token, an unknown id and someone else's invitation, so a caller cannot
+    probe which is true.
     """
 
     def __init__(self, identifier: object | None = None) -> None:
@@ -417,15 +341,11 @@ class InvitationNotFoundError(TenancyNotFoundError):
 
 
 class InvitationExpiredError(TenancyValidationError):
-    """The invitation's ``expires_at`` has passed."""
-
     def __init__(self) -> None:
         super().__init__("This invitation has expired. Ask whoever invited you for a new one.")
 
 
 class InvitationAlreadyUsedError(TenancyValidationError):
-    """The invitation is not ``pending`` (already accepted, cancelled, or expired)."""
-
     def __init__(self) -> None:
         super().__init__(
             "This invitation has already been used or is no longer valid. "
@@ -434,12 +354,6 @@ class InvitationAlreadyUsedError(TenancyValidationError):
 
 
 class InvitationClosedError(TenancyValidationError):
-    """An owner or admin acting on an invitation that was accepted, revoked, declined or replaced.
-
-    The inviter's counterpart to ``InvitationAlreadyUsedError``, whose message
-    speaks to the invitee.
-    """
-
     def __init__(self, status: str) -> None:
         what = {
             "accepted": "was already accepted",
@@ -449,12 +363,8 @@ class InvitationClosedError(TenancyValidationError):
 
 
 class InvitationPasswordNotAcceptedError(TenancyValidationError):
-    """A password sent with an accept for an address the link may not claim.
-
-    Either the address already has a way to sign in, or another organization
-    knows the identity. Refused rather than applied: the inviter holds the link
-    too, so letting it set a credential there would let any admin take over the
-    account it names.
+    """Refused rather than applied: the inviter holds the link too, so letting it set a credential
+    would let any admin take over the account it names.
     """
 
     def __init__(self, way_in: str) -> None:
@@ -462,10 +372,8 @@ class InvitationPasswordNotAcceptedError(TenancyValidationError):
 
 
 class AddressAlreadyInvitedError(TenancyConflictError):
-    """This organization already holds an invitation for the address.
-
-    Raised whether or not the invitee has declined it.
-    A decline is recorded quietly, so this refusal must not be how an admin learns one happened.
+    """Raised whether or not the invitee has declined. A decline is recorded quietly, so this
+    refusal must not be how an admin learns one happened.
     """
 
     def __init__(self, email: str) -> None:
@@ -476,15 +384,11 @@ class AddressAlreadyInvitedError(TenancyConflictError):
 
 
 class DuplicateInvitationAddressError(TenancyValidationError):
-    """One invitation request named the same address more than once."""
-
     def __init__(self, email: str) -> None:
         super().__init__(f"{email} is listed more than once")
 
 
 class InvitationsNeedSsoError(TenancyForbiddenError):
-    """The organization requires single sign-on, so its admins do not hand out invitations."""
-
     def __init__(self) -> None:
         super().__init__(
             "This organization requires single sign-on (SSO). People join it by signing in through its connection."
@@ -492,19 +396,11 @@ class InvitationsNeedSsoError(TenancyForbiddenError):
 
 
 class InvitationLimitCeiling(StrEnum):
-    """Which daily ceiling on inviting an address was reached.
-
-    ADDRESS is the narrower cap on inviting one particular address in a day.
-    DAILY is the organization's or the inviting account's overall cap for the day.
-    """
-
     ADDRESS = "address"
     DAILY = "daily"
 
 
 class InvitationLimitError(TenancyError):
-    """An organization, an inviting account, or one address has reached its daily invitation ceiling."""
-
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
 
     def __init__(self, ceiling: InvitationLimitCeiling) -> None:
@@ -517,23 +413,17 @@ class InvitationLimitError(TenancyError):
 
 
 class InvitationResendLimitError(TenancyConflictError):
-    """An invitation has already been resent the most times the deployment's settings allow."""
-
     def __init__(self) -> None:
         super().__init__("This invitation has been resent the most times allowed.")
 
 
 class InvitationResendTooSoonError(TenancyConflictError):
-    """A resend was asked for before the deployment's wait since the invitation's last send had passed."""
-
     def __init__(self, available_at: datetime) -> None:
         shown = available_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
         super().__init__(f"This invitation can be resent at {shown} UTC.")
 
 
 class InvitationRequestTooLargeError(TenancyValidationError):
-    """One invitation request named more addresses or workspaces than it may, or named a workspace twice."""
-
     @classmethod
     def too_many_addresses(cls, limit: int) -> "InvitationRequestTooLargeError":
         return cls(f"A single request may invite at most {limit} addresses")
@@ -548,20 +438,14 @@ class InvitationRequestTooLargeError(TenancyValidationError):
 
 
 class WorkspaceActivationUnavailableError(TenancyConflictError):
-    """The first-request setup guide is not on offer for this workspace.
-
-    The deployment turned it off, the workspace is classified out of it, or
-    someone dismissed it. A conflict rather than a 403: the caller is allowed to
-    manage this workspace, the flow they are asking to act on is simply retired,
-    and the message says which of the three it was.
+    """A conflict rather than a 403: the caller may manage the workspace, the flow they ask to act
+    on is simply retired.
     """
 
 
 class WorkspaceActivationSpendIdentityRevokedError(TenancyConflictError):
-    """The caller's spend identity was revoked by an operator, so the guide issues them no key.
-
-    ``DELETE /api/v1/users`` soft-deletes it and switches off every key it holds. Issuing a
-    key would revive it, so the guide answers as the member key route and the Playground do.
+    """``DELETE /api/v1/users`` soft-deletes the spend identity and switches off every key it holds,
+    and issuing a key would revive it.
     """
 
     def __init__(self) -> None:
@@ -569,19 +453,11 @@ class WorkspaceActivationSpendIdentityRevokedError(TenancyConflictError):
 
 
 class WorkspaceAlreadyActivatedError(TenancyConflictError):
-    """A request in this workspace has already succeeded, so the guide is finished.
-
-    Reached by a browser tab left open across the first successful request, which
-    is the one caller likely to ask a retired guide for a credential.
-    """
-
     def __init__(self) -> None:
         super().__init__("This workspace has already served a successful request")
 
 
 class SignupRegistrationUnresolvedError(TenancyError):
-    """The identity that took an address during a registration cannot be found."""
-
     def __init__(self) -> None:
         super().__init__("A signup address was released while it was being registered")
 
@@ -591,7 +467,6 @@ __all__ = [
     "AccountDeletionMembershipsChangedError",
     "AddressAlreadyInvitedError",
     "DefaultOrganizationDeletionError",
-    "DirectMemberAddUnavailableError",
     "DuplicateInvitationAddressError",
     "ForeignTenancyError",
     "InvalidRoleError",
@@ -610,9 +485,9 @@ __all__ = [
     "InvitationResendLimitError",
     "InvitationResendTooSoonError",
     "InvitationsNeedSsoError",
+    "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
-    "MembershipActivationNeedsAcceptanceError",
     "MembershipUpdateError",
     "NoActiveOrganizationError",
     "NotAnOrganizationMemberError",
@@ -634,6 +509,7 @@ __all__ = [
     "OrganizationSlugUnavailableError",
     "PublicEmailDomainError",
     "SignupRegistrationUnresolvedError",
+    "SuspendedMembershipNeedsInvitationError",
     "TooManyOrganizationDomainsError",
     "UnregistrableDomainError",
     "WorkspaceActivationUnavailableError",

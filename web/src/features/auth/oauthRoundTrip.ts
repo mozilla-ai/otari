@@ -19,6 +19,8 @@ const STATE_KEY = "otari.oauth.state"
  * leaving, which a sign-in that creates their account has to carry back.
  */
 const TERMS_KEY = "otari.oauth.terms-accepted"
+/** Set when the person checked the IP consent box before leaving. */
+const IP_CONSENT_KEY = "otari.oauth.ip-consent"
 
 /**
  * The route to land on once the sign-in succeeds, so a link into the dashboard
@@ -28,6 +30,7 @@ const RETURN_KEY = "otari.oauth.return-route"
 
 interface RoundTripOptions {
   termsAccepted?: boolean
+  ipConsent?: boolean
   /** Home unless the page starting the round trip stands in for another. */
   returnRoute?: string
 }
@@ -35,7 +38,11 @@ interface RoundTripOptions {
 /** Remember the state, the terms acceptance and the page to return to, for the round trip about to start. */
 export function rememberOAuthState(
   state: string,
-  { termsAccepted = false, returnRoute = "/" }: RoundTripOptions = {},
+  {
+    termsAccepted = false,
+    ipConsent = false,
+    returnRoute = "/",
+  }: RoundTripOptions = {},
 ): void {
   // A single-use CSRF nonce rather than a credential: it authorizes nothing on
   // its own, since the exchange also needs the provider's code and the flow cookie.
@@ -45,6 +52,11 @@ export function rememberOAuthState(
     window.sessionStorage.setItem(TERMS_KEY, "true")
   } else {
     window.sessionStorage.removeItem(TERMS_KEY)
+  }
+  if (ipConsent) {
+    window.sessionStorage.setItem(IP_CONSENT_KEY, "true")
+  } else {
+    window.sessionStorage.removeItem(IP_CONSENT_KEY)
   }
   window.sessionStorage.removeItem(RETURN_KEY)
   try {
@@ -58,12 +70,18 @@ export function rememberOAuthState(
 }
 
 /** Take what was remembered, clearing it so one value answers one callback. */
-export function takeOAuthState(): { state: string; termsAccepted: boolean } {
+export function takeOAuthState(): {
+  state: string
+  termsAccepted: boolean
+  ipConsent: boolean
+} {
   const state = window.sessionStorage.getItem(STATE_KEY) ?? ""
   const termsAccepted = window.sessionStorage.getItem(TERMS_KEY) === "true"
+  const ipConsent = window.sessionStorage.getItem(IP_CONSENT_KEY) === "true"
   window.sessionStorage.removeItem(STATE_KEY)
   window.sessionStorage.removeItem(TERMS_KEY)
-  return { state, termsAccepted }
+  window.sessionStorage.removeItem(IP_CONSENT_KEY)
+  return { state, termsAccepted, ipConsent }
 }
 
 /**

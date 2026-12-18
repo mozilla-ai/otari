@@ -176,7 +176,11 @@ def _usage_rows(client: TestClient) -> list[dict[str, Any]]:
 # -- the split itself -------------------------------------------------------
 
 
-def test_traffic_is_split_across_providers(client: TestClient) -> None:
+def test_traffic_is_split_across_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every request draws from the fixture's seeded stream rather than its
+    # conversation's, whose seed includes the per-database workspace id, so the
+    # split is exact. Conversation stickiness has its own test.
+    monkeypatch.setattr(WeightedRouterBackend, "_rng_for", lambda self, ctx: self._rng)
     served: Counter[str] = Counter()
     for _ in range(40):
         resp, calls = _chat(client, "balanced")
@@ -190,6 +194,21 @@ def test_traffic_is_split_across_providers(client: TestClient) -> None:
     # Both providers carried traffic, and the heavier weight carried more of it.
     assert set(served) == {HEAVY, LIGHT}
     assert served[HEAVY] > served[LIGHT]
+
+
+def test_every_turn_of_a_conversation_stays_on_one_provider(client: TestClient) -> None:
+    # Moving a conversation between providers throws away the prompt cache the
+    # first one built, so its turns share one draw.
+    served = {
+        _chat(
+            client,
+            "balanced",
+            headers={"Otari-Conversation-Id": "conv-1"},
+            messages=[{"role": "user", "content": f"turn {i}"}],
+        )[1][0]
+        for i in range(12)
+    }
+    assert len(served) == 1
 
 
 def test_every_served_request_is_attributable_to_the_router(client: TestClient) -> None:
@@ -210,14 +229,16 @@ def test_a_provider_failure_stays_inside_the_balanced_pool(client: TestClient) -
     # The draw continues without replacement, so the second attempt is the next
     # weighted candidate rather than the operator's on_failure entry. A provider
     # having a bad minute therefore sheds its share to the others for free.
-    resp, calls = _chat(client, "balanced", fail={HEAVY})
+    # This conversation's head depends on the workspace it bills to, so learn it first.
+    head = _chat(client, "balanced")[1][0]
+    other = LIGHT if head == HEAVY else HEAVY
+    resp, calls = _chat(client, "balanced", fail={head})
     assert resp.status_code == 200, resp.text
-    assert calls[0] == HEAVY
-    assert calls[1] == LIGHT
+    assert calls[:2] == [head, other]
     assert BACKUP not in calls
 
     absorbed = [row for row in _usage_rows(client) if row["status"] == "absorbed"]
-    assert [row["model"] for row in absorbed] == ["gpt-5"]
+    assert [row["model"] for row in absorbed] == [head.split(":", 1)[1]]
 
 
 def test_on_failure_still_backs_the_whole_pool(client: TestClient) -> None:

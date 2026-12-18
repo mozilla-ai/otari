@@ -1,5 +1,3 @@
-"""OpenAI-compatible image generation and edit endpoints."""
-
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -13,12 +11,14 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.requests import ClientDisconnect
 
 from gateway.api.deps import (
+    BudgetServiceDep,
     get_config,
     get_db,
     get_log_writer,
     verify_api_key_or_master_key,
     verify_api_key_or_master_key_for_upload,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._passthrough import PassthroughOutcome, run_passthrough
@@ -30,7 +30,7 @@ from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import ImageEditForm
-from gateway.services.budgets import report_estimate
+from gateway.services.budgets import BudgetService, report_estimate
 from gateway.services.inference import InferenceService, image_billing, image_quantities
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts
@@ -39,21 +39,19 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(tags=["images"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/images/generations"
 USAGE_ENDPOINT_EDITS = "/v1/images/edits"
 
-# OpenAI's limits for gpt-image edits: at most 16 images, each under 50 MB. The
-# whole upload is held to one image's limit, so an edit can never hold more than
-# that in memory, however many files it sends.
+# OpenAI limits gpt-image edits to 16 images under 50 MB each; the upload is held to one image's
+# limit so memory stays bounded.
 _MAX_EDIT_IMAGES = 16
 _MAX_EDIT_UPLOAD_BYTES = 50 * 1024 * 1024
-# Room for the multipart framing and the text fields around the files.
 _MAX_EDIT_BODY_BYTES = _MAX_EDIT_UPLOAD_BYTES + 1024 * 1024
 _EDIT_TOO_LARGE = f"The upload is larger than {_MAX_EDIT_UPLOAD_BYTES // (1024 * 1024)} MB"
 
 
 class ImageGenerationRequest(derive_request_base(ImageGenerationParams)):  # type: ignore[misc]
+    # any-llm types this as Literal['url', 'b64_json']; the gateway keeps the permissive str.
     """OpenAI-compatible image generation request.
 
     Fields are derived from any-llm's ``ImageGenerationParams`` (see
@@ -61,12 +59,11 @@ class ImageGenerationRequest(derive_request_base(ImageGenerationParams)):  # typ
     forwards.
     """
 
-    # any-llm types this as a ``Literal['url', 'b64_json']``; keep the permissive
-    # ``str`` the gateway has always accepted across providers.
     response_format: str | None = None
 
 
 @router.post("/images/generations", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_image(
     raw_request: Request,
     response: Response,
@@ -75,6 +72,7 @@ async def create_image(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> dict[str, Any]:
     """OpenAI-compatible image generation endpoint.
 
@@ -88,9 +86,7 @@ async def create_image(
     sends no `usage` gets one holding just those two fields. An unpriced
     response carries neither.
     """
-    # Reserve for the requested image count at the size asked for; reconciled to
-    # the images returned below. `is None` (not `or`) so an explicit n=0 isn't
-    # silently treated as 1.
+    # is None, not or, so an explicit n=0 is not treated as 1.
     requested_images = request.n if request.n is not None else 1
     billing = image_billing(request.size)
     facts = PriceFacts(resolution=request.size, quality=request.quality, style=request.style)
@@ -105,10 +101,6 @@ async def create_image(
         )
 
     async def call_provider(resolved: ResolvedProvider) -> ImagesResponse:
-        # Forward every field the schema accepts (it is derived from
-        # ImageGenerationParams), so a new any-llm param is passed through without
-        # a code change. `model` is replaced by the split short name passed
-        # explicitly; gateway-internal (`user`) and sensitive fields are stripped.
         forward = _strip_gateway_fields(request.model_dump(exclude_unset=True))
         forward.pop("model", None)
         image_kwargs: dict[str, Any] = {
@@ -129,6 +121,7 @@ async def create_image(
         log_writer=log_writer,
         model=request.model,
         user=request.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request.model_fields_set,
         estimate=estimate,
@@ -141,7 +134,6 @@ async def create_image(
 
 
 def _priced_body(outcome: PassthroughOutcome[ImagesResponse]) -> dict[str, Any]:
-    """The provider's body with the settled cost on ``usage``, never failing a served image over the cost."""
     if outcome.cost is None or outcome.pricing is None:
         return InferenceService.images_response(outcome.result, pricing=None, cost=None)
     try:
@@ -154,7 +146,6 @@ def _priced_body(outcome: PassthroughOutcome[ImagesResponse]) -> dict[str, Any]:
     return body
 
 
-# ``image[]`` is how OpenAI's SDKs send several images.
 EDIT_IMAGE_FIELDS = ("image", "image[]")
 EDIT_FILE_FIELDS = (*EDIT_IMAGE_FIELDS, "mask")
 
@@ -168,7 +159,6 @@ _EDIT_UPLOAD_SCHEMA = {
         "image[]": {"type": "array", "items": _FILE_SCHEMA, "description": "Same as image."},
         "mask": {**_FILE_SCHEMA, "description": "Where to edit: the transparent areas of this PNG."},
     },
-    # ``image`` or ``image[]``, either one: the route checks that at least one file came.
     "required": _EDIT_FORM_SCHEMA["required"],
 }
 
@@ -178,7 +168,6 @@ def _invalid(field: str, msg: str, error_type: str = "value_error") -> RequestVa
 
 
 def _edit_fields(form: FormData) -> ImageEditForm:
-    """The text fields, refused the way FastAPI refuses a body it cannot validate."""
     values = {name: form.get(name) for name in ImageEditForm.model_fields if name in form}
     for name, value in values.items():
         if not isinstance(value, str):
@@ -192,11 +181,7 @@ def _edit_fields(form: FormData) -> ImageEditForm:
 
 
 def _edit_files(form: FormData) -> tuple[list[UploadFile], UploadFile | None]:
-    """The images and the mask, each refused when sent as text.
-
-    A text ``image`` must never reach any-llm, which reads a string image as a
-    path on this server.
-    """
+    """A text image must never reach any-llm, which reads a string image as a path on this server."""
     uploads: list[UploadFile] = []
     for name in EDIT_IMAGE_FIELDS:
         for value in form.getlist(name):
@@ -212,7 +197,6 @@ def _edit_files(form: FormData) -> tuple[list[UploadFile], UploadFile | None]:
     mask = form.get("mask")
     if mask is not None and not isinstance(mask, UploadFile):
         raise _invalid("mask", "Expected a file, not a text field")
-    # The body cap leaves room for the form around the files, so the files get their own.
     files = [*uploads, *([mask] if mask is not None else [])]
     if sum(upload.size or 0 for upload in files) > _MAX_EDIT_UPLOAD_BYTES:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, _EDIT_TOO_LARGE)
@@ -220,12 +204,8 @@ def _edit_files(form: FormData) -> tuple[list[UploadFile], UploadFile | None]:
 
 
 async def _upload_part(upload: UploadFile, field: str) -> tuple[str, bytes, str | None]:
-    """Read one uploaded file into the ``(filename, content, content_type)`` tuple any-llm takes.
-
-    A tuple, never a ``str``: any-llm reads a string image as a path on this
-    server. A missing or generic content type is replaced by the type the bytes
-    show, because OpenAI rejects ``application/octet-stream`` image parts and
-    Gemini needs the type.
+    """A tuple, never a str (any-llm reads a string as a server path); a generic content type is
+    replaced since OpenAI rejects octet-stream.
     """
     await upload.seek(0)
     data = await upload.read()
@@ -248,6 +228,7 @@ async def _upload_part(upload: UploadFile, field: str) -> tuple[str, bytes, str 
         requestBody={"required": True, "content": {"multipart/form-data": {"schema": _EDIT_UPLOAD_SCHEMA}}},
     ),
 )
+@answers_in_openai_errors
 async def edit_image(
     raw_request: Request,
     response: Response,
@@ -255,6 +236,7 @@ async def edit_image(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
 ) -> dict[str, Any]:
     """OpenAI-compatible image edit endpoint, taking ``multipart/form-data``.
 
@@ -268,14 +250,13 @@ async def edit_image(
     sends no `usage` gets one holding just those two fields. An unpriced
     response carries neither.
     """
-    # Read here rather than as File parameters, which FastAPI parses before the
-    # auth check runs, and through a capped body, so nobody can make the gateway
-    # store more than one upload's limit.
+    # Read here rather than as File parameters, which FastAPI parses before auth, through a capped
+    # body so storage stays within one upload's limit.
     try:
         async with bounded_body(raw_request, _MAX_EDIT_BODY_BYTES, _EDIT_TOO_LARGE).form(
             max_files=_MAX_EDIT_IMAGES + 1, max_fields=len(ImageEditForm.model_fields) + 16
         ) as form:
-            return await _run_edit(raw_request, response, auth_result, db, config, log_writer, form)
+            return await _run_edit(raw_request, response, auth_result, db, config, log_writer, budgets, form)
     except ClientDisconnect:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload was interrupted.") from None
 
@@ -287,6 +268,7 @@ async def _run_edit(
     db: AsyncSession,
     config: GatewayConfig,
     log_writer: LogWriter,
+    budgets: BudgetService,
     form: FormData,
 ) -> dict[str, Any]:
     fields = _edit_fields(form)
@@ -309,8 +291,6 @@ async def _run_edit(
         )
 
     async def call_provider(resolved: ResolvedProvider) -> ImagesResponse:
-        # Read here, after the rate limit, budget and pricing gates, so a refused
-        # request never loads its files into memory.
         images = [await _upload_part(upload, "image") for upload in uploads]
         mask_part = {"mask": await _upload_part(mask, "mask")} if mask is not None else {}
         edit_kwargs: dict[str, Any] = {
@@ -325,7 +305,6 @@ async def _run_edit(
         }
         return await aimage_edit(**edit_kwargs)
 
-    # Billed exactly as generation is.
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT_EDITS,
         raw_request=raw_request,
@@ -336,6 +315,7 @@ async def _run_edit(
         log_writer=log_writer,
         model=fields.model,
         user=fields.user,
+        budgets=budgets,
         call_provider=call_provider,
         request_params=request_params,
         estimate=estimate,

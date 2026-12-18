@@ -59,6 +59,23 @@ describe("DataTable", () => {
     expect(screen.getByText("Charlie")).toBeInTheDocument()
   })
 
+  it("keeps a horizontal swipe past its edge inside the table", () => {
+    // A trackpad swipe that outlives a wide table must stop at the table's end.
+    // Chained to the document, the browser reads the leftover as a back or
+    // forward gesture and the operator loses the page.
+    const { container } = render(<DataTable {...base({})} />)
+    const scroller = container.querySelector(".table__scroll-container")
+    expect(scroller).toHaveClass("overscroll-x-contain")
+  })
+
+  it("keeps that swipe inside a resizable table too", () => {
+    const { container } = render(<DataTable {...base({ isResizable: true })} />)
+    const scroller = container.querySelector(
+      '[data-slot="table-resizable-container"]',
+    )
+    expect(scroller).toHaveClass("overscroll-x-contain")
+  })
+
   it("names each body cell's column the way its header is named", () => {
     // The pair a stylesheet pins a lane with: `.table__column[data-key]` and
     // `.table__cell[data-column]`. The selection cell belongs to no column.
@@ -212,9 +229,6 @@ describe("DataTable", () => {
   })
 
   it("drills in on a click that wobbled a pixel and selected a character", () => {
-    // A hand that drifts across a character boundary between press and release
-    // selects that character. That is still a click; treating the selection as
-    // a highlight is what made one click in several do nothing (#2072).
     const onRowAction = vi.fn()
     render(<DataTable {...base({ onRowAction })} />)
 
@@ -587,7 +601,7 @@ describe("DataTable", () => {
     expect(screen.getByTestId("count")).toHaveTextContent("1")
   })
 
-  describe("opening a row from the keyboard (#2073)", () => {
+  describe("opening a row from the keyboard", () => {
     function SelectableHarness({
       onRowAction,
       initial = [],

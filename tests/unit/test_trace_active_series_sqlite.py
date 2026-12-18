@@ -5,6 +5,7 @@ it writes itself, and SQLite accepts less of that syntax, so it is run here on S
 """
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -18,11 +19,15 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.traces import Trace
 from gateway.repositories.traces import TracesRepositories
 from gateway.services.traces import SpanContent, TraceService
-from gateway.types.traces import TraceBucketGrain, TraceFilter, TraceScope
+from gateway.types.traces import ModelLabel, TraceBucketGrain, TraceFilter, TraceScope
 
 
 def _no_window(provider: str | None, model: str, organization_id: uuid.UUID | None) -> int | None:
     return None
+
+
+def _no_names(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {}
 
 
 _T0 = datetime(2026, 10, 7, 12, tzinfo=UTC)
@@ -52,7 +57,7 @@ async def _series(*traces: Trace, filters: TraceFilter, bucket: TraceBucketGrain
             await session.commit()
             uow = UnitOfWork(session)
             series = await TraceService(
-                uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window
+                uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window, _no_names
             ).series(TraceScope.deployment(), filters, bucket=bucket)
     finally:
         await engine.dispose()

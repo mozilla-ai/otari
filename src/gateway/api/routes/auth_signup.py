@@ -1,23 +1,3 @@
-"""Signup, email verification, and resending a verification link.
-
-Deliberately public, the same reasoning ``invitations.py`` gives its two
-routes: the person completing signup or opening a verification link holds no
-master key and no session yet, and the token or address in the request is
-their whole proof of anything here.
-
-What signup may do depends on the invitation the request names and on
-``open_signup``. An invitation that allows an account creates one whatever that
-setting says. With no invitation and the setting off, the default, signup only
-ever claims an identity an admin already added or invited by address, and
-creates nothing from nothing. With it on, an address nobody has added is
-registered instead, with an organization of its own. See
-``user_service.create_user_for_signup``'s own docstring.
-
-Either way it is enumeration-safe the same way resend and reset-request are: the
-response never says whether the address was unknown, already claimed, or
-genuinely just claimed.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -29,12 +9,15 @@ from gateway.api.deps import (
     IdentityServiceDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
+    SignupAddressPortDep,
+    SignupChallengePortDep,
     SignupInvitePortDep,
     UnitOfWorkDep,
     get_config,
     get_db,
 )
 from gateway.api.routes._public_auth import (
+    client_origin,
     count_failed_verification,
     mail_unavailable,
     refuse_exhausted_verification_attempts,
@@ -42,8 +25,8 @@ from gateway.api.routes._public_auth import (
 )
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
-from gateway.exceptions.identity_exceptions import VerificationTokenInvalidError
-from gateway.models.tenancy import MAX_FULL_NAME_LENGTH
+from gateway.exceptions.identity_exceptions import SignupChallengeFailedError, VerificationTokenInvalidError
+from gateway.models.tenancy import IP_CONSENT_FIELD_DESCRIPTION, MAX_FULL_NAME_LENGTH
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
 from gateway.services.tenancy.user_service import (
@@ -55,14 +38,10 @@ from gateway.services.tenancy.user_service import (
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-# A generous sanity ceiling on the submitted password, not the policy: the
-# policy (length, bcrypt's 72-byte ceiling) is enforced in the service so its
-# message survives, matching auth_password.py's own ``_MAX_SUBMITTED_PASSWORD``.
 _MAX_SUBMITTED_PASSWORD = 1024
-# A generated token is ~43 characters (``secrets.token_urlsafe(32)``); this is a
-# sanity ceiling on the request body, not a format, matching the master key
-# bound in ``auth_session.CreateSessionRequest``.
 _MAX_SUBMITTED_TOKEN = 512
+# Cloudflare Turnstile documents tokens of at most 2048 characters.
+_MAX_SUBMITTED_CHALLENGE_TOKEN = 4096
 
 
 class SignupRequest(BaseModel):
@@ -71,8 +50,9 @@ class SignupRequest(BaseModel):
     email: str = Field(
         max_length=MAX_STORED_ADDRESS_LENGTH,
         description=(
-            "The address to sign in with. An address an admin added or invited where this "
-            "deployment keeps signup closed; any address where the bootstrap reports open_signup."
+            "The address to sign in with. Where this deployment keeps signup closed, an address an "
+            "organization still wants: an active member, or an invitee with a pending invitation. "
+            "Any address where the bootstrap reports open_signup."
         ),
     )
     password: str = Field(
@@ -89,12 +69,23 @@ class SignupRequest(BaseModel):
             "Whether the caller accepted this deployment's terms. Required where the bootstrap reports a terms_url."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
     invite: str | None = Field(
         default=None,
         max_length=_MAX_SUBMITTED_TOKEN,
         description=(
-            "An invitation token from a link emailed to this address. Where it names the same address, the "
-            "account is verified at once and no verification email is sent."
+            "An invitation token from a link this deployment sent to this address, and to no other. "
+            "Where it names the same address, the account is verified at once and no verification email "
+            "is sent. A link an admin handed over was sent to no mailbox, so it claims nothing here."
+        ),
+    )
+    challenge_token: str | None = Field(
+        default=None,
+        max_length=_MAX_SUBMITTED_CHALLENGE_TOKEN,
+        description=(
+            "Proof from the deployment's signup challenge, such as a CAPTCHA token. Ignored where the "
+            "deployment asks for none. At most 4096 characters: a longer value is refused with 422 "
+            "whatever the deployment asks for."
         ),
     )
 
@@ -134,10 +125,7 @@ class ResendVerificationResponse(BaseModel):
     message: str = Field(description="The same message whether or not the address has anything to verify.")
 
 
-# One message per posture, chosen by the deployment's setting and never by the
-# address: that is what keeps it enumeration-safe. The closed wording would
-# misdescribe an open deployment (where there is no roster to be on) and the
-# open wording would promise a closed one an account it will not create.
+# One message per deployment posture, never per address, to stay enumeration-safe.
 _SIGNUP_MESSAGE = "If this address is on our roster and unclaimed, check your email to verify it, then sign in."
 _OPEN_SIGNUP_MESSAGE = "If this address can be signed up, check your email to verify it, then sign in."
 _INVITED_MESSAGE = "Your account is ready. Sign in to continue."
@@ -153,6 +141,8 @@ async def signup(
     config: Annotated[GatewayConfig, Depends(get_config)],
     growth: GrowthSignalPortDep,
     invites: SignupInvitePortDep,
+    signup_addresses: SignupAddressPortDep,
+    challenge: SignupChallengePortDep,
     uow: UnitOfWorkDep,
     organizations: MembershipOrganizationServiceDep,
     identities: IdentityServiceDep,
@@ -166,13 +156,20 @@ async def signup(
     from signing in until it verifies, so there is nothing yet to sign it into.
 
     Refused with a 400 where the deployment publishes terms and ``terms_accepted``
-    is not set, whatever the address.
+    is not set, whatever the address. Also refused with a 400 and code
+    ``disposable_email_address`` when the deployment's signup policy rejects a
+    disposable email domain, including for invited addresses. Refused with a 403
+    and code ``signup_verification_required`` when the deployment's signup
+    challenge (a CAPTCHA) does not admit ``challenge_token``, before any of that.
 
     With an ``invite`` that names this address, the account is verified as it is
     created and ``verified`` says so: the invitation reached the mailbox, so a
     verification email would prove nothing more. Only the token's holder learns that.
     """
     throttle_public_auth(request)
+    client_ip = request.client.host if request.client else None
+    if not await challenge.passes(body.challenge_token, client_ip=client_ip):
+        raise SignupChallengeFailedError
     try:
         claimed = await create_user_for_signup(
             db,
@@ -180,6 +177,7 @@ async def signup(
             background_tasks=background_tasks,
             blocked_addresses=identities,
             invites=invites,
+            signup_addresses=signup_addresses,
             organizations=organizations,
             submission=SignupSubmission(
                 email=body.email,
@@ -187,6 +185,8 @@ async def signup(
                 full_name=body.full_name,
                 invite_token=body.invite,
                 terms_accepted=body.terms_accepted,
+                ip_consent=body.ip_consent,
+                origin=client_origin(request, config),
             ),
             uow=uow,
         )
@@ -227,7 +227,7 @@ async def verify_email_route(
     except VerificationTokenInvalidError:
         count_failed_verification(request)
         raise
-    assert identity.email is not None  # guaranteed: only a claimed identity has a verification token
+    assert identity.email is not None
     return VerifyEmailResponse(email=identity.email)
 
 

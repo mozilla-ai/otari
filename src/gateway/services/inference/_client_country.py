@@ -254,6 +254,8 @@ def request_country_gate(
     account_countries: Iterable[str] = (),
     account_unresolved: bool = False,
     account_lookup: Callable[[], Awaitable[CountryGate]] | None = None,
+    recorded_country: tuple[str | None] | None = None,
+    ip_consent_closes: frozenset[str] = frozenset(),
 ) -> CountryGate:
     """The country gate for one request: ``provider_supported_countries``, and a hosted provider's own list.
 
@@ -261,12 +263,23 @@ def request_country_gate(
     organization, where a value that is no country code is left out, and
     ``account_unresolved`` that it could not answer, and ``account_lookup``
     asks it later, where only a hosted credential's list could refuse it.
+    ``recorded_country`` holds the country of an earlier request this call is
+    made for, read then, in place of what ``headers`` and ``client_host`` say;
+    ``(None,)`` is a country no source knew, which a list refuses.
+    ``ip_consent_closes`` are the provider types closed because the person making the request has not
+    agreed to IP storage.
     """
-    return CountryGate(
-        client_country(
+    country = (
+        recorded_country[0]
+        if recorded_country is not None
+        else client_country(
             headers, client_host, header=config.client_country_header, database=config.client_country_database
-        ),
+        )
+    )
+    return CountryGate(
+        country,
         account_countries=frozenset(code for code in map(_country_code, account_countries) if code is not None),
         account_unresolved=account_unresolved,
         account_lookup=account_lookup,
+        ip_consent_closes=ip_consent_closes,
     )

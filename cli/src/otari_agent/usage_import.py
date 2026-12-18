@@ -1,22 +1,48 @@
-"""`otari import`: bring in usage that Otari did not proxy."""
-
 from pathlib import Path
 
 import click
 
-from otari_agent.claude_code_import import parse_since, scan_transcripts
+from otari_agent.claude_code_import import (
+    ScanResult,
+    UsageEvent,
+    exclude_events,
+    label_host,
+    parse_since,
+    project_label,
+    scan_transcripts,
+)
 from otari_agent.claude_code_paths import claude_transcripts_dir
 
-# Mirrors gateway.core.config.API_ROOT. A literal rather than an import: this
-# command talks to a gateway over HTTP that may be a different build.
-# tests/unit/test_claude_code_import.py pins the two equal.
+# Mirrors gateway.core.config.API_ROOT as a literal since the gateway may be a different build;
+# tests/unit/test_claude_code_import.py pins them equal.
 API_ROOT = "/api/v1"
 
-# The per-request cap of POST /api/v1/usage/external-events. It lives in the
-# distribution both sides depend on, and the gateway's external_usage_service
-# imports it from here, so the CLI's --batch-size check and the endpoint's own
-# validation cannot drift apart.
+# The per-request cap of POST /api/v1/usage/external-events, imported by the gateway so the CLI's
+# check and the endpoint's validation cannot drift.
 MAX_EVENTS_PER_BATCH = 1000
+
+
+def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
+    prefix = f"{host}:"
+    counts: dict[str, int] = {}
+    for event in events:
+        name = event.session_label.removeprefix(prefix)
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _report_unreadable_excluded(result: ScanResult) -> None:
+    """Written out per path because the fix is per path; a directory that could not be listed hides
+    every transcript under it.
+    """
+    paths = "\n".join(f"  {path}" for path in result.unreadable_excluded)
+    click.echo(
+        "Error: --exclude-project cannot be guaranteed, because a transcript or directory in an excluded "
+        f"project could not be read:\n{paths}\n"
+        "Any response id it carried is unknown, so a copy of one in a kept project would be imported as new "
+        "usage. Nothing was sent: an import refuses to run until it can be read, or until it is "
+        "moved out of the excluded project."
+    )
 
 
 @click.group(name="import")
@@ -49,6 +75,26 @@ def import_group() -> None:
     help="Only read transcripts modified since this ISO date or duration (7d, 24h, 2w).",
 )
 @click.option(
+    "--before",
+    default=None,
+    help=(
+        "Only import calls made before this ISO date or duration (30d, 2w), by each call's own "
+        "timestamp. A bare date is midnight UTC; add a time and offset "
+        "(2026-07-15T08:00:00+09:00) for an exact cutoff. Pass the date you started routing "
+        "Claude Code through Otari or exporting it over OTLP: usage after it is already recorded."
+    ),
+)
+@click.option(
+    "--exclude-project",
+    "exclude_projects",
+    multiple=True,
+    help=(
+        "Skip a project whose sessions were routed through Otari. A directory path, or a project "
+        "name as --dry-run lists it. Repeatable. A name that matches no project is ignored, so "
+        "copy it exactly as --dry-run prints it."
+    ),
+)
+@click.option(
     "--user-id",
     default=None,
     help=(
@@ -73,6 +119,8 @@ def import_claude_code(
     api_key: str | None,
     projects_dir: Path,
     since: str | None,
+    before: str | None,
+    exclude_projects: tuple[str, ...],
     user_id: str | None,
     label_prefix: str | None,
     batch_size: int | None,
@@ -86,9 +134,12 @@ def import_claude_code(
     is idempotent on (source, source_event_id): re-running imports only what is
     new and reports the rest as duplicates.
 
-    Do not backfill sessions that were routed through Otari. Their usage is
-    already recorded, and the proxied and imported rows cannot be correlated, so
-    the cost would appear twice.
+    Sessions routed through Otari, or exported to it over OTLP, are already
+    recorded, and an imported copy cannot be matched to them, so the cost would
+    appear twice. Leave them out with --before (the date routing or exporting
+    started, read as midnight UTC when no time is given) or --exclude-project
+    (projects that are routed, named exactly as --dry-run prints them). --since
+    does not help here: it filters by file modification time.
     """
     import socket
 
@@ -98,6 +149,10 @@ def import_claude_code(
         cutoff = parse_since(since) if since is not None else None
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--since") from exc
+    try:
+        upper = parse_since(before) if before is not None else None
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--before") from exc
 
     if batch_size is None:
         batch_size = MAX_EVENTS_PER_BATCH
@@ -108,16 +163,61 @@ def import_claude_code(
         )
 
     prefix = label_prefix or socket.gethostname().split(".")[0]
-    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff)
+    excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
+    excluded_labels = frozenset(excluded_by_option.values())
+    # Resolved before the scan so an excluded project's transcripts are read for response ids even
+    # when --since skips them.
+    result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff, provenance_labels=excluded_labels)
+    refusal_pending = bool(result.unreadable_excluded)
+    if refusal_pending:
+        _report_unreadable_excluded(result)
+        if not dry_run:
+            raise SystemExit(1)
     if result.unparsable_lines:
-        # Reported before the empty check: a truncated transcript is exactly the
-        # case that finds nothing to import, and silence there reads as "no usage".
+        # Reported before the empty check: a truncated transcript finds nothing to import, and
+        # silence there reads as no usage.
         click.echo(
             f"Warning: {result.unparsable_lines} line(s) could not be decoded and were skipped. "
             "Any usage they carried was not imported."
         )
+    if result.empty_usage_skipped:
+        click.echo(
+            f"Warning: {result.empty_usage_skipped} line(s) carried no token counts this command could read "
+            "and were skipped."
+        )
+    seen_labels = result.project_labels
+    for project, label in excluded_by_option.items():
+        # An unreadable transcript can be why the label is missing, and that refusal is the message
+        # to act on.
+        if label not in seen_labels and not refusal_pending:
+            click.echo(
+                f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
+            )
+    result.events, too_late, unreadable, excluded = exclude_events(
+        result.events,
+        labels_by_source_event_id=result.labels_by_source_event_id,
+        before=upper,
+        excluded_labels=excluded_labels,
+    )
+    left_out = too_late + unreadable + excluded
+    if left_out:
+        reasons = [
+            f"{count} {reason}"
+            for count, reason in (
+                (too_late, "from on or after --before"),
+                (unreadable, "with no readable timestamp"),
+                (excluded, "from --exclude-project"),
+            )
+            if count
+        ]
+        click.echo(f"Left out {left_out} event(s): {', '.join(reasons)}.")
     if not result.events:
-        click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if left_out:
+            click.echo(f"Nothing to import: every event in {projects_dir} was left out.")
+        else:
+            click.echo(f"No usage found in {projects_dir}. Nothing to import.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     click.echo(
@@ -128,7 +228,12 @@ def import_claude_code(
     for model, tokens in sorted(result.tokens_by_model.items(), key=lambda item: -item[1]):
         click.echo(f"  {model}: {tokens:,} tokens")
     if dry_run:
+        click.echo("By project (pass one to --exclude-project to skip it):")
+        for name, count in sorted(_events_by_label(result.events, label_host(prefix)).items()):
+            click.echo(f"  {name}: {count} event(s)")
         click.echo("Dry run: nothing was sent.")
+        if refusal_pending:
+            raise SystemExit(1)
         return
 
     if not api_key:
@@ -141,10 +246,8 @@ def import_claude_code(
 
     endpoint = f"{url.rstrip('/')}{API_ROOT}/usage/external-events"
     headers = {"Authorization": f"Bearer {api_key}"}
-    # The first event is posted alone, so a mistake that will reject every event
-    # (an unknown --user-id, a key that is not budget-exempt) costs one request and
-    # one error line instead of the whole history and a truncated list of identical
-    # rejections. The rest follow in full batches.
+    # The first event is posted alone so a mistake that rejects every event (unknown --user-id, non-
+    # budget-exempt key) costs one request.
     batches = [result.events[:1]]
     batches += [result.events[start : start + batch_size] for start in range(1, len(result.events), batch_size)]
 
@@ -167,8 +270,7 @@ def import_claude_code(
                 rejected += len(batch)
                 break
             if response.status_code >= 400:
-                # The whole batch failed validation or auth. Show what the server
-                # said rather than a count, because the reason is the fix.
+                # Show what the server said rather than a count, because the reason is the fix.
                 click.echo(
                     f"Batch {position + 1} of {len(batches)} was refused "
                     f"({response.status_code}): {response.text[:500]}"
@@ -178,7 +280,18 @@ def import_claude_code(
                     click.echo("Nothing else was sent. Fix the above and re-run.")
                     break
                 continue
-            outcome = response.json()
+            try:
+                outcome = response.json()
+            except ValueError:
+                click.echo(
+                    f"Batch {position + 1} of {len(batches)} returned an unreadable "
+                    f"response ({response.status_code}): {response.text[:500]}"
+                )
+                rejected += len(batch)
+                if position == 0:
+                    click.echo("Nothing else was sent. Fix the above and re-run.")
+                    break
+                continue
             accepted += int(outcome.get("accepted", 0))
             duplicate += int(outcome.get("duplicate", 0))
             batch_rejected = int(outcome.get("rejected", 0))

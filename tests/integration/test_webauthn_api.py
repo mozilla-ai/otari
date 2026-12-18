@@ -19,8 +19,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeedMember, seed_member_with_a_password
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
@@ -500,6 +502,7 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     monkeypatch: pytest.MonkeyPatch,
     passkeys_configured: None,
     recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     """A registration challenge names its identity, and that is checked on the way back.
 
@@ -510,12 +513,7 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     configure_mail(monkeypatch, test_config)
 
     # A second identity, signed in with its own password.
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
+    seed_member(email="ada@example.com")
     signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
     assert signed_up.status_code == 200, signed_up.text
     token = token_in(recorded_mail.last)
@@ -630,23 +628,17 @@ def test_a_passkey_sign_in_after_removal_names_no_organization(
     master_key_header: dict[str, str],
     authenticator: SoftwareAuthenticator,
     passkeys_configured: None,
+    db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
     """The same answer a password sign-in gives, rather than the organization the member was removed from."""
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": "eve@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert invited.status_code == 201, invited.text
-    token = invited.json()["accept_link"].split("token=")[1]
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
-    assert accepted.status_code == 200, accepted.text
+    seeded = seed_member_with_a_password(db_session, seed_member, email="eve@example.com", password=PASSWORD)
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "eve@example.com", "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
     _register(client, {}, authenticator)
     client.cookies.clear()
     removed = client.delete(
-        f"{API_ROOT}/organizations/me/members/{invited.json()['organization_member_id']}", headers=master_key_header
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}", headers=master_key_header
     )
     assert removed.status_code == 200, removed.text
 

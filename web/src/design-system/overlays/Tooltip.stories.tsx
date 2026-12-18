@@ -12,7 +12,7 @@ import { Tooltip } from "./Tooltip"
  * anything only it says is unsaid for a touch operator. That makes it right for
  * a *repetition* (spelling out an icon-only control that already has an
  * `aria-label`, giving an exact timestamp beside a relative one) and wrong for
- * anything an operator needs in order to act.
+ * anything an operator needs to act.
  *
  * It takes its trigger as `children` rather than as a prop, so the trigger keeps
  * its own type: an `IconButton` inside one is still an `IconButton`, with its

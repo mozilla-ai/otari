@@ -2,11 +2,12 @@
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,12 +15,13 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.api.deps.auth import build_personal_access_token_service
-from gateway.core.config import API_ROOT
+from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import PersonalAccessTokenSessionEndedError
 from gateway.models.identity import BlockedEmail, PersonalAccessToken
 from gateway.models.tenancy import OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
+from gateway.services.model_discovery_service import get_model_cache
 
 from .conftest import MODEL_NAME
 from .test_organization_member_keys import _World
@@ -27,6 +29,16 @@ from .test_organization_member_keys import world as world
 
 _TOKENS = f"{API_ROOT}/auth/access-tokens"
 _MCP_HEADERS = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+
+
+@pytest.fixture
+def uncached_discovery_client(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
+    """The shared client with discovery caching off, so a read that would answer from the cache dials."""
+    config: GatewayConfig = cast(FastAPI, client.app).state.config
+    monkeypatch.setattr(config, "model_cache_ttl_seconds", 0)
+    get_model_cache().clear()
+    yield client
+    get_model_cache().clear()
 
 
 def _session(world: _World, who: str) -> dict[str, str]:
@@ -247,6 +259,30 @@ def test_a_token_cannot_make_a_provider_call_through_a_read(client: TestClient, 
     token = _mint(client, world, "alpha_owner")["token"]
     path = f"{API_ROOT}/organizations/me/provider-keys/{uuid.uuid4()}/available-models"
     response = client.get(path, headers=_bearer(token))
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Access tokens cannot use this endpoint"
+
+
+@pytest.mark.parametrize("path", ["/providers/health", "/models/discoverable"])
+def test_a_token_cannot_force_every_provider_to_be_dialed(client: TestClient, world: _World, path: str) -> None:
+    token = _mint(client, world, "alpha_operator")["token"]
+    response = client.get(f"{API_ROOT}{path}", params={"refresh": "true"}, headers=_bearer(token))
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Access tokens cannot use this endpoint"
+
+
+@pytest.mark.parametrize("path", ["/providers/health", "/models/discoverable"])
+def test_a_token_cannot_read_where_the_read_would_dial(
+    uncached_discovery_client: TestClient, world: _World, path: str
+) -> None:
+    """Caching off puts the dialing back on the read, so ``refresh`` is not the only way in.
+
+    ``model_cache_ttl_seconds = 0`` turns the background refresher off, and a read
+    with nothing keeping its cache warm dials on every call. Gating the refusal on
+    ``refresh`` alone left a token able to dial every provider that way.
+    """
+    token = _mint(uncached_discovery_client, world, "alpha_operator")["token"]
+    response = uncached_discovery_client.get(f"{API_ROOT}{path}", headers=_bearer(token))
     assert response.status_code == 403
     assert response.json()["detail"] == "Access tokens cannot use this endpoint"
 

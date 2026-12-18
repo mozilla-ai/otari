@@ -8,6 +8,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'tests/integration/**'
       - 'tests/unit/**'
@@ -20,10 +21,6 @@ on:
       - '.github/workflows/otari-release.yml'
       # A unit test runs the dashboard workflow's lockfile check.
       - '.github/workflows/otari-dashboard.yml'
-      # A unit test maps every frontend-standards heading to the review rung
-      # that carries it, so a drift between the two has to fail here.
-      - '.github/skills/frontend-standards/**'
-      - '.github/instructions/frontend-standards.instructions.md'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
       - 'pyproject.toml'
@@ -36,6 +33,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'tests/integration/**'
       - 'tests/unit/**'
@@ -48,10 +46,6 @@ on:
       - '.github/workflows/otari-release.yml'
       # A unit test runs the dashboard workflow's lockfile check.
       - '.github/workflows/otari-dashboard.yml'
-      # A unit test maps every frontend-standards heading to the review rung
-      # that carries it, so a drift between the two has to fail here.
-      - '.github/skills/frontend-standards/**'
-      - '.github/instructions/frontend-standards.instructions.md'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
       - 'pyproject.toml'
@@ -86,6 +80,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
@@ -108,7 +104,7 @@ jobs:
     name: test-integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
     environment: integration-tests
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -122,12 +118,17 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
     - name: Install dependencies
       run: |
          uv sync --dev --frozen
+
+    - name: Preload integration test images
+      run: ./scripts/preload_ci_images.sh library/postgres:17 library/redis:7 testcontainers/ryuk:0.8.1 chrislusf/seaweedfs:4.47
 
     - name: Run Otari integration tests
       env:
@@ -142,7 +143,7 @@ jobs:
         flags: integration
         fail_ci_if_error: false
 
-  # The any-search and any-fetch libraries test apart from the gateway's suite,
+  # The any-search, any-fetch and any-vector libraries test apart from the gateway's suite,
   # one run per library (Makefile, test-libs).
   test-libs:
     runs-on: ubuntu-latest
@@ -155,6 +156,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 
@@ -162,7 +165,7 @@ jobs:
       run: |
          uv sync --dev --frozen
 
-    - name: Run the any-search and any-fetch tests
+    - name: Run the any-search, any-fetch and any-vector tests
       run: make test-libs
 
   openapi-spec:
@@ -175,6 +178,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 

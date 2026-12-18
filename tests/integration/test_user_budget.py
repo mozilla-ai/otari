@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -470,6 +471,90 @@ def test_an_input_only_price_gets_no_output_limit_advice(
     detail = response.json()["detail"]
     assert detail.startswith("User 'input-only-user' has $0.0015 of budget remaining, less than this request's")
     assert "output token" not in detail
+
+
+_IMAGE_BASE64 = "A" * 3_000_000
+
+
+@pytest.mark.parametrize(
+    ("path", "model_key", "body"),
+    [
+        (
+            "messages",
+            "anthropic:claude-3-5-sonnet",
+            {
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/png",
+                                    "data": _IMAGE_BASE64,
+                                },
+                            },
+                            {"type": "text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+        (
+            "chat/completions",
+            "openai:gpt-4o",
+            {
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_IMAGE_BASE64}"}},
+                            {"type": "text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+        (
+            "responses",
+            "openai:gpt-4o",
+            {
+                "max_output_tokens": 64,
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_image", "image_url": f"data:image/png;base64,{_IMAGE_BASE64}"},
+                            {"type": "input_text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+    ],
+)
+def test_an_inline_image_is_held_at_an_allowance_not_its_encoded_length(
+    client: TestClient, master_key_header: dict[str, str], path: str, model_key: str, body: dict[str, Any]
+) -> None:
+    """A 3,000,000 character image would hold $2.25 at four characters a token, where it bills a few thousand."""
+    user_id = f"inline-image-{path.replace('/', '-')}"
+    _too_large_setup(client, master_key_header, user_id, model_key, (3.0, 15.0))
+    identity = {"metadata": {"user_id": user_id}} if path == "messages" else {"user": user_id}
+
+    response = client.post(
+        f"{API_ROOT}/{path}", json={"model": model_key, **body, **identity}, headers=master_key_header
+    )
+
+    assert response.status_code == 403
+    payload = response.json()
+    # The Messages route answers in Anthropic's envelope; the OpenAI-shaped routes use ``detail``.
+    detail = payload["error"]["message"] if path == "messages" else payload["detail"]
+    match = re.search(r"estimated cost of \$([0-9]+(?:\.[0-9]+)?)", detail)
+    assert match is not None
+    assert Decimal(match.group(1)) < Decimal("0.01")
 
 
 def test_user_exceeded_budget_allowed_on_free_model(

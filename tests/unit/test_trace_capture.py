@@ -16,13 +16,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError
+from starlette.requests import Request
 from starlette.types import Receive, Send
 
-from gateway.api.trace_capture import TRACE_SCOPE_KEY, TraceCaptureMiddleware
+from gateway.api.trace_capture import TRACE_SCOPE_KEY, TraceCaptureMiddleware, mark_answer_delivered
 from gateway.models.usage import UsageLog
 from gateway.services.log_writer import TracingLogWriter, _llm_call
 from gateway.services.tools import WEB_FETCH_TOOL_NAME, WebFetchBackend, builtin_fetch_resolved
-from gateway.services.traces import RequestTrace, RequestTraces, TraceWriter
+from gateway.services.traces import NativeToolObservation, RequestTrace, RequestTraces, TraceWriter
 from gateway.services.traces._writer import SPANS_DROPPED
 from gateway.services.web_fetch_service import WebFetchResult, WebFetchService
 from gateway.services.web_retrieval_policy import DomainPolicy, canonicalize_web_url
@@ -90,6 +91,18 @@ def _dropped(reason: str) -> float:
 # ---------------------------------------------------------------------------
 
 
+def test_a_malformed_native_observation_is_dropped_without_logging_content() -> None:
+    trace = _trace()
+    observation = NativeToolObservation("opaque", "anthropic", "web_search", 0, input="private fixture query")
+    with patch("gateway.services.traces._collector.logger.debug") as debug:
+        trace.record_native_tool(attempt_id="invalid/parent", observation=observation)
+    assert trace.dropped == 1
+    assert not trace._native_pending
+    assert "private fixture query" not in repr(debug.call_args_list)
+    assert "invalid/parent" not in repr(debug.call_args_list)
+    debug.assert_called_once_with("Trace span not recorded (%s)", "InvalidSpanError")
+
+
 def test_a_usage_row_becomes_an_llm_span_with_what_billing_recorded() -> None:
     trace = _trace()
 
@@ -100,6 +113,20 @@ def test_a_usage_row_becomes_an_llm_span_with_what_billing_recorded() -> None:
     assert (span.model, span.provider) == ("gpt-5", "openai")
     assert (span.input_tokens, span.output_tokens, span.cost_snapshot) == (100, 20, Decimal("0.0049"))
     assert span.start_time == _T0 + timedelta(milliseconds=100)
+
+
+@pytest.mark.parametrize(("attestation", "private"), [({"host": "inference.tinfoil.sh"}, True), (None, False)])
+def test_an_llm_span_is_marked_private_only_where_its_row_recorded_an_enclave(
+    attestation: dict[str, str] | None, private: bool
+) -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(enclave_attestation=attestation)))
+
+    [span] = trace.spans
+    assert ("otari.private_inference" in span.attributes) is private
+    if private:
+        assert span.attributes["otari.private_inference"] is True
 
 
 @pytest.mark.parametrize(
@@ -702,7 +729,14 @@ class _App:
         self.state = _State(writer)
 
 
-async def _serve(traces: RequestTraces, writer: Any, *, more_body_last: bool, raise_after_start: bool = False) -> None:
+async def _serve(
+    traces: RequestTraces,
+    writer: Any,
+    *,
+    more_body_last: bool,
+    raise_after_start: bool = False,
+    answer_delivered: bool = False,
+) -> None:
     async def downstream(scope: MutableMapping[str, Any], receive: Receive, send: Send) -> None:
         traces.begin(_trace())
         scope[TRACE_SCOPE_KEY] = "req-1"
@@ -710,6 +744,8 @@ async def _serve(traces: RequestTraces, writer: Any, *, more_body_last: bool, ra
         if raise_after_start:
             raise ConnectionResetError
         await send({"type": "http.response.body", "body": b"x", "more_body": more_body_last})
+        if answer_delivered:
+            mark_answer_delivered(Request(scope))
 
     middleware = TraceCaptureMiddleware(downstream, traces=traces)
     scope = {"type": "http", "app": _App(writer)}
@@ -776,3 +812,20 @@ async def test_a_web_fetch_records_a_timed_tool_span() -> None:
         "ok",
     )
     assert span.duration_ms is not None
+
+
+@pytest.mark.parametrize(("answer_delivered", "outcome"), [(False, "error"), (True, "ok")])
+@pytest.mark.asyncio
+async def test_a_response_whose_route_saw_its_whole_answer_delivered_is_complete(
+    answer_delivered: bool, outcome: str
+) -> None:
+    traces = RequestTraces()
+    submitted: list[TraceWrite] = []
+    writer = AsyncMock()
+    writer.submit = lambda trace, truncated=0: submitted.append(trace)
+
+    # The client took the answer and hung up before the response's last, empty message.
+    await _serve(traces, writer, more_body_last=True, answer_delivered=answer_delivered)
+
+    [write] = submitted
+    assert write.spans[0].outcome == outcome

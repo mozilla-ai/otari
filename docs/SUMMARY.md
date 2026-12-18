@@ -28,6 +28,7 @@
 
 ## Integrations
 
+* [Set up coding tools with one command](setup-coding-tools.md)
 * [Claude Code](claude-code.md)
 * [Codex](codex.md)
 * [Cursor](cursor.md)
@@ -46,6 +47,8 @@
 
 * [Review usage and requests](review-usage-and-requests.md)
 * [Sessions](sessions.md)
+* [See what each branch cost](receipts.md)
+* [Give a task a budget](task-budgets.md)
 * [Import usage from outside Otari](external-usage.md)
 * [Read Otari from your agent](read-otari-from-your-agent.md)
 
@@ -75,6 +78,7 @@
 * [Deployment](deployment.md)
 * [Configuration](configuration.md)
 * [Sign-in and accounts](sign-in.md)
+* [When a provider sign-in is refused](provider-sign-in-refused.md)
 * [OAuth apps](oauth-apps.md)
 * [Single sign-on](sso.md)
 * [Run the dashboard](run-the-dashboard.md)
@@ -114,6 +118,7 @@
 * [Built-in tools](tools.md)
 * [MCP](mcp.md)
 * [Files](files.md)
+* [Vector stores](vector-stores.md)
 * [Guardrails reference](guardrails-reference.md)
 
 ## Protocols
@@ -123,7 +128,7 @@
 
 # Privacy
 
-* [Data Collection](privacy/data-collection.md)
-* [Agent Session Content](privacy/agent-session-content.md)
-* [Data Retention](privacy/zdr.md)
-* [Private Inference](privacy/private-inference.md)
+* [Data collection](privacy/data-collection.md)
+* [Agent session content](privacy/agent-session-content.md)
+* [Data retention](privacy/zdr.md)
+* [Private inference](privacy/private-inference.md)

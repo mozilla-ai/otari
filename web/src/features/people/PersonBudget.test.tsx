@@ -30,7 +30,7 @@ const PERSON: PersonRow = {
   email: "",
   teams: ["Platform"],
   role: "member",
-  isInvited: false,
+  workspaceRole: undefined,
   spend: 0,
   tokens: 0,
   spendRow: undefined,

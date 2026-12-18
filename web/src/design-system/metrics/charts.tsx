@@ -210,6 +210,7 @@ export function TrendChart({
   series,
   formatValue,
   formatXTick,
+  formatYTick,
   ariaLabel,
   height = 200,
   showYAxis = false,
@@ -229,6 +230,12 @@ export function TrendChart({
   series: SeriesDef[]
   formatValue: (value: number) => string
   formatXTick?: (x: string) => string
+  /**
+   * The y-axis label, where the tooltip's formatter is too wide for the 52px
+   * axis: a headline formatter drops cents the axis would clip. Defaults to
+   * `formatValue`.
+   */
+  formatYTick?: (value: number) => string
   ariaLabel: string
   height?: number
   showYAxis?: boolean
@@ -337,7 +344,9 @@ export function TrendChart({
               width={52}
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value: number) => formatValue(value)}
+              tickFormatter={(value: number) =>
+                (formatYTick ?? formatValue)(value)
+              }
               tick={AXIS_TICK}
             />
           ) : null}

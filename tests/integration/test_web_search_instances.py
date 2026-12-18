@@ -165,7 +165,7 @@ def test_a_search_past_the_call_limit_is_refused_and_the_answer_still_comes(
     monkeypatch: pytest.MonkeyPatch,
     test_config: GatewayConfig,
 ) -> None:
-    """Past ``web_search_max_calls`` the model reads a tool error, where the old backend answered a 422."""
+    """Past ``web_search_max_calls`` the model reads a tool error, and the request still succeeds."""
     monkeypatch.setattr(test_config, "web_search_max_calls", 1)
     with _scripted("gateway.services.mcp_loop.acompletion", [_completion(2), _completion(0)]) as sent:
         response = _chat(client, api_key_header)

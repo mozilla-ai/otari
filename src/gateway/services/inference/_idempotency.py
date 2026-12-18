@@ -1,16 +1,4 @@
-"""Deduplicate completion requests that carry an ``Idempotency-Key``.
-
-A retry of a request whose response was lost (a dropped connection, a client
-timeout) would otherwise call the provider again and be billed again. The first
-request claims the key before it is dispatched; a retry with the same key and
-body gets the stored response, or is told the original is still running, as
-the IETF Idempotency-Key draft and Stripe's API do. Only a success is stored: a
-failed request is refunded, so a retry of it runs again.
-
-The stored body is the generated content, so it is encrypted with
-``OTARI_SECRET_KEY``. A deployment without that key stores nothing, and a body
-that no configured key can decrypt is treated as missing and runs again.
-"""
+"""The stored body is encrypted with OTARI_SECRET_KEY; without that key nothing is stored."""
 
 from __future__ import annotations
 
@@ -47,22 +35,18 @@ from gateway.services.secret_box import (
     secret_box_configured,
 )
 
-# A claim can change between the insert and the read.
-# After this many changes in a row, the retry is answered as still in flight.
+# After this many claim changes in a row between insert and read, the retry is answered as still in
+# flight.
 _CHANGES_BEFORE_CONFLICT = 3
-# A response larger than this is not stored, so a retry of it runs again.
 _MAX_STORED_BODY_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
-class InvalidKey:
-    """The key is not one this service accepts."""
+class InvalidKey: ...
 
 
 @dataclass(frozen=True)
 class IdempotentRequest:
-    """One request's claim on its key: who sent it, and what it asked for."""
-
     MAX_KEY_LENGTH: ClassVar[int] = 255
 
     scope: str
@@ -82,11 +66,8 @@ class IdempotentRequest:
         user_id: str,
         api_key_id: str | None,
     ) -> IdempotentRequest | InvalidKey:
-        """The claim a caller makes with ``key``, or InvalidKey when the key is unusable.
-
-        A key belongs to the API key that sent it, or to the billed user for the master key,
-        so two callers never share one.
-        ``options`` are the request settings outside the body that change its result.
+        """A key belongs to the sending API key, or to the billed user for the master key, so two
+        callers never share one.
         """
         if not _usable(key):
             return InvalidKey()
@@ -106,10 +87,6 @@ def _usable(key: str) -> bool:
 
 
 def _request_hash(endpoint: str, body: bytes, options: Sequence[str | None]) -> str:
-    """SHA-256 of what the request asks for: the endpoint, the body and the options that change the result.
-
-    The JSON is canonicalized so key order and spacing do not matter.
-    """
     try:
         canonical = json.dumps(json.loads(body), sort_keys=True, separators=(",", ":")).encode()
     except ValueError:
@@ -120,65 +97,47 @@ def _request_hash(endpoint: str, body: bytes, options: Sequence[str | None]) -> 
 
 @dataclass(frozen=True)
 class Claimed:
-    """This request holds the key and runs; ``token`` completes or releases the claim."""
-
     token: str
 
 
 @dataclass(frozen=True)
 class Replay:
-    """The key already holds a response to this same request."""
-
     status_code: int
     body: str
     headers: dict[str, str]
 
 
 @dataclass(frozen=True)
-class KeyReused:
-    """The key holds, or is running, a different request."""
+class KeyReused: ...
 
 
 @dataclass(frozen=True)
-class StillInFlight:
-    """Another request with this key and body is still running."""
+class StillInFlight: ...
 
 
 @dataclass(frozen=True)
-class UnknownCaller:
-    """The user the key would be claimed for does not exist."""
+class UnknownCaller: ...
 
 
 @dataclass(frozen=True)
 class BlockedCaller:
-    """The user the key would be claimed for is blocked, so is given nothing, not even a stored response."""
-
     external_id: str | None = None
 
 
 Admission = Claimed | Replay | KeyReused | StillInFlight | UnknownCaller | BlockedCaller
 
 
-class _Retry:
-    """The claim changed under this attempt: look again straight away."""
+class _Retry: ...
 
 
 _RETRY = _Retry()
 
 
 def _as_utc(value: datetime) -> datetime:
-    """Read a naive stored timestamp (SQLite) as UTC."""
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class InferenceService:
-    """The inference domain's service.
-
-    It claims, replays and settles idempotency keys, one Unit of Work block per
-    step, shapes what a pass-through endpoint sends and returns, and keeps the
-    country file an operator uploads.
-    """
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -195,34 +154,16 @@ class InferenceService:
         )
 
     async def country_database_status(self) -> CountryDatabaseStatus:
-        """The stored country file, and whether ``client_country_database`` is read instead."""
         return await self._country_database.status()
 
     async def store_country_database(self, chunks: AsyncIterator[bytes]) -> CountryDatabaseStatus:
-        """Store the uploaded country file in place of the one stored before.
-
-        Raises:
-            CountryDatabaseTooLargeError: the upload is larger than a country file can be.
-            CountryDatabaseInvalidError: the upload is no MaxMind DB country file.
-        """
         return await self._country_database.store(chunks)
 
     async def remove_country_database(self) -> None:
-        """Remove the stored country file.
-
-        Raises:
-            CountryDatabaseInUseError: a list of supported countries has no other country source.
-            CountryDatabaseNotFoundError: no file is stored.
-        """
         await self._country_database.remove()
 
     @staticmethod
     def embedding_provider_options(provider: LLMProvider, *, selector: str, input_type: str | None) -> dict[str, Any]:
-        """The provider-specific keywords to add to an embedding call for ``provider``.
-
-        Raises:
-            EmbeddingOptionUnsupportedError: ``provider`` does not take an option that was sent.
-        """
         return embedding_provider_options(provider, selector=selector, input_type=input_type)
 
     @staticmethod
@@ -232,7 +173,6 @@ class InferenceService:
         pricing: ResolvedPricing | None,
         cost: Decimal | None,
     ) -> RerankResponse:
-        """The rerank response the gateway publishes for ``result``, with its metering and inline cost."""
         return rerank_response(result, pricing=pricing, cost=cost)
 
     @staticmethod
@@ -242,7 +182,6 @@ class InferenceService:
         pricing: ResolvedPricing | None,
         cost: Decimal | None,
     ) -> EmbeddingResponse:
-        """The embeddings response the gateway publishes for ``result``, in OpenAI's shape with the inline cost."""
         return embeddings_response(result, pricing=pricing, cost=cost)
 
     @staticmethod
@@ -252,20 +191,13 @@ class InferenceService:
         pricing: ResolvedPricing | None,
         cost: Decimal | None,
     ) -> dict[str, Any]:
-        """The images response the gateway publishes for ``result``: the provider's body with the inline cost."""
         return images_response(result, pricing=pricing, cost=cost)
 
     @staticmethod
     def is_enabled(config: GatewayConfig) -> bool:
-        """Whether this deployment honors idempotency keys, which needs a retention and a key to encrypt with."""
         return config.idempotency_retention_sec > 0 and secret_box_configured()
 
     async def admit(self, request: IdempotentRequest) -> Admission:
-        """Claim the key, or answer with what the request already holding it produced.
-
-        While another request with the same key and body is in flight, this answers StillInFlight at once.
-        An unknown or blocked user is refused before any key is read or claimed.
-        """
         async with self._uow:
             caller = await self._keys.get_caller(request.user_id)
         if caller is None:
@@ -288,9 +220,8 @@ class InferenceService:
         record = await self._keys.find(request.scope, request.key)
         if record is None:
             return _RETRY
-        # A running claim is stale only once its lease lapses, since the request
-        # renews the lease and not the retention; a stored response once its
-        # retention does.
+        # A running claim is stale when its lease lapses, since the request renews the lease, not
+        # the retention.
         stale_at = record.locked_until if record.state == IdempotencyState.IN_PROGRESS else record.expires_at
         if _as_utc(stale_at) <= now:
             taken = await self._keys.take_over(record, now=now, values=claim)
@@ -319,8 +250,7 @@ class InferenceService:
             "response_headers": None,
             "created_at": now,
             "locked_until": now + lease,
-            # A claim is kept at least as long as its lease, so the sweep never
-            # deletes one that is still live.
+            # A claim is kept at least as long as its lease so the sweep never deletes a live one.
             "expires_at": now + max(lease, retention),
         }
 
@@ -333,11 +263,6 @@ class InferenceService:
         body: str,
         headers: dict[str, str],
     ) -> bool:
-        """Store the response, encrypted, for a retry to be given, returning whether it was stored.
-
-        A response that cannot be stored gives the key back, so a retry runs again.
-        A failed write leaves the claim to lapse at its lease, since the response is already paid for.
-        """
         if len(body.encode()) > _MAX_STORED_BODY_BYTES:
             logger.info("Response too large to store for idempotent replay; releasing the key")
             await self.release(request, claimed)
@@ -369,7 +294,6 @@ class InferenceService:
         return stored
 
     async def renew(self, request: IdempotentRequest, claimed: Claimed) -> bool:
-        """Extend the claim's lease while its request runs; False once the claim is no longer this request's."""
         async with self._uow:
             locked_until = await self._keys.get_database_time() + timedelta(seconds=self._config.idempotency_lease_sec)
             return await self._keys.extend_lease(
@@ -377,10 +301,6 @@ class InferenceService:
             )
 
     async def release(self, request: IdempotentRequest, claimed: Claimed) -> None:
-        """Give the key back so a retry runs the request again.
-
-        A failed delete leaves the claim to lapse at its lease.
-        """
         try:
             async with self._uow:
                 await self._keys.release(request.scope, request.key, claim_token=claimed.token)
@@ -390,10 +310,6 @@ class InferenceService:
             )
 
     async def sweep(self, *, batch_size: int = 500) -> int:
-        """Delete every record whose retention has passed, returning how many went.
-
-        Each batch commits on its own, so a large backlog never holds many rows locked at once.
-        """
         if batch_size < 1:
             raise ValueError("A sweep needs a positive batch size")
         total = 0
@@ -406,7 +322,6 @@ class InferenceService:
 
 
 def _replay(record: IdempotencyRecord) -> Replay | None:
-    """The stored response, or None when no configured key can decrypt it."""
     if record.response_body is None:
         return None
     try:

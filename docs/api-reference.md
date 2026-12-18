@@ -13,11 +13,6 @@ parameters, and schemas.
 | otari.ai, an account in the European Union | `https://eu.api.otari.ai/api` |
 | Your own gateway | `https://<your-otari-host>/api`, or `http://localhost:8000/api` on your own machine |
 
-The dashboard reaches the API at `https://otari.ai/api` as well, but programs
-use the hosts above: the CDN in front of the dashboard's host ends a response
-it has waited about 30 seconds for with an HTML `504` and no `Otari-Request-ID`,
-while the gateway finishes the request and bills it.
-
 Every endpoint lives under the base URL, at `/v1/...`: an OpenAI-style request
 goes to `<base URL>/v1/chat/completions`, an Anthropic-style one to
 `<base URL>/v1/messages`. SDKs append their own paths, so each takes the base
@@ -69,6 +64,11 @@ operations, a separately scoped endpoint serves it to the caller's own
 organization: `/api/v1/organizations/me/usage` for usage, and
 `/api/v1/organizations/me/keys` for a member's own API keys.
 
+The organization usage log, count, summary and series follow the
+[visibility rules for requests](review-usage-and-requests.md#requests).
+The server applies them before filtering or grouping rows. The same rules
+apply to receipts and subagent savings.
+
 An API key reaches the routes its [scopes](api-keys.md#scopes) name, and is
 refused the others with `403` naming the scope it lacks (the MCP routes answer
 with a fixed `forbidden` error that names none):
@@ -106,8 +106,8 @@ Otari implements three completion surfaces:
 - `POST /api/v1/messages` and `/api/v1/messages/count_tokens`, Anthropic Messages
 - `POST /api/v1/responses`, OpenAI Responses
 
-Otari also serves embeddings, images, audio, files, batches, videos,
-moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
+Otari also serves embeddings, images, audio, files, [vector stores](vector-stores.md),
+batches, videos, moderations, rerank, search, fetch, and decisions. Provider support differs by endpoint, so use
 `GET /api/v1/models` and the OpenAPI document for the deployment you are calling.
 
 ### Embedding input type
@@ -121,6 +121,14 @@ field is omitted. A
 request that sets `input_type` for any other provider is refused with a `400`
 rather than embedded as if the field were absent. With the OpenAI SDK, send it
 through `extra_body={"input_type": "search_query"}`.
+
+### Background responses
+
+`/api/v1/responses` refuses `background: true` with a `400`, on every provider.
+A background response comes back queued, with no usage, and the provider bills
+the run later; Otari has no way to read it back, so neither a budget nor an
+organization's funds would ever see its cost. Send the request without
+`background`, and stream it if it runs long.
 
 ### Responses on providers without a Responses API
 
@@ -144,8 +152,8 @@ through `text.format`, and reasoning text a provider returns. Gateway-run tools
 Some requests have no chat equivalent and are refused with a `400` that names
 the field:
 
-- `previous_response_id`, `conversation`, `background`, `context_management`
-  and `prompt`, which need the provider to keep state. Send the full
+- `previous_response_id`, `conversation`, `context_management` and `prompt`,
+  which need the provider to keep state. Send the full
   conversation in `input` instead.
 - Hosted tools such as `file_search` or `computer_use`, and any tool type other
   than `function`.
@@ -198,7 +206,10 @@ carries neither.
   - Responses: `response.completed`.
 
 The amount is the one the gateway wrote to its own usage
-record, including any gateway-run tool charges, and `pricing_source` names the
+record, including any gateway-run tool charges. A Responses request's file
+search embeddings are billed as usage rows of their own, so they are not in it:
+[`GET /api/v1/usage/requests/{request_id}`](#cost-of-a-failed-or-interrupted-request) gives the
+request's total with them. `pricing_source` names the
 rate that priced the model: `organization` (an organization's override),
 `deployment` (a rate stored on this gateway), `defaults` (the bundled or
 accepted models.dev snapshot), or `reported` (the charge the provider stated,
@@ -209,7 +220,9 @@ A completion (Chat Completions, Messages, Responses) also carries
 `usage.tool_cost_usd` beside them, in the same format: the part of `cost_usd`
 that is per-call tool charges. That is every gateway-run tool call
 (`otari_web_search`, `otari_web_fetch`, `otari_code_execution`, MCP tools) plus
-the searches the model's own provider ran and billed per search, so
+the searches the model's own provider ran and billed per search, and the
+priced container sessions it ran code in
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)), so
 `cost_usd` less `tool_cost_usd` is what the model's tokens cost. It is
 `"0.000000"` when no tool was charged (a tool with no price is not charged), and
 left out when looking up the tools' prices failed during settlement, since the
@@ -390,6 +403,17 @@ key:
 GET /api/v1/usage/summary?group_by_tag=purpose&dimensions=none
 ```
 
+### Usage summaries
+
+Set `include_series=false` on any usage summary to skip the time-series query.
+The response keeps its totals and requested breakdowns and returns `series: []`.
+By default, summaries include the time series.
+
+For a cost comparison, `GET /api/v1/organizations/me/usage/cost` returns just
+`{"cost": 12.34}` for the requests you can see. It accepts `start_date`,
+`end_date`, `workspace_id`, and repeated `user_id` filters, with the same window
+bounds as the organization summary.
+
 ### The `user` field
 
 OpenAI's `user` field is a free-form end-user identifier, and OpenAI examples
@@ -418,12 +442,36 @@ To tag a request with a free-form end-user ID, put it in `metadata`
 - The gateway still records and bills the tokens the provider reported
   before the stream ended (an Anthropic stream reports its input tokens in
   `message_start`). The request is not treated as free.
-- A stream the client abandoned before the provider reported any usage, and
-  that ran no gateway tools, writes no usage row under the `fail` and
-  `allow_free` policies. Under `estimate` (the default of
-  `stream_missing_usage_policy`) it writes an `incomplete` row billed on an
-  estimate from the request and the output streamed so far (text, tool-call
-  arguments and reasoning): tokens only, with no per-request charge.
+- A successful answer the provider returned without usage data, streamed or
+  not, settles per `stream_missing_usage_policy`. A model priced per token is
+  charged the estimate of what the request itself used, priced from its prompt
+  and output limit, under `estimate` (the default) and under `fail`, whose row
+  is recorded as an error, and nothing under `allow_free`. The estimate is the
+  same whether or not the request held a budget, so an unbudgeted user is
+  billed too. A model priced per request is charged its flat rate whatever the
+  answer reports.
+- A stream the client abandoned on a reasoning model, or on a model models.dev
+  does not describe, is read on after the client leaves, for up to
+  `stream_abandoned_usage_wait_seconds`, and billed the usage the provider
+  reports, reasoning it never streamed included, so stopping it costs the whole
+  answer. Without that usage in time, it is billed its hold (its prompt and
+  whole output limit) under `estimate` and `fail`, or what the provider
+  reported where that costs more, in an `incomplete` row that records only the
+  tokens the provider reported. A
+  request with a gateway tool loop is not read on and is billed the same hold
+  under the same policies, or the rounds the provider answered where they
+  cost more than the hold.
+  See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves).
+- A stream the client abandoned on a model that does not reason, without a
+  gateway tool loop, is closed at once. Without reported usage, and on a model priced per token, it writes no
+  usage row under the `fail` and `allow_free` policies. Under `estimate` (the
+  default of `stream_missing_usage_policy`) it writes an `incomplete` row
+  billed on an estimate from the request and the output streamed so far (text,
+  tool-call arguments and reasoning).
+- A model priced per request is charged its flat rate for a stream the client
+  abandoned, whatever the policy and whatever usage was reported: the
+  provider was answering the request when the client left. A stream that
+  failed, including one the provider cut, is not charged it.
 - A stream the provider cut after it started answering, with no usage
   reported or only the input tokens (an Anthropic stream), is billed the same
   way under `estimate`: the reported input tokens, or an estimate of the
@@ -482,6 +530,13 @@ has a key of its own.
 | `GET /api/v1/key/usage/summary` | The `/api/v1/usage/summary` response over the key's own requests, with the same filters, `dimensions` and `group_by_tag`. The key's own user is listed in `by_user` with `label: null`; a service key's end users keep the label the service gave them. |
 | `GET /api/v1/key/usage/series` | The `/api/v1/usage/series` response over the key's own requests. |
 
+`PUT /api/v1/key/budget/limit` with `{"limit_usd": 5}` lowers the key's own lifetime
+spending limit, or sets one where it has none, and answers what `GET /api/v1/key/budget`
+then reports. It needs `usage:write`. A higher limit, or `null` for none, is refused with
+`403` `key_limit_needs_approval`: raising a limit is the key holder's call, made in a browser.
+When the limit is a budget the key shares with other keys or members, the lower is refused
+with `409` `key_limit_shared` and nothing changes; an admin changes it in the dashboard.
+
 ```json
 {
   "budgets_enforced": true,
@@ -529,7 +584,7 @@ What a retry costs depends on how the first attempt ended:
 |---|---|---|
 | Refused by the provider or the gateway (a 429, a 529, any other error) | No: its budget hold is refunded, unless its gateway tool loop had rounds the provider answered (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Can be sent as it is. |
 | A stream that failed | The tokens the provider reported before it ended, plus the gateway tool loop rounds the provider answered; under `estimate`, a stream the provider cut may be topped up to an estimate of what it streamed (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
-| A stream the client disconnected from | The tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed) (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
+| A stream the client disconnected from | On a reasoning or undescribed model, the usage the provider reported after the client left, or without it its hold under `estimate` and `fail`; with a gateway tool loop, its hold under `estimate` and `fail`, or the rounds the provider answered where they cost more; otherwise the tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
 | A non-streaming request that succeeded while its response was lost (a dropped connection, a client timeout) | Yes | Calls the provider again and is billed again, unless both carry the same `Idempotency-Key`. |
 
 #### `Idempotency-Key`
@@ -545,7 +600,7 @@ provider or billing again.
 | Aspect | Behavior |
 |---|---|
 | Scope | A key belongs to the API key that sent it (or, for the master key, to the billed user), so two callers never see each other's responses. |
-| Same request | The same body, and the same `Otari-Code-Execution`, `Otari-Web-Search`, `Otari-Web-Fetch`, `Otari-Router`, `Otari-Conversation-Id`, `Otari-Tags` and `anthropic-beta` headers, since those change what the request does. Key order and whitespace in the JSON body do not count as a difference. |
+| Same request | Send the same body and the same `Otari-Code-Execution`, `Otari-Web-Search`, `Otari-Web-Fetch`, `Otari-Router`, `Otari-Conversation-Id`, `Otari-End-User-Budget`, `Otari-Tags` and `anthropic-beta` headers. For Responses, also preserve `Otari-Omit-Reasoning-Effort`. Chat Completions and Messages ignore that header. JSON key order and whitespace do not matter. |
 | Different request, same key | `422`. |
 | Original still running | `409` with `Retry-After`, at once, as the IETF `Idempotency-Key` draft and Stripe's API answer, for as long as the original runs (a slow model writing a long answer can take minutes), unless its claim lapses, as the list below says. |
 | Original failed | The next retry runs in its place. Only a successful response is kept. |
@@ -665,7 +720,15 @@ How a video is billed:
 - A provider that renders inside the start call, as DeepInfra does, returns
   the job already `completed`: it is billed then, and what it reported is
   kept on Otari's record, so a later read of the job or its content answers
-  from the record without asking the provider.
+  from the record without asking the provider. A provider may return the
+  video inline, as base64 with no address, and Otari keeps no video bytes.
+  A completion with no video address is recorded with its length and charge
+  but not served from the record: each read asks the provider again, which
+  keeps the bytes it returned inline. A provider that keeps no job to look up
+  may forget one before it is read, and then the read answers from the record
+  with the completion, its length and its charge. Either way, a completion
+  with no downloadable output answers `409` on the content endpoint, whether
+  the provider still holds the job or has forgotten it.
 - The first `GET` that finds the job `completed`, on the job or on its content,
   prices the seconds the provider reports, else the seconds asked for, and
   writes one usage row under the `/v1/videos/completed` label with the cost,
@@ -715,8 +778,13 @@ for it works against Otari with its base URL changed. `include_raw` and
 - A call that names no tool runs on the workspace's
   [organization search key](tools.md#organization-search-keys) when it has a
   usable one; a named call runs on that tool with its own key. Either way the
-  tool decides the access check, the `rate_limits` rules, the timeout and the
-  usage row's model and provider.
+  tool decides the access check, the `rate_limits` rules and the timeout.
+- A search the organization key serves is reported as the tool `web_search` on
+  the key's provider: `web_search` is the response's `search_tool` and the
+  usage row's model, and the key's provider is the usage row's provider, also
+  when that provider fails the search. When Otari refuses a search after
+  picking a configured tool and writes a usage row for the refusal, that row
+  carries that tool's own name and provider.
 - Where there is no tool to pick (none configured, or several and no default),
   a call that names none still runs on the organization key, as the tool
   `web_search` on the key's provider, with a 30 second timeout.
@@ -796,7 +864,6 @@ A served search carries what it settled at in `Otari-Cost-USD` and
 | The tool named is not configured, or the call names none and there is no tool to pick (none configured, or several with no default) nor an organization search key to stand in | 400 | |
 | The tool cannot run as configured, such as a `searxng` tool with no address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
-| `include_raw` or `provider_options` on a call that does not run on any-search yet | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as an `include_raw` that is not a boolean | 422 | `invalid_request` |
 | The workspace turned web search off | 403 | `web_access_disabled` |
@@ -870,7 +937,9 @@ completion; both are described in [Built-in tools](tools.md#direct-fetch).
 
 `web_fetch_enabled` governs this endpoint as it governs the `otari_web_fetch`
 tool, read on every request: while it is off, a call is refused with `400`.
-Search result enrichment follows `web_search_extract` instead.
+Search result enrichment follows `web_search_extract` and the `fetch_tool` of the
+search tool or [organization search key](tools.md#organization-search-keys)
+instead.
 
 **Which tool.** The path names the tool. On `POST /api/v1/fetch`, the body's
 `fetch_tool_name` does, else the deployment's `web_fetch_default_tool`, else
@@ -878,9 +947,14 @@ Search result enrichment follows `web_search_extract` instead.
 names no tool runs on the workspace's
 [organization fetch key](tools.md#organization-search-keys) when it has a usable
 one; a named call runs on that tool with its own key. Either way the tool decides
-the access check, the `rate_limits` rules, the timeout and the usage row's model
-and provider. The access check reads the key's `allowed_tools`, else its user's,
-for the tool's name or `*`, as a search does
+the access check, the `rate_limits` rules and the timeout. A fetch the
+organization key serves is reported as the tool `web_fetch` on the key's
+provider: `web_fetch` is the response's `fetch_tool` and the usage row's model,
+and the key's provider is the usage row's provider, also when that provider
+fails the fetch. When Otari refuses a fetch after picking the tool and writes a
+usage row for the refusal, that row carries the tool's own name and provider.
+The access check reads the key's `allowed_tools`, else its user's, for the
+tool's name or `*`, as a search does
 ([Model and search tool access](api-keys.md#model-and-search-tool-access)).
 
 **Which URLs.** The workspace's web-access policy applies in full: its switch, and
@@ -948,7 +1022,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | No credentials, or a key that is not valid | 401 | |
 | `web_fetch_enabled` is off | 400 | |
 | The tool named is not configured, or cannot run as configured | 400 | |
-| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect | 400 | |
+| The URL is not a valid public `http` or `https` URL or names a private address, asked for or reported by a provider after a redirect; on the built-in fetcher, a host that cannot be resolved or resolves to a private address | 400 | |
 | A `provider_options` key the provider does not take from a request | 400 | |
 | The master key without a `user` | 400 | |
 | The body fails schema validation, such as a `max_chars` below 1 | 422 | `invalid_request` |
@@ -962,7 +1036,7 @@ fetch carries what it settled at in `Otari-Cost-USD` and `Otari-Pricing-Source`
 | The tool runs on the deployment's account and the organization has no funds paid in | 402 | `insufficient_funds` |
 | A rate limit is full | 429 | `rate_limited` |
 | The workspace's organization fetch key cannot be used as it is | 502 | |
-| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted; on the built-in fetcher, a host that cannot be resolved or resolves to a private address (`url_invalid`) | 502 | |
+| The provider, or the built-in fetcher, failed the fetch: the page answered an error status, timed out, could not be reached, has a content type the fetcher does not read, or could not be extracted | 502 | |
 | The workspace's stored web-access policy cannot be read | 503 | |
 
 A failed fetch is a 502 whose `detail` names no upstream detail; the failure's
@@ -970,7 +1044,7 @@ safe fields ride as the same headers a [search](#search)'s 502 carries:
 `Otari-Error-Provider` (`builtin` for the gateway's own fetcher),
 `Otari-Error-Status` (the page's own HTTP status, when the fetcher reports one),
 `Otari-Error-Tag` (the provider's own tag, or the built-in fetcher's: `timeout`,
-`network`, `http_status`, `redirect`, `url_invalid`, `content_type`,
+`network`, `http_status`, `redirect`, `content_type`,
 `extraction`, `content_decoding`) and `Otari-Error-Retryable`. A fetch
 provider whose own API answers with a redirect fails with `http_error` and no
 `Otari-Error-Status`, since Otari's calls to a provider's API follow none; the
@@ -1142,7 +1216,7 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 | Field | Type | Meaning |
 |---|---|---|
 | `harness` | `claude-code` or `pi`, required | The harness asking. It decides the candidates (below). |
-| `candidates` | object | The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`, up to 256 characters) mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
+| `candidates` | object | The models the subagent may be sent to, each named as a request names it: a catalog id (`<vendor>/<model>`), a bare slug the caller's catalog resolves to a model, or pinned to a provider (`<provider>:<model>`), up to 256 characters, mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
 | `session_id` | string, 1 to 256, required | The harness's own id for the session the spawn happens in. |
 | `tool_use_id` | string, 1 to 256, required | The harness's own id for the tool call that spawns the subagent. |
 | `agent_type` | string, 1 to 128, required | The subagent type: a built-in such as `Explore` or `Plan`, or a custom agent's name. |
@@ -1157,6 +1231,10 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 aliases by default, because Claude Code sends the subagent's requests to
 Anthropic itself and resolves the alias on its side; it may not send
 `candidates`. A `pi` request must send its own. Either mismatch is a `422`.
+A `pi` candidate named by a bare name is taken only where the caller's catalog
+resolves it the way it resolves a request's model: a model listed under a bare
+slug, or a vendored model's bare name such as `kimi-k3`. Claude Code's `sonnet`
+stays refused.
 
 **Response.**
 
@@ -1260,8 +1338,14 @@ moderations, rerank) classify a provider failure the same way:
 | Rate limit | 429 | `upstream_rate_limited`; the provider's `Retry-After` when it sent one | | After waiting |
 | Refuses the gateway's own credential (its 401, or a 403 that is not a rejection of the request) | 424 | `provider_credential_rejected` | | No |
 | Timeout | 504 | | | Yes |
+| Overloaded (Anthropic's 529 `overloaded_error`), on Messages | 529 `overloaded_error` | | `The upstream provider is overloaded. Retry the request.` | Yes |
 | A non-streamed Chat Completions response with no choices | 502 | `provider_error` | `The provider returned a completion with no choices` | |
 | Any other failure | 502 (500 on Messages) | | What happened upstream and nothing more: `The provider failed the request with HTTP 500` (the provider's own status), `The provider closed the connection before answering`, or `The gateway could not connect to the provider`. A failure Otari cannot place keeps the fixed `LLM provider error` | Yes, unless `x-should-retry: false` (below) |
+
+Anthropic can also open a stream and fail it with an `error` event before any
+output. That counts as the status its `error.type` stands for (an
+`overloaded_error` is a 529), so it is classified like the same failure
+answered as an HTTP error.
 
 An OpenAI-compatible client does not retry a 400 or a 404 on its own. On Chat
 Completions, Messages and Responses, a timeout, a dropped connection or a
@@ -1308,8 +1392,25 @@ read: `{"type": "error", "error": {"type": "rate_limit_error", "message": "..."}
 A body that fails validation there is a 400 `invalid_request_error`, as
 Anthropic answers it, whose message names each failing field.
 
-A field the table lists as "in the body" sits beside `code` in either shape,
-at the top level of the body.
+The OpenAI-compatible inference routes (`/api/v1/chat/completions`,
+`/api/v1/responses`, `/api/v1/embeddings`, `/api/v1/images/generations`,
+`/api/v1/images/edits`, `/api/v1/audio/transcriptions`, `/api/v1/audio/speech`
+and `/api/v1/moderations`) add the `error` object OpenAI's SDKs read, since they
+show callers only `error.message`: `{"detail": "...", "code": "insufficient_funds", "error": {"message": "...", "type": "invalid_request_error", "detail": "...", "code": "insufficient_funds"}}`.
+The same goes for a request to the retired `/v1` root, whose 404 names the
+`/api/v1` path to use. This holds for an error raised as an HTTP exception,
+before a stream starts. A body that fails validation, an error from the tenancy
+layer and an unhandled 500 keep their own shapes. `error.message` is the
+`detail` text, and `error.type` is `invalid_request_error` for any other client
+error (400, 402, 409, 413, 422 and the rest), `authentication_error` (401),
+`permission_error` (403), `not_found_error` (404), `rate_limit_error` (429) or
+`api_error` (5xx). `error` repeats `detail`, `code` and each field the body
+carries beside them, such as `billing_url` or `end_user`, because OpenAI's
+Python SDK hands callers that inner object as the exception's `body`. The
+top-level fields, the headers and the `Otari-Request-ID` are unchanged.
+
+A field the table lists as "in the body" sits beside `code` at the top level of
+the body in every shape, and is also repeated inside `error` on the routes above.
 
 | `Otari-Error-Code` | Status | Meaning | Also sent |
 |---|---|---|---|
@@ -1318,6 +1419,7 @@ at the top level of the body.
 | `user_mismatch` | 403 | A key's request named another user than the key's own in `user` (`metadata.user_id` on Messages), and the key's [mismatched `user` field](api-keys.md#mismatched-user-fields) choice rejects that. Set the key's `reject_user_mismatch` to `false` to accept the value and bill the key's own user. On chat completions, Responses, Messages, file uploads and direct tool calls, a [service key](end-users.md) bills each end user it names instead, and chat completions and Responses take a free-form ID in `metadata`. The message names the ways the route offers | |
 | `web_access_disabled` | 403 | The workspace turned web access off, refusing a web search or web fetch. The message says where an owner or admin of the workspace allows it: Tools > Web search in the dashboard | |
 | `request_mcp_servers_disallowed` | 400 | The request named an MCP server by URL (`mcp_servers`, or a provider MCP tool), and the workspace's `request_mcp_servers_allowed` is off. Register the server and name it in `mcp_server_ids`, or have a workspace admin turn the switch on; see [Servers named in a request](mcp.md#servers-named-in-a-request) | |
+| `stored_state_on_managed_credential` | 400 | A Responses request named stored provider state (`previous_response_id`, `conversation` or an `item_reference` input item) on a model served by a provider account the gateway manages. Funding is not the cause, so adding funds does not help: send the previous turns in `input`, or use a model served by your own provider key | |
 | `user_not_found` | 404 | The billed user does not exist | |
 | `rate_limited` | 429 | A gateway rate limit is full | `Otari-Rate-Limit-Rule` for a `rate_limits` rule, or `organization_concurrency` for an organization's concurrency limit; `Retry-After` when waiting helps |
 | `upstream_rate_limited` | 429 | The provider rate limited the gateway | `Retry-After` when the provider sent one |
@@ -1327,6 +1429,7 @@ at the top level of the body.
 | `model_not_serving` | 403 | The organization offers the model on a provider key, with its serving switch off | |
 | `model_not_found` | 404 | A provider key of the organization serves the provider, and none offers the model; or no credential serves the provider and neither the caller's catalog nor models.dev knows the model (a misspelled catalog id), when `detail` names up to two of the nearest catalog ids | |
 | `country_not_supported` | 403 | `provider_supported_countries` closes the model's provider to the country the request comes from, or the country is unknown. See [Supported countries](configuration.md#supported-countries) | |
+| `ip_consent_required` | 403 | `ip_consent_providers` lists the model's provider, and the person the key or session bills to has not agreed that the deployment stores their IP address. See [IP consent](configuration.md#ip-consent) | |
 | `context_length_exceeded` | 400 | The prompt is too long for the model | |
 | `request_too_large` | 413 | The provider refused the request for its size, such as a prompt over a tokens-per-minute limit | |
 | `unsupported_content` | 400 | The provider refused content the request carries because the model does not accept it, such as an image sent to a text-only model. Sent only when Otari recognizes the provider's wording for that refusal; a refusal worded otherwise stays a `400` carrying the provider's message and no code. `detail` names the model where it can. A routing policy moves on to its next candidate first, and answers with this code when every candidate gave a refusal Otari recognizes | |
@@ -1345,6 +1448,7 @@ at the top level of the body.
 | `end_user_limit_reached` | 403 | A service key already has as many end users as its `max_end_users` allows, so a request that would create a new end user or revive a deleted one is refused. End users it already has are unaffected | |
 | `guardrail_violation` | 403, or 200 in a stream's error event | A guardrail in `block` mode refused the request before it reached the model, or refused the model's answer, such as a call to a tool your client runs. `detail` keeps `code` beside `message` and lists the `guardrails` behind the refusal, each with `profile`, `score` and `explanation`; on the Messages routes, `error` holds those fields instead. A streamed answer is held until its guardrails finish, after the `200` has gone out, so a refused one ends in the stream's error event, with no `Otari-Error-Code` header. `score` and `explanation` are null for a guardrail on the answer that could not be reached when its **If unreachable** setting refuses; a guardrail on the request in that state answers `502` instead. See [Configure guardrails](configure-guardrails.md) | |
 | `terms_not_accepted` | 400 | The deployment publishes terms (`terms_url`), and creating or first claiming the account needs them accepted: send `terms_accepted` with the signup, the invitation's first password, the password reset, or the OAuth callback | |
+| `member_address_unproven` | 409 | An owner or admin added or invited an address that only another organization recorded and that nobody has proved yet, so this organization cannot take it as a member. The caller's own account needs no change: the person who holds the address proves it by signing in with a provider or by choosing a password through the emailed reset link, and is then invited again. A bulk invite carries the code as `code` on that address's entry in `failed` | |
 | `invalid_request` | 422, or 400 on the Messages routes | The request body or a parameter failed schema validation. `detail` lists the failing fields, each with `loc`, `msg` and `type`; on the Messages routes, `error.message` names them instead | |
 | `provider_error` | 502, or 200 in a stream's error event | As a 502, the provider answered a non-streamed chat completion with no choices. In a stream's error event, the provider failed after the stream started, for a reason no other code names | |
 | `provider_stream_interrupted` | 200, in a stream's error event only | The provider's stream ended before it finished: it closed without reporting a `finish_reason` (Chat Completions, and Responses translated from a chat completion) or without the event that ends a response (Responses, from a provider with its own Responses API), or the connection carrying it was cut. The output received so far is truncated | |
@@ -1451,7 +1555,7 @@ The sessions [Sessions](sessions.md) describes are read on these routes.
 
 | Endpoint | Who |
 | --- | --- |
-| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an owner or admin reads every workspace of their active organization, anyone else the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
+| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an organization owner or admin reads every session in every workspace of their active organization, a workspace owner or admin every session in that workspace, anyone else only their own sessions in the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
 | `GET /api/v1/traces`, and the same four | the deployment operator, every workspace of their active organization |
 
 `/series` counts the sessions active in each bucket of a window: a session is

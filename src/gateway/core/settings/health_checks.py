@@ -1,5 +1,3 @@
-"""Settings for the scheduled health checks of the models the hosted providers serve."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, Field

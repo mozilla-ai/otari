@@ -1,10 +1,12 @@
 name: "Agent Setup"
-description: "Install repo dependencies for the Claude Code automation workflows"
+description: "Install repo dependencies for the automation workflows"
 runs:
   using: composite
   steps:
     - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
 

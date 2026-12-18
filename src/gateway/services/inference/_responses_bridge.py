@@ -1,28 +1,16 @@
-"""Serve a Responses request from a provider that only speaks Chat Completions.
-
-A provider without a Responses API (Mistral, Anthropic, Bedrock, ...) still
-answers ``/v1/responses``: the request is translated into a chat completion, the
-completion is called through any-llm, and the result (or its chunk stream) is
-translated back into a Responses object (or event stream).
-
-The translation is direct, with no intermediate format. A request that relies
-on server-side state (``previous_response_id``, ``conversation``,
-``background``), on a hosted tool, or on an input item with no chat equivalent
-is refused with ``UnsupportedParameterError``, which the completion routes
-already render as a 400 naming the field. Fields that only steer what OpenAI
-stores or returns (``store``, ``metadata``, ``include``, ...) are dropped.
-Reasoning items on an inbound ``input`` are dropped too: chat completions have
-no way to send them back.
+"""A request needing server-side state, an unsupported hosted tool or an item with no chat
+equivalent is refused with UnsupportedParameterError.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from any_llm import AnyLLM, LLMProvider, acompletion
 from any_llm.exceptions import UnsupportedParameterError
@@ -46,6 +34,7 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel, TypeAdapter
 
+from gateway.core.usage import provider_web_searches_of
 from gateway.log_config import logger
 from gateway.services.inference._upstream_errors import (
     upstream_body_message,
@@ -53,9 +42,12 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.streaming import IncompleteStreamError
+from gateway.services.tools import is_anthropic_web_search_tool
+from gateway.streaming import IncompleteStreamError, leave_cut_round
 
-# Same name and meaning on both APIs.
+if TYPE_CHECKING:
+    from gateway.services.traces import NativeToolCapture
+
 _SHARED_FIELDS = frozenset(
     {
         "api_key",
@@ -76,7 +68,6 @@ _SHARED_FIELDS = frozenset(
     }
 )
 
-# Handled by the translation itself.
 _TRANSLATED_FIELDS = frozenset(
     {
         "model",
@@ -94,27 +85,24 @@ _TRANSLATED_FIELDS = frozenset(
     }
 )
 
-# Meaningful only to a server that keeps state or runs work on its own.
 _REFUSED_FIELDS = ("previous_response_id", "conversation", "background", "context_management", "prompt")
 
-# Marks a reasoning item as gateway-made, so a client that echoes the turn back is not
-# taken for echoing a provider's own item: no upstream has an item by this id.
+# Marks a reasoning item as gateway-made so a client echoing the turn back is not taken for echoing
+# a provider's own item.
 _REASONING_ID_STEM = "otari_rs"
 REASONING_ITEM_ID_PREFIX = f"{_REASONING_ID_STEM}_"
 
-# 405 and 501 say the route is absent. A 404 also answers an unknown model or a
-# stored item that was never kept, so one that names either is not taken as a missing route.
+# 405 and 501 say the route is absent; a 404 also answers an unknown model or stored item, so one
+# naming either is not a missing route.
 _RESPONSES_ROUTE_MISSING = frozenset({404, 405, 501})
 _NOT_A_MISSING_ROUTE = re.compile(r"\b(item|model)\b", re.IGNORECASE)
 
-# A vendor that has a Responses API but not for this model says so in prose. The model must
-# be what is refused ("This model does not support Responses API", "The Responses API is
-# unavailable for this model"), so a refused field ("temperature is not supported by
-# Responses API for this model") does not match, whatever the field is called.
+# The refusal must be about the model, so a refused field ("temperature is not supported by
+# Responses API") does not match.
 _UNSUPPORTED = r"(?:not\s+supported|unsupported|not\s+available|unavailable)"
 _RESPONSES_API = r"(?:the\s+)?(?:/v\d+/)?responses\s+(?:api|endpoint)\b"
-# When the refusal ends on the model, nothing but its id may follow, so "not supported
-# with model features like tools" is a refused feature, not a refused model.
+# When the refusal ends on the model only its id may follow, so "not supported with model features
+# like tools" is a refused feature.
 _MODEL_LAST = r"model(?:\s+[^\s,;]+?)?(?=\s*(?:[.!?;,:)'\"]|$))"
 _NO_RESPONSES_FOR_MODEL = re.compile(
     rf"\bmodel(?:\s+\S+){{0,3}}?\s+(?:(?:does\s+not|doesn[’']t)\s+support\s+{_RESPONSES_API}"
@@ -124,14 +112,12 @@ _NO_RESPONSES_FOR_MODEL = re.compile(
 )
 _NAMES_A_REQUEST_FIELD = re.compile(r"\b(?:parameter|field)\b", re.IGNORECASE)
 
-# The route puts these Responses-only Codex fields in ``extra_body``; a chat request has no use for them.
 _RESPONSES_ONLY_EXTRA_BODY = ("input", "client_metadata")
 
 _BRIDGE_NOTE = "This provider has no Responses API, so the gateway serves the request as a chat completion."
 
-# Clients that send ``store: true`` (the Vercel AI SDK, for one) replay a prior turn as
-# ``item_reference`` ids instead of the items. The bridge stores nothing upstream, so it
-# keeps the message and function-call items it minted, per process, to resolve them.
+# Clients sending store: true (Vercel AI SDK) replay a prior turn as item_reference ids; the bridge
+# keeps minted items per process to resolve them.
 _MINTED_ITEMS_MAX = 2048
 _minted_items: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -156,11 +142,7 @@ _STREAM_EVENTS: dict[str, type[BaseModel]] = {
 
 
 def uses_chat_completions_bridge(provider: str | LLMProvider | None) -> bool:
-    """Whether a Responses request to ``provider`` is served as a chat completion.
-
-    A provider any-llm cannot load answers False, leaving the native call to
-    report the failure as it always has.
-    """
+    """A provider any-llm cannot load answers False, leaving the native call to report the failure."""
     if provider is None:
         return False
     try:
@@ -172,7 +154,6 @@ def uses_chat_completions_bridge(provider: str | LLMProvider | None) -> bool:
     )
 
 
-# Native Responses APIs that document ``safety_identifier``.
 _SAFETY_IDENTIFIER = frozenset({LLMProvider.OPENAI, LLMProvider.AZUREOPENAI})
 
 
@@ -183,14 +164,9 @@ def responses_user_fields(
     model: str | None = None,
     overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The Responses keyword arguments that carry an end-user identifier to ``provider/model``.
-
-    A provider served through the bridge gets ``safety_identifier`` too, which the
-    bridge turns into the field that provider's chat API reads.
-    """
     if uses_chat_completions_bridge(provider):
-        # The chat field is chosen here, so the operator's override has to travel with it to
-        # the translation below; dropping it would send the provider's default field instead.
+        # The operator's override travels with the chat field; dropping it would send the provider's
+        # default field.
         return {"safety_identifier": identifier, **({END_USER_OVERRIDES_FIELD: overrides} if overrides else {})}
     try:
         resolved = LLMProvider(provider) if provider is not None else None
@@ -202,7 +178,6 @@ def responses_user_fields(
 
 
 def serves_responses(provider: str | LLMProvider) -> bool:
-    """Whether ``provider`` can answer a Responses request, natively or as a chat completion."""
     provider_class = AnyLLM.get_provider_class(LLMProvider(provider))
     return bool(
         getattr(provider_class, "SUPPORTS_RESPONSES", False) or getattr(provider_class, "SUPPORTS_COMPLETION", False)
@@ -210,11 +185,8 @@ def serves_responses(provider: str | LLMProvider) -> bool:
 
 
 def _lacks_responses_route(kwargs: dict[str, Any], exc: BaseException) -> bool:
-    """Whether ``exc`` says a custom ``api_base`` has no Responses endpoint.
-
-    Only a caller-chosen ``api_base`` qualifies: the vendor's own endpoint has the
-    API, so there a 404 is about the request (an unknown item or model) and a chat
-    completion would only hide it.
+    """Only a caller-chosen api_base qualifies: the vendor's own endpoint has the API, so a 404
+    there is about the request.
     """
     status_code = upstream_exception_shape(exc)[1]
     if not kwargs.get("api_base") or status_code not in _RESPONSES_ROUTE_MISSING:
@@ -225,11 +197,8 @@ def _lacks_responses_route(kwargs: dict[str, Any], exc: BaseException) -> bool:
 
 
 def _error_texts(exc: BaseException) -> list[str]:
-    """Each message an upstream error carries, its body's ``detail`` included, kept apart.
-
-    The SDK error any-llm raises (or wraps, with unified exceptions) frames the body's
-    ``message`` and drops a ``detail``, so the body is read as well. The texts are not
-    joined, so a pattern cannot match across the end of one and the start of the next.
+    """The SDK error frames the body's message and drops a detail, so the body is read too; texts
+    are kept apart so a pattern cannot span them.
     """
     texts: list[str] = []
     for current in upstream_exception_chain(exc):
@@ -249,12 +218,8 @@ def _error_param(exc: BaseException) -> str | None:
 
 
 def _refuses_model_on_responses(exc: BaseException) -> bool:
-    """Whether ``exc`` is a vendor's 400 saying this model has no Responses API.
-
-    Matches a 400 whose message says the Responses API is not supported for the
-    model and names no request field (a ``param`` of ``model`` names the model). A 400
-    about a parameter, a 401, a 429 or a 5xx does not match, so a genuine bad request
-    is never repeated as a second upstream call.
+    """Only a 400 naming no request field matches, so a genuine bad request is never repeated as a
+    second upstream call.
     """
     if upstream_exception_shape(exc)[1] != 400 or _error_param(exc) not in (None, "model"):
         return False
@@ -276,30 +241,23 @@ def _supports_completion(provider: Any) -> bool:
     return bool(getattr(provider_class, "SUPPORTS_COMPLETION", False))
 
 
-async def call_responses(native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any]) -> Any:
-    """Run ``aresponses`` keyword arguments natively, or through the bridge for a provider without the API.
-
-    ``native`` is the caller's ``aresponses``, taken as an argument so the
-    caller's module global stays the one place a test replaces it.
-
-    An OpenAI-compatible server behind a custom ``api_base`` may not implement
-    ``/responses`` at all. When one answers 404, 405 or 501, the request is served
-    through the bridge instead. A request the bridge cannot translate re-raises the
-    original error, because that is the one that explains what the endpoint lacks.
-
-    A vendor that has the API but refuses one model (Nebius answers 400 "This model
-    does not support Responses API") is served the same way, on the same candidate.
+async def call_responses(
+    native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+) -> Any:
+    """A 404, 405 or 501 from a custom api_base is served through the bridge; an untranslatable
+    request re-raises the original error.
     """
+    options = {"native_capture": native_capture} if native_capture is not None else {}
     if uses_chat_completions_bridge(kwargs.get("provider")):
-        return await aresponses_via_chat_completions(**kwargs)
+        return await aresponses_via_chat_completions(**kwargs, **options)
     try:
         result = await native(**kwargs)
         if kwargs.get("stream") and _is_otari_provider(kwargs.get("provider")):
             return _typed_stream_events(result)
         return result
     except Exception as exc:
-        # The provider SDK's own error unless any-llm runs with unified exceptions, so
-        # the predicates read the status and text across the whole chain.
+        # The error is the provider SDK's own unless any-llm runs with unified exceptions, so
+        # predicates read status and text across the chain.
         if not (_lacks_responses_route(kwargs, exc) or _refuses_model(kwargs, exc)):
             raise
         try:
@@ -311,7 +269,7 @@ async def call_responses(native: Callable[..., Awaitable[Any]], kwargs: dict[str
             kwargs["provider"],
             upstream_exception_shape(exc)[1],
         )
-        return await _run_chat_completion(*plan)
+        return await _run_chat_completion(*plan, native_capture=native_capture)
 
 
 def _is_otari_provider(provider: Any) -> bool:
@@ -325,9 +283,8 @@ _STREAM_EVENT_ADAPTER: TypeAdapter[ResponseStreamEvent] = TypeAdapter(ResponseSt
 
 
 def _typed_event(event: dict[str, Any]) -> ResponseStreamEvent:
-    """Validate one raw event, reading a usage without ``cache_write_tokens`` as no cache writes.
-
-    The openai SDK requires the count, and an Otari on an older SDK sends usage without it.
+    """The openai SDK requires cache_write_tokens, and an Otari on an older SDK sends usage without
+    it.
     """
     usage = (event.get("response") or {}).get("usage") or {}
     details = usage.get("input_tokens_details")
@@ -337,11 +294,8 @@ def _typed_event(event: dict[str, Any]) -> ResponseStreamEvent:
 
 
 async def _typed_stream_events(stream: AsyncIterator[Any]) -> AsyncIterator[ResponseStreamEvent]:
-    """``stream`` with each raw event dict validated into its typed event.
-
-    Stopgap: any-llm's Otari provider streams Responses events as the plain dicts
-    its client parses, where every other provider yields typed events. Remove once
-    any-llm converts them, as it already does for that provider's Messages stream.
+    """Stopgap: any-llm's Otari provider streams plain dicts where others yield typed events; remove
+    once any-llm converts them.
     """
     try:
         async for event in stream:
@@ -353,34 +307,34 @@ async def _typed_stream_events(stream: AsyncIterator[Any]) -> AsyncIterator[Resp
 
 
 def _plan_chat_completion(kwargs: dict[str, Any]) -> tuple[dict[str, Any], _ResponseEcho]:
-    """Translate ``aresponses`` keyword arguments, refusing what chat completions cannot carry."""
     provider = str(LLMProvider(kwargs["provider"]).value)
-    return _completion_kwargs(kwargs, provider), _ResponseEcho.from_request(kwargs)
+    echo = _ResponseEcho.from_request(kwargs)
+    return _completion_kwargs(kwargs, provider, echo), echo
 
 
 async def _run_chat_completion(
-    completion_kwargs: dict[str, Any], echo: _ResponseEcho
+    completion_kwargs: dict[str, Any], echo: _ResponseEcho, *, native_capture: NativeToolCapture | None = None
 ) -> Response | AsyncIterator[ResponseStreamEvent]:
     if completion_kwargs.get("stream"):
         chunks = await acompletion(**completion_kwargs)
         assert not isinstance(chunks, ChatCompletion)
+        if native_capture is not None:
+            chunks = native_capture.stream_original(chunks)
         return _stream_events(chunks, echo)
     completion = await acompletion(**completion_kwargs)
     assert isinstance(completion, ChatCompletion)
+    if native_capture is not None:
+        native_capture.observe_original(completion)
     return _completion_to_response(completion, echo)
 
 
-async def aresponses_via_chat_completions(**kwargs: Any) -> Response | AsyncIterator[ResponseStreamEvent]:
-    """Run ``aresponses`` keyword arguments as a chat completion, answering in Responses shape."""
-    return await _run_chat_completion(*_plan_chat_completion(kwargs))
+async def aresponses_via_chat_completions(
+    *, native_capture: NativeToolCapture | None = None, **kwargs: Any
+) -> Response | AsyncIterator[ResponseStreamEvent]:
+    return await _run_chat_completion(*_plan_chat_completion(kwargs), native_capture=native_capture)
 
 
-# ---------------------------------------------------------------------------
-# Request
-# ---------------------------------------------------------------------------
-
-
-def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
+def _completion_kwargs(kwargs: dict[str, Any], provider: str, echo: _ResponseEcho) -> dict[str, Any]:
     for field in _REFUSED_FIELDS:
         if kwargs.get(field):
             raise UnsupportedParameterError(field, provider, _BRIDGE_NOTE)
@@ -403,12 +357,11 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
         )
     out["provider"] = kwargs["provider"]
     out["model"] = kwargs["model"]
-    out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider)
-
     if tools := kwargs.get("tools"):
-        out["tools"] = [_chat_tool(tool, provider) for tool in tools]
+        out["tools"] = _chat_tools(tools, provider, echo)
+    out["messages"] = _messages(kwargs.get("input_data"), kwargs.get("instructions"), provider, echo.identities.copy())
     if (tool_choice := kwargs.get("tool_choice")) is not None:
-        out["tool_choice"] = _chat_tool_choice(tool_choice, provider)
+        out["tool_choice"] = _chat_tool_choice(tool_choice, provider, echo)
     if (max_output_tokens := kwargs.get("max_output_tokens")) is not None:
         out["max_tokens"] = max_output_tokens
     if isinstance(reasoning := _as_dict(kwargs.get("reasoning")), dict) and reasoning.get("effort"):
@@ -418,8 +371,8 @@ def _completion_kwargs(kwargs: dict[str, Any], provider: str) -> dict[str, Any]:
     if kwargs.get("stream"):
         out["stream"] = True
         out["stream_options"] = {"include_usage": True}
-    # A cache hint changes nothing about the answer, so a provider that has no
-    # prompt cache key loses nothing when it is left out.
+    # A cache hint changes nothing about the answer, so a provider with no prompt cache key loses
+    # nothing when it is left out.
     provider_class = AnyLLM.get_provider_class(LLMProvider(kwargs["provider"]))
     if getattr(provider_class, "PROMPT_CACHE_KEY_SUPPORT", None) == "unsupported":
         out.pop("prompt_cache_key", None)
@@ -445,7 +398,6 @@ def _remember_minted_items(output: list[dict[str, Any]]) -> None:
 
 
 def _resolve_item_references(input_data: Any) -> list[Any]:
-    """Swap each ``item_reference`` for the item the bridge minted, and drop one it cannot find."""
     resolved: list[Any] = []
     for raw in input_data or []:
         item = _as_dict(raw)
@@ -461,7 +413,6 @@ def _resolve_item_references(input_data: Any) -> list[Any]:
 
 
 def _fold_orphan_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Turn a tool result whose call is not in the transcript into user text, which chat providers refuse otherwise."""
     known_calls: set[str] = set()
     folded: list[dict[str, Any]] = []
     for message in messages:
@@ -474,7 +425,11 @@ def _fold_orphan_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, 
     return folded
 
 
-def _messages(input_data: Any, instructions: Any, provider: str) -> list[dict[str, Any]]:
+def _messages(
+    input_data: Any, instructions: Any, provider: str, identities: dict[str, tuple[str | None, str]] | None = None
+) -> list[dict[str, Any]]:
+    if identities is None:
+        identities = {}
     messages: list[dict[str, Any]] = []
     if isinstance(instructions, str) and instructions:
         messages.append({"role": "system", "content": instructions})
@@ -489,7 +444,7 @@ def _messages(input_data: Any, instructions: Any, provider: str) -> list[dict[st
         if item_type == "message":
             messages.append(_chat_message(item, provider))
         elif item_type == "function_call":
-            _append_tool_call(messages, item)
+            _append_tool_call(messages, item, provider, identities)
         elif item_type == "function_call_output":
             messages.append(
                 {
@@ -532,11 +487,7 @@ def _chat_part(raw: Any, provider: str) -> dict[str, Any]:
 
 
 def _text_of(content: Any, provider: str) -> str:
-    """Flatten a content value to the plain string chat completions take.
-
-    Only text and refusal parts flatten; any other part is refused rather than
-    dropped, because the chat message it would land in takes a string.
-    """
+    """Only text and refusal parts flatten; any other part is refused rather than dropped."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -554,12 +505,28 @@ def _text_of(content: Any, provider: str) -> str:
     return "".join(texts)
 
 
-def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> None:
-    """Attach a ``function_call`` item to the assistant turn it belongs to."""
+def _qualified_name(namespace: str, name: str) -> str:
+    qualified = f"{namespace}__{name}"
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", qualified):
+        return qualified
+    digest = hashlib.sha256(qualified.encode()).hexdigest()[:16]
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", qualified[:47]) + "_" + digest
+
+
+def _append_tool_call(
+    messages: list[dict[str, Any]], item: dict[str, Any], provider: str, identities: dict[str, tuple[str | None, str]]
+) -> None:
+    name, namespace = item.get("name"), item.get("namespace")
+    if isinstance(name, str):
+        identity = (namespace, name)
+        if namespace:
+            name = _qualified_name(namespace, name)
+        if identities.setdefault(name, identity) != identity:
+            raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
     call = {
         "id": item.get("call_id"),
         "type": "function",
-        "function": {"name": item.get("name"), "arguments": item.get("arguments") or "{}"},
+        "function": {"name": name, "arguments": item.get("arguments") or "{}"},
     }
     if messages and messages[-1].get("role") == "assistant":
         messages[-1].setdefault("tool_calls", []).append(call)
@@ -567,10 +534,55 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
     messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
 
 
+def _chat_tools(tools: list[Any], provider: str, echo: _ResponseEcho) -> list[dict[str, Any]]:
+    result = []
+    for raw in tools:
+        tool = _as_dict(raw)
+        if not isinstance(tool, dict) or tool.get("type") != "namespace":
+            chat = _chat_tool(tool, provider)
+            name = (chat.get("function") or {}).get("name") or chat.get("name")
+            if isinstance(name, str):
+                if name in echo.identities and echo.identities[name][0] is not None:
+                    raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
+                echo.identities[name] = (None, name)
+            result.append(chat)
+            continue
+        namespace, children = tool.get("name"), tool.get("tools")
+        if not isinstance(namespace, str) or not namespace or not isinstance(children, list) or not children:
+            raise UnsupportedParameterError("namespace tool", provider, _BRIDGE_NOTE)
+        for child in children:
+            child = _as_dict(child)
+            if (
+                not isinstance(child, dict)
+                or child.get("type") != "function"
+                or not isinstance(child.get("name"), str)
+                or not child["name"]
+                or "function" in child
+            ):
+                raise UnsupportedParameterError("namespace member", provider, _BRIDGE_NOTE)
+            qualified = _qualified_name(namespace, child["name"])
+            if qualified in echo.identities:
+                raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
+            echo.identities[qualified] = (namespace, child["name"])
+            member = {**child, "name": qualified}
+            if isinstance(description := tool.get("description"), str) and description:
+                member["description"] = f"{description}\n\n{child.get('description') or ''}".rstrip()
+            result.append(_chat_tool(member, provider))
+    return result
+
+
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     tool = _as_dict(raw)
-    if not isinstance(tool, dict) or tool.get("type") != "function":
-        tool_type = tool.get("type") if isinstance(tool, dict) else None
+    tool_type = tool.get("type") if isinstance(tool, dict) else None
+    if isinstance(tool, dict) and provider == "anthropic":
+        # any-llm preserves Anthropic's server-tool options through Chat conversion.
+        if is_anthropic_web_search_tool(tool) or (
+            tool.get("name") == "code_execution"
+            and isinstance(tool_type, str)
+            and re.fullmatch(r"code_execution_[0-9]{8}", tool_type)
+        ):
+            return tool
+    if not isinstance(tool, dict) or tool_type != "function":
         raise UnsupportedParameterError(f"tool type '{tool_type}'", provider, _BRIDGE_NOTE)
     if "function" in tool:
         return tool
@@ -578,12 +590,41 @@ def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     return {"type": "function", "function": function}
 
 
-def _chat_tool_choice(raw: Any, provider: str) -> Any:
+def _chat_tool_choice(raw: Any, provider: str, echo: _ResponseEcho) -> Any:
     choice = _as_dict(raw)
     if isinstance(choice, str):
         return choice
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        mode, tools = choice.get("mode"), choice.get("tools")
+        if (
+            provider == "anthropic"
+            or mode not in ("auto", "required")
+            or not isinstance(tools, list)
+            or not tools
+            or not all(isinstance(tool, dict) and tool.get("type") == "function" for tool in tools)
+        ):
+            raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+        allowed = [_chat_tool_choice(tool, provider, echo) for tool in tools]
+        return {"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": allowed}}
     if isinstance(choice, dict) and choice.get("type") == "function":
-        name = choice.get("name") or (choice.get("function") or {}).get("name")
+        function = choice.get("function") or choice
+        if not isinstance(function, dict) or not isinstance(name := function.get("name"), str):
+            raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+        namespace = choice.get("namespace", function.get("namespace"))
+        if namespace is not None:
+            if not isinstance(namespace, str) or not namespace:
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            qualified = _qualified_name(namespace, name)
+            if echo.identities.get(qualified) != (namespace, name):
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            name = qualified
+        elif echo.identities.get(name) != (None, name):
+            matches = [alias for alias, (_, original) in echo.identities.items() if original == name]
+            if len(matches) > 1:
+                raise UnsupportedParameterError("ambiguous namespace tool_choice", provider, _BRIDGE_NOTE)
+            if not matches:
+                raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
+            name = matches[0]
         return {"type": "function", "function": {"name": name}}
     raise UnsupportedParameterError("tool_choice", provider, _BRIDGE_NOTE)
 
@@ -601,16 +642,17 @@ def _chat_response_format(raw: Any) -> dict[str, Any] | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Response
-# ---------------------------------------------------------------------------
-
-
 class _ResponseEcho:
-    """The request fields a Responses object repeats back, in Responses shape."""
-
     def __init__(self, fields: dict[str, Any]) -> None:
         self.fields = fields
+        self.identities: dict[str, tuple[str | None, str]] = {}
+
+    def function_call(self, item_id: str, call_id: str, name: str, arguments: str, status: str) -> dict[str, Any]:
+        item = _function_call_item(item_id, call_id, name, arguments, status)
+        namespace, original = self.identities.get(name, (None, name))
+        if namespace is not None:
+            item["namespace"], item["name"] = namespace, original
+        return item
 
     @classmethod
     def from_request(cls, kwargs: dict[str, Any]) -> _ResponseEcho:
@@ -618,7 +660,7 @@ class _ResponseEcho:
         tools = [
             tool
             for tool in (_as_dict(raw) for raw in kwargs.get("tools") or [])
-            if isinstance(tool, dict) and tool.get("type") == "function" and "function" not in tool
+            if isinstance(tool, dict) and tool.get("type") in ("function", "namespace") and "function" not in tool
         ]
         return cls(
             {
@@ -680,8 +722,18 @@ def _responses_usage(usage: Any) -> dict[str, Any] | None:
             "cache_write_tokens": getattr(prompt_details, "cache_write_tokens", None) or 0,
         },
         "output_tokens": usage.completion_tokens or 0,
-        "output_tokens_details": {"reasoning_tokens": getattr(completion_details, "reasoning_tokens", None) or 0},
+        "output_tokens_details": {
+            "reasoning_tokens": getattr(completion_details, "reasoning_tokens", None) or 0,
+            **({"image_tokens": image} if (image := getattr(completion_details, "image_tokens", None)) else {}),
+        },
         "total_tokens": usage.total_tokens or 0,
+        # Chat reports provider-run searches as server_tool_use; Responses billing reads them where
+        # OpenAI puts its own.
+        **(
+            {"tool_usage": {"web_search": {"num_requests": searches}}}
+            if (searches := provider_web_searches_of(usage))
+            else {}
+        ),
     }
 
 
@@ -727,7 +779,7 @@ def _completion_to_response(completion: ChatCompletion, echo: _ResponseEcho) -> 
             if function is None:
                 continue
             output.append(
-                _function_call_item(_new_id("fc"), call.id, function.name, function.arguments or "", "completed")
+                echo.function_call(_new_id("fc"), call.id, function.name, function.arguments or "{}", "completed")
             )
     return echo.response(
         response_id=_new_id("resp"),
@@ -740,11 +792,6 @@ def _completion_to_response(completion: ChatCompletion, echo: _ResponseEcho) -> 
     )
 
 
-# ---------------------------------------------------------------------------
-# Stream
-# ---------------------------------------------------------------------------
-
-
 class _ToolCallState:
     def __init__(self) -> None:
         self.item_id = _new_id("fc")
@@ -755,13 +802,8 @@ class _ToolCallState:
 
 
 class _StreamTranslator:
-    """Turn chat completion chunks into the Responses event sequence.
-
-    Items are opened in the order the model starts them (reasoning, then text,
-    then each tool call) and a text or reasoning item is closed as soon as a
-    later item opens. A tool call opens once its name is known, and every tool
-    call closes when the stream ends, since chunks may interleave their
-    argument fragments.
+    """Every tool call closes when the stream ends, since chunks may interleave their argument
+    fragments.
     """
 
     def __init__(self, echo: _ResponseEcho) -> None:
@@ -795,6 +837,16 @@ class _StreamTranslator:
             usage=self.usage if status != "in_progress" else None,
         )
 
+    def reported(self) -> Response:
+        return self.echo.response(
+            response_id=self.response_id,
+            created_at=self.created_at,
+            model=self.model,
+            status="failed",
+            output=[],
+            usage=self.usage,
+        )
+
     def start(self) -> list[ResponseStreamEvent]:
         snapshot = self._snapshot("in_progress")
         return [
@@ -826,15 +878,17 @@ class _StreamTranslator:
         for state in self.tool_calls.values():
             if state.output_index is None:
                 events.extend(self._open_tool_call(state))
-            item = _function_call_item(state.item_id, state.call_id, state.name, state.arguments, "completed")
+            item = self.echo.function_call(
+                state.item_id, state.call_id, state.name, state.arguments or "{}", "completed"
+            )
             self.output[state.output_index] = item  # type: ignore[index]
             events.append(
                 self._event(
                     "response.function_call_arguments.done",
                     item_id=state.item_id,
                     output_index=state.output_index,
-                    name=state.name,
-                    arguments=state.arguments,
+                    name=item["name"],
+                    arguments=item["arguments"],
                 )
             )
             events.append(self._event("response.output_item.done", output_index=state.output_index, item=item))
@@ -973,7 +1027,9 @@ class _StreamTranslator:
     def _open_tool_call(self, state: _ToolCallState) -> list[ResponseStreamEvent]:
         events = self._close_reasoning() + self._close_text()
         state.call_id = state.call_id or _new_id("call")
-        index, added = self._open_item(_function_call_item(state.item_id, state.call_id, state.name, "", "in_progress"))
+        index, added = self._open_item(
+            self.echo.function_call(state.item_id, state.call_id, state.name, "", "in_progress")
+        )
         state.output_index = index
         events.append(added)
         if state.arguments:
@@ -993,13 +1049,10 @@ async def _stream_events(
 ) -> AsyncIterator[ResponseStreamEvent]:
     translator = _StreamTranslator(echo)
     try:
-        # Wait for the first chunk before announcing the response, so a provider
-        # that fails on its first read fails the attempt before anything reached
-        # the client, as a native Responses stream does.
+        # Waiting for the first chunk lets a provider that fails on its first read fail the attempt
+        # before anything reached the client.
         first = await anext(chunks, None)
         if first is None:
-            # A provider that sent nothing gets no response announced on its behalf, so the stream
-            # fails as an empty /chat/completions stream or native Responses stream does.
             return
         for event in translator.start():
             yield event
@@ -1010,12 +1063,16 @@ async def _stream_events(
             received += 1
             for event in translator.feed(chunk):
                 yield event
-        # The chunk that ends a chat completion carries its finish_reason, as /chat/completions already
-        # requires of every provider. Chunks that stop short of it are a cut stream, not a finished one.
+        # The chunk ending a chat completion carries finish_reason; chunks that stop short of it are
+        # a cut stream.
         if translator.finish_reason is None:
             raise IncompleteStreamError(received)
         for event in translator.finish():
             yield event
+    except Exception as exc:
+        if translator.usage is not None:
+            leave_cut_round(exc, translator.reported())
+        raise
     finally:
         close = getattr(chunks, "aclose", None)
         if close is not None:

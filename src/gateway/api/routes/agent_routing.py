@@ -1,22 +1,5 @@
-"""Model recommendations for a coding agent's subagents (control plane).
-
-``POST /api/v1/routing/recommend`` is asked by an agent harness, such as a
-Claude Code plugin hooked on ``agent.spawn``, in the moment between deciding to
-start a subagent and starting it. Whatever this build bound to
-``AgentModelRecommenderPort`` answers: the core puts one choice question to the
-subagent router switched on in the dashboard, and a bootstrap may bind a recommender of its
-own. The harness runs the subagent on the answer against its own provider
-credentials.
-
-The call goes through the decisions scaffold, so it is metered and recorded
-in usage like a ``POST /api/v1/decisions`` call: priced from this deployment's
-own rows, or held and charged at the price the recommender quotes. Nothing
-else is dispatched here, which is why any active API key may ask rather than
-only an operator. See ``docs/claude-code.md``.
-
-Each answer is also recorded as a subagent decision, whose id the answer carries.
-``PUT /api/v1/routing/decisions/{decision_id}/outcome`` is how the harness says
-what the subagent then consumed.
+"""Nothing else is dispatched here, which is why any active API key may ask rather than only an
+operator.
 """
 
 import uuid
@@ -26,7 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from gateway.api.deps import AgentModelRecommenderPortDep, get_config, verify_api_key_or_master_key
-from gateway.api.deps.routing import SubagentDecisionServiceDep
+from gateway.api.deps.routing import CallerWorkspaceDep, SubagentDecisionServiceDep
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import (
     ESTIMATED_OUTPUT_TOKENS_PER_QUESTION,
@@ -62,8 +45,6 @@ router = APIRouter(prefix="/routing", tags=["routing"])
 
 
 class _RecommenderCall:
-    """The port's two steps, as the decisions scaffold runs them."""
-
     def __init__(
         self, recommender: AgentModelRecommenderPort, spawn: SubagentSpawn, candidates: Mapping[str, str | None]
     ) -> None:
@@ -117,6 +98,7 @@ async def recommend_model_for_agent(
     request: AgentModelRecommendationRequest,
     auth_result: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    caller_workspace: CallerWorkspaceDep,
     recommender: AgentModelRecommenderPortDep,
     scaffold: Annotated[DecisionScaffold, Depends(get_decision_scaffold)],
     decisions: SubagentDecisionServiceDep,
@@ -149,14 +131,17 @@ async def recommend_model_for_agent(
         parent_model=request.parent_model,
         requested_model=request.requested_model,
     )
+    api_key, _ = auth_result
+    workspace_id = await caller_workspace() if request.harness == "pi" else None
     try:
         candidates = candidates_for(
-            request.harness, sent=request.candidates, claude_code=config.agent_recommender_candidates
+            request.harness,
+            sent=request.candidates,
+            claude_code=config.agent_recommender_candidates,
+            workspace_id=workspace_id,
         )
     except CandidatesNotAllowedError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    # The hold is sized from the question the core would put, description and
-    # candidates included, which is also the best guess at what a bound recommender reads.
     question = build_decision_request(spawn, decision_model=ROUTER_LABEL, candidates=candidates)
     settled = await scaffold.run_call(
         raw_request=raw_request,
@@ -169,7 +154,6 @@ async def recommend_model_for_agent(
         call=_RecommenderCall(recommender, spawn, candidates),
     )
     recommendation = settled.result
-    api_key, _ = auth_result
     decision_id = await decisions.record(
         decision_id=uuid.UUID(settled.request_id),
         workspace_id=settled.workspace_id,

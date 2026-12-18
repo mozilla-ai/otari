@@ -38,7 +38,7 @@ describe("AccountPage", () => {
       screen.getByRole("heading", { name: "Account settings" }),
     ).toBeInTheDocument()
     // The heading rather than a field: the password form is a dialog now, and
-    // which of its three readings applies is the signed-in identity's, not this
+    // which of its readings applies is the signed-in identity's, not this
     // page's.
     expect(
       screen.getByRole("heading", { name: "Dashboard password" }),

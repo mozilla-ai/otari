@@ -1,42 +1,5 @@
-"""The caller's own organization's usage, for a tenant who does not operate the deployment.
-
-``/api/v1/usage`` has been operator-only since #821, which
-was right: it read every tenant's rows and its ``workspace_id`` parameter is a
-filter the client supplies, so nothing but the operator gate stands between a
-signed-in member and another organization's traffic. On a deployment serving
-mutually-untrusting tenants that left "show me my organization's usage", the
-ordinary case, with no endpoint a member is allowed to call at all
-(mozilla-ai/otari#837).
-
-The answer is not a looser gate on that router. A mode that widened
-``/api/v1/usage`` for a non-operator would inherit its client-supplied
-``workspace_id`` and rebuild the escalation #821 closed. So the deployment-wide
-routes keep the gate they have, unchanged, and this router is a second, narrower
-reading of the same rows:
-
-* **Scope is derived, never accepted.** It comes from the caller's own
-  ``active_organization_id`` by way of ``resolve_visible_workspace_scope``,
-  which refuses a pointer with no live membership behind it. No request here
-  names an organization. Moving between organizations is
-  ``POST /api/v1/organizations/me/switch``, which 404s on one the caller does not
-  belong to.
-* **How much of the organization** follows the rule the workspace list already
-  uses: an owner or an admin reads every workspace in it, and a
-  member or viewer reads the ones they actively belong to. A member who belongs
-  to no workspace gets an empty page, not a refusal: the surface is theirs and
-  simply has nothing in it yet.
-* **``workspace_id`` still narrows, and cannot widen.** It is put through
-  ``resolve_workspace_in_organization``, the same resolver every other
-  workspace-scoped read uses, so a workspace outside the caller's scope answers
-  404 exactly as a workspace that does not exist does.
-
-Reads only. Deleting rows and repricing them stay operator-only, as does
-``/api/v1/usage/in-flight``: its registry entries carry no workspace at all
-(see ``usage.list_in_flight``), so there is nothing there to scope yet.
-
-Every aggregation is the usage service's, the one ``usage.py`` calls too. This
-module contributes route declarations, and nothing that could compute a different
-answer to the same question.
+"""Scope is derived from the caller's active organization, and ``workspace_id`` can only narrow it,
+never widen it.
 """
 
 import uuid
@@ -76,24 +39,20 @@ from gateway.schemas.usage_and_telemetry import (
     SeriesGroupBy,
     SummaryDimension,
     ToolFilter,
+    UsageCost,
     UsageCount,
     UsageEntry,
     UsageGroupedSeries,
     UsageSummary,
 )
-from gateway.services.usage_and_telemetry import UsageFilters, UsageScope, parse_tag_filters
+from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters, resolve_window
 
 router = APIRouter(
     prefix="/organizations/me/usage",
     tags=["organization-usage"],
-    # Authentication only, like the rest of the ``/api/v1/organizations/me`` surface.
-    # What the caller may read is decided per request by ``readable_workspaces``, which
-    # is the pattern the tenant-scoped routers already follow and the reason the
-    # deployment operator gate does not belong here.
     dependencies=[Depends(verify_master_key)],
 )
 
-# Beside ``usage``, which reads one workspace at a time, because a deployment can serve several organizations.
 SURFACE = Surface("organization_usage")
 
 
@@ -133,7 +92,7 @@ async def list_organization_usage(
     JSON array, same separate ``/count`` for a paginator's total, confined to
     what the caller's membership lets them see. Scope is never a parameter here.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -194,7 +153,7 @@ async def count_organization_usage(
     is not narrowed to imported rows here: that narrowing sizes the bulk mutations, and
     this surface has none. So this total keeps matching the list beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -216,6 +175,24 @@ async def count_organization_usage(
         workspace_id=workspace_id,
     )
     return UsageCount(total=await usage.count(filters, scope))
+
+
+@router.get("/cost")
+async def organization_usage_cost(
+    identity: CurrentIdentity,
+    access: WorkspaceAccessDep,
+    usage: UsageServiceDep,
+    start_date: datetime | None = Query(default=None, description=_START_DESC),
+    end_date: datetime | None = Query(default=None, description=_END_DESC),
+    user_id: Annotated[list[str] | None, Query(max_length=MAX_FILTER_VALUES, description=_USER_MULTI_DESC)] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
+) -> UsageCost:
+    """Total cost over the same bounded window and visible requests as the organization summary."""
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
+    start, end = resolve_window(start_date, end_date)
+    filters = UsageFilters(start_date=start, end_date=end, user_id=user_id, workspace_id=workspace_id)
+    cost, _ = await usage.cost_and_requests(filters, scope)
+    return UsageCost(cost=cost)
 
 
 @router.get("/summary")
@@ -244,17 +221,20 @@ async def organization_usage_summary(
     workspace_id: Annotated[uuid.UUID | None, Query(description=_WORKSPACE_DESC)] = None,
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Aggregate spend, tokens and request volume for the caller's organization.
 
-    The tenant-scoped counterpart of ``GET /api/v1/usage/summary``, running the same
-    aggregation over a narrower row set: the same bounded window, the same
-    breakdowns, the same ``dimensions`` selector for paying only for the passes a
-    caller reads. The breakdown by user names the people inside the caller's own
-    scope, which is the roster they can already read.
+    Organization owners and admins see all usage in the organization. Everyone
+    else sees their own usage across their workspaces plus all other usage in
+    workspaces where they are an owner or admin. Members and viewers see only
+    their own usage in each workspace they do not manage. The same scope applies
+    to the log, count, series and user and API key breakdowns.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,
@@ -274,7 +254,9 @@ async def organization_usage_summary(
         deployment_paid=deployment_paid,
         workspace_id=workspace_id,
     )
-    return await usage.summary(filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag)
+    return await usage.summary(
+        filters, scope, bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag, include_series=include_series
+    )
 
 
 @router.get("/series")
@@ -311,7 +293,7 @@ async def organization_usage_series(
     dashboard serializes one filter object for both, so a filter one of them
     ignored would make the stacked chart disagree with the tiles beside it.
     """
-    scope = UsageScope(workspaces=await access.readable_workspaces(user=identity, workspace_id=workspace_id))
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     filters = UsageFilters(
         start_date=start_date,
         end_date=end_date,

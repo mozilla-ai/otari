@@ -378,6 +378,8 @@ def test_mcp_servers_dispatches_through_responses_tool_loop(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> Response:
         seen["completion_kwargs"] = completion_kwargs
         seen["pool"] = pool
@@ -431,6 +433,8 @@ def test_code_execution_dispatches_through_sandbox_backend(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> Response:
         pool_seen.append(pool)
         return _response()
@@ -483,6 +487,8 @@ def test_managed_web_tool_dispatches_through_the_gateways_web_backend(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> Response:
         pool_seen.append(pool)
         return _response()
@@ -539,6 +545,8 @@ def test_web_search_max_uses_reaches_the_responses_tool_loop(
         max_iterations: int,
         use_budget: Any = None,
         native_tools: frozenset[str] = frozenset(),
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> Response:
         budgets_seen.append(use_budget)
         return _response()
@@ -704,6 +712,8 @@ def test_max_tool_iterations_exceeded_returns_422(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> Response:
         raise MaxToolIterationsExceeded(f"Exceeded max_tool_iterations={max_iterations}")
 
@@ -916,6 +926,9 @@ def test_stream_mcp_servers_dispatches_through_tool_loop_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[ResponseStreamEvent]:
         seen["pool"] = pool
         seen["max_iterations"] = max_iterations
@@ -973,6 +986,9 @@ def test_stream_mcp_pool_close_failure_does_not_cut_off_the_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1015,6 +1031,9 @@ def test_stream_sandbox_close_failure_does_not_cut_off_the_stream(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1061,6 +1080,9 @@ def test_stream_code_execution_dispatches_through_sandbox(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[ResponseStreamEvent]:
         pool_seen.append(pool)
         yield _stream_completed_event()
@@ -1265,6 +1287,47 @@ def test_provider_without_responses_api_streams_responses_events(
     assert completed["response"]["usage"]["total_tokens"] == 13
 
 
+def test_a_cut_bridged_stream_bills_the_usage_its_provider_already_sent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """The provider reported a cached prompt and then stopped short of a finish_reason."""
+    reported = {
+        "prompt_tokens": 100_000,
+        "completion_tokens": 5,
+        "total_tokens": 100_005,
+        "prompt_tokens_details": {"cached_tokens": 99_000},
+    }
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "partial"}, usage=reported)
+
+    async def fake_acompletion(**_kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        return chunks()
+
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "hello", "stream": True},
+            headers=api_key_header,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert "response.completed" not in resp.text
+    rows: list[UsageLog] = []
+    for _ in range(50):
+        rows, _spend, _reserved = _usage_rows_and_holds(db_session)
+        if rows:
+            break
+        time.sleep(0.1)
+    (row,) = rows
+    assert row.status == "error"
+    assert row.stream_cut_by == "provider"
+    assert (row.prompt_tokens, row.completion_tokens) == (100_000, 5)
+    assert row.cache_read_tokens == 99_000
+
+
 def test_provider_without_responses_api_refuses_server_state(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1280,6 +1343,26 @@ def test_provider_without_responses_api_refuses_server_state(
     assert resp.status_code == 400, resp.text
     assert "previous_response_id" in resp.json()["detail"]
     acompletion.assert_not_called()
+
+
+def test_anthropic_bridge_rejects_allowed_tools_before_dispatch(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    lookup = {"type": "function", "name": "lookup"}
+    with patch(_ACOMPLETION, new_callable=AsyncMock) as completion:
+        resp = client.post(
+            f"{API_ROOT}/responses",
+            json={
+                "model": "anthropic:claude-3-5-sonnet-20241022",
+                "input": "hello",
+                "tools": [lookup],
+                "tool_choice": {"type": "allowed_tools", "mode": "auto", "tools": [lookup]},
+            },
+            headers=api_key_header,
+        )
+    completion.assert_not_called()
+    assert resp.status_code == 400, resp.text
+    assert "tool_choice" in resp.json()["detail"]
 
 
 # ---------- a native Responses API that refuses the model ----------
@@ -1432,3 +1515,134 @@ def test_native_400_naming_a_field_is_not_served_as_chat(
         time.sleep(0.1)
     assert spend == 0
     assert reserved == 0
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_codex_search_on_a_streamed_chat_completion(
+    client: TestClient, api_key_header: dict[str, str], serve_search_on_fake: Callable[..., None], live: bool
+) -> None:
+    serve_search_on_fake({"hits": [{"url": "https://example.com/", "title": "Search result"}]}, extract=False)
+    calls: list[dict[str, Any]] = []
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        if live and len(calls) == 1:
+            function = {"name": "web_search", "arguments": '{"query":"otari"}'}
+            call = {"index": 0, "id": "call_search", "type": "function", "function": function}
+            yield _chat_chunk({"role": "assistant", "tool_calls": [call]}, "tool_calls")
+        else:
+            yield _chat_chunk({"role": "assistant", "content": "Hello"}, "stop")
+        yield _chat_chunk(None, usage=_CHAT_USAGE)
+
+    async def fake_acompletion(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        calls.append(kwargs)
+        return chunks()
+
+    lookup = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            headers={**api_key_header, "originator": "codex_exec"},
+            json={
+                "model": _BRIDGED_MODEL,
+                "input": "hello",
+                "stream": True,
+                "tool_choice": "auto",
+                "tools": [
+                    {"type": "namespace", "name": "crm", "description": "Contacts", "tools": [lookup]},
+                    {"type": "web_search", "external_web_access": live},
+                ],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert "response.completed" in response.text
+    names = {tool["function"]["name"] for tool in calls[0]["tools"]}
+    assert "crm__lookup" in names
+    assert ("web_search" in names) is live
+    assert ("web_search_call" in response.text) is live
+    assert len(calls) == (2 if live else 1)
+    if live:
+        assert "Search result" in calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_codex_plan_effort_on_bridged_stream(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    omit: bool,
+) -> None:
+    monkeypatch.setitem(test_config.providers["mistral"], "reasoning", {"effort": "high"})
+    captured: dict[str, Any] = {}
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chat_chunk({"role": "assistant", "content": "Plan"}, finish_reason="stop")
+        yield _chat_chunk(None, usage=_CHAT_USAGE)
+
+    async def fake_acompletion(**kwargs: Any) -> AsyncIterator[ChatCompletionChunk]:
+        captured.update(kwargs)
+        return chunks()
+
+    headers = {**api_key_header, "originator": "codex_exec"}
+    if omit:
+        headers["Otari-Omit-Reasoning-Effort"] = "true"
+    with patch(_ACOMPLETION, new=fake_acompletion):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _BRIDGED_MODEL, "input": "Plan", "stream": True, "reasoning": {"effort": "medium"}},
+            headers=headers,
+        )
+
+    assert response.status_code == 200 and "response.completed" in response.text
+    if omit:
+        assert "reasoning_effort" not in captured and "reasoning" not in captured
+    else:
+        assert captured["reasoning_effort"] == "medium"
+
+
+@pytest.mark.parametrize("summary", [None, "auto"])
+def test_omit_effort_preserves_other_native_reasoning_options(
+    client: TestClient, api_key_header: dict[str, str], summary: str | None
+) -> None:
+    reasoning = {"effort": "medium"}
+    if summary:
+        reasoning["summary"] = summary
+    provider = AsyncMock(return_value=_response())
+    with patch("gateway.api.routes.responses.aresponses", new=provider):
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": _MODEL, "input": "Plan", "reasoning": reasoning},
+            headers={**api_key_header, "Otari-Omit-Reasoning-Effort": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert provider.await_args is not None
+    kwargs = provider.await_args.kwargs
+    if summary:
+        assert kwargs["reasoning"] == {"summary": summary}
+    else:
+        assert "reasoning" not in kwargs
+
+
+def test_omit_effort_applies_after_provider_defaults_without_changing_them(
+    client: TestClient, api_key_header: dict[str, str], test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defaults = {
+        "reasoning": {"effort": "high", "summary": "auto"},
+        "reasoning_effort": "high",
+        "extra_body": {"reasoning_effort": "medium", "reasoning": {"effort": "low"}, "top_k": 5},
+    }
+    monkeypatch.setitem(test_config.providers, "openai", {**test_config.providers["openai"], **defaults})
+    provider = AsyncMock(return_value=_response())
+    with patch("gateway.api.routes.responses.aresponses", new=provider):
+        for headers in ({**api_key_header, "Otari-Omit-Reasoning-Effort": "true"}, api_key_header):
+            response = client.post(f"{API_ROOT}/responses", json={"model": _MODEL, "input": "Plan"}, headers=headers)
+            assert response.status_code == 200, response.text
+    omitted, normal = [call.kwargs for call in provider.await_args_list]
+    assert "reasoning_effort" not in omitted
+    assert omitted["reasoning"] == {"summary": "auto"}
+    assert omitted["extra_body"] == {"top_k": 5}
+    assert normal["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert normal["reasoning_effort"] == "high"
+    assert normal["extra_body"]["reasoning"] == {"effort": "low"}
+    assert normal["extra_body"]["reasoning_effort"] == "medium"

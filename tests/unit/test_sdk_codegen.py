@@ -225,6 +225,15 @@ def test_enrich_keeps_multipart_content_parts_free_form() -> None:
     assert {"$ref": "#/components/schemas/FreeFormObject"} in [m.get("items") for m in assistant]
 
 
+def test_enrich_returns_message_content_blocks_as_free_form_objects() -> None:
+    """The folded content-block union cannot deserialize a single real block."""
+    schemas = generate.enrich_spec(_full_spec_stub())["components"]["schemas"]
+    content = schemas["MessageResponse"]["properties"]["content"]
+    assert content["type"] == "array"
+    assert content["items"] == {"$ref": "#/components/schemas/FreeFormObject"}
+    assert schemas["FreeFormObject"] == {"type": "object", "additionalProperties": True}
+
+
 def test_enrich_types_otari_owned_inference_endpoints() -> None:
     spec = generate.enrich_spec(_full_spec_stub())
     schemas = spec["components"]["schemas"]
@@ -524,6 +533,42 @@ def test_sanitize_freeform_object_arrays_is_noop_without_freeform_unions() -> No
     }
     out = generate.sanitize_freeform_object_arrays(spec)
     assert generate._FREE_FORM_OBJECT not in out["components"]["schemas"]
+
+
+def test_drop_union_defaults_removes_default_from_multi_member_union() -> None:
+    # mcp's CallToolResult.resultType: Go renders the default as a bare,
+    # undefined `complete` identifier.
+    result_type = {
+        "anyOf": [{"enum": ["complete", "input_required"], "type": "string"}, {"type": "string"}],
+        "default": "complete",
+        "title": "Resulttype",
+    }
+    spec = {"components": {"schemas": {"CallToolResult": {"properties": {"resultType": result_type}}}}}
+    out = generate.drop_union_defaults(spec)
+    prop = out["components"]["schemas"]["CallToolResult"]["properties"]["resultType"]
+    assert "default" not in prop
+    assert prop["anyOf"] == result_type["anyOf"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"anyOf": [{"type": "string"}, {"type": "null"}], "default": "x"},
+        {"oneOf": [{"$ref": "#/components/schemas/Mode"}, {"type": "null"}], "default": None},
+        {"type": "integer", "default": 0},
+    ],
+    ids=["nullable-anyof", "nullable-oneof", "plain"],
+)
+def test_drop_union_defaults_keeps_single_type_defaults(schema: dict[str, Any]) -> None:
+    spec = {"components": {"schemas": {"Model": {"properties": {"field": dict(schema)}}}}}
+    out = generate.drop_union_defaults(spec)
+    assert out["components"]["schemas"]["Model"]["properties"]["field"] == schema
+
+
+def test_full_go_target_prefixes_enum_constants() -> None:
+    # Go enum constants share the package namespace: MailedLinkStatus and
+    # EndpointAuthState both have VALID and EXPIRED, which redeclare unprefixed.
+    assert "enumClassPrefix=true" in generate.FULL_TARGETS["go"].additional_properties.split(",")
 
 
 def test_control_plane_tags_are_typed_management_only() -> None:

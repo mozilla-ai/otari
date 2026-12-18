@@ -12,6 +12,7 @@
 
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { keyExpirySentence } from "@/features/keys/expiryLimit"
 import { setupFailureCopy } from "@/features/onboarding/setupFailureCopy"
 import {
   useAcceptAnyUser,
@@ -20,7 +21,11 @@ import {
   useWatchedActivation,
 } from "@/shared/api/activation"
 import { useModels } from "@/shared/api/models"
-import { useOrganizationContext } from "@/shared/api/organizations"
+import { useCliSetupAvailable } from "@/shared/api/oauthApps"
+import {
+  openableWorkspaces,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
@@ -110,6 +115,7 @@ export function useRequestFlow({
   const data = activation.data
   const models = useModels(true, workspaceId)
   const mint = useMintSetupKey()
+  const hasCli = useCliSetupAvailable()
   const acceptAnyUser = useAcceptAnyUser()
   const dismiss = useDismissActivation()
 
@@ -117,8 +123,7 @@ export function useRequestFlow({
     readSource(workspaceId),
   )
   const source = fixedSource ?? storedSource
-  // Whether this visit chose the source, which is what lets the page make a key
-  // on arrival; a source restored from storage waits for a press (#3000).
+  // A key is minted on arrival only when this visit chose the source.
   const [choseHere, setChoseHere] = useState(false)
   const [language, setLanguage] = useState<CodeLanguage>("curl")
   const [copiedAt, setCopiedAt] = useState<number | undefined>(undefined)
@@ -174,6 +179,10 @@ export function useRequestFlow({
         key: mint.data.key,
         prefix: mint.data.key_prefix ?? undefined,
         suffix: mint.data.key_suffix ?? undefined,
+        expiryNote: keyExpirySentence(
+          mint.data.expires_at ?? "",
+          context?.max_api_key_lifetime_days ?? 0,
+        ),
       }
     : workingSuffix !== undefined
       ? {
@@ -244,6 +253,8 @@ export function useRequestFlow({
     sentToComputer,
     context,
     modelList,
+    catalogStatus: models.status,
+    retryCatalog: () => void models.refetch(),
     modelsSettled: !models.isPending,
     /** The list answered, again if asked, and holds no model to name. */
     hasNoModel: !models.isPending && !models.isFetching && picked === undefined,
@@ -251,6 +262,7 @@ export function useRequestFlow({
     checkModels: () => void models.refetch(),
     picked,
     mint,
+    hasCli,
     acceptAnyUser,
     dismiss,
     source,
@@ -284,7 +296,7 @@ export function useRequestFlow({
 export type RequestFlow = ReturnType<typeof useRequestFlow>
 
 /**
- * What the flow does as the page moves: polls while a request is awaited,
+ * What the flow does as the page moves: polls while a request may land,
  * mints a key on arrival when none works, switches an issued key over for a
  * coding agent, and records the steps. `step` is whatever the page shows,
  * a journey's own included.
@@ -297,6 +309,7 @@ export function useRequestFlowEffects(
     workspaceId,
     isActivated,
     mint,
+    hasCli,
     acceptAnyUser,
     workingSuffix,
     source,
@@ -306,8 +319,15 @@ export function useRequestFlowEffects(
     wasShown,
   } = flow
   const { recordEvent } = useTelemetry()
-  const waitsForRequest = step === "request" || step === "handoff"
-  if (flow.isListening !== waitsForRequest) flow.setIsListening(waitsForRequest)
+  // The fork listens too: `otari setup` sends its approval tab back to the
+  // dashboard, where a browser that never chose a source opens on the fork
+  // while the CLI's test request is still on its way.
+  const waitsForRequest =
+    step === "source" || step === "request" || step === "handoff"
+  const { setIsListening } = flow
+  useEffect(() => {
+    setIsListening(waitsForRequest)
+  }, [setIsListening, waitsForRequest])
 
   // The phone's choice, once shown, is where a later visit resumes.
   const isPhoneChoice = isShowing && step === "handoff"
@@ -342,7 +362,9 @@ export function useRequestFlowEffects(
     !mint.data &&
     workingSuffix === undefined &&
     // An issued key being switched over is not missing.
-    !(source === "agent" && issuedKey !== undefined)
+    !(source === "agent" && issuedKey !== undefined) &&
+    // `otari setup` asks for its own key; the key page mints one when chosen.
+    !(source === "agent" && hasCli !== false)
   useEffect(() => {
     if (!needsKey || mintedOnArrival.current) return
     mintedOnArrival.current = true
@@ -424,8 +446,8 @@ export function renderFlowStep(
   },
 ): ReactNode {
   const { data, source, workspaceId } = flow
-  const workspaceName = flow.context?.workspace_memberships?.find(
-    (membership) => membership.workspace_id === workspaceId,
+  const workspaceName = openableWorkspaces(flow.context).find(
+    (one) => one.workspace_id === workspaceId,
   )?.name
   if ((step === "source" || step === "request") && flow.hasNoModel) {
     return (
@@ -472,6 +494,8 @@ export function renderFlowStep(
         <AgentSetupStep
           baseUrl={resolveSnippetBaseUrl()}
           models={flow.modelList}
+          catalogStatus={flow.catalogStatus}
+          retryCatalog={flow.retryCatalog}
           commandKey={flow.commandKey}
           copiedAt={flow.copiedAt}
           failure={failure}

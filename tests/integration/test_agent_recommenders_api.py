@@ -198,6 +198,28 @@ def test_a_new_provider_or_address_needs_its_own_key_and_the_same_address_keeps_
     assert same_base.json()["has_api_key"] is True
 
 
+def test_the_masked_address_the_form_sends_back_keeps_the_endpoint_and_key(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The edit form sends the base it was shown, so the mask has to read as "keep what is stored"."""
+    stored = "https://proxy.example/v1?api-version=2024-10-01"
+    masked = "https://proxy.example/v1?api-version=***"
+    created = _create(client, master_key_header, api_base=stored)
+    url = f"{PATH}/{created['id']}"
+
+    echoed = client.patch(url, json={"api_base": masked, "input_price_per_million": 30}, headers=master_key_header)
+
+    assert created["api_base"] == masked
+    assert echoed.status_code == 200, echoed.text
+    assert (echoed.json()["api_base"], echoed.json()["has_api_key"]) == (masked, True)
+    assert _stored_api_base(db_session_factory) == stored
+
+    edited = client.patch(url, json={"api_base": "https://proxy.example/v2?api-version=***"}, headers=master_key_header)
+    assert edited.status_code == 400, edited.text
+    assert "masked credential" in edited.json()["detail"]
+    assert _stored_api_base(db_session_factory) == stored
+
+
 def test_switching_one_router_on_switches_the_other_off(client: TestClient, master_key_header: dict[str, str]) -> None:
     first = _create(client, master_key_header)
     second = _create(client, master_key_header, provider="typesafe", model="second-decider", api_key=SECOND_KEY)
@@ -275,6 +297,15 @@ def _ciphertext(session_factory: Callable[[], Session]) -> str | None:
     session = session_factory()
     try:
         value = session.execute(text("SELECT encrypted_api_key FROM agent_recommenders")).scalar_one()
+        return None if value is None else str(value)
+    finally:
+        session.close()
+
+
+def _stored_api_base(session_factory: Callable[[], Session]) -> str | None:
+    session = session_factory()
+    try:
+        value = session.execute(text("SELECT api_base FROM agent_recommenders")).scalar_one()
         return None if value is None else str(value)
     finally:
         session.close()

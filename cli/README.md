@@ -1,7 +1,9 @@
-# otari-agent
+# otari-cli
 
 The laptop-side half of Otari: the `otari` command a developer runs next to a
 coding agent. It talks HTTP to a running gateway and needs none of the server.
+
+> **Using a coding agent?** Install the CLI with `brew install mozilla-ai/tap/otari` and run `otari setup`. It connects Claude Code, Codex, OpenCode, pi and Hermes. Run `otari models` to review your selection.
 
 | Command | What it does |
 |---|---|
@@ -21,18 +23,22 @@ brew install mozilla-ai/tap/otari
 ```
 
 Every release publishes the formula to `mozilla-ai/homebrew-tap`
-(`otari-homebrew.yml`), together with the sdist and its pinned requirements as
-Release assets. Without Homebrew, install the sdist from a Release:
+(`otari-homebrew.yml`) and the CLI to PyPI (`otari-pypi.yml`), so without
+Homebrew, on Windows included:
 
 ```bash
-uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
+uv tool install otari-cli
+# or
+pipx install otari-cli
 ```
+
+The Release also carries the sdist and its pinned requirements as assets.
 
 ## Layout
 
 This directory is a uv workspace member (`pyproject.toml` at the repository
-root lists it). Distribution `otari-agent`, import package `otari_agent`:
-the names `otari` and `otari-cli` on PyPI belong to other Mozilla AI projects.
+root lists it). Distribution `otari-cli`, import package `otari_agent`:
+`otari` on PyPI is the Otari client SDK, so the CLI publishes as `otari-cli`.
 
 It owns the `otari` console script. The gateway (`../src/gateway`) depends on
 this package for the Agent Guardrails evaluator (`otari_agent.domain`) and, when
@@ -49,8 +55,8 @@ importing the CLI loads none of it.
 ## Building it alone
 
 ```bash
-uv build --package otari-agent --sdist
-uv export --frozen --package otari-agent --no-dev --no-emit-workspace -o requirements.txt
+uv build --package otari-cli --sdist
+uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o requirements.txt
 ```
 
 The version in `src/otari_agent/__init__.py` is `0.0.0` in the tree; a release
@@ -80,10 +86,10 @@ base commit, and both skip with a notice when the base commit's CLI has no
   edit the job that holds the credential. It checks out only the base commit,
   fetches the pull request as Git objects, and runs
   `--base <base> --head <head> --type judge` with `OTARI_HOOK_MAX_JUDGES=20`.
-  Its credential, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, comes from
-  the `agent-guardrails` environment, which can restrict its deployment branches
-  to `main`; without one, or on a pull request from a fork, the judges skip with
-  a notice. Findings go to the job summary, and a failing judge starts one
-  comment on the pull request, naming the commit it describes, which later runs
-  edit. A finding fails the job so it shows in the checks, but the job is not a
-  required check, so it does not block the merge.
+  The judges run through pi on otari.ai, and their credential, `OTARI_API_KEY`,
+  comes from the `agent-guardrails` environment, which can restrict its
+  deployment branches to `main`; without one, or on a pull request from a fork,
+  the judges skip with a notice. Findings go to the job summary, and a failing
+  judge starts one comment on the pull request, naming the commit it describes,
+  which later runs edit. A finding fails the job so it shows in the checks, but
+  the job is not a required check, so it does not block the merge.

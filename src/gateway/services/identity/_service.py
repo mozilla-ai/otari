@@ -61,6 +61,7 @@ from gateway.services.tenancy import (
     sso_blocks_membership,
     unverified_identity_is_claimable,
 )
+from gateway.types.client_origin import ClientOrigin
 
 _SESSION_TOKEN_PREFIX = "otari-sess-"
 
@@ -161,7 +162,14 @@ class IdentityService:
         self._open_signup = open_signup
         self._password_reset_expiry_hours = password_reset_expiry_hours
 
-    async def sign_in_with_oauth(self, external: ProviderIdentity, *, terms_accepted: bool = False) -> SignIn:
+    async def sign_in_with_oauth(
+        self,
+        external: ProviderIdentity,
+        *,
+        terms_accepted: bool = False,
+        ip_consent: bool = False,
+        origin: ClientOrigin | None = None,
+    ) -> SignIn:
         """Sign in the account that an identity a provider has proven belongs to.
 
         An identity linked to an account signs in as that account, and its password and verification stay as they are,
@@ -176,6 +184,8 @@ class IdentityService:
         An account holds at most one link for each provider.
         Where the deployment publishes terms, a sign-in that creates the account, or is the first way in to one
         nobody had claimed, needs ``terms_accepted`` and records it, as the signup form does.
+        Any sign-in with ``ip_consent`` records the account's consent to storing ``origin``'s address,
+        and none without it stores the address.
         The account's changes, what the sign-in listener stages, its active organization, and the session commit
         together.
 
@@ -203,6 +213,10 @@ class IdentityService:
             resolution = await self._account_for(external, label)
             if resolution.new_account:
                 self._record_terms(resolution.identity, terms_accepted=terms_accepted)
+            if ip_consent and origin is not None:
+                await self._users.write_ip_consent(
+                    resolution.identity.id, at=datetime.now(UTC), ip=origin.stored_ip, country=origin.country
+                )
             signed_in = await self.sign_in(resolution.identity, asserted_email=external.email)
         return replace(signed_in, new_account=resolution.new_account, password_removed=resolution.password_removed)
 
@@ -480,7 +494,16 @@ class IdentityService:
         if target.email is None:
             raise BootstrapHandoverRefusedError("This account has no email address to sign in with")
         if target.hashed_password is None:
-            raise BootstrapHandoverRefusedError("This account has no password; its owner sets one first")
+            # The condition is the missing password. Which remedy applies depends on whether one is
+            # available to this account, so the provider decides the second sentence and not the first.
+            if target.oauth_provider is not None:
+                raise BootstrapHandoverRefusedError(
+                    f"This account has no password. It signs in with {provider_label(target.oauth_provider)}, "
+                    "so it cannot be given one, and the role goes to an account that signs in with a password."
+                )
+            raise BootstrapHandoverRefusedError(
+                "This account has no password; its owner sets one in Account settings first."
+            )
         if target.email_verified_at is None:
             raise BootstrapHandoverRefusedError("This account's email address is not verified yet")
         if target.email_proven_at is None:
@@ -557,14 +580,17 @@ class IdentityService:
         if await self.blocked_among([account.email]):
             raise PasswordLinkUnavailableError("This account's address is blocked. Unblock it first.")
         if account.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
+            if account.oauth_provider is not None:
+                raise PasswordLinkUnavailableError(
+                    f"This account signs in with {provider_label(account.oauth_provider)}. "
+                    "A password cannot be added to it."
+                )
             raise PasswordLinkUnavailableError(
-                "This account has no password and signs in with a provider or a passkey. "
-                "Once signed in, its owner can add a password from Account settings."
+                "This account has no password. Its owner sets one in Account settings once signed in."
             )
         if not await unverified_identity_is_claimable(self._organizations, account, open_signup=self._open_signup):
             raise PasswordLinkUnavailableError(
-                "No organization still has this unverified address as a member or invitee. "
-                "Add or invite it again first."
+                "No organization still has this unverified address as a member or invitee. Invite it again first."
             )
         if await sso_enforcement_refuses_every_membership(
             account, organizations=self._organizations, connections=self._connections, links=self._links
@@ -678,8 +704,8 @@ class IdentityService:
         """Prove the account's address where this sign-in asserts it, and say whether a password went with it.
 
         A proof means the holder of the address authenticated, so the password chosen through a link
-        its mailbox never saw, the reset and verification links, the sessions, the passkeys and the
-        access tokens set up since all go, as on a first sign-in.
+        its mailbox never saw, the reset and verification links, the sessions, the passkeys, the
+        access tokens and any IP agreement recorded before the proof all go, as on a first sign-in.
 
         What a provider asserts is evidence only about the address it named, and only where no tenant
         can set what it says. An address the account holds for another reason is left alone.
@@ -698,6 +724,7 @@ class IdentityService:
         account.password_reset_token_hash = None
         account.password_reset_token_expires_at = None
         self._users.stage(account)
+        await self._users.write_ip_consent(account.id, at=None, ip=None, country=None)
         await self._sessions.delete_for_user(account.id)
         await self._passkeys.delete_for_user(account.id)
         await self._access_tokens.delete_all_for_users({account.id})

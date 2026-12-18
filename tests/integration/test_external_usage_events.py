@@ -785,3 +785,27 @@ def test_rejects_token_counts_above_column_width(client: TestClient, master_key_
     _seed_user(client, master_key_header)
     resp = _post(client, master_key_header, [_event(input_tokens=2_147_483_648)])
     assert resp.status_code == 422
+
+
+def test_accepts_a_model_id_with_an_at_sign_in_the_model_field_only(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """A Vertex or Bedrock model id carries ``@``, and the batch door books it.
+
+    The model field accepts ``@`` because the ids published by those providers
+    carry it (``claude-sonnet-4-5@20250929``), and a rejected field would leave
+    the span's usage unbooked. Every other identifier field keeps its grammar.
+    """
+    _seed_user(client, master_key_header)
+    resp = _post(client, master_key_header, [_event("vertex_at", model="claude-sonnet-4-5@20250929")])
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"accepted": 1, "duplicate": 0, "rejected": 0, "errors": []}
+
+    row = db_session.query(UsageLog).filter(UsageLog.source_event_id == "vertex_at").one()
+    assert row.model == "claude-sonnet-4-5@20250929"
+
+    for field in ("provider", "session_label"):
+        refused = _post(client, master_key_header, [_event(f"{field}_at", **{field: "bad@value"})])
+        assert refused.status_code == 422, field
+    refused_id = _post(client, master_key_header, [_event("bad@event")])
+    assert refused_id.status_code == 422

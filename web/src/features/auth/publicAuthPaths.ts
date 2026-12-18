@@ -1,25 +1,13 @@
 import { routePath } from "@/shared/helpers/appLocation"
 import type { OAuthProvider } from "./oauthProviders"
 
-/**
- * The paths that answer in front of a session, and what each one needs
- * from the deployment before it can work.
- *
- * These are deliberately not files in `src/routes/`, for the reason
- * `AcceptInvitationPage` is not one either: every route there sits behind the
- * session gate `App.tsx`'s `DeploymentRoot` puts in front of the router, and
- * the whole point of these is that the visitor holds neither a session nor
- * the master key. `DeploymentRoot` renders them directly, ahead of that gate.
- *
- * The gateway agrees on the spelling rather than being told it: the
- * verification and reset messages it sends carry `/verify-email#token=…` and
- * `/reset-password#token=…`, so a rename here breaks a link that is already
- * in somebody's inbox. Every OAuth or organization-connection callback is the
- * same kind of agreement: the gateway answers the redirect URI registered with
- * the provider (`/auth/<provider>/callback`) by redirecting to one of these,
- * which is named apart from it so a gateway serving this dashboard itself does
- * not redirect into its own route.
- */
+// Paths that render in front of a session, and what each one needs from the
+// deployment before it can work.
+//
+// Deliberately outside `src/routes/` because `DeploymentRoot` renders them
+// ahead of the session gate. Paths such as `/verify-email`, `/reset-password`,
+// and `/sign-in/<provider>/callback` are shared contracts with links and
+// redirects emitted by the gateway.
 
 /**
  * Whether a page's flow can work at all on this deployment.
@@ -119,21 +107,29 @@ export function rendersAheadOfRouter(pathname: string): boolean {
 }
 
 /**
- * Where a sign-in begun on `route` lands once it succeeds: that page when the
- * router serves it, else the home page.
+ * Where a sign-in begun on `route` lands once it succeeds: that page when it is
+ * one to come back to, else the home page.
  *
- * A page rendered ahead of the router is never one to come back to: sign-up
- * and the callbacks have nothing left to do for a session, and the verify,
- * reset and invitation links carry a single-use token. Only a root-relative
- * path is accepted, and the caller hands it to `navigateTo`, which puts it
- * under this build's base, so the result cannot leave this document; `//` and
- * `/\` are refused too, since either reads as another origin to anything that
- * later treats the path as a URL.
+ * Only a root-relative path is accepted, and the caller hands it to
+ * `navigateTo`, which puts it under this build's base, so the result cannot
+ * leave this document; `//` and `/\` are refused too, since either reads as
+ * another origin to anything that later treats the path as a URL.
  */
 export function resolveSignInReturnRoute(route: string): string {
-  return /^\/(?![/\\])/.test(route) && !rendersAheadOfRouter(route)
-    ? route
-    : "/"
+  return /^\/(?![/\\])/.test(route) && isWorthReturningTo(route) ? route : "/"
+}
+
+/**
+ * Whether a sign-in begun on this page should come back to it.
+ *
+ * A page rendered ahead of the router has nothing left to do for a session, so
+ * returning to one would land on a spent token or a finished callback. The
+ * accept-invitation page is the exception, and the only one: its token is spent
+ * by accepting, which needs the session, so signing in leaves the link working
+ * and the visitor still owes it an answer.
+ */
+function isWorthReturningTo(route: string): boolean {
+  return isAcceptInvitationPath(route) || !rendersAheadOfRouter(route)
 }
 
 /**

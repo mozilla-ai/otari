@@ -1,25 +1,5 @@
-"""The hosted-providers operator API.
-
-The deployment's own upstream credentials: which providers it serves hosted
-inference on, the keys it serves them with, and the models it offers on each
-with the rate the deployment charges for them.
-
-Two gates on the router, and they answer different questions.
-``verify_master_key`` asks whether the caller authenticated; the operator gate
-asks whether that caller may act deployment-wide, and refuses everyone else
-with the 404 ``/api/v1/admin`` answers, because a surface holding the
-deployment's own credentials is one worth not confirming to a signed-in member.
-Declared on the router so a route added later inherits both.
-
-**This surface never returns a credential.** Not on create, not on read, not
-once. A hosted provider is known by its name, its implementation and the last
-four characters of its key, and that is all a client ever learns about it. The key is read in
-one place, the ``ModelProviderPort`` adapter, which hands it to the upstream
-SDK inside this process and never over the wire.
-
-Every route addresses a provider by its name rather than a row id, because a
-hosted provider may also be declared in configuration with no row of its own,
-and its roster still has to be reachable.
+"""Hosted provider routes never return a credential, and the router keeps both the master key and
+operator gates so new routes inherit them.
 """
 
 import uuid
@@ -76,7 +56,6 @@ router = APIRouter(
     dependencies=[Depends(verify_master_key), Depends(require_deployment_operator_or_absent)],
 )
 
-# The deployment serves its own hosted inference on these. The page is operator-only.
 SURFACE = Surface("hosted_providers")
 
 _EVERY_ROW = DeploymentProviderMigrationRequest()
@@ -154,7 +133,6 @@ async def preview_deployment_provider_migration(
 async def apply_deployment_provider_migration(
     service: HostedProviderServiceDep,
     reindex: SelectorReindexDep,
-    # Defaulted rather than optional: a POST with no body moves every row that can move.
     body: Annotated[DeploymentProviderMigrationRequest, Body()] = _EVERY_ROW,
 ) -> DeploymentProviderMigrationPublic:
     """Move the deployment providers the retired dashboard page stored onto hosted providers of the same name.
@@ -166,7 +144,7 @@ async def apply_deployment_provider_migration(
     versions it was shown them.
     """
     reviewed = None if body.rows is None else {row.instance: row.updated_at for row in body.rows}
-    # A move that fails leaves the moves before it committed, so they are indexed either way.
+    # A move that fails leaves earlier moves committed, so they are indexed either way.
     try:
         return await service.migrate_deployment_providers(apply=True, reviewed=reviewed)
     finally:

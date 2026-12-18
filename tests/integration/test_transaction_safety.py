@@ -1,6 +1,5 @@
 """Tests for transaction safety: rollback on commit failure and narrowed exception handling."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.budgets import Budget
+from gateway.models.pricing import ModelPricing
 from gateway.models.users import User
 from gateway.services.budgets._reservations import _cas_reset_user_budget, _is_model_free
 
@@ -20,6 +20,11 @@ def test_create_user_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """create_user rolls back and returns 500 when commit fails."""
+    # Provisioned before the patch, for the reason the delete case below states:
+    # this route resolves the caller's organization now, and first-boot
+    # provisioning commits outside the handler's own rollback.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
+
     with patch(
         "gateway.api.routes.users.AsyncSession.commit",
         side_effect=OperationalError("db", {}, Exception("connection lost")),
@@ -195,7 +200,7 @@ async def test_is_model_free_accepts_string_provider_from_any_llm(async_db: Asyn
 @pytest.mark.asyncio
 async def test_is_model_free_uses_the_resolved_provider_instance(async_db: AsyncSession) -> None:
     """Policies are named locally, while their selected targets may use instances."""
-    pricing = SimpleNamespace(input_price_per_million=0, output_price_per_million=0)
+    pricing = ModelPricing(model_key="otari.ai:Kimi-K3", input_price_per_million=0, output_price_per_million=0)
     lookup = AsyncMock(return_value=pricing)
     with patch("gateway.services.budgets._reservations.find_model_pricing", lookup):
         result = await _is_model_free(async_db, "Kimi-K3", pricing_provider="otari.ai")

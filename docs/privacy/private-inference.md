@@ -1,4 +1,4 @@
-# Private Inference
+# Private inference
 
 With private inference, a request is encrypted on your machine for hardware
 that has proved which code it runs, and nobody on the way, Otari included, can

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.api.deps import (
     ApiKeyServiceDep,
     CallerOrganization,
+    CallerWorkspaceQuery,
     McpConnectionServiceDep,
     TelemetryStoragePortDep,
     TraceServiceDep,
@@ -74,9 +75,6 @@ class UserResponse(BaseModel):
     alias: str | None
     spend: float
     reserved: float
-    # The other two axes the attached budget can cap, carried for the same reason
-    # the ceiling reads carry theirs: a caller refused on a token or request cap
-    # has to be able to see the counter that refused them.
     current_tokens: int
     reserved_tokens: int
     current_requests: int
@@ -90,8 +88,6 @@ class UserResponse(BaseModel):
     created_at: str
     updated_at: str
     metadata: dict[str, Any]
-    # Set on an end user a service key created: the key's user, and the id the
-    # service named it by. Null on every other user.
     parent_user_id: str | None = None
     external_id: str | None = None
 
@@ -101,8 +97,8 @@ class UserResponse(BaseModel):
             user_id=user.user_id,
             alias=user.alias,
             spend=float(user.spend),
-            # In-flight budget held by accepted-but-not-yet-settled requests;
-            # the effective committed amount is spend + reserved.
+            # In-flight budget held by accepted-but-unsettled requests; the committed amount is
+            # spend + reserved.
             reserved=float(user.reserved),
             current_tokens=user.current_tokens,
             reserved_tokens=user.reserved_tokens,
@@ -174,16 +170,8 @@ class UsageLogResponse(BaseModel):
 
 
 def _require_assignable_budget(budget: Budget | None, budget_id: str) -> Budget:
-    """The budget a gateway user may be capped at, or the not-found an unknown id gets.
-
-    An organization's budget is not one. A ``users`` row is deployment-wide with
-    no tenancy column, so pointing one at a tenant's budget lets a tenant admin
-    editing their own figure move what a gateway user may spend, and neither side
-    can see the coupling: the admin cannot reach this surface, and the operator
-    sees no sign the budget they picked is a tenant's. Answered as the 404 this
-    route already gives an id naming nothing, because from the deployment
-    surface's point of view a tenant's budget is not one it may assign, and
-    telling the two apart says nothing useful.
+    """A users row is deployment-wide, so pointing one at a tenant's budget would let a tenant admin
+    move what a gateway user may spend; it answers 404.
     """
     if budget is None or budget.organization_id is not None:
         raise HTTPException(
@@ -200,12 +188,6 @@ async def _load_user_in_organization(
     *,
     include_deleted: bool = False,
 ) -> User:
-    """Load one user the caller's organization can name, or answer 404.
-
-    Scope and existence answer the same 404, for the reason ``keys.py`` gives
-    for a workspace: otherwise this router reports which ids another
-    organization holds.
-    """
     statement = select(User).where(User.user_id == user_id, in_organization(organization_id))
     if not include_deleted:
         statement = statement.where(User.deleted_at.is_(None))
@@ -223,6 +205,7 @@ async def create_user(
     request: CreateUserRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
     api_keys: ApiKeyServiceDep,
 ) -> UserResponse:
     """Create a new user."""
@@ -232,22 +215,25 @@ async def create_user(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    result = await db.execute(select(User).where(User.user_id == request.user_id))
-    existing_user = result.scalar_one_or_none()
-    if existing_user and existing_user.deleted_at is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"User with id '{request.user_id}' already exists",
-        )
+    # Looked up within the caller's organization, deleted rows included; a primary-key lookup alone
+    # let one organization's operator revive another's user.
+    existing = (await db.execute(select(User).where(User.user_id == request.user_id))).scalar_one_or_none()
+    if existing is not None:
+        existing_user = await _load_user_in_organization(db, request.user_id, organization_id, include_deleted=True)
+        if existing_user.deleted_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"User with id '{request.user_id}' already exists",
+            )
+    else:
+        existing_user = None
 
     budget: Budget | None = None
     if request.budget_id:
         budget_result = await db.execute(select(Budget).where(Budget.budget_id == request.budget_id))
         budget = _require_assignable_budget(budget_result.scalar_one_or_none(), request.budget_id)
 
-    if existing_user and existing_user.deleted_at is not None:
-        # The deleted user's keys come back with it, so they are pinned as in
-        # update_user, before anything is staged.
+    if existing_user is not None:
         try:
             await api_keys.pin_before_user_grant(
                 config,
@@ -259,8 +245,8 @@ async def create_user(
             raise database_error("create user", exc) from None
         user = existing_user
         user.deleted_at = None
-        # Every axis, or the recreated user inherits a cap the deleted one had
-        # already partly spent.
+        # Every axis is reset, or the recreated user inherits a cap the deleted one had partly
+        # spent.
         user.spend = Decimal(0)
         user.current_tokens = 0
         user.current_requests = 0
@@ -362,10 +348,8 @@ async def update_user(
     """Update a user in the caller's organization."""
     user = await _load_user_in_organization(db, user_id, organization_id)
 
-    # Tri-state like the per-key list: omit leaves it unchanged, a supplied null
-    # clears to unrestricted, [] denies all, a list restricts. Note this default
-    # caps a key only at key-write time; changing it does not retroactively
-    # re-validate existing keys (see keys.py, validate-subset-on-write).
+    # Tri-state: null clears to unrestricted, [] denies all; the default caps a key only at write
+    # time and does not re-validate existing keys.
     fields = request.model_fields_set
     stored = AccessLists(user.allowed_models, user.allowed_tools)
     try:
@@ -385,10 +369,8 @@ async def update_user(
         budget_result = await db.execute(select(Budget).where(Budget.budget_id == request.budget_id))
         budget = _require_assignable_budget(budget_result.scalar_one_or_none(), request.budget_id)
 
-    # Everything that can refuse the request has run, so the user's keys are pinned
-    # now, in a save of their own just before the user's. A pin never widens a key:
-    # should the user's save then fail, the keys stay pinned to what both lists
-    # allow, and sending the request again completes the change.
+    # A pin never widens a key: if the user's save then fails, keys stay pinned to what both lists
+    # allow and a retry completes the change.
     try:
         await api_keys.pin_before_user_grant(config, user.user_id, before=stored, user_tools=access.tools)
     except DATABASE_ERRORS as exc:
@@ -398,11 +380,8 @@ async def update_user(
     user.allowed_tools = access.tools
     if request.alias is not None:
         user.alias = request.alias
-    # Tri-state like ``allowed_models`` above, keyed on ``model_fields_set``
-    # rather than on the value: omitting the field leaves the assignment alone,
-    # and an explicit null detaches. Testing ``is not None`` made a budget
-    # assignable and never removable, which is the state the budgets page's
-    # deselect writes and reported as saved.
+    # Keyed on model_fields_set: omitted leaves the assignment, explicit null detaches; an is not
+    # None test made a budget assignable but never removable.
     if "budget_id" in fields:
         if budget is None:
             user.budget_id = None
@@ -441,17 +420,13 @@ async def delete_user(
     """Delete a user in the caller's organization, and erase their telemetry and agent traces."""
     user = await _load_user_in_organization(db, user_id, organization_id)
 
-    # Explicit erasure, not a database ON DELETE cascade: this endpoint
-    # soft-deletes the user (deleted_at), so the users row is never hard-deleted
-    # and the telemetry FK's SET NULL never fires here regardless of its setting.
+    # Explicit erasure, not ON DELETE cascade: the user is soft-deleted, so the row stays and the
+    # telemetry FK's SET NULL never fires.
     await erase_user_records(request, storage, traces, user_id)
 
-    # After the erasure, which commits, so the lock is held by the transaction that removes the user's grants and
-    # marks them deleted: a grant to this user committing meanwhile waits for it and is then refused.
+    # After the erasure commit, so the lock is held by the transaction that removes the grants: a
+    # concurrent grant waits and is then refused.
     if user_id not in await lock_live_users(db, [user_id]):
-        # Another delete of this user held the lock first and has already revoked their
-        # grants and recorded when they were deleted. Erasure is idempotent and the
-        # answer is the same, so the first deletion's time is left as the one that stands.
         return
     await db.execute(
         update(APIKey)
@@ -463,8 +438,6 @@ async def delete_user(
     user.deleted_at = datetime.now(UTC)
 
     try:
-        # Its block commits the deletion staged above with the connections it removes, and asks the
-        # authorization servers to end them only once that has committed.
         await connections.end_for_deleted_user(user_id)
     except DATABASE_ERRORS as exc:
         raise database_error("delete user", exc) from None
@@ -475,6 +448,7 @@ async def get_user_usage(
     user_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     organization_id: CallerOrganization,
+    workspace_ids: CallerWorkspaceQuery,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[UsageLogResponse]:
@@ -483,7 +457,7 @@ async def get_user_usage(
 
     usage_result = await db.execute(
         select(UsageLog)
-        .where(UsageLog.user_id == user_id)
+        .where(UsageLog.user_id == user_id, UsageLog.workspace_id.in_(workspace_ids))
         .order_by(UsageLog.timestamp.desc())
         .offset(skip)
         .limit(limit)

@@ -10,6 +10,7 @@ import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
 import { AuthPasswordField } from "./AuthFields"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
+import { forgetReturnTo, readReturnTo } from "./signupReturn"
 import { CheckingLinkPanel, UnusableLinkPanel } from "./UnusableLinkPanel"
 
 /**
@@ -32,6 +33,12 @@ export function VerifyEmailPage({ route }: { route: string }) {
   const linkStatus = useMailedLinkStatus("verify", token ?? "")
   const { recordEvent } = useTelemetry()
   const [password, setPassword] = useState("")
+  // Where the sign-up this link belongs to was going, when it named a page.
+  // Empty when the link is opened somewhere the sign-up never ran, which is
+  // the ordinary case for a new device: the page then points at the sign-in
+  // screen exactly as it always has.
+  const [returnTo] = useState(readReturnTo)
+  const signInRoute = returnTo || "/"
 
   const clearError = () => {
     if (verify.isPending) {
@@ -69,7 +76,9 @@ export function VerifyEmailPage({ route }: { route: string }) {
     return (
       <PublicAuthLayout
         title="Verify your email"
-        footer={<PublicAuthLink to="/">Back to sign in</PublicAuthLink>}
+        footer={
+          <PublicAuthLink to={signInRoute}>Back to sign in</PublicAuthLink>
+        }
       >
         <ErrorBanner
           error={
@@ -87,7 +96,11 @@ export function VerifyEmailPage({ route }: { route: string }) {
       <PublicAuthLayout
         title="Email verified"
         description={`${verify.data.email} is confirmed. You can sign in now.`}
-        footer={<PublicAuthLink to="/">Go to sign in</PublicAuthLink>}
+        footer={
+          <PublicAuthLink to={signInRoute} onPress={forgetReturnTo}>
+            Go to sign in
+          </PublicAuthLink>
+        }
       >
         <p role="status" className="text-center text-sm text-success">
           Verification complete.
@@ -127,7 +140,7 @@ export function VerifyEmailPage({ route }: { route: string }) {
           <PublicAuthLink to="/resend-verification">
             Send a new verification link
           </PublicAuthLink>
-          <PublicAuthLink to="/">Back to sign in</PublicAuthLink>
+          <PublicAuthLink to={signInRoute}>Back to sign in</PublicAuthLink>
         </>
       }
     >

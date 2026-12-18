@@ -667,6 +667,7 @@ def _operator(
     with_password: bool = True,
     verified: bool = True,
     recorded_only: bool = False,
+    provider: str | None = None,
 ) -> uuid.UUID:
     """An identity that can take the role unless a flag says otherwise."""
     session = session_factory()
@@ -677,6 +678,7 @@ def _operator(
             active_organization_id=organization_id,
             is_superuser=is_superuser,
             is_active=is_active,
+            oauth_provider=provider,
             hashed_password=hash_password(_PASSWORD) if with_password else None,
             email_verified_at=datetime.now(UTC) if verified else None,
             email_proven_at=None if recorded_only else (datetime.now(UTC) if verified else None),
@@ -874,13 +876,14 @@ def test_another_operator_cannot_take_the_role(
 
 
 @pytest.mark.parametrize(
-    ("flags", "detail"),
+    ("flags", "provider", "detail"),
     [
-        ({"is_superuser": False}, "Make this account an operator"),
-        ({"is_active": False}, "Reactivate this account"),
-        ({"with_password": False}, "no password"),
-        ({"verified": False}, "not verified"),
-        ({"recorded_only": True}, "recorded by an organization"),
+        ({"is_superuser": False}, None, "Make this account an operator"),
+        ({"is_active": False}, None, "Reactivate this account"),
+        ({"with_password": False}, None, "sets one in Account settings"),
+        ({"with_password": False}, "google", "signs in with Google"),
+        ({"verified": False}, None, "not verified"),
+        ({"recorded_only": True}, None, "recorded by an organization"),
     ],
 )
 def test_a_target_that_could_not_hold_the_role_is_refused(
@@ -888,6 +891,7 @@ def test_a_target_that_could_not_hold_the_role_is_refused(
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     flags: dict[str, bool],
+    provider: str | None,
     detail: str,
 ) -> None:
     _provisioned(client, master_key_header)
@@ -896,6 +900,7 @@ def test_a_target_that_could_not_hold_the_role_is_refused(
         db_session_factory,
         organization_id=_default_organization_id(db_session_factory),
         email="grace@example.com",
+        provider=provider,
         **flags,
     )
 
@@ -904,6 +909,29 @@ def test_a_target_that_could_not_hold_the_role_is_refused(
     assert response.status_code == 400, response.text
     assert detail in response.text
     assert _bootstrap_user_id(db_session_factory) == previous
+
+
+def test_a_target_that_holds_a_password_beside_a_provider_can_take_the_role(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    """The role turns on holding a password, not on how else the account can sign in.
+
+    Such an account can prove a current password, which is what the handover asks of it.
+    """
+    _provisioned(client, master_key_header)
+    target = _operator(
+        db_session_factory,
+        organization_id=_default_organization_id(db_session_factory),
+        email="grace@example.com",
+        provider="google",
+    )
+
+    response = _hand_over(client, target, master_key_header)
+
+    assert response.status_code == 204, response.text
+    assert _bootstrap_user_id(db_session_factory) == target
 
 
 def test_a_target_whose_address_is_blocked_is_refused(

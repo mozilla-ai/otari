@@ -5,6 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
 import {
   DefaultBudgetPicker,
   NarrowedDefaults,
@@ -37,14 +38,8 @@ export function WorkspaceGeneralForm({
   canManage: boolean
 }) {
   const update = useUpdateWorkspace()
-  // Budgets and providers are deployment-wide reads that answer 403 to an
-  // organization admin who does not operate the deployment (#821), so neither is
-  // asked for unless the caller may read it, and the default-budget controls
-  // they feed are withheld with them (the OrganizationMembersPage pattern,
-  // otari#838): rendered anyway, the picker showed the current default as a raw
-  // UUID and the per-provider section had no provider to offer. The defaults
-  // read itself is workspace-scoped and would answer, but this form only reads
-  // it into those controls, so it is declined together with them.
+  // `/budgets` and the provider list 403 for a non-operator, so they, the
+  // defaults read and the controls they feed are all skipped.
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)
   const defaults = useWorkspaceBudgetDefaults(isOperator ? workspace.id : null)
@@ -175,8 +170,9 @@ export function WorkspaceGeneralForm({
               onChange={setBudgetId}
             />
             <span className="text-caption">
-              Each member gets their own allowance of this budget. A change
-              applies to members who join afterwards.
+              Each person added to this workspace gets their own allowance of
+              this budget. A change applies to people added afterwards.
+              {selectedBudget === NO_DEFAULT ? null : ` ${DEFAULT_LIMIT_REACH}`}
             </span>
           </>
         ) : null}

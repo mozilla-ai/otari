@@ -1,80 +1,56 @@
-"""Read Claude Code's local transcripts into importable usage events.
-
-Claude Code speaks the Anthropic Messages API, but a subscription-backed session
-never routes through Otari, so its spend is invisible here. `Importing external
-usage <../../docs/external-usage.md>`_ closes that gap going forward: point the
-OTLP exporter at a gateway and new sessions arrive. What the exporter cannot
-reach is the history already on disk from before it was configured, which for a
-daily Claude Code user is most of the usage there has ever been. This module
-reads that history so it can be posted to ``POST /v1/usage/external-events``.
-
-Claude Code writes one JSONL transcript per session under
-``~/.claude/projects/<mangled-cwd>/<session-id>.jsonl``. An assistant line carries
-the API response id, the model, and the Anthropic usage block. The same response
-id repeats once per content block of a single reply, so the walk is deduplicated
-by response id: counting every line would multiply a session's tokens by the
-number of blocks its replies happened to contain. Lines whose model is
-``<synthetic>`` are dropped: those are messages Claude Code wrote itself, such as
-an API error notice, and no request was ever sent for them.
-
-Pure and offline. No network, no database, and no prompt or completion text is
-read out of a transcript: a line is decoded, its usage numbers and identifiers
-are taken, and the rest is dropped. The caller posts what this returns.
+"""Claude Code subscription sessions never route through Otari; this reads the transcripts on disk,
+deduplicated by response id, into usage events.
 """
 
 import json
+import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-# The endpoint's identifier grammar (``_IDENT_PATTERN`` in
-# ``external_usage_service``). Anything outside it is a 422 for the whole batch,
-# so model names and labels are folded into it here rather than discovered to be
-# unpostable a thousand events later.
+# The endpoint's identifier grammar (`_IDENT_PATTERN` in `external_usage_service`); anything outside
+# it is a 422 for the whole batch.
 _IDENT_ALLOWED = re.compile(r"[^A-Za-z0-9._:/\-]")
-# Claude Code appends a context-window tag to the model it reports, e.g.
-# ``claude-sonnet-4-5[1m]`` for the 1M-context variant. The brackets are outside
-# the grammar above, and the tag names a context window rather than a distinct
-# priced model, so it is stripped: keeping it would leave every such event
-# unpriced under a model id no price list has.
+# Claude Code appends a context-window tag like `[1m]` to the model id; it is stripped because no
+# price list has that id.
 _CONTEXT_TAG = re.compile(r"\[[^\]]*\]")
-# A project directory is the session's working directory with separators and dots
-# replaced by dashes ("-Users-alice-Projects-otari"). Reconstructing the original
-# path is impossible, because a dash in a real directory name is
-# indistinguishable from a separator.
+# A project directory is the working directory with separators, dots and underscores turned into
+# dashes, so the path cannot be rebuilt.
 _LEADING_DASH = re.compile(r"^-+")
-# Claude Code writes an assistant line with this model for text it produced
-# locally rather than fetched, most often an API error notice shown in the
-# transcript. It carries a usage block like any other line, but no request was
-# ever made, so importing one invents a call that never happened and puts a
-# model nobody can price into the breakdown.
+# Claude Code writes `<synthetic>` lines for text it produced locally, such as API error notices; no
+# request was made, so they are not imported.
 _SYNTHETIC_MODEL = "<synthetic>"
+_LABEL_MAX = 256
+_DOT_DIRECTORIES = frozenset({".", ".."})
 _DURATION = re.compile(r"^(\d+)([hdw])$")
 _DURATION_UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 
-# Claude Code is an Anthropic client, but ``ANTHROPIC_BASE_URL`` points it at
-# anything that speaks the Messages API, and the transcript records whatever
-# model that backend named. Mapping only families we can identify, and admitting
-# "unknown" otherwise, keeps a mispriced guess out of the usage log: an unpriced
-# row is visibly unpriced, while one priced as Anthropic is silently wrong.
+UNKNOWN_PROVIDER = "unknown"
+
+# Only identifiable families map to a provider, else "unknown": an unpriced row is visibly unpriced,
+# one priced as Anthropic is silently wrong.
 _PROVIDER_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("claude", "anthropic"),
+    # Open-weight and hosted by many providers, so no single provider owns the name.
+    ("gpt-oss", UNKNOWN_PROVIDER),
     ("gpt", "openai"),
     ("o1", "openai"),
     ("o3", "openai"),
     ("gemini", "google"),
     ("kimi", "moonshot"),
+    ("deepseek", "deepseek"),
+    ("glm", "zai"),
+    ("grok", "xai"),
+    ("qwen", "alibaba"),
+    ("mistral", "mistral"),
 )
-UNKNOWN_PROVIDER = "unknown"
 
 
 @dataclass(frozen=True)
 class UsageEvent:
-    """One API call, shaped for ``POST /v1/usage/external-events``."""
-
     source_event_id: str
     timestamp: str
     provider: str
@@ -86,8 +62,11 @@ class UsageEvent:
     cache_write_1h_tokens: int
     session_label: str
 
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+
     def as_payload(self) -> dict[str, Any]:
-        """The event as the endpoint's JSON body wants it."""
         return {
             "source_event_id": self.source_event_id,
             "timestamp": self.timestamp,
@@ -98,8 +77,8 @@ class UsageEvent:
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
             "cache_write_1h_tokens": self.cache_write_1h_tokens,
-            # Claude Code reports the Anthropic shape, where the cache buckets are
-            # additive rather than a subset of the input count.
+            # Claude Code reports the Anthropic shape, where cache buckets are additive rather than
+            # a subset of the input count.
             "cache_tokens_in_prompt": False,
             "session_label": self.session_label,
         }
@@ -107,30 +86,32 @@ class UsageEvent:
 
 @dataclass
 class ScanResult:
-    """Everything a scan found, plus the counts a caller reports."""
-
     events: list[UsageEvent] = field(default_factory=list)
     files_scanned: int = 0
     duplicates_skipped: int = 0
     unparsable_lines: int = 0
     synthetic_skipped: int = 0
+    empty_usage_skipped: int = 0
+    # Every label a response id was read under, including dropped copies, since --exclude-project
+    # needs the whole list.
+    labels_by_source_event_id: dict[str, set[str]] = field(default_factory=dict)
+    # Failures in an excluded project leave its response ids unknown, so the importer cannot promise
+    # none is sent under a kept project's label.
+    unreadable_excluded: list[Path] = field(default_factory=list)
+
+    @property
+    def project_labels(self) -> set[str]:
+        return {label for labels in self.labels_by_source_event_id.values() for label in labels}
 
     @property
     def tokens_by_model(self) -> dict[str, int]:
-        """Total tokens per model, for the summary a run prints."""
         totals: dict[str, int] = {}
         for event in self.events:
-            totals[event.model] = totals.get(event.model, 0) + (
-                event.input_tokens + event.output_tokens + event.cache_read_tokens + event.cache_write_tokens
-            )
+            totals[event.model] = totals.get(event.model, 0) + event.total_tokens
         return totals
 
 
 def parse_since(value: str) -> datetime:
-    """Read ``--since`` as an ISO-8601 timestamp or a duration like ``7d``.
-
-    Returns an aware UTC datetime. A bare date is taken as midnight UTC.
-    """
     match = _DURATION.match(value.strip().lower())
     if match is not None:
         amount, unit = int(match.group(1)), _DURATION_UNITS[match.group(2)]
@@ -145,14 +126,12 @@ def parse_since(value: str) -> datetime:
 
 
 def normalize_model(raw: str | None) -> str:
-    """Fold a reported model id into the endpoint's identifier grammar."""
     stripped = _CONTEXT_TAG.sub("", raw or "")
     cleaned = _IDENT_ALLOWED.sub("-", stripped).strip("-")
     return cleaned or "unknown"
 
 
 def provider_for_model(model: str) -> str:
-    """The provider a model id belongs to, or ``unknown`` when it is not ours to guess."""
     lowered = model.lower()
     for prefix, provider in _PROVIDER_BY_PREFIX:
         if lowered.startswith(prefix):
@@ -161,115 +140,198 @@ def provider_for_model(model: str) -> str:
 
 
 def mangle_path(path: Path) -> str:
-    """Encode a path the way Claude Code names its project directories.
-
-    Not a path operation, which is why pathlib cannot do it: the encoding flattens
-    a path into one directory name, replacing dots as well as separators, so
-    ``~/.claude/worktrees`` arrives as ``-Users-alice--claude-worktrees``. Only the
-    separators are pathlib's business, and ``as_posix`` is what makes them one
-    character to replace on Windows too.
+    """The encoding flattens a path into one directory name, replacing dots and underscores too:
+    `~/my_project` becomes `-Users-alice-my-project`.
     """
-    return path.as_posix().replace("/", "-").replace(".", "-")
+    return path.as_posix().replace("/", "-").replace(".", "-").replace("_", "-")
+
+
+def label_host(prefix: str) -> str:
+    return _IDENT_ALLOWED.sub("-", prefix).strip("-") or "local"
 
 
 def session_label(project_dir: str, prefix: str, *, home: Path | None = None) -> str:
-    """Build ``<prefix>:<project>`` from a transcript's project directory name.
-
-    The home directory's own prefix is dropped, which keeps a username out of the
-    label; what remains is kept whole rather than reduced to its last segment,
-    because the last segment collides badly in practice. Sessions run from
-    worktrees under ``.claude/worktrees`` would all label as a bare branch name,
-    identical across every repository on the machine.
+    """Sessions from worktrees under `.claude/worktrees` would all label as a bare branch name, so
+    the whole remaining path is kept.
     """
     trimmed = _LEADING_DASH.sub("", project_dir)
     home_prefix = _LEADING_DASH.sub("", mangle_path(home if home is not None else Path.home()))
     if home_prefix and trimmed.startswith(f"{home_prefix}-"):
         trimmed = trimmed[len(home_prefix) + 1 :]
-    host = _IDENT_ALLOWED.sub("-", prefix).strip("-") or "local"
-    name = _IDENT_ALLOWED.sub("-", trimmed).strip("-") or "unknown"
-    return f"{host}:{name}"[:256]
+    return _label(prefix, trimmed)
 
 
-def iter_transcripts(projects_dir: Path, since: datetime | None = None) -> Iterator[Path]:
-    """Yield every transcript under ``projects_dir``, optionally filtered by ``since``.
+def _label(prefix: str, name: str) -> str:
+    """The bound applies to the finished label and a cut separator is dropped, so `--dry-run` prints
+    a name this function accepts back.
+    """
+    label = f"{label_host(prefix)}:{_IDENT_ALLOWED.sub('-', name).strip('-') or 'unknown'}"
+    return label if len(label) <= _LABEL_MAX else label[:_LABEL_MAX].rstrip("-")
 
-    ``since`` is compared against file modification time rather than the timestamps
-    inside, so a run can skip whole files without opening them. A session appended
-    to after the cutoff is therefore read in full and its older events are
-    re-submitted, which the endpoint absorbs as duplicates.
+
+@dataclass(frozen=True)
+class UnlistableDirectory:
+    path: Path
+
+
+def _list_transcripts(projects_dir: Path) -> tuple[list[Path], list[Path]]:
+    """`Path.rglob` swallows the OSError of an unscannable directory, so its transcripts go missing
+    silently; the failure is surfaced instead.
+    """
+    transcripts: list[Path] = []
+    unlistable: list[Path] = []
+    recorded: set[Path] = set()
+    pending = [projects_dir]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                listed = list(entries)
+        except OSError:
+            unlistable.append(directory)
+            recorded.add(directory)
+            continue
+        for entry in listed:
+            # Same selection as `rglob("*.jsonl")`: subdirectories descended, symlinked ones not
+            # followed, a `.jsonl` name counts even if unreadable.
+            try:
+                is_directory = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                # An entry that may be a directory hides what is under it, so several failing
+                # entries in one directory are held once.
+                if directory not in recorded:
+                    recorded.add(directory)
+                    unlistable.append(directory)
+                continue
+            if is_directory:
+                pending.append(directory / entry.name)
+            elif entry.name.endswith(".jsonl"):
+                transcripts.append(directory / entry.name)
+    transcripts.sort()
+    unlistable.sort()
+    return transcripts, unlistable
+
+
+def iter_transcripts(
+    projects_dir: Path, since: datetime | None = None
+) -> Iterator[tuple[Path, bool | None] | UnlistableDirectory]:
+    """`since` compares file mtime, so an appended session is re-read and its older events
+    resubmitted, which the endpoint absorbs as duplicates.
     """
     if not projects_dir.is_dir():
         return
     cutoff = since.timestamp() if since is not None else None
-    for path in sorted(projects_dir.rglob("*.jsonl")):
+    paths, unlistable = _list_transcripts(projects_dir)
+    for directory in unlistable:
+        yield UnlistableDirectory(directory)
+    for path in paths:
+        skipped: bool | None = False
         if cutoff is not None:
             try:
-                if path.stat().st_mtime < cutoff:
-                    continue
+                skipped = path.stat().st_mtime < cutoff
             except OSError:
-                # Tolerated for the same reason the read loop tolerates one: a
-                # transcript that vanished or cannot be read is not a reason to
-                # abandon the scan.
-                continue
-        yield path
+                skipped = None
+        yield path, skipped
 
 
 def _usage_event(record: dict[str, Any], label: str) -> UsageEvent | None:
-    """Turn one decoded transcript line into an event, or None when it carries no usage."""
     message = record.get("message")
     if not isinstance(message, dict):
         return None
     usage = message.get("usage")
-    response_id = message.get("id")
+    response_id = _response_id(record)
     timestamp = record.get("timestamp")
-    if not isinstance(usage, dict) or not isinstance(response_id, str) or not isinstance(timestamp, str):
+    if not isinstance(usage, dict) or response_id is None or not isinstance(timestamp, str):
         return None
-    # ``cache_creation_input_tokens`` is the write total across both TTLs, and the
-    # endpoint reads ``cache_write_1h_tokens`` as the share of it written for 1h.
+    # `cache_creation_input_tokens` is the write total across both TTLs; the endpoint reads
+    # `cache_write_1h_tokens` as the 1h share of it.
     cache_creation = usage.get("cache_creation")
     write_1h = 0
     if isinstance(cache_creation, dict):
         write_1h = _int(cache_creation.get("ephemeral_1h_input_tokens"))
     write_total = _int(usage.get("cache_creation_input_tokens"))
+    input_tokens = _int(usage.get("input_tokens"))
+    output_tokens = _int(usage.get("output_tokens"))
+    cache_read = _int(usage.get("cache_read_input_tokens"))
+    # A backend behind ANTHROPIC_BASE_URL can write OpenAI's usage shape instead.
+    if not (input_tokens or output_tokens or cache_read or write_total):
+        input_tokens, output_tokens, cache_read = _openai_counts(usage)
     model = normalize_model(message.get("model"))
     return UsageEvent(
         source_event_id=response_id,
         timestamp=timestamp,
         provider=provider_for_model(model),
         model=model,
-        input_tokens=_int(usage.get("input_tokens")),
-        output_tokens=_int(usage.get("output_tokens")),
-        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read,
         cache_write_tokens=write_total,
         cache_write_1h_tokens=min(write_1h, write_total),
         session_label=label,
     )
 
 
+def _response_id(record: dict[str, Any]) -> str | None:
+    message = record.get("message")
+    response_id = message.get("id") if isinstance(message, dict) else None
+    return response_id if isinstance(response_id, str) else None
+
+
 def _is_synthetic(record: dict[str, Any]) -> bool:
-    """Whether a line is Claude Code's own text rather than a provider response."""
     message = record.get("message")
     return isinstance(message, dict) and message.get("model") == _SYNTHETIC_MODEL
 
 
 def _int(value: Any) -> int:
-    """Read a token count, treating a missing or non-numeric one as zero."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
-def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime | None = None) -> ScanResult:
-    """Walk every transcript under ``projects_dir`` and collect its usage events.
+def _openai_counts(usage: dict[str, Any]) -> tuple[int, int, int]:
+    """`cached_tokens` is a subset of `prompt_tokens` in OpenAI's shape, so it is taken out of the
+    input count.
+    """
+    prompt = _int(usage.get("prompt_tokens"))
+    details = usage.get("prompt_tokens_details")
+    cached = min(_int(details.get("cached_tokens")), prompt) if isinstance(details, dict) else 0
+    return prompt - cached, _int(usage.get("completion_tokens")), cached
 
-    Deduplicated by response id across the whole scan, not per file: a resumed
-    session can repeat a reply in a second transcript, and the endpoint would
-    reject neither, it would simply record the first and call the second a
-    duplicate. Doing it here keeps the batch honest and the summary accurate.
+
+def scan_transcripts(
+    projects_dir: Path,
+    *,
+    label_prefix: str,
+    since: datetime | None = None,
+    provenance_labels: frozenset[str] = frozenset(),
+) -> ScanResult:
+    """Deduplicated by response id across the whole scan, since a resumed session can repeat a reply
+    in a second transcript.
     """
     result = ScanResult()
     seen: set[str] = set()
-    for path in iter_transcripts(projects_dir, since):
-        result.files_scanned += 1
+    for found in iter_transcripts(projects_dir, since):
+        if isinstance(found, UnlistableDirectory):
+            # Unseen transcripts under an excluded project hide the response ids exclusion relies
+            # on, so with any exclusion active an unattributable entry refuses.
+            parts = found.path.relative_to(projects_dir).parts
+            if not parts:
+                if provenance_labels:
+                    result.unreadable_excluded.append(found.path)
+            elif session_label(parts[0], label_prefix) in provenance_labels:
+                result.unreadable_excluded.append(found.path)
+            continue
+        path, skipped = found
         label = session_label(path.relative_to(projects_dir).parts[0], label_prefix)
+        excluded = label in provenance_labels
+        if skipped is None:
+            # An unreadable mtime usually means the whole file is unreadable, so in an excluded
+            # project its response ids are lost.
+            if excluded:
+                result.unreadable_excluded.append(path)
+            continue
+        if skipped and not excluded:
+            continue
+        provenance_only = skipped
+        result.files_scanned += 1
         try:
             with path.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:
@@ -285,8 +347,20 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
                     if _is_synthetic(record):
                         result.synthetic_skipped += 1
                         continue
+                    if provenance_only:
+                        response_id = _response_id(record)
+                        if response_id is not None:
+                            result.labels_by_source_event_id.setdefault(response_id, set()).add(label)
+                        continue
                     event = _usage_event(record, label)
                     if event is None:
+                        continue
+                    # Recorded before the zero-token guard: an empty copy may come from the excluded
+                    # project; deduplication stays after the guard.
+                    result.labels_by_source_event_id.setdefault(event.source_event_id, set()).add(label)
+                    if event.total_tokens == 0:
+                        # A later line of the same reply may carry the counts.
+                        result.empty_usage_skipped += 1
                         continue
                     if event.source_event_id in seen:
                         result.duplicates_skipped += 1
@@ -294,8 +368,68 @@ def scan_transcripts(projects_dir: Path, *, label_prefix: str, since: datetime |
                     seen.add(event.source_event_id)
                     result.events.append(event)
         except OSError:
-            # A transcript being rewritten, or one this user cannot read, is not a
-            # reason to abandon the other several thousand.
+            # A transcript being rewritten or unreadable must not abort the scan; in an excluded
+            # project it is recorded because its ids must be left out.
+            if excluded:
+                result.unreadable_excluded.append(path)
             continue
     result.events.sort(key=lambda event: event.timestamp)
     return result
+
+
+def project_label(project: str, prefix: str, *, home: Path | None = None) -> str:
+    """A value with a path separator, `.`/`..` or a leading `~` is a directory; a leading dash is an
+    encoded name; else a printed label.
+    """
+    if project in _DOT_DIRECTORIES or "/" in project or "\\" in project or project.startswith("~"):
+        # resolve() rather than absolute(): Claude Code names the project from the
+        # real working directory, so a symlinked path has to follow its links.
+        return session_label(mangle_path(Path(project).expanduser().resolve()), prefix, home=home)
+    if project.startswith("-"):
+        return session_label(project, prefix, home=home)
+    return _label(prefix, project)
+
+
+def exclude_events(
+    events: list[UsageEvent],
+    *,
+    labels_by_source_event_id: Mapping[str, set[str]],
+    before: datetime | None = None,
+    excluded_labels: frozenset[str] = frozenset(),
+) -> tuple[list[UsageEvent], int, int, int]:
+    """Exclusion goes by every label a response id appeared under, not the event's own, since the
+    excluded project's copy is already recorded.
+    """
+    kept: list[UsageEvent] = []
+    too_late = unreadable = excluded = 0
+    for event in events:
+        if _seen_in_an_excluded_project(event, excluded_labels, labels_by_source_event_id):
+            excluded += 1
+            continue
+        if before is not None:
+            stamp = _event_time(event.timestamp)
+            if stamp is None:
+                unreadable += 1
+                continue
+            if stamp >= before:
+                too_late += 1
+                continue
+        kept.append(event)
+    return kept, too_late, unreadable, excluded
+
+
+def _seen_in_an_excluded_project(
+    event: UsageEvent, excluded_labels: frozenset[str], labels_by_source_event_id: Mapping[str, set[str]]
+) -> bool:
+    labels = labels_by_source_event_id.get(event.source_event_id)
+    if labels is None:
+        return event.session_label in excluded_labels
+    return not labels.isdisjoint(excluded_labels)
+
+
+def _event_time(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)

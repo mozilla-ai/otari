@@ -28,9 +28,11 @@ import {
   type ManualRates,
   SetPriceDialog,
 } from "@/features/models/SetPriceDialog"
+import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
+import { useShowUserColumn } from "@/features/users/teamUsers"
 import { userDisplay } from "@/features/users/userDisplay"
 import { useSetPricing } from "@/shared/api/pricing"
 import {
@@ -82,13 +84,15 @@ import {
   TIME_COLUMN,
 } from "./requestColumns"
 
-// The only breakdown this page asks the summary for: whether the window contains
-// gateway-run tool calls, which decides if the Tool filter is worth offering.
+// The timeline's breakdowns: whether the window contains gateway-run tool calls,
+// which decides if the Tool filter is worth offering, and, while no source is
+// applied, whether more than one source is worth a Source filter.
 const TOOL_BREAKDOWN: SummaryDimension[] = ["tool"]
+const TOOL_AND_SOURCE_BREAKDOWN: SummaryDimension[] = ["tool", "source"]
 
 const DEFAULT_PAGE_SIZE = 50
 
-// The source picker's option list: the sources with usage in the window.
+// The source picker's option list, read once the picker opens.
 const SOURCE_BREAKDOWN: SummaryDimension[] = ["source"]
 
 // All filter + pagination state, with defaults, kept in the URL.
@@ -313,11 +317,6 @@ function ActivityPageContent({
   const usage = useUsageLogs(filters, page, pageSize)
   const count = useUsageCount(filters)
 
-  // Which usage surface this caller reads, and with it the two things on this
-  // page that stay the deployment operator's: the in-flight strip and the
-  // per-row "price this model" button. The log and its aggregates are
-  // organization-scoped for everyone else (otari#837), so the page is theirs;
-  // these two are not.
   const scope = useUsageScope()
 
   // Requests in progress, read unfiltered: the endpoint has no filters, because a
@@ -349,7 +348,12 @@ function ActivityPageContent({
   const sourceSuggestFilters: UsageFilters = useMemo(
     () => ({
       workspace_id: workspaceId,
-      start_date: win.start,
+      // On "All" the list has no bounds, and the summary answers that with its
+      // own 30-day lookback. The extent's year-long start is what the timeline
+      // already reads, so the picker offers the same sources before and after
+      // its own read lands. An end alone keeps the server's lookback from that
+      // end, since the extent's start can fall after it.
+      start_date: win.start || (win.end ? undefined : extentWin.start),
       end_date: win.end,
       status: statusFilter || undefined,
       model: modelFilters.length > 0 ? modelFilters : undefined,
@@ -360,6 +364,7 @@ function ActivityPageContent({
     [
       workspaceId,
       win,
+      extentWin,
       statusFilter,
       modelFilters,
       userFilters,
@@ -367,22 +372,24 @@ function ActivityPageContent({
       providerFilter,
     ],
   )
+  const [sourceOpened, setSourceOpened] = useState(false)
+  // A drill-down narrows the timeline's sources too, so it cannot say whether
+  // other sources are worth a picker; the picker's own read can.
+  const drilledDown = Boolean(
+    sessionFilter ||
+      statusCodeFilter ||
+      endpointFilter ||
+      toolFilter ||
+      priced !== undefined ||
+      deploymentPaid !== undefined,
+  )
+  const readsOwnSources = sourceOpened || drilledDown
   const sourceSummary = useUsageSummary(
     sourceSuggestFilters,
     "day",
     SOURCE_BREAKDOWN,
+    readsOwnSources,
   )
-  // A drill-down can name a source with no rows in the window; keep it listed so
-  // the select shows the filter that is actually applied.
-  const sourceBreakdown = sourceSummary.data?.by_source
-  const sourceOptions = useMemo(() => {
-    const seen = (sourceBreakdown ?? [])
-      .filter((group) => !group.is_other && group.key !== null)
-      .map((group) => group.key as string)
-    return sourceFilter && !seen.includes(sourceFilter)
-      ? [sourceFilter, ...seen]
-      : seen
-  }, [sourceBreakdown, sourceFilter])
 
   // The timeline histogram spans the whole preset *extent* (the rolling preset
   // window, independent of any brushed sub-window), so the brush always has
@@ -452,8 +459,26 @@ function ActivityPageContent({
   const contextSummary = useUsageSummary(
     contextFilters,
     extentBucket,
-    TOOL_BREAKDOWN,
+    sourceFilter ? TOOL_BREAKDOWN : TOOL_AND_SOURCE_BREAKDOWN,
+    true,
+    "caller",
+    { includeSeries: true },
   )
+  // Until the picker reads its own, the timeline's sources decide whether it is
+  // shown; a cached read from an earlier visit does not stand in for them.
+  // A drill-down can name a source with no rows in the window; keep it listed so
+  // the select shows the filter that is actually applied.
+  const sourceBreakdown = (
+    readsOwnSources && sourceSummary.data ? sourceSummary : contextSummary
+  ).data?.by_source
+  const sourceOptions = useMemo(() => {
+    const seen = (sourceBreakdown ?? [])
+      .filter((group) => !group.is_other && group.key !== null)
+      .map((group) => group.key as string)
+    return sourceFilter && !seen.includes(sourceFilter)
+      ? [sourceFilter, ...seen]
+      : seen
+  }, [sourceBreakdown, sourceFilter])
   const timelineSeries = (contextSummary.data?.series ?? []).map((point) => ({
     bucketStart: point.bucket_start,
     requests: point.requests,
@@ -463,6 +488,13 @@ function ActivityPageContent({
   }))
 
   const rows = usage.data ?? []
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify(filters),
+      isPlaceholder: usage.isPlaceholderData,
+    },
+  )
 
   // What the live control may report. A failed poll leaves the list unknown, not
   // unchanged: TanStack keeps the last successful payload, so without the
@@ -762,12 +794,15 @@ function ActivityPageContent({
     }
     void inFlight.refetch()
     void contextSummary.refetch()
-    void sourceSummary.refetch()
+    if (readsOwnSources) {
+      void sourceSummary.refetch()
+    }
   }
 
   // A rolling preset clears any explicit bounds; a timeline selection sets them
   // (the preset key is left as-is, since it still names the extent).
-  const pickPreset = (preset: RangePreset) => {
+  // Restoring the full extent is not a choice of window, so it remembers nothing.
+  const applyPreset = (preset: RangePreset) => {
     // Re-picking the preset that is already active is the explicit "re-anchor to
     // now" gesture. It leaves the URL untouched, so the effect that snapshots the
     // window never fires; do it here instead. (Going *to* a different preset, or
@@ -783,6 +818,31 @@ function ActivityPageContent({
     }
     url.patch({ range: preset.key, start_date: "", end_date: "" })
   }
+  const pickPreset = (preset: RangePreset) => {
+    rememberRange(preset.key)
+    applyPreset(preset)
+  }
+  // The restored range stays in the URL even when it is the default: a bare URL
+  // reopens on the remembered range, not the one on screen.
+  const restoreExtent = (preset: RangePreset) => {
+    if (preset.key === range && !startParam && !endParam) {
+      applyPreset(preset)
+      return
+    }
+    navigate({
+      to: ".",
+      search: (prev) => {
+        const next: DashboardSearch = {
+          ...(prev as DashboardSearch),
+          range: preset.key,
+        }
+        delete next.start_date
+        delete next.end_date
+        return next
+      },
+      replace: true,
+    })
+  }
   const pickCustom = (startIso: string, endIso: string) =>
     url.patch({ start_date: startIso, end_date: endIso })
 
@@ -792,23 +852,27 @@ function ActivityPageContent({
   const columns = useMemo<DataTableColumn<UsageEntry>[]>(
     () => [
       TIME_COLUMN,
-      {
-        id: "user",
-        header: "User",
-        cell: (entry) => {
-          if (entry.user_id === null) return "—"
-          const { label } = userDisplay(
-            entry.user_id,
-            entry.user_alias,
-            memberLabels,
-          )
-          return (
-            <span className="block truncate" title={label}>
-              {label}
-            </span>
-          )
-        },
-      },
+      ...(showUser
+        ? [
+            {
+              id: "user",
+              header: "User",
+              cell: (entry: UsageEntry) => {
+                if (entry.user_id === null) return "—"
+                const { label } = userDisplay(
+                  entry.user_id,
+                  entry.user_alias,
+                  memberLabels,
+                )
+                return (
+                  <span className="block truncate" title={label}>
+                    {label}
+                  </span>
+                )
+              },
+            },
+          ]
+        : []),
       MODEL_COLUMN,
       {
         id: "routing",
@@ -836,7 +900,7 @@ function ActivityPageContent({
       },
       STATUS_COLUMN,
     ],
-    [groupOutcomes, memberLabels],
+    [groupOutcomes, memberLabels, showUser],
   )
 
   return (
@@ -899,12 +963,19 @@ function ActivityPageContent({
             {/* Provenance only earns a select once there is more than one source
               to choose between: most gateways see only their own traffic, and a
               filter with a single option is noise. A drill-down that arrives
-              with a source applied keeps the select so it stays clearable. */}
-            {sourceOptions.length > 1 || sourceFilter ? (
+              with a source applied keeps the select so it stays clearable, and
+              so does a menu already opened: the picker's own read can land on
+              fewer sources than the timeline's, and a control must not vanish
+              under the pointer that opened it. */}
+            {sourceOptions.length > 1 || sourceFilter || sourceOpened ? (
               <FilterSelect
                 label="Source"
                 value={sourceFilter}
                 onChange={(value) => url.patch({ source: value })}
+                onOpenChange={(isOpen) => {
+                  if (isOpen) setSourceOpened(true)
+                }}
+                isLoading={sourceSummary.isLoading}
                 options={[
                   { value: "", label: "All" },
                   ...sourceOptions.map((source) => ({
@@ -922,7 +993,7 @@ function ActivityPageContent({
             onPreset={pickPreset}
             onSelectRange={pickCustom}
             onSelectFull={() =>
-              extentPreset ? pickPreset(extentPreset) : undefined
+              extentPreset ? restoreExtent(extentPreset) : undefined
             }
             series={timelineSeries}
             bucket={extentBucket}
@@ -989,7 +1060,13 @@ function ActivityPageContent({
               </Button>
             </div>
           ) : null}
-          <TableScrollFrame className="otari-activity-table">
+          <TableScrollFrame
+            className={
+              showUser
+                ? "otari-activity-table"
+                : "otari-activity-table otari-activity-table--no-user"
+            }
+          >
             <DataTable
               mobileLayout="cards"
               ariaLabel="Activity log"

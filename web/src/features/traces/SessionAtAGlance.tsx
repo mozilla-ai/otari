@@ -472,6 +472,9 @@ function Cost({ stats, total }: { stats: SessionStats; total: number }) {
         isMissing={!isPriced}
         counts={[
           plural(stats.requests, "request"),
+          stats.privateRequests > 0
+            ? `${formatNumber(stats.privateRequests)} in a TEE`
+            : null,
           tokens > 0 ? `${formatTokensCompact(tokens)} tokens` : null,
         ]}
       />

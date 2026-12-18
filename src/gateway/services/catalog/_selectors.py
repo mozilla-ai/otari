@@ -1,40 +1,5 @@
-"""The spellings a request may use for a model, and what they resolve to.
-
-A selector is ``instance:model``, with ``model`` the provider's own id, and a
-provider's id can be as long as ``accounts/fireworks/models/gpt-oss-120b``.
-The catalog groups such ids by the model they name, and this index lets a
-caller send what the catalog shows:
-
-- a **model selector**, the catalog's id (``deepseek/deepseek-v4.1-flash``, or
-  the bare slug where the vendor is unknown), which resolves to the best
-  offering of that model the caller can reach.
-  Priced offerings come first, and among them the caller's organization's own key,
-  then the vendor's own provider, then the cheapest.
-  The other offerings follow in the same order. A model's bare name
-  (``claude-opus-5-5``) stands for its catalog id where exactly one id ends in
-  it, which is how a client that sends a provider's own id unprefixed (Claude
-  Code) reaches the model with no alias;
-- a **pinned selector**, ``instance:<catalog id>``
-  (``nebius:deepseek/deepseek-v4.1-flash``), which resolves to that model's
-  best offering on that instance by the same order and never leaves it;
-- an **undated selector** on an organization's own key,
-  ``anthropic:claude-haiku-4-5``, which resolves to the one dated build the
-  key serves under that name (``anthropic:claude-haiku-4-5-20251001``). Only an
-  organization's key needs it: a ``providers:`` instance sends any id to the
-  provider as written, while a key that offers models serves those alone.
-
-The index is process-wide and rebuilt at startup and on a schedule from the
-deployment's own catalog view (the configured instances, priced from the
-deployment's list and the defaults) plus one view per organization for the
-models it offers on its own provider keys, priced at that organization's rates.
-An organization's view is consulted only for its own callers, so a model one
-tenant reaches through its key is never where another tenant's selector lands.
-The index is consulted after aliases and static policies and before the
-ordinary split, and only for a selector that names no offering already, so a
-real selector is never rewritten.
-
-Resolution is synchronous because :func:`provider_kwargs.resolve_provider_selector`
-is, which is why the index is a snapshot rather than a lookup.
+"""An organization's view is consulted only for its own callers, so a tenant's key never decides
+where another tenant's selector lands.
 """
 
 from __future__ import annotations
@@ -51,8 +16,6 @@ from gateway.services.model_identity import own_providers_for_vendor_slug
 
 @dataclass(frozen=True)
 class OfferingRow:
-    """One selector the deployment serves, as the index needs to see it."""
-
     selector: str
     instance: str
     """The ``providers:`` name, or the provider of an organization's key, which is what a selector is addressed by."""
@@ -77,17 +40,13 @@ class _Maps:
     rates: dict[str, float | None]
     bare: dict[str, tuple[str, ...]]
     dashed: dict[str, tuple[str, ...]]
+    plus: dict[str, str]
 
 
 @dataclass(frozen=True)
 class OrganizationSelectors:
-    """What one organization's own offerings add to the deployment's spellings.
-
-    Built over the union of the deployment's offerings and the organization's,
-    at the organization's rates, and narrowed to the instances and models the
-    organization's offerings touch: an entry here is authoritative for that
-    organization's callers, and anything absent falls through to the
-    deployment's view.
+    """An entry here is authoritative for that organization's callers; anything absent falls through
+    to the deployment's view.
     """
 
     full: frozenset[str] = frozenset()
@@ -106,6 +65,9 @@ class OrganizationSelectors:
 
     names: dict[str, str] = field(default_factory=dict)
 
+    plus: dict[str, str] = field(default_factory=dict)
+    """The deployment's ``plus`` aliases its own models win, keyed as :class:`SelectorIndex` keys them."""
+
     bare: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """A bare name to every catalog ID in the union that ends in it, kept where one of them is the organization's.
 
@@ -119,8 +81,6 @@ class OrganizationSelectors:
 
 @dataclass(frozen=True)
 class SelectorIndex:
-    """One snapshot of the spellings in force."""
-
     full: frozenset[str] = frozenset()
     """Every selector the deployment serves, verbatim."""
 
@@ -148,6 +108,10 @@ class SelectorIndex:
     dashed: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """``bare`` keyed with every dot written as a dash, for a provider's own id (``claude-opus-5-5``) of a catalog
     name that writes its version with a dot (``claude-opus-5.5``). Asked only when ``bare`` knows no such name."""
+
+    plus: dict[str, str] = field(default_factory=dict)
+    """A catalog ID a ``+`` tier's ID was known by before the ``+`` reached the slug
+    (``cohere/cohere-command-r``), lowercased, to that tier's ID (:func:`_plus_aliases`)."""
 
     organizations: dict[uuid.UUID, OrganizationSelectors] = field(default_factory=dict)
     """Each organization's own view, keyed by organization."""
@@ -190,37 +154,88 @@ def resolve_catalog_selector(
     workspace_id: uuid.UUID | None = None,
     organization_id: uuid.UUID | None = None,
 ) -> str | None:
-    """The full selector a pinned or model selector stands for, or None.
-
-    None for a selector that already names an offering (nothing to rewrite),
-    for one the index does not know, and while the index is empty. The caller's
-    organization, named directly or through its workspace, is answered from its
-    own view first and the deployment's second.
+    """A ``+`` tier's ID known before ``+`` reached the slug still resolves to that tier, as an ID,
+    bare name or pinned.
     """
     index = _index
     view = _organization_view(index, workspace_id, organization_id)
     if _names_an_offering(index, view, model_selector):
         return None
-    # Spellings are case-insensitive: they are the catalog's, not the
-    # provider's, and a provider's own casing is the thing they leave behind.
+    # Spellings are the catalog's, not the provider's, so they match case-insensitively.
     spelling = model_selector.lower()
     for attr, key in (("pinned", spelling), ("models", _catalog_id(index, view, spelling))):
         if view is not None and (hit := getattr(view, attr).get(key)) is not None:
             return str(hit)
         if (hit := getattr(index, attr).get(key)) is not None:
             return str(hit)
+    for attr, spelled in (
+        ("pinned", _pinned_plus_spelling(index, view, spelling)),
+        ("models", _plus_model_spelling(index, view, spelling)),
+    ):
+        if spelled is None:
+            continue
+        if view is not None and (hit := getattr(view, attr).get(spelled)) is not None:
+            return str(hit)
+        if (hit := getattr(index, attr).get(spelled)) is not None:
+            return str(hit)
     return None
 
 
+def _plus_alias(index: SelectorIndex, view: OrganizationSelectors | None, catalog_id: str) -> str | None:
+    if view is not None and (alias := view.plus.get(catalog_id)) is not None:
+        return alias
+    return index.plus.get(catalog_id)
+
+
+def _plus_model_spelling(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """Only a ``+`` model takes an old ID's spelling, so a base model's id never lands on the tier
+    that costs more.
+    """
+    name = _catalog_id(index, view, spelling)
+    alias = _plus_alias(index, view, name)
+    if alias is not None:
+        return alias
+    for claimed, tier in (view.plus if view is not None else {}).items():
+        if _unvendor(claimed) == name:
+            return tier
+    for claimed, tier in index.plus.items():
+        if _unvendor(claimed) == name:
+            return tier
+    return None
+
+
+def _pinned_plus_spelling(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    instance, colon, rest = spelling.partition(":")
+    if not colon:
+        return None
+    alias = _plus_alias(index, view, rest)
+    return None if alias is None else f"{instance}:{alias}"
+
+
 def _catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
-    """The catalog ID a lowercased spelling names: itself, or the one ID its bare model name stands for."""
     if "/" in spelling or ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
         return spelling
-    candidates = _bare_candidates(index.bare, view.bare if view is not None else None, spelling)
+    return _bare_catalog_id(index, view, spelling) or _bare_plus_catalog_id(index, view, spelling) or spelling
+
+
+def _bare_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    deployment = view.bare if view is not None else None
+    candidates = _bare_candidates(index.bare, deployment, spelling)
     if not candidates:
         dashed = spelling.replace(".", "-")
-        candidates = _bare_candidates(index.dashed, view.dashed if view is not None else None, dashed)
-    return candidates[0] if len(candidates) == 1 else spelling
+        candidates = _bare_candidates(index.dashed, deployment, dashed)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _bare_plus_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """A provider lists ``command-r-plus`` for Command R+, so a client sending its own id unprefixed
+    still reaches the model.
+    """
+    if "/" in spelling or ":" in spelling or "+" in spelling or not spelling.endswith("-plus"):
+        return None
+    spelled = f"{spelling.removesuffix('-plus')}+"
+    candidates = _bare_candidates(index.bare, view.bare if view is not None else None, spelled)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _bare_candidates(
@@ -231,13 +246,7 @@ def _bare_candidates(
 
 
 def resolve_undated_selector(model_selector: str, *, workspace_id: uuid.UUID | None = None) -> str | None:
-    """The dated build an undated ``instance:<name>`` stands for on the caller's organization's key, or None.
-
-    Separate from :func:`resolve_catalog_selector` because it applies only to
-    a selector that reaches an organization's key: the caller asks it only
-    when the selector names no ``providers:`` instance, which sends any id as
-    written. Matched case-sensitively, because it is a provider's own id.
-    """
+    """Matched case-sensitively, because it is a provider's own id."""
     index = _index
     view = _organization_view(index, workspace_id, None)
     if view is None or _names_an_offering(index, view, model_selector):
@@ -247,19 +256,12 @@ def resolve_undated_selector(model_selector: str, *, workspace_id: uuid.UUID | N
 
 @dataclass(frozen=True)
 class CatalogModel:
-    """One model a catalog ID reaches, with its offerings in the order a request tries them."""
-
     id: str
     name: str
     offerings: tuple[str, ...]
 
 
 def catalog_models(*, organization_id: uuid.UUID | None = None) -> list[CatalogModel]:
-    """Every model a catalog ID reaches for this organization's callers, by ID.
-
-    Its offerings are :func:`resolve_catalog_offerings`'s answer for the ID, so
-    they are the order a request sent by catalog ID tries them in.
-    """
     index = _index
     view = _organization_view(index, None, organization_id)
     slugs = set(index.offerings) | (set(view.offerings) if view is not None else set())
@@ -276,7 +278,6 @@ def catalog_models(*, organization_id: uuid.UUID | None = None) -> list[CatalogM
 def organization_offerings(
     *, workspace_id: uuid.UUID | None = None, organization_id: uuid.UUID | None = None
 ) -> frozenset[str]:
-    """The selectors the caller's organization serves on its own provider keys, or none."""
     view = _organization_view(_index, workspace_id, organization_id)
     return view.full if view is not None else frozenset()
 
@@ -287,19 +288,16 @@ def resolve_catalog_offerings(
     workspace_id: uuid.UUID | None = None,
     organization_id: uuid.UUID | None = None,
 ) -> tuple[str, ...]:
-    """Every offering a catalog ID stands for, best first, or an empty tuple.
-
-    A catalog ID spelled like the legacy ``provider/model`` of one of its own offerings
-    (``openai/gpt-4o`` while ``openai:gpt-4o`` is served) lists that offering first,
-    then the others in their usual order.
-    Empty for a pinned spelling, for a full selector, for a legacy spelling of an offering of another model,
-    and for a selector the index does not know.
+    """Empty for a pinned spelling, a full selector, a legacy spelling of another model's offering,
+    and a selector the index does not know.
     """
     index = _index
     view = _organization_view(index, workspace_id, organization_id)
     if _names_verbatim(index, view, model_selector):
         return ()
     spelling = _catalog_id(index, view, model_selector.lower())
+    if spelling not in index.offerings and (view is None or spelling not in view.offerings):
+        spelling = _plus_model_spelling(index, view, model_selector.lower()) or spelling
     offerings = view.offerings.get(spelling) if view is not None else None
     if offerings is None:
         offerings = index.offerings.get(spelling, ())
@@ -316,7 +314,6 @@ def _names_verbatim(index: SelectorIndex, view: OrganizationSelectors | None, mo
 
 
 def _legacy_offering(index: SelectorIndex, view: OrganizationSelectors | None, model_selector: str) -> str | None:
-    """The offering ``prefix/rest`` names in the legacy spelling, ``prefix:rest``, where it is served."""
     prefix, slash, rest = model_selector.partition("/")
     if not slash:
         return None
@@ -325,17 +322,13 @@ def _legacy_offering(index: SelectorIndex, view: OrganizationSelectors | None, m
 
 
 def _names_an_offering(index: SelectorIndex, view: OrganizationSelectors | None, model_selector: str) -> bool:
-    """Whether ``model_selector`` already names an offering, so no catalog spelling rewrites it.
-
-    ``openai/gpt-4o`` is both the legacy spelling of an offering on the ``openai`` instance and,
-    read as vendor/model, a catalog id. Where the instance serves that id, the name resolves to the offering,
-    and only a failover plan (:func:`resolve_catalog_offerings`) reaches the model's other offerings.
+    """Where the instance serves ``openai/gpt-4o``, the name resolves to the offering; only a
+    failover plan reaches the model's other offerings.
     """
     return _names_verbatim(index, view, model_selector) or _legacy_offering(index, view, model_selector) is not None
 
 
 def offering_input_rate(full_selector: str, *, organization_id: uuid.UUID | None = None) -> float | None:
-    """The input rate per million tokens an offering costs this organization, None where it is unpriced."""
     view = _organization_view(_index, None, organization_id)
     if view is not None and full_selector in view.rates:
         return view.rates[full_selector]
@@ -343,7 +336,6 @@ def offering_input_rate(full_selector: str, *, organization_id: uuid.UUID | None
 
 
 def short_selector_for(full_selector: str, *, organization_id: uuid.UUID | None = None) -> str | None:
-    """The spelling the catalog shows for an offering, when it has one."""
     view = _organization_view(_index, None, organization_id)
     if view is not None and (spelling := view.model_selectors.get(full_selector)) is not None:
         return spelling
@@ -351,7 +343,6 @@ def short_selector_for(full_selector: str, *, organization_id: uuid.UUID | None 
 
 
 def model_selector_for_slug(slug: str, *, organization_id: uuid.UUID | None = None) -> str | None:
-    """The offering a catalog id resolves to, when the index knows it."""
     view = _organization_view(_index, None, organization_id)
     if view is not None and (target := view.models.get(slug)) is not None:
         return target
@@ -361,9 +352,8 @@ def model_selector_for_slug(slug: str, *, organization_id: uuid.UUID | None = No
 def _ranked(
     selectors: Sequence[str], rates: Mapping[str, float | None], preferred: tuple[frozenset[str], ...]
 ) -> tuple[str, ...]:
-    """Sort ``selectors`` best first: priced before unpriced, each ``preferred`` set in turn, cheapest, then A-Z.
-
-    An unpriced offering comes after every priced one, because a request it serves settles at no cost.
+    """An unpriced offering sorts after every priced one, because a request it serves settles at no
+    cost.
     """
 
     def key(selector: str) -> tuple[bool | float | str, ...]:
@@ -376,6 +366,40 @@ def _ranked(
         )
 
     return tuple(sorted(selectors, key=key))
+
+
+def _plus_aliases(ids: Sequence[str]) -> dict[str, str]:
+    """The ID is aliased only where exactly one ``+`` model reads as it; where two may, nothing says
+    which it named, so it is left unaliased.
+    """
+    known = {catalog_id.lower() for catalog_id in ids}
+    claims: dict[str, set[str]] = {}
+    for catalog_id in ids:
+        if "+" in _plus_segment(catalog_id):
+            claims.setdefault(_unplus(catalog_id), set()).add(catalog_id)
+    aliases: dict[str, str] = {}
+    for spelling, claimants in claims.items():
+        if spelling not in known and len(claimants) == 1:
+            aliases[spelling] = next(iter(claimants))
+    return aliases
+
+
+def _unvendor(catalog_id: str) -> str:
+    return catalog_id.partition("/")[2] if "/" in catalog_id else catalog_id
+
+
+def _plus_segment(catalog_id: str) -> str:
+    _vendor, slash, name = catalog_id.partition("/")
+    return name if slash else catalog_id
+
+
+def _unplus(catalog_id: str) -> str:
+    """``slugify`` writes a space as a dash and a ``+`` ends a word like a space, so ``Command A+``
+    was ``cohere-command-a``.
+    """
+    vendor, slash, name = catalog_id.partition("/")
+    name = name.replace("+", "")
+    return f"{vendor}/{name}" if slash else name
 
 
 def _build_maps(
@@ -419,6 +443,7 @@ def _build_maps(
         rates=rates,
         bare={name: tuple(slugs) for name, slugs in by_name.items()},
         dashed={name: tuple(slugs) for name, slugs in by_dashed.items()},
+        plus=_plus_aliases(list(ranked)),
     )
 
 
@@ -430,16 +455,8 @@ def build_selector_index(
     workspace_organization: Mapping[uuid.UUID, uuid.UUID] | None = None,
     names: Mapping[str, str] | None = None,
 ) -> SelectorIndex:
-    """Fold the deployment's offerings and the grouped identities into an index.
-
-    A catalog ID lists its priced offerings cheapest first, then its unpriced ones, and A-Z where they tie.
-    A pinned spelling resolves to the first of one instance's offerings of the model by the same rule
-    (two builds of a model on one provider are one model by the catalog's grouping),
-    and is what the catalog advertises for the offering it lands on.
-
-    A catalog ID whose vendor is also a provider (``openai/gpt-4o``) lists that provider's priced offerings first,
-    because the caller who names OpenAI's model while OpenAI serves it means OpenAI's price.
-    ``names`` gives each catalog ID its display name.
+    """A catalog ID whose vendor is also a provider lists that provider's priced offerings first,
+    since the caller means that price.
     """
     maps = _build_maps(offerings, identities)
     return SelectorIndex(
@@ -452,6 +469,7 @@ def build_selector_index(
         names={slug: name for slug, name in (names or {}).items() if slug in maps.offerings},
         bare=maps.bare,
         dashed=maps.dashed,
+        plus=maps.plus,
         organizations=dict(organizations or {}),
         workspace_organization=dict(workspace_organization or {}),
     )
@@ -463,13 +481,8 @@ def build_organization_selectors(
     identities: Identities,
     names: Mapping[str, str] | None = None,
 ) -> OrganizationSelectors:
-    """One organization's view: the union of both offering sets, kept where the organization's touch it.
-
-    ``identities`` groups the union, and every row carries the rate this organization pays.
-    A catalog ID the organization offers at a price resolves to its own key first,
-    even where another offering is cheaper.
-    One it offers nothing of is left to the deployment's view.
-    An undated name resolves to the one dated build of it the organization serves.
+    """A catalog ID the organization offers at a price resolves to its own key first, even where
+    another offering is cheaper.
     """
     own = frozenset(row.selector for row in organization)
     maps = _build_maps([*deployment, *organization], identities, own=own)
@@ -491,4 +504,5 @@ def build_organization_selectors(
         names={slug: name for slug, name in (names or {}).items() if slug in touched},
         bare={name: slugs for name, slugs in maps.bare.items() if touched.intersection(slugs)},
         dashed={name: slugs for name, slugs in maps.dashed.items() if touched.intersection(slugs)},
+        plus={spelling: slug for spelling, slug in maps.plus.items() if slug in touched},
     )

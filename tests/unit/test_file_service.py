@@ -113,6 +113,9 @@ class _StubFiles:
         self.removed: list[str] = []
         self.discarded: list[str] = []
 
+    async def owner_exists(self, user_id: str) -> bool:
+        return True
+
     async def workspace_usage(self, workspace_id: uuid.UUID, *, excluding_purpose: str) -> tuple[int, int]:
         assert excluding_purpose == "code_execution_output"
         self.usage_reads.append(workspace_id)
@@ -486,15 +489,6 @@ async def test_an_upload_cancelled_before_its_commit_takes_its_blob_with_it() ->
         await service.store(_upload(b"a,b\n", workspace_id=None))
 
     assert store.blobs == {}
-
-
-def test_the_service_answers_which_providers_hold_a_copy_of_an_attachment() -> None:
-    """The copy table reached through the service, so a caller learns it before asking for copies."""
-    service = _service(_MemoryStore(), _StubFiles())
-
-    assert service.provider_holds_copies(LLMProvider.ANTHROPIC)
-    assert service.provider_holds_copies(LLMProvider.OPENAI)
-    assert not service.provider_holds_copies(LLMProvider.GEMINI)
 
 
 def test_the_service_answers_which_providers_take_an_attachment_upload() -> None:

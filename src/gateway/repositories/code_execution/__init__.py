@@ -1,5 +1,3 @@
-"""Data access for the sandbox containers a caller resumes across requests."""
-
 from gateway.repositories.code_execution.sandbox_container_repository import (
     SandboxContainerRow,
     claim_container_row,

@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FiMail } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PublicAuthFields } from "@/features/auth/overlayPublicAuthFields"
+import { readInvitationToken } from "@/features/invitations/invitationHandoff"
 import { useSignup } from "@/shared/api/auth"
 import { ApiError, createSession } from "@/shared/api/client"
 import { navigateTo } from "@/shared/helpers/appLocation"
@@ -22,6 +23,8 @@ import {
   AuthOrRule,
   AuthProviderRows,
 } from "./AuthProviderButtons"
+import { approvalSignUpReason, useApprovalAppName } from "./appApproval"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -34,51 +37,18 @@ import {
   PublicAuthLink,
 } from "./PublicAuthLayout"
 import { rememberSignInAddress } from "./signInAddress"
+import {
+  forgetReturnTo,
+  rememberReturnTo,
+  returnToFromRoute,
+} from "./signupReturn"
 import { TermsNotice } from "./TermsNotice"
 
 /**
- * `/signup`: register an address, or claim one an admin already added.
- *
- * Which of the two is the deployment's own posture, published as `open_signup`
- * in the bootstrap (otari-ai#2100). Closed, the default, `POST /v1/auth/signup`
- * only ever completes an identity `organization_service` already added or
- * invited by address and creates nothing from nothing, so the copy says so:
- * a page reading as "create an account" would leave somebody who is not on the
- * roster waiting for an email that is never sent. Open, an address nobody has
- * added is registered with an organization of its own, and the same page is a
- * registration form.
- *
- * **Open, with a provider configured, the provider is the way in** and the
- * address form is folded behind "Sign up with email": full-width provider rows
- * on top, the form opening in place below them, the rows shrinking to a two-up
- * pair once it does. A closed deployment shows no provider here at all: an
- * OAuth sign-in on a closed deployment only admits an address already on the
- * roster, so offering it as a way to sign *up* would promise an account it
- * never creates. The sign-in page still offers it. With no provider configured
- * the form is simply open.
- *
- * **The response says nothing about the address**, under either posture. It is
- * enumeration-safe: unknown, already claimed, and genuinely just claimed all
- * answer the same sentence. So success navigates to `/check-email`, which is
- * written in the conditional the server's own message uses, and nothing here
- * branches on what came back.
- *
- * Where the deployment publishes terms, a notice under the ways in says that
- * signing up accepts them, and every way in sends `terms_accepted`: the
- * address form and the provider rows alike, since a provider sign-up creates
- * the account just as the form does and the gateway refuses one without the
- * acceptance (`terms_not_accepted`). It sits under the last way in on the card,
- * the button when the form is open and the email row when it is folded.
- *
- * `?email=…` prefills the address for a link that names an invited one
- * (otari#835); the accept-invitation page sets a first password itself, so
- * it no longer sends anyone here. It arrives read-only, because the invitation
- * is bound to that address and claiming a different one would answer with the
- * same enumeration-safe sentence while doing nothing at all, and it opens the
- * form, since a link naming an address is not asking to be signed up with a
- * provider. The footer offers the plain page for anyone who does need another
- * address. Not a credential and not treated as one: `POST /v1/auth/signup`
- * checks this address against the roster itself.
+ * With `open_signup` off, the gateway only completes an invited identity and
+ * OAuth only admits rostered addresses, so nothing may read as "create an
+ * account". Where terms are published, a sign-up without `terms_accepted` is
+ * refused.
  */
 export function SignupPage({ route }: { route: string }) {
   const signup = useSignup()
@@ -89,9 +59,19 @@ export function SignupPage({ route }: { route: string }) {
   // keyed on the whole route, so a second link pasted into an open tab remounts
   // this page instead of re-rendering it with the first link's address.
   const invitedEmail = emailFromRoute(route)
-  // An invitation a build mailed to `invitedEmail`: it proves the mailbox, so a
-  // sign-up carrying it is verified at once and signs straight in.
-  const invite = inviteFromRoute(route)
+  // An invitation to `invitedEmail` proves the mailbox, so a sign-up carrying it
+  // is verified at once. The accept page keeps the token in this browser because
+  // the accept link carries it in a fragment the server never sees.
+  const invite = inviteFromRoute(route) ?? (readInvitationToken() || null)
+  // The page this sign-up finishes on, carried from an approval link the
+  // sign-in screen was showing. Remembered for the verification link's own tab,
+  // and cleared when this page names none, so an abandoned sign-up cannot steer
+  // a later one.
+  const returnTo = returnToFromRoute(route)
+  const approvalAppName = useApprovalAppName(returnTo ?? "")
+  useEffect(() => {
+    rememberReturnTo(route)
+  }, [route])
   const { login } = useAuth()
   const [isFormOpen, setIsFormOpen] = useState(
     () => providers.length === 0 || invitedEmail !== null,
@@ -101,6 +81,7 @@ export function SignupPage({ route }: { route: string }) {
   const [didOpenForm, setDidOpenForm] = useState(false)
   const [email, setEmail] = useState(() => invitedEmail ?? "")
   const [password, setPassword] = useState("")
+  const [ipConsent, setIpConsent] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
 
@@ -137,6 +118,7 @@ export function SignupPage({ route }: { route: string }) {
         // `false` on a deployment that published none, so the column records
         // an acceptance of something.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
+        ...(ipConsent ? { ip_consent: true } : {}),
         ...(invite !== null ? { invite } : {}),
       },
       {
@@ -156,7 +138,12 @@ export function SignupPage({ route }: { route: string }) {
               (session) => session.isOk,
               () => false,
             )
-            navigateTo("/")
+            // An approval this sign-up was finishing is the page to land on,
+            // and the copy remembered for the mailed link has done its work.
+            if (returnTo !== null) {
+              forgetReturnTo()
+            }
+            navigateTo(returnTo ?? "/")
             if (signedIn) login()
             return
           }
@@ -202,20 +189,29 @@ export function SignupPage({ route }: { route: string }) {
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted: terms_url !== null,
+        ipConsent,
+        // The callback lands here once the provider has proved the address, so
+        // a sign-up that finishes on an approval does not need the person to
+        // find the terminal again.
+        returnRoute: returnTo ?? "/",
       })
-      if (!started.isOk) {
-        recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
-          authentication_method: provider,
-          status: started.status,
-        })
-        setProviderError(
-          new Error(
-            started.message ??
-              `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
-          ),
-        )
-        setPendingProvider(undefined)
+      if (started.isOk) {
+        // Leaving for the provider is this flow's own hand-off to the page:
+        // the callback navigates from what it was handed, not from storage.
+        forgetReturnTo()
+        return
       }
+      recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
+        authentication_method: provider,
+        status: started.status,
+      })
+      setProviderError(
+        new Error(
+          started.message ??
+            `${oauthProviderLabel(provider)} sign-up is not available on this gateway.`,
+        ),
+      )
+      setPendingProvider(undefined)
     } catch (caught) {
       recordEvent(TELEMETRY_EVENTS.SIGNUP_FAILED, {
         authentication_method: provider,
@@ -233,6 +229,15 @@ export function SignupPage({ route }: { route: string }) {
         action={open_signup ? "signing up" : "claiming your account"}
       />
     )
+  // Above every way in, since each of them carries it: the form and the
+  // provider rows alike.
+  const consent = (
+    <IpConsentCheckbox
+      isSelected={ipConsent}
+      onChange={setIpConsent}
+      isDisabled={isBusy}
+    />
+  )
 
   return (
     <PublicAuthLayout
@@ -240,12 +245,14 @@ export function SignupPage({ route }: { route: string }) {
       title={open_signup ? "Create your account" : "Claim your account"}
       description={
         open_signup
-          ? "One account for every model."
-          : "Set a password for the address an admin invited or added. You will confirm the address by email before your first sign-in."
+          ? returnTo
+            ? approvalSignUpReason(approvalAppName)
+            : "One account for every model."
+          : "Set a password for the address your organization invited. You will confirm the address by email before your first sign-in."
       }
       footer={
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4">
-          <PublicAuthLink to="/">Sign in instead</PublicAuthLink>
+          <PublicAuthLink to={returnTo ?? "/"}>Sign in instead</PublicAuthLink>
           <AuthHelp offersRecovery />
         </div>
       }
@@ -256,6 +263,7 @@ export function SignupPage({ route }: { route: string }) {
         <div className="pb-3 empty:hidden">
           <PublicAuthFields page="signup" isBusy={isBusy} />
         </div>
+        <div className="pb-4 empty:hidden">{consent}</div>
 
         {providers.length > 0 ? (
           <>
@@ -298,7 +306,7 @@ export function SignupPage({ route }: { route: string }) {
                   ? "The address your invitation was sent to, which is the one it can claim."
                   : open_signup
                     ? undefined
-                    : "The address an admin added or invited. Another address has nothing to claim."
+                    : "The address your organization invited. Another address has nothing to claim."
               }
             />
             {/* Directly under the field rather than in the footer: this is the

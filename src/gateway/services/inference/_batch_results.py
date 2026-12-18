@@ -1,13 +1,14 @@
-"""Account completed batch results as one transactional business step."""
-
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.inference import BatchRecord
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import NO_TOOLS
-from gateway.services.inference._deployment_funding import DeploymentCharge
+from gateway.services.inference._deployment_funding import DeploymentCharge, batch_charge_key
 
 
 class _BatchUsageWriter(Protocol):
@@ -19,14 +20,31 @@ class _BatchUsageWriter(Protocol):
 class _BatchClaim(Protocol):
     async def claim_accounting(self, batch_id: str) -> bool: ...
 
+    async def take_hold(self, batch_id: str) -> tuple[Decimal, str] | None: ...
+
+    async def end(self, batch_id: str) -> bool: ...
+
+    async def unsettled(self, *, created_before: datetime, limit: int) -> list[BatchRecord]: ...
+
+    async def mark_attempted(self, batch_ids: list[str], *, at: datetime) -> None: ...
+
 
 class _UsageLogRepository(Protocol):
     async def add_many(self, rows: list[UsageLog]) -> None: ...
 
 
-class BatchResultsService:
-    """Claim, write, settle and publish completed batch usage."""
+@dataclass(frozen=True)
+class StoppedBatchCharge:
+    charge: DeploymentCharge
+    amount: Decimal
+    description: str
+    log: UsageLog
+    writer: _BatchUsageWriter
+    user_id: str | None
+    batch_exempt: bool
 
+
+class BatchResultsService:
     def __init__(
         self,
         uow: UnitOfWork,
@@ -53,8 +71,11 @@ class BatchResultsService:
         charge: DeploymentCharge | None,
         model: str,
         description: str,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None = None,
     ) -> bool:
-        """Account a batch once, keeping claim, rows and settlement in one UoW block."""
+        """A failed charge rolls the claim, rows and hold release back together, so a later read or
+        sweep charges the batch.
+        """
         if not recorded:
             for log in logs:
                 await writer.put(log)
@@ -63,18 +84,49 @@ class BatchResultsService:
         async with self._uow:
             if not await self._batches.claim_accounting(batch_id):
                 return False
+            if release_hold is not None and (taken := await self._batches.take_hold(batch_id)) is not None:
+                await release_hold(*taken)
             await self._usage_logs.add_many(logs)
             if charge is not None:
-                await charge.settle(
+                await charge.charge_owed(
                     cost,
-                    tools=NO_TOOLS,
                     model=model,
                     description=description,
                     expects_cost=bool(total_tokens),
-                    savepoint=self._uow.savepoint,
+                    key=batch_charge_key(batch_id),
                 )
             if cost and user_id and not batch_exempt:
                 await self._fold_spend(user_id, cost)
 
         await writer.after_commit(logs)
         return True
+
+    async def end(
+        self,
+        batch_id: str,
+        *,
+        release_hold: Callable[[Decimal, str], Awaitable[None]] | None,
+        stopped: StoppedBatchCharge | None = None,
+    ) -> bool:
+        due = stopped if stopped is not None and stopped.amount > 0 else None
+        async with self._uow:
+            if not await self._batches.end(batch_id):
+                return False
+            if release_hold is not None and (taken := await self._batches.take_hold(batch_id)) is not None:
+                await release_hold(*taken)
+            if due is not None:
+                await due.charge.charge(
+                    due.amount, tools=NO_TOOLS, description=due.description, key=batch_charge_key(batch_id)
+                )
+                await self._usage_logs.add_many([due.log])
+                if due.user_id and not due.batch_exempt:
+                    await self._fold_spend(due.user_id, due.amount)
+        if due is not None:
+            await due.writer.after_commit([due.log])
+        return True
+
+    async def due_for_settlement(self, *, created_before: datetime, limit: int, now: datetime) -> list[BatchRecord]:
+        async with self._uow:
+            records = await self._batches.unsettled(created_before=created_before, limit=limit)
+            await self._batches.mark_attempted([record.id for record in records], at=now)
+        return records

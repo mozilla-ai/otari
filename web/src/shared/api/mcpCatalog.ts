@@ -40,7 +40,7 @@ export function mcpCatalogSyncRefetchMs(
 }
 
 // The most catalog names one read sets aside: a workspace holds at most fifty servers.
-export const MAX_EXCLUDED_CATALOG_NAMES = 50
+const MAX_EXCLUDED_CATALOG_NAMES = 50
 
 /** `names` as the key and the query string carry them: sorted, each once, within the gateway's bound. */
 function excludedNames(names: readonly string[]): string[] {

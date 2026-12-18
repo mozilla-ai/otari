@@ -76,19 +76,29 @@ describe("resolveSignInReturnRoute", () => {
   })
 
   it("sends a page rendered ahead of the router home instead", () => {
-    // Nothing on these is left to do for a session, and three of them carry a
-    // single-use token.
+    // Nothing on these is left to do for a session, and two of them carry a
+    // single-use token the page itself spends.
     for (const route of [
       "/signup",
       "/sign-in/google/callback?code=c&state=s",
       "/sign-in/sso/callback?code=c&state=s",
       "/verify-email?token=t",
       "/reset-password?token=t",
-      "/accept-invitation?token=t",
       "/sso/acme",
     ]) {
       expect(resolveSignInReturnRoute(route)).toBe("/")
     }
+  })
+
+  it("comes back to the accept-invitation page, which signing in does not spend", () => {
+    // Its token is spent by accepting, not by signing in, so the link still works
+    // when the visitor returns holding a session.
+    expect(resolveSignInReturnRoute("/accept-invitation")).toBe(
+      "/accept-invitation",
+    )
+    // The open-redirect guard still applies to it like any other route.
+    expect(resolveSignInReturnRoute("//evil.test/accept-invitation")).toBe("/")
+    expect(resolveSignInReturnRoute("/\\evil.test/accept-invitation")).toBe("/")
   })
 
   it("sends anything that is not a route path in this app home", () => {

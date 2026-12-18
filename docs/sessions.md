@@ -14,18 +14,40 @@ it serves, so you can see what an agent did, not only what one call did.
 
    ![A session open in its side panel, with the agent's turn and its search_docs tool call.](assets/screenshots/sessions-panel.png)
 
+When a session uses multiple models, hover over or focus its model cell to see
+the full list.
+
 Where Otari has a logo for the agent that ran a session, it shows it beside the
-session's name, in the list and at the top of its panel. A session sent by an SDK
-or a plain HTTP library instead shows the logo of the language it was written in
-(Python, JavaScript, Go, Java, Rust or Ruby), where Otari can tell it, and its
-panel names the client with its version where the client gives one, such as
-`openai 2.30.0`.
+session's name, in the list and at the top of its panel. A session sent by a
+well-known SDK or runtime shows that one's logo instead (the OpenAI and Anthropic
+SDKs, the Vercel AI SDK, LangChain.js, Pydantic AI, Node.js and Bun), and one sent
+from a web page shows a globe. Any other SDK or plain HTTP library shows the logo of
+the language it was written in (Python, JavaScript, Go, Java, Rust or Ruby), where
+Otari can tell it, and its panel names the client with its version where the client
+gives one, such as `openai 2.30.0`. A chat from the Playground keeps its own
+`playground-` name and wears the Otari logo, with `otari-playground` as its client.
 
 The **Sessions** and **Requests** views share one time range and the user, API
 key, model and status filters. A session opens on **At a glance**, which splits
 its time and cost, and shows what filled the model's context window. Pick a span
 to see its details, or switch to the timeline or the flat log. From the
 **Requests** view, **View trace** on a request opens its session on that call.
+
+Select a `web_search` node marked `provider-run` beneath its model request to
+inspect a search the provider ran. In the timeline, select its `Timing
+unavailable` row, which has no timing bar.
+[Which native searches appear](sessions-reference.md#provider-run-web-search)
+describes the supported requests. A search node can also show what that one
+search was charged; [Search charge](sessions-reference.md#search-charge) says
+when.
+A `web_fetch` node marked `provider-run` is a page Anthropic fetched itself;
+[Provider-run web fetch](sessions-reference.md#provider-run-web-fetch) says what
+it keeps.
+Code the provider ran itself shows as `bash_code_execution`,
+`text_editor_code_execution`, `code_execution`, or `code_interpreter` nodes
+marked `provider-run`;
+[Provider-run code execution](sessions-reference.md#provider-run-code-execution)
+says what they keep.
 
 ## Collect sessions
 
@@ -37,8 +59,9 @@ off or change how long sessions are kept.
   Mistral Vibe and OpenHands** are recognized automatically when they route
   through Otari, by the session id each one sends
   ([the full list](sessions-reference.md#what-makes-a-session)). oh-my-pi sends
-  one only on the Anthropic API, from version 18.1.6; on other APIs each of its
-  requests is a session of its own. Hermes Agent and OpenClaw send one once it is
+  one on the Anthropic API from version 18.1.6, and on the others from 19.2.0.
+  DeepSeek Harness sends one from its DeepSeek provider only; models it reaches
+  through another provider send none. Hermes Agent and OpenClaw send one once it is
   turned on ([how](sessions-reference.md#agents-that-send-a-session-id-when-asked)).
   Claude Code can also send its sessions without routing its model
   traffic; see [Send Claude Code sessions to Otari](claude-code.md#send-claude-code-sessions-to-otari).
@@ -64,7 +87,7 @@ Every signal that groups requests into a session is in
 
 ## Keep what a session was about
 
-By default a session keeps no prompt, command or file path. A workspace owner or
+By default a session keeps no prompt, command, file path, or search query. A workspace owner or
 admin, or an organization owner or admin, can turn that on where the deployment
 allows it:
 

@@ -50,7 +50,7 @@ def test_render_password_reset_email_never_overstates_the_expiry() -> None:
     [
         (True, None, "Forgot your password?"),
         (False, "GitHub", "signs in with GitHub"),
-        (False, None, "with a provider or a passkey"),
+        (False, None, "Sign in the way you did before, with a passkey"),
     ],
 )
 def test_render_account_exists_email_says_how_the_account_signs_in(
@@ -64,3 +64,23 @@ def test_render_account_exists_email_says_how_the_account_signs_in(
     assert expected in message.text
     assert "https://gw.example.com/" in message.html
     assert "token=" not in message.text
+
+
+def test_the_account_exists_notice_offers_a_password_only_where_one_is_available() -> None:
+    """An account a provider signs in is refused a password, so the notice does not offer it one.
+
+    An account naming no provider signs in with a passkey and may still set a password, so the
+    notice says where. Only the branch for an account that holds a password names the reset link.
+    """
+    named_a_provider = render_account_exists_email(
+        sign_in_link="https://gw.example.com/", has_password=False, provider="GitHub", asset_root=None
+    )
+
+    assert "add a password" not in named_a_provider.text
+    assert "Account settings" not in named_a_provider.text
+
+    named_no_provider = render_account_exists_email(
+        sign_in_link="https://gw.example.com/", has_password=False, provider=None, asset_root=None
+    )
+
+    assert "add a password from Account settings" in named_no_provider.text

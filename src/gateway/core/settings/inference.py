@@ -1,5 +1,3 @@
-"""Inference request settings."""
-
 import re
 from collections.abc import Iterable
 from typing import Annotated
@@ -10,38 +8,26 @@ from pydantic import BaseModel, Field, field_validator
 from gateway.core.country_codes import COUNTRY_CODES
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 
-# An RFC 9110 field name (a token).
 _HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
 def country_codes(values: Iterable[object]) -> list[str]:
-    """``values`` as upper-case ISO 3166-1 alpha-2 codes, in order and without repeats.
-
-    Raises:
-        ValueError: a value is no country code.
-    """
     codes: list[str] = []
     for value in values:
         code = str(value).strip().upper()
         if code not in COUNTRY_CODES:
-            msg = f"{value!r} is not an ISO 3166-1 alpha-2 country code"
+            # The value is left out: it may be anything pasted into the field, a credential included.
+            msg = "not an ISO 3166-1 alpha-2 country code"
             raise ValueError(msg)
         if code not in codes:
             codes.append(code)
     return codes
 
 
-# The zones a data location may name beside a country: the European Union, and
-# anywhere at all (an upstream that may process a request in any region).
 DATA_LOCATION_ZONES: frozenset[str] = frozenset({"EU", "GLOBAL"})
 
 
 def data_location(value: object) -> str:
-    """``value`` as a declared data location: an ISO 3166-1 alpha-2 code, ``EU`` or ``GLOBAL``.
-
-    Raises:
-        ValueError: ``value`` is neither a country code nor a zone.
-    """
     code = str(value).strip().upper()
     if code in DATA_LOCATION_ZONES or code in COUNTRY_CODES:
         return code
@@ -50,18 +36,14 @@ def data_location(value: object) -> str:
     raise ValueError(msg)
 
 
-# The member states of the European Union, which the ``EU`` zone stands for.
 EU_COUNTRIES: frozenset[str] = frozenset(
     "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split()
 )
 
 
 def data_location_admitted(location: str | None, allowed: Iterable[str]) -> bool:
-    """Whether data kept at ``location`` is somewhere ``allowed`` names.
-
-    An undeclared location is admitted nowhere. ``EU`` in ``allowed`` admits
-    each member state as well as the zone itself; ``GLOBAL`` admits only an
-    upstream declared ``GLOBAL``, never a country.
+    """An undeclared location is admitted nowhere; EU admits each member state, GLOBAL only an
+    upstream declared GLOBAL.
     """
     if location is None:
         return False
@@ -70,11 +52,6 @@ def data_location_admitted(location: str | None, allowed: Iterable[str]) -> bool
 
 
 def data_locations(values: Iterable[object]) -> list[str]:
-    """``values`` as data locations (see :func:`data_location`), in order and without repeats.
-
-    Raises:
-        ValueError: a value is no data location.
-    """
     locations: list[str] = []
     for value in values:
         location = data_location(value)
@@ -83,7 +60,6 @@ def data_locations(values: Iterable[object]) -> list[str]:
     return locations
 
 
-# Which models no open-weight plan covers; see ``is_closed_model`` in the inference domain.
 DEFAULT_CLOSED_MODEL_PROVIDERS: tuple[str, ...] = (
     "anthropic",
     "azureanthropic",
@@ -129,7 +105,19 @@ class InferenceSettings(BaseModel):
             "How long a non-streaming provider call may take, in seconds, for providers that take a "
             "per-request timeout. Connecting stays capped at 5 seconds where the provider's SDK allows "
             "it. Without one the Anthropic SDK refuses a non-streaming request with a large max_tokens "
-            "before sending it."
+            "before sending it. It also bounds each embedding call made to ingest a file into a vector store, "
+            "whichever the provider."
+        ),
+    )
+
+    inference_max_request_bytes: Annotated[int, Shown(SettingsGroup.MODELS)] = Field(
+        default=32 * 1024 * 1024,
+        ge=1024,
+        description=(
+            "The largest request body the Messages, Chat Completions, Responses and Playground chat routes "
+            "accept, in bytes. A larger one is refused with 413 before it is parsed or sent to a provider. "
+            "Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by "
+            "files_max_bytes instead."
         ),
     )
 
@@ -196,6 +184,16 @@ class InferenceSettings(BaseModel):
             "another country, or from one no source knows, skips that provider's candidates. A provider "
             "type with no entry serves every country. Needs client_country_header, "
             "client_country_database or a country file stored from the Settings page."
+        ),
+    )
+
+    ip_consent_providers: Annotated[list[str], Shown(SettingsGroup.MODELS)] = Field(
+        default_factory=list,
+        description=(
+            "Provider types, such as openai, that serve a person only once they agreed that the "
+            "deployment stores their IP address, through an optional checkbox at signup or on the "
+            "account page. Keys and sessions of other members are not affected, nor the master key, "
+            "nor a key that bills to no person. Empty, no checkbox is offered and nothing is refused."
         ),
     )
 
@@ -281,6 +279,14 @@ class InferenceSettings(BaseModel):
         ge=1,
         description="How often expired idempotency records are deleted.",
     )
+    job_settlement_sweep_interval_sec: Annotated[int, OMITTED] = Field(
+        default=60,
+        ge=1,
+        description=(
+            "How often video jobs and batches nobody has read back are asked about and billed. The provider "
+            "charges for them whether or not anyone fetches the result, so this cannot be off."
+        ),
+    )
 
     @field_validator("client_country_header", "client_country_database")
     @classmethod
@@ -319,11 +325,25 @@ class InferenceSettings(BaseModel):
                 raise ValueError(msg) from None
         return normalized
 
-    def country_gate_needs_stored_database(self) -> bool:
-        """Whether ``provider_supported_countries`` has no country source but a stored country file.
+    @field_validator("ip_consent_providers", mode="before")
+    @classmethod
+    def _normalize_ip_consent_providers(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        known = {member.value for member in LLMProvider}
+        normalized: list[str] = []
+        for raw_type in value:
+            provider_type = str(raw_type).strip().lower()
+            if provider_type not in known:
+                msg = f"ip_consent_providers: {raw_type!r} is not a provider type"
+                raise ValueError(msg)
+            if provider_type not in normalized:
+                normalized.append(provider_type)
+        return normalized
 
-        Checked at startup and when the stored file is removed, since config
-        validation cannot see the database.
+    def country_gate_needs_stored_database(self) -> bool:
+        """Checked at startup and when the stored file is removed, since config validation cannot
+        see the database.
         """
         return (
             bool(self.provider_supported_countries)

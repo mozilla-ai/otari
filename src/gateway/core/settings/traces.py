@@ -1,5 +1,3 @@
-"""Settings for agent traces: whether the gateway records them, how long they are kept, and the writer's limits."""
-
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field

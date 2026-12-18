@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
-from ab import SCENARIOS, analyze
+from ab import READS, ROUTES, analyze
 
 PERF = analyze(Path(os.environ["LOADTEST_AB_DIR"]))
 ACCEPTED = os.environ.get("LOADTEST_ACCEPT_REGRESSION") == "1"
@@ -41,7 +41,17 @@ def test_no_extra_database_statements(mode: str) -> None:
         _regressed(f"data statements per request {counted['base']} → {counted['head']}: {changed}")
 
 
-@pytest.mark.parametrize("route", list(SCENARIOS))
+@pytest.mark.parametrize("read", list(READS))
+def test_no_extra_pages_read(read: str) -> None:
+    """Buffer pages per read: what a read costs cold, which warm latency here cannot show."""
+    pages = PERF["pages"]
+    assert pages is not None and pages[read] is not None, "pages were not counted for both builds"
+    cell = pages[read]
+    if cell["verdict"] == "regression":
+        _regressed(f"pages per read {cell['base']['pages']} → {cell['head']['pages']}")
+
+
+@pytest.mark.parametrize("route", ROUTES)
 def test_no_latency_regression(route: str) -> None:
     cell = PERF["scenarios"][route]
     if cell is None:

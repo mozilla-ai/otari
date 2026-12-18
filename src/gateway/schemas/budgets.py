@@ -10,10 +10,11 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from gateway.models.budgets import (
     BUDGET_ID_PATTERN,
+    MAX_BUDGET_DURATION_SEC,
     MAX_COUNT_LIMIT,
     MAX_MINUTE_LIMIT,
     Budget,
@@ -69,7 +70,10 @@ class CreateBudgetRequest(BaseModel):
         ),
     )
     budget_duration_sec: int | None = Field(
-        default=None, gt=0, description="Budget duration in seconds (e.g., 86400 for daily, 604800 for weekly)"
+        default=None,
+        gt=0,
+        le=MAX_BUDGET_DURATION_SEC,
+        description="Budget duration in seconds (e.g., 86400 for daily, 604800 for weekly)",
     )
     reset_alignment: ResetAlignment | None = Field(
         default=None,
@@ -177,7 +181,7 @@ class UpdateBudgetRequest(BaseModel):
             "admitted while the user's minute is under the limit. Null is unlimited"
         ),
     )
-    budget_duration_sec: int | None = Field(default=None, gt=0)
+    budget_duration_sec: int | None = Field(default=None, gt=0, le=MAX_BUDGET_DURATION_SEC)
     reset_alignment: ResetAlignment | None = Field(default=None)
 
 
@@ -436,7 +440,9 @@ class OrganizationBudgetRates(BaseModel):
         le=MAX_COUNT_LIMIT,
         description="Maximum requests over one period; null caps nothing. Independent of max_budget",
     )
-    budget_duration_sec: int | None = Field(default=None, gt=0, description=_PERIOD_DESCRIPTION)
+    budget_duration_sec: int | None = Field(
+        default=None, gt=0, le=MAX_BUDGET_DURATION_SEC, description=_PERIOD_DESCRIPTION
+    )
     reset_alignment: ResetAlignment | None = Field(default=None, description=_ALIGNMENT_DESCRIPTION)
 
 
@@ -750,8 +756,22 @@ class KeyBudgetPublic(BaseModel):
     )
 
 
+class KeyLimitUpdate(BaseModel):
+    """The spending limit a key sets on itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit_usd: float | None = Field(
+        gt=0,
+        le=MAX_USD_LIMIT,
+        description="The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only "
+        "lowering a limit, or setting one where there is none, needs no approval in the browser",
+    )
+
+
 __all__ = [
     "KeyBudgetPublic",
+    "KeyLimitUpdate",
     "KeyEndUsersPublic",
     "KeyLimitPublic",
     "BUDGET_ID_PATTERN",

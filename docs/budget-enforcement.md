@@ -42,29 +42,59 @@ Spend and tokens are held at an upper bound before dispatch and settled to the
 measured figures afterwards. Only the unused part of an over-estimate is
 released.
 
-The hold is the request's worst case: its prompt at roughly four characters per
-token, plus its whole output token limit (`max_tokens` or `max_completion_tokens`
-on Chat Completions, `max_output_tokens` on Responses, `max_tokens` on Messages; a
-deployment default of 1024 tokens when the request sets none). A Chat Completions
-request with `n` above 1 holds that output limit once for each choice, and its
-prompt once. A request with `max_tokens: 8192` holds the price of 8192 output tokens however few
-the model writes, so a user near the cap is refused once that hold no longer
-fits. A client that sends a realistic output limit keeps more of its allowance
-usable near the cap.
+The hold is what the provider can bill the request at most:
 
-The prompt side is an estimate, so a request can settle a little past its hold
-(and its budget past the cap) when the prompt tokenizes heavier than assumed.
+- **Input:** everything the request sends that the provider bills as input, at
+  roughly four characters per token. That is the messages (`input` on
+  Responses) and also the system prompt or `instructions`, the tool definitions,
+  `tool_choice`, and a response schema (`response_format`, Responses' `text`,
+  Messages' `output_format` or `output_config`). An image sent inline as base64
+  counts as 6,000 characters (about 1,500 tokens) however long its encoding,
+  since providers bill an image by its size in pixels rather than its bytes. An
+  audio clip counts at its encoded length, because providers bill it by its
+  duration rather than by a per-clip cost, and so does a file such as a PDF.
+- **Output:** the request's output token limit (`max_tokens` or
+  `max_completion_tokens` on Chat Completions, `max_output_tokens` on Responses,
+  `max_tokens` on Messages), capped at the model's own output limit. A request
+  that sets none can be written up to the model's own limit, so that is what it
+  holds, as models.dev lists it for the model. Otari does not send that limit
+  upstream, so the answer is not cut short. Only where the catalog does not know
+  the model's limit does the hold fall back to
+  `budget_estimate_default_output_tokens` (1024 by default), an estimate the
+  model can write past.
+- **Stored context:** a Responses turn that continues state the provider
+  stored (`previous_response_id`, `conversation`, or a stored `prompt`) is billed
+  that state as input, though the request does not carry it. Such a turn holds
+  the model's whole context window as input, or
+  `budget_estimate_stored_context_tokens` (128,000 by default) where the catalog
+  does not know the window.
+
+A Chat Completions request with `n` above 1 holds that output limit once for
+each choice, and its input once. A request with `max_tokens: 8192` holds the
+price of 8192 output tokens however few the model writes, so a user near the cap
+is refused once that hold no longer fits. A client that sends a realistic output
+limit keeps more of its allowance usable near the cap: a request that sets none
+holds the model's whole output limit, which on a large model can be more than a
+small budget has left, and the refusal names the output tokens it assumed.
+
+The input side is an estimate, so a request can settle a little past its hold
+(and its budget past the cap) when the input tokenizes heavier than assumed.
+Tool definitions an MCP server contributes are not known when the request is
+admitted, so the first round's hold leaves them out; every later round holds
+them, as below.
 
 A request that runs Otari's tools is a loop of model calls, each billed, and each
 resending the whole conversation so far. The hold above covers the loop's first
 round and its output limit. Every later round grows the hold by its own prompt
 before it is sent: the whole request it carries (the conversation, a system
-prompt or instructions, and the tools), at the same four characters per token.
+prompt or instructions, and the tools), at the same four characters per token,
+with inline images and audio at the same allowance and in the same positions:
+only a content block's payload takes the allowance, so a data URL's header, an
+image inside a tool call's input and a tool's schema keep their length.
 It grows it by what the round before wrote too, at the output rate, so the hold
 is always the output written so far plus one output limit for the round being
 sent. A round whose provider reported no usage is held at the output allowance
-admission holds: the request's own limit, or the deployment default, an estimate
-the model can write past, when it sets none. A round on a free or unpriced model holds its tokens alone. A round the budget
+admission holds: the request's own limit, or the model's when it sets none. A round on a free or unpriced model holds its tokens alone. A round the budget
 cannot hold is sent as the loop's last: it offers none of Otari's tools and asks
 the model to answer from what it already has, and it may settle past the budget.
 The model can answer from those results; if it calls one of Otari's tools in
@@ -102,6 +132,34 @@ all of its end users' in-flight requests together.
 A hold left by a crashed request is returned after `budget_reservation_ttl_sec`
 (15 minutes by default); see [Budget enforcement](configuration.md#budget-enforcement).
 
+### A stream the client leaves
+
+What a stream the client leaves is billed depends on the model, as models.dev
+describes it:
+
+- **A reasoning model, or a model models.dev does not describe.** The provider
+  bills reasoning it never streams, and reports what it billed only in the
+  stream's last chunk. So Otari keeps reading the stream after the client
+  leaves, for up to `stream_abandoned_usage_wait_seconds` (60 by default),
+  sends nothing it reads anywhere, and bills the usage the provider reports.
+  Stopping such a stream therefore costs the whole answer the provider wrote,
+  not just the part the client saw. When that usage does not arrive in time,
+  the request settles at its hold under the `estimate` and `fail` policies: its
+  prompt and its whole output limit, priced as admission priced it, or what the
+  provider reported where that costs more. The usage row records only the
+  tokens the provider reported. Until it settles, the request keeps its hold
+  and its concurrency slot.
+- **A model that does not reason.** Otari closes the stream at once and bills
+  the provider's reported usage or an estimate from the prompt and the text
+  already streamed.
+- **A request that runs Otari's tools.** The stream is closed at once, since
+  reading on would run tools for a client that has gone, and under `estimate`
+  and `fail` the request settles at its hold, or at the rounds the provider
+  answered where they cost more.
+
+A model priced per request is charged its rate in every case. See
+[Cost of a failed or interrupted request](api-reference.md#cost-of-a-failed-or-interrupted-request).
+
 ## Per-minute limits
 
 `rpm_limit` and `tpm_limit` count what each request used: a request is admitted
@@ -127,7 +185,9 @@ These are settled after the fact, so do not treat them as a hard real-time cap:
   [Import usage from outside Otari](external-usage.md).
 - **Batches** settle dollars only. A batch counts as the one request that created
   it and adds no tokens to a token cap, however many prompts it carried. Cap
-  batch-heavy workloads in dollars, not tokens.
+  batch-heavy workloads in dollars, not tokens. Because a batch is priced only
+  when its results are read, one whose model has no price is refused at
+  creation with a 402 (`pricing_required`) while `require_pricing` is on.
 - **Attachment descriptions** (the vision side-call for an attachment) settle
   dollars only.
 - **Video jobs** reserve the video's length at the model's per-second price when

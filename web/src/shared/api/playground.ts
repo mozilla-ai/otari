@@ -31,7 +31,12 @@ import type {
   SavePlaygroundComparisonRequest,
   SavePlaygroundConversationRequest,
 } from "@/client"
-import { apiFetch, apiStream } from "@/shared/api/client"
+import {
+  ApiError,
+  apiFetch,
+  apiStream,
+  withRequestDeadline,
+} from "@/shared/api/client"
 import { PLAYGROUND, workspaceMeta } from "@/shared/api/queryKeys"
 
 const ROOT = "/playground"
@@ -77,15 +82,49 @@ export function useUpdatePlaygroundConsent() {
 // What the tools menu may offer
 // ---------------------------------------------------------------------------
 
+const playgroundToolsKey = (workspaceId: string | undefined) =>
+  [PLAYGROUND, workspaceId, "tools"] as const
+
 export function usePlaygroundTools(workspaceId: string | undefined) {
   return useQuery({
-    queryKey: [PLAYGROUND, workspaceId, "tools"],
+    queryKey: playgroundToolsKey(workspaceId),
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<PlaygroundTools>(`${ROOT}/tools${scope(workspaceId as string)}`),
+    queryFn: ({ signal }) =>
+      apiFetch<PlaygroundTools>(
+        `${ROOT}/tools${scope(workspaceId as string)}`,
+        {
+          signal: withRequestDeadline(signal),
+        },
+      ),
     enabled: workspaceId !== undefined,
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
+}
+
+export function useRefreshPlaygroundToolsAfterRefusal(
+  workspaceId: string | undefined,
+) {
+  const queryClient = useQueryClient()
+  return (error: unknown, tools: ToolSelection) => {
+    if (workspaceId === undefined || !(error instanceof ApiError)) return
+
+    const webRefused =
+      (tools.isWebSearchOn || tools.isWebFetchOn) &&
+      error.code === "web_access_disabled"
+    // Code execution policy and missing MCP servers can refuse without a code.
+    const codeRefused = tools.isCodeExecutionOn && error.status === 403
+    const mcpRefused =
+      tools.mcpServerIds.length > 0 &&
+      (error.status === 404 || error.code === "mcp_sign_in_required")
+    if (webRefused || codeRefused || mcpRefused) {
+      // Replace any read that started before the refusal.
+      void queryClient.invalidateQueries(
+        { queryKey: playgroundToolsKey(workspaceId), exact: true },
+        { cancelRefetch: true },
+      )
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +434,7 @@ function toolActivityOf(wire: WireToolActivity): ToolActivity | undefined {
 }
 
 /**
- * The token counts the gateway's final usage chunk carries.
+ * The token counts and settled cost the gateway's final usage chunk carries.
  *
  * The one shape here that carries `null`, because it is the wire's and not
  * ours: OpenAI's streaming format spells an absent cache breakdown that way,
@@ -408,6 +447,13 @@ export interface StreamUsage {
   total_tokens: number
   /** Cached input tokens, billed at the cache-read rate. A subset of the prompt. */
   prompt_tokens_details?: { cached_tokens?: number | null } | null
+  /**
+   * What the gateway billed, as a six-decimal USD string, tool charges included.
+   * Absent when the deployment prices nothing for the model.
+   */
+  cost_usd?: string | null
+  /** The part of `cost_usd` that is tool charges, in the same format. */
+  tool_cost_usd?: string | null
 }
 
 /** What the gateway can attach to one Playground message. */

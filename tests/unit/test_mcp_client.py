@@ -15,10 +15,19 @@ import anyio
 import httpx2
 import pytest
 from mcp.shared._httpx_utils import request_within_origin
-from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent, TextResourceContents
+from mcp.types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    TextResourceContents,
+    Tool,
+)
 
 from conftest import TaskGroupMcpTransport
-from gateway.exceptions.tools_exceptions import McpSessionsInterruptedError
+from gateway.exceptions.tools_exceptions import McpServerDeclarationError, McpSessionsInterruptedError
 from gateway.models.mcp import AttachedTimeBudget, McpServerConfig
 from gateway.services.mcp_client import (
     MCP_RESULT_MAX_CHARS,
@@ -27,6 +36,7 @@ from gateway.services.mcp_client import (
     _origin_bound_http_client,
     _result_text,
 )
+from gateway.services.tools import refuse_shadowed_builtin_tools
 
 
 @pytest.mark.asyncio
@@ -94,7 +104,8 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
                         description="List issues",
                         input_schema={"type": "object"},
                     )
-                ]
+                ],
+                next_cursor=None,
             )
 
     monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", fake_transport)
@@ -112,8 +123,10 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
         assert (await pool.call_tool_outcome("list_issues", {})).is_error is True
 
 
-def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> None:
-    """Connect every pool in the test to a fake server listing ``names``."""
+def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next_cursor: str | None = None) -> None:
+    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more.
+
+    A cursor is one the server repeats, so the listing stays cut short."""
 
     @asynccontextmanager
     async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
@@ -129,9 +142,12 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> N
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> SimpleNamespace:
-            return SimpleNamespace(
-                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names]
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:
+            # A server with another page keeps offering it: asked for that page, it lists nothing new.
+            listed = () if params is not None else names
+            return ListToolsResult(
+                tools=[Tool(name=name, description=name, input_schema={"type": "object"}) for name in listed],
+                next_cursor=next_cursor,
             )
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> SimpleNamespace:
@@ -142,6 +158,28 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> N
 
 
 _CATALOG = ("list_issues", "delete_issue", "get_repo")
+
+
+class _CatalogSession:
+    """A session that lists ``_CATALOG``, for a refusal raised after a real task group joined."""
+
+    def __init__(self, *args: Any) -> None:
+        pass
+
+    async def __aenter__(self) -> _CatalogSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def initialize(self) -> None:
+        return None
+
+    async def list_tools(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in _CATALOG],
+            next_cursor=None,
+        )
 
 
 @pytest.mark.asyncio
@@ -174,6 +212,115 @@ async def test_a_callers_patterns_narrow_the_discovered_tools_within_the_servers
         for name in _CATALOG:
             assert pool.owns_tool(name) is True
             assert pool.server_name_for_tool(name) == "tools"
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_naming_a_tool_the_server_does_not_offer_refuses_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name the server does not offer would expose no tool at all, so the request is refused rather than served."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    assert "'tools' does not offer 'list_issue'" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_each_unknown_tool_once_apart_from_the_ones_it_offers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One bad name among good ones refuses the request, and what it could not resolve is named once."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(
+        name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues", "list_issue", "list_issue"]
+    )
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    detail = str(refused.value)
+    unoffered, _, offered = detail.partition(", listed in its allowed_tools.")
+    assert unoffered.count("'list_issue'") == 1
+    # The names it does offer come with the refusal, so the caller can pick the one it meant.
+    assert "'list_issues'" in offered
+    assert "'delete_issue'" in offered
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_lists_what_the_server_offers_up_to_a_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long catalog is counted rather than listed, so the detail stays readable."""
+    _serve_catalog(monkeypatch, tuple(f"tool_{n:02d}" for n in range(25)))
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["tool_99"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    detail = str(refused.value)
+    assert "'tool_00'" in detail
+    assert "'tool_19'" in detail
+    assert "'tool_20'" not in detail
+    assert "and 5 more" in detail
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_says_when_the_server_offers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with an empty catalog leaves the offered sentence with nothing to list."""
+    _serve_catalog(monkeypatch, ())
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues"])
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+    assert "It offers no tools." in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_reaches_the_caller_unwrapped_from_the_transports_task_group(
+    transport: TaskGroupMcpTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The joined session closes through an anyio task group, which wraps the refusal, so the pool names it again."""
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", _CatalogSession)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"])
+
+    with pytest.raises(McpServerDeclarationError) as refused:
+        async with MCPClientPool([config]):
+            pass
+
+    assert "'tools' does not offer 'list_issue'" in str(refused.value)
+    # The group the transport raised around it is its cause, not what the caller sees.
+    assert isinstance(refused.value.__cause__, BaseExceptionGroup)
+
+
+@pytest.mark.asyncio
+async def test_a_listing_with_another_page_is_not_checked_for_unknown_allowed_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One page does not say what the server offers, so a name missing from it is left to take effect as before."""
+    _serve_catalog(monkeypatch, _CATALOG, next_cursor="p2")
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["not_on_page_one"])
+    async with MCPClientPool([config]) as pool:
+        assert pool.openai_tools == []
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_naming_a_tool_the_server_offers_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name the server offers exposes that tool, as an allow-list always did."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issues"])
+    async with MCPClientPool([config]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues"]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_servers_allowed_tools_are_not_refused_for_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored server's allow-list is workspace configuration the caller cannot fix, so its health reports it."""
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(
+        name="tools", url="https://93.184.216.34/mcp", allowed_tools=["list_issue"], stored_server_id="abc123"
+    )
+    async with MCPClientPool([config]) as pool:
+        assert pool.openai_tools == []
 
 
 @pytest.mark.asyncio
@@ -222,6 +369,32 @@ async def test_a_withheld_tool_the_request_declares_itself_stays_the_clients(mon
         assert pool.owns_tool("not_in_any_catalog") is False
         with pytest.raises(KeyError):
             await pool.call_tool_outcome("not_in_any_catalog", {})
+
+
+@pytest.mark.asyncio
+async def test_a_granted_tool_the_request_declares_itself_stays_the_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp")
+    async with MCPClientPool([config], ceded_tool_names={"get_repo"}) as pool:
+        assert pool.owns_tool("get_repo") is False
+        assert pool.owns_tool("list_issues") is True
+        assert "get_repo" not in [tool["function"]["name"] for tool in pool.openai_tools]
+
+
+@pytest.mark.asyncio
+# A client function named like the built-in does not cede the server's tool and hide the clash.
+@pytest.mark.parametrize("ceded", [set(), {"get_repo", "delete_issue"}])
+async def test_a_granted_tool_named_like_a_declared_builtin_stays_the_servers_so_the_clash_is_refused(
+    monkeypatch: pytest.MonkeyPatch, ceded: set[str]
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", caller_tool_patterns=["list_*", "get_*"])
+    async with MCPClientPool([config], ceded_tool_names=ceded, builtin_tool_names={"get_repo", "delete_issue"}) as pool:
+        assert pool.owns_tool("get_repo") is True
+        # Withheld, so the pool does not claim the built-in's calls to refuse them.
+        assert pool.owns_tool("delete_issue") is False
+        with pytest.raises(McpServerDeclarationError):
+            refuse_shadowed_builtin_tools(pool, {"get_repo"})
 
 
 @pytest.mark.asyncio
@@ -455,7 +628,7 @@ class _FakeSession:
         return None
 
     async def list_tools(self) -> SimpleNamespace:
-        return SimpleNamespace(tools=[])
+        return SimpleNamespace(tools=[], next_cursor=None)
 
 
 def _capture_transport(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -968,3 +1141,42 @@ async def test_an_attached_servers_retry_after_a_refused_token_stays_inside_its_
         assert pool.openai_tools == []
 
     assert asyncio.get_running_loop().time() - started < 1
+
+
+def _serve_pages(monkeypatch: pytest.MonkeyPatch, pages: dict[str | None, tuple[str, str | None]]) -> list[str | None]:
+    """Serve one tool per ``tools/list`` page, keyed by cursor, and record the cursors asked for."""
+    asked: list[str | None] = []
+
+    @asynccontextmanager
+    async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
+        yield object(), object()
+
+    class PagedSession(_FakeSession):
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:  # type: ignore[override]
+            cursor = None if params is None else params.cursor
+            asked.append(cursor)
+            name, next_cursor = pages[cursor]
+            return ListToolsResult(tools=[Tool(name=name, input_schema={"type": "object"})], next_cursor=next_cursor)
+
+    monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", fake_transport)
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", PagedSession)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_the_pool_offers_the_tools_of_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", None)})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+        assert pool.owns_tool("get_repo") is True
+    assert asked == [None, "2"]
+
+
+@pytest.mark.asyncio
+async def test_the_pool_stops_paging_on_a_repeated_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", "2")})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+    assert asked == [None, "2"]

@@ -291,6 +291,30 @@ def test_ip_literal_allow_lists_intersect_by_exact_address_only() -> None:
         _narrow(entry, _config(allowed_domains=("192.0.2.1",)))
 
 
+def test_numeric_allow_lists_intersect_as_written() -> None:
+    entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["8.8"]}
+
+    narrowed = _narrow(entry, _config(allowed_domains=("8",)))
+
+    assert narrowed["allowed_domains"] == ["8.8"]
+
+
+def test_numeric_allow_lists_keep_dns_suffixes() -> None:
+    entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["0.1"]}
+
+    narrowed = _narrow(entry, _config(allowed_domains=("1",)))
+
+    assert narrowed["allowed_domains"] == ["0.1"]
+
+
+def test_shorthand_allow_lists_still_intersect_as_dns_suffixes() -> None:
+    entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["svc.10.1"]}
+
+    narrowed = _narrow(entry, _config(allowed_domains=("10.1",)))
+
+    assert narrowed["allowed_domains"] == ["svc.10.1"]
+
+
 def test_unicode_and_punycode_rules_intersect_as_one_identity() -> None:
     entry: dict[str, object] = {"type": "otari_web_search", "allowed_domains": ["bücher.example"]}
 

@@ -1,5 +1,3 @@
-"""Pricing settings."""
-
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
@@ -7,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from gateway.core.settings_view import OMITTED, SettingsGroup, Shown
+from gateway.models.money import USDRate
 from gateway.types.price_rates import MODALITIES, RATES_DESCRIPTION, RatesDocument, columns_from_rates
 from gateway.types.price_unit import AcceptedPriceUnit, current_unit_name
 
@@ -17,10 +16,10 @@ class PricingTierConfig(BaseModel):
     """One whole-request context threshold price rule from configuration."""
 
     min_input_tokens: int = Field(gt=0)
-    input_price_per_million: float | None = Field(default=None, ge=0)
-    output_price_per_million: float | None = Field(default=None, ge=0)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0)
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
 
     @model_validator(mode="after")
     def validate_has_rate_override(self) -> "PricingTierConfig":
@@ -35,7 +34,6 @@ class PricingTierConfig(BaseModel):
         return self
 
 
-# The fields a flat price per request leaves no room for: a per-request rate has no tokens to price.
 _TOKEN_PRICE_FIELDS = (
     "output_price_per_million",
     "cache_read_price_per_million",
@@ -58,7 +56,6 @@ PRICE_UNIT_DESCRIPTION = (
 
 
 def _finite_decimal(value: Any) -> Decimal | None:
-    """``value`` as an exact finite decimal, or None when field validation should refuse it instead."""
     if isinstance(value, bool) or not isinstance(value, int | float | str | Decimal):
         return None
     try:
@@ -69,18 +66,12 @@ def _finite_decimal(value: Any) -> Decimal | None:
 
 
 def price_per_request_shorthand(data: Any) -> Any:
-    """Expand ``price_per_request`` into the per-request rate it stands for, refusing a mix with token prices.
-
-    ``{"price_per_request": 0.005}`` becomes ``unit: request`` with
-    ``input_price_per_million: 5000`` and ``output_price_per_million: 0``,
-    which is how a per-request rate is stored and billed. Exact in decimal, so
-    a price like 0.003 does not come out as 3000.0000000000005 per million.
-    """
+    """Exact in decimal, so 0.003 does not come out as 3000.0000000000005 per million."""
     if not isinstance(data, dict) or data.get("price_per_request") is None:
         return data
     price = _finite_decimal(data["price_per_request"])
     if price is None:
-        return data  # Left for the field's own validation to refuse.
+        return data
     if current_unit_name(data.get("unit", "request")) != "request":
         raise ValueError("price_per_request is a price per request: leave unit out or set it to 'request'")
     per_million = price * 1_000_000
@@ -99,7 +90,6 @@ def price_per_request_shorthand(data: Any) -> Any:
     }
 
 
-# The fields ``rates`` carries, so a body that gives it gives none of them.
 _RATES_REPLACES = (
     "input_price_per_million",
     "output_price_per_million",
@@ -112,10 +102,6 @@ _RATES_REPLACES = (
 
 
 def token_prices_not_required(schema: dict[str, Any]) -> None:
-    """Publish a body's two per-million rates as optional: ``rates`` or ``price_per_request`` can fill them.
-
-    The before-validators fill both, so a body with none of the three is still refused.
-    """
     schema["required"] = [
         name
         for name in schema.get("required", [])
@@ -124,12 +110,8 @@ def token_prices_not_required(schema: dict[str, Any]) -> None:
 
 
 def rates_shorthand(data: Any) -> Any:
-    """Read the per-million fields out of ``rates``, refusing a mix of the two.
-
-    A body that gives ``rates`` gives every price there, so the six fields are
-    written from it: the unit, the two rates, the cache rates (``None`` where
-    the block has none, so an earlier version's are not inherited) and the
-    tiers. A block no column can hold is refused with its reason.
+    """Cache rates are written as None where the block has none, so an earlier version's are not
+    inherited.
     """
     if not isinstance(data, dict) or data.get("rates") is None:
         return data
@@ -166,16 +148,14 @@ def _float_or_none(value: Decimal | None) -> float | None:
 class PricingConfig(BaseModel):
     """Model pricing configuration."""
 
-    input_price_per_million: float = Field(ge=0)
-    output_price_per_million: float = Field(ge=0)
-    cache_read_price_per_million: float | None = Field(
+    input_price_per_million: USDRate
+    output_price_per_million: USDRate
+    cache_read_price_per_million: USDRate | None = Field(
         default=None,
-        ge=0,
         description="Price per 1M cached-input tokens (OpenAI/Gemini discount rate or Anthropic cache-read rate).",
     )
-    cache_write_price_per_million: float | None = Field(
+    cache_write_price_per_million: USDRate | None = Field(
         default=None,
-        ge=0,
         description="Price per 1M cache-write (creation) tokens. Anthropic only.",
     )
     pricing_tiers: list[PricingTierConfig] = Field(

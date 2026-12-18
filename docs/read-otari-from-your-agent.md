@@ -91,11 +91,12 @@ Then ask your agent something like "what did we spend on each model last week?".
 | `list_api_keys` | The API keys you can see, never the keys themselves |
 | `api_get` | Any other `GET` endpoint of the [management API](api-reference.md) |
 
-Each tool answers what the matching page answers you in the token's
-organization: an owner sees the whole organization, a member sees the
-workspaces they belong to. If you operate the deployment, that includes its
-settings and every key, member and trace. A few reads that do more than read,
-such as asking a provider which models it serves, refuse access tokens.
+Each tool uses your permissions in the token's organization. For requests
+and usage, you see your own activity and everyone's activity in workspaces
+you manage. Organization owners and admins see the whole organization.
+Deployment operators can also read deployment settings and every key,
+member and trace. A few reads that do more than read, such as asking a
+provider which models it serves, refuse access tokens.
 
 ## Use a token without MCP
 
@@ -109,6 +110,15 @@ curl https://api.otari.ai/api/v1/organizations/me/usage/summary \
 
 A token is refused on every other method with `403`, and it is not an API key:
 it cannot call models or tools.
+
+Some reads do more than read, because they make Otari dial a provider: asking a
+provider which models its credential serves, `refresh=true` on provider health
+and model discovery, which re-dials every provider, and those two reads on any
+deployment that dials on every read anyway (`model_cache_ttl_seconds` 0, or model
+discovery off). A read that only answers from a warm cache is not one of those,
+and a token may make it; such a read is refused the moment it would need a dial,
+including for a provider the cache holds nothing for yet, which is what a worker
+that has just started answers with.
 
 ## When a token stops working
 

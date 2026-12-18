@@ -56,24 +56,8 @@ export function useNavVisibility(): (item: NavItem) => boolean {
   const isRouteVisible = useRouteVisibility()
   // A row's `to` is a declared path already, so it needs no router to resolve.
   const { context, selectedWorkspaceRole } = useCaller()
-  // The caller axis, and it rides on the organization context rather than on a
-  // query of its own: `GET /v1/organizations/me` carries `deployment_operator`,
-  // the same answer `/admin/access` gives from the same server-side
-  // predicate, and the shell reads that context anyway to decide whether to
-  // offer the way into the organization rail. So the answer is here when the
-  // chrome is, and no row is drawn on the strength of a question still in flight
-  // (#836). Read for every row rather than only the ones that declare the axis,
-  // because a hook cannot be called from inside the predicate; it is one cached
-  // read the rest of them ignore.
-  //
-  // It also needs no deployment gate of its own any more. The request this used
-  // to make had to be withheld from a gateway that does not host `/admin`, so
-  // its 404 could not become a second reading of `surfaces`; this read is not
-  // that request, and each operator-only row still declares the surface it
-  // needs, which `isRouteVisible` composes below.
-  //
-  // Through `useDeploymentOperator`, the one answer the pages read too, so a row
-  // and the page behind it cannot disagree about a failed read (otari#876).
+  // Called for every row since a hook cannot run inside the predicate; shared
+  // with the pages so a row and its page agree on a failed read.
   const { answer, isOperator } = useDeploymentOperator()
 
   return useMemo(() => {
@@ -194,7 +178,7 @@ export interface Caller {
   context: OrganizationContext | undefined
   /** How the context read went, as `useDeploymentOperator` reports it. */
   answer: DeploymentOperatorAnswer
-  /** The caller's role in the selected workspace: null in none, undefined while unknown. */
+  /** The caller's role in the selected workspace: null without a membership in it, undefined while unknown. */
   selectedWorkspaceRole: string | null | undefined
 }
 

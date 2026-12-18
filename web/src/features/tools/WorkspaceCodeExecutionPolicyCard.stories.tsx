@@ -17,7 +17,7 @@ import { WorkspaceCodeExecutionPolicyCard } from "./WorkspaceCodeExecutionPolicy
  */
 const WORKSPACE_ID = "44444444-4444-4444-4444-444444444444"
 
-// A membership on the context is the switcher's own shape (id, name, role), not a
+// A membership on the context is its own shape (id, name, role), not a
 // full `WorkspaceMember` row, so this is written out rather than built from the
 // `workspaceMember` fixture.
 const CONTEXT = organizationContext({

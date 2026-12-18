@@ -36,7 +36,9 @@ from openai.types.responses.response_usage import InputTokensDetails, OutputToke
 from openresponses_types.types import InputTokensDetails as BridgedInputTokensDetails
 
 from any_search import SearchHit
+from gateway.api.routes.responses import _response_usage
 from gateway.core.config import GatewayConfig
+from gateway.core.usage import provider_code_executions_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_responses as responses_loop_module
 from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR
@@ -418,6 +420,10 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
                 "cache_write_tokens_details": {"ttl_12h_tokens": 0, "ttl_30m_tokens": writes},
             }
         )
+    assert rounds[0].usage is not None
+    rounds[0].usage.output_tokens_details = OutputTokensDetails.model_validate(
+        {"reasoning_tokens": 1, "image_tokens": 2}
+    )
     responses = iter(rounds)
 
     async def fake_aresponses(**kwargs: Any) -> Response:
@@ -431,6 +437,7 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
         max_iterations=5,
     )
     assert out.usage is not None
+    assert getattr(out.usage.output_tokens_details, "image_tokens", None) == 2
     assert out.usage.input_tokens == 22
     assert out.usage.input_tokens_details.cached_tokens == 15
     assert out.usage.input_tokens_details.cache_write_tokens == 6
@@ -499,6 +506,64 @@ def _provider_search(item_id: str) -> ResponseFunctionWebSearch:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_native_capture_observes_each_responses_round_before_folding(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool
+) -> None:
+    from test_native_tool_hooks import collector
+
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+    first = _response(
+        output=[_provider_search("first-search"), _function_call("gateway-call", "fetch_url", '{"u":"x"}')]
+    )
+    last = _response(output=[_provider_search("last-search")])
+    replies = iter([first, last])
+    streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, first.output[0]),
+                _output_item_done(0, first.output[0]),
+                _output_item_added(1, first.output[1]),
+                _output_item_done(1, first.output[1]),
+                _response_completed(output=first.output),
+            ),
+            _async_iter(
+                _output_item_done(0, last.output[0]),
+                _text_delta("message", 1, "done"),
+                _response_completed(output=last.output),
+            ),
+        ]
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return next(streams) if streamed else next(replies)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", provider)
+    pool = _FakePool(tool_names=["fetch_url"])
+    options: dict[str, Any] = dict(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, pool),
+        max_iterations=3,
+        native_capture=native,
+    )
+    if streamed:
+        _ = [event async for event in responses_tool_loop_stream(**options)]
+    else:
+        await responses_tool_loop(**options)
+    assert [(item.identity, item.ordinal, item.loop_round) for item in native._pending] == [
+        ("first-search", 0, 1),
+        ("last-search", 1, 2),
+    ]
+    assert pool.calls == [("fetch_url", {"u": "x"})]
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each round reports its own searches, one in its usage and one only as an item, so the final carries both."""
     first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
@@ -517,6 +582,156 @@ async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.Monk
     )
 
     assert provider_web_searches(out) == 2
+
+
+def _with_tool_usage(usage: Any, tool_usage: Any) -> Any:
+    """``usage`` as it arrives from an upstream that sent a ``tool_usage`` extra, which the SDK does not declare."""
+    return ResponseUsage.model_validate({**usage.model_dump(), "tool_usage": tool_usage})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_usage",
+    ["two", 2, ["two"], {"web_search": 2}, {"web_search": "two"}],
+    ids=["string", "int", "list", "count", "count_string"],
+)
+async def test_loop_records_every_rounds_searches_over_a_tool_usage_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, tool_usage: Any
+) -> None:
+    """The round being folded reports a ``tool_usage`` this cannot read, and still counts its searches."""
+    final = _response(output=[_provider_search("ws_2")])
+    assert final.usage is not None
+    final.usage = _with_tool_usage(final.usage, tool_usage)
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert out is final
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_records_every_rounds_searches_after_the_providers_own_wrote_tool_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The final round already reports its own searches; the hidden rounds still have to join the total."""
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    assert first.usage is not None
+    first.usage = with_provider_web_searches(first.usage, 1)
+    second = _response(output=[_provider_search("ws_2"), _function_call("c2", "fetch_url", "{}")])
+    assert second.usage is not None
+    second.usage = with_provider_web_searches(second.usage, 1)
+    responses = iter([first, second, _response(output=[])])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_earlier_rounds_usage_when_the_final_round_omits_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The final round is the only usage report, so a round that omits it must not drop the rounds before."""
+    first = _response(
+        output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")],
+        input_tokens=10,
+        output_tokens=2,
+        cached_tokens=6,
+        reasoning_tokens=1,
+    )
+    assert first.usage is not None
+    first.usage.output_tokens_details = OutputTokensDetails.model_validate({"reasoning_tokens": 1, "image_tokens": 2})
+    final = _response(output=[])
+    final.usage = None
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert isinstance(out.usage, ResponseUsage)
+    assert out.usage.input_tokens == 10
+    assert out.usage.input_tokens_details.cached_tokens == 6
+    assert out.usage.output_tokens == 2
+    assert out.usage.output_tokens_details.reasoning_tokens == 1
+    assert getattr(out.usage.output_tokens_details, "image_tokens", None) == 2
+    assert out.usage.total_tokens == 12
+    assert provider_web_searches(out) == 1
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_the_searches_of_rounds_that_report_no_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches are billed apart from tokens, so rounds that report no usage at all still carry them."""
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    first.usage = None
+    final = _response(output=[_provider_search("ws_2")])
+    final.usage = None
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert provider_web_searches(out) == 2
+
+
+@pytest.mark.asyncio
+async def test_loop_adds_the_searches_of_hidden_rounds_that_reported_no_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hidden round can run a provider search without reporting any usage of its own."""
+    first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])
+    first.usage = None
+    final = _response(output=[], input_tokens=4, output_tokens=2)
+    responses = iter([first, final])
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return next(responses)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    out = await responses_tool_loop(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert out.usage is not None
+    assert out.usage.input_tokens == 4
+    assert out.usage.output_tokens == 2
+    assert provider_web_searches(out) == 1
 
 
 @pytest.mark.asyncio
@@ -1526,6 +1741,49 @@ async def test_stream_counts_every_rounds_input(monkeypatch: pytest.MonkeyPatch)
     assert usage.total_tokens == 4108
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("last", "expected"), [(None, 1), ("cntr_a", 1), ("cntr_b", 2)])
+async def test_responses_counts_distinct_containers_across_rounds(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, last: str | None, expected: int
+) -> None:
+    def code(container: str) -> dict[str, Any]:
+        return {"type": "code_interpreter_call", "id": "ci_1", "container_id": container, "status": "completed"}
+
+    fc = _function_call("c1", "fetch_url", "{}")
+    first = _response(output=[fc, code("cntr_a")])
+    final = _response(output=[code(last)] if last else [])
+    options: dict[str, Any] = {
+        "completion_kwargs": {"model": "fake", "input_data": "go"},
+        "pool": _FakePool(tool_names=["fetch_url"]),
+        "max_iterations": 5,
+    }
+    if stream:
+        hidden = _response_terminal("completed", output_tokens=1).model_copy(update={"response": first})
+        terminal = _response_terminal("completed", output_tokens=1).model_copy(update={"response": final})
+        rounds: Any = iter(
+            [
+                _async_iter(_output_item_added(0, fc), _function_call_args_done(0, "fc_item_1", "{}"), hidden),
+                _async_iter(terminal),
+            ]
+        )
+    else:
+        rounds = iter([first, final])
+
+    async def respond(**kwargs: Any) -> Any:
+        return next(rounds)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", respond)
+    if stream:
+        events = [event async for event in responses_tool_loop_stream(**options)]
+        out = cast(Any, events[-1]).response
+    else:
+        out = await responses_tool_loop(**options)
+    usage = _response_usage(out)
+    assert usage is not None and provider_code_executions_of(usage) == expected
+    assert "_otari_code_sessions" not in out.usage.model_dump()
+
+
 def _searched_terminal(searches: int) -> ResponseStreamEvent:
     """A completed event whose usage says OpenAI ran ``searches`` searches that round."""
     event = cast(Any, _response_terminal("completed", output_tokens=1))
@@ -1563,6 +1821,124 @@ async def test_stream_adds_the_provider_searches_of_hidden_rounds(monkeypatch: p
     ]
 
     assert provider_web_searches(cast(Any, events[-1]).response) == 3
+
+
+@pytest.mark.asyncio
+async def test_stream_leaves_usage_unset_when_the_final_round_reports_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The terminal event is the stream's only usage report; a final round with none keeps it, so settlement decides."""
+    fc = _function_call("call_1", "fetch_url", '{"u": "x"}')
+    hidden = _response_terminal("completed", input_tokens=2000, cached_tokens=1800, output_tokens=5)
+    cast(Any, hidden).response.usage = with_provider_web_searches(cast(Any, hidden).response.usage, 2)
+    final = _response_terminal("completed", output_tokens=1)
+    cast(Any, final).response.usage = None
+    iter_streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, fc),
+                _function_call_args_done(0, "fc_item_1", '{"u": "x"}'),
+                hidden,
+            ),
+            _async_iter(_text_delta("msg_1", 0, "done"), final),
+        ]
+    )
+
+    async def fake_aresponses(**kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        return next(iter_streams)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    events = [
+        event
+        async for event in responses_tool_loop_stream(
+            completion_kwargs={"model": "fake", "input_data": "go"},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert cast(Any, events[-1]).response.usage is None
+
+
+@pytest.mark.asyncio
+async def test_stream_leaves_usage_unset_for_a_search_only_loop_that_reports_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every round of a search-only stream reports no usage; none may be invented for the terminal event."""
+    fc = _function_call("call_1", "fetch_url", '{"u": "x"}')
+    hidden = cast(Any, _response_terminal("completed", output_tokens=1))
+    hidden.response.usage = None
+    hidden.response.output = [_provider_search("ws_1")]
+    final = cast(Any, _response_terminal("completed", output_tokens=1))
+    final.response.usage = None
+    final.response.output = [_provider_search("ws_2")]
+    assert provider_web_searches(hidden.response) == provider_web_searches(final.response) == 1
+    iter_streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, fc),
+                _function_call_args_done(0, "fc_item_1", '{"u": "x"}'),
+                hidden,
+            ),
+            _async_iter(_text_delta("msg_1", 0, "done"), final),
+        ]
+    )
+
+    async def fake_aresponses(**kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        return next(iter_streams)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    events = [
+        event
+        async for event in responses_tool_loop_stream(
+            completion_kwargs={"model": "fake", "input_data": "go"},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert cast(Any, events[-1]).response.usage is None
+
+
+@pytest.mark.asyncio
+async def test_stream_adds_the_searches_of_hidden_rounds_that_reported_no_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hidden round can run a provider search without reporting any usage of its own."""
+    fc = _function_call("call_1", "fetch_url", '{"u": "x"}')
+    hidden = cast(Any, _response_terminal("completed", output_tokens=5))
+    hidden.response.usage = None
+    hidden.response.output = [_provider_search("ws_1")]
+    iter_streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, fc),
+                _function_call_args_done(0, "fc_item_1", '{"u": "x"}'),
+                hidden,
+            ),
+            _async_iter(_text_delta("msg_1", 0, "done"), _searched_terminal(1)),
+        ]
+    )
+
+    async def fake_aresponses(**kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        return next(iter_streams)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    events = [
+        event
+        async for event in responses_tool_loop_stream(
+            completion_kwargs={"model": "fake", "input_data": "go"},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    terminal = cast(Any, events[-1]).response
+    assert terminal.usage is not None
+    assert provider_web_searches(terminal) == 2
 
 
 @pytest.mark.asyncio
@@ -1660,6 +2036,48 @@ async def test_stream_replays_and_returns_compaction_from_hidden_iteration(
     assert [getattr(item, "type", None) for item in completed.response.output] == ["compaction"]
     assert isinstance(completed.response.output[0], ResponseCompactionItem)
     assert completed.response.output[0].encrypted_content == "opaque-cmp_1"
+
+
+@pytest.mark.asyncio
+async def test_stream_replays_the_reasoning_a_function_call_came_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A streamed round keeps the reasoning item the function call was issued from, as a finished response does."""
+    reasoning = ResponseReasoningItem(id="rs_1", type="reasoning", summary=[])
+    function_call = _function_call("call_1", "fetch_url", "{}").model_copy(update={"id": "fc_1"})
+    iter_streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, reasoning),
+                _output_item_done(0, reasoning),
+                _output_item_added(1, function_call),
+                _function_call_args_done(1, "fc_item_1", "{}"),
+                _output_item_done(1, function_call),
+                _response_completed(output=[reasoning, function_call]),
+            ),
+            _async_iter(_text_delta("msg_1", 0, "done"), _response_completed()),
+        ]
+    )
+    captured_inputs: list[list[Any]] = []
+
+    async def fake_aresponses(**kwargs: Any) -> AsyncIterator[ResponseStreamEvent]:
+        captured_inputs.append(list(kwargs["input_data"]))
+        return next(iter_streams)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+
+    events = [
+        event
+        async for event in responses_tool_loop_stream(
+            completion_kwargs={"model": "fake", "input_data": "go"},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert events
+    replay = captured_inputs[1][1:]
+    assert [item.get("type") for item in replay] == ["reasoning", "function_call", "function_call_output"]
+    assert replay[0]["id"] == "rs_1"
+    assert replay[1]["id"] == "fc_1"
 
 
 @pytest.mark.asyncio

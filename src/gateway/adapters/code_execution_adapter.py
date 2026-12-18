@@ -15,8 +15,9 @@ it is the step an overlay that wants to supply its own adapter would add.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -55,6 +56,8 @@ _TOOL_KIND_BY_LANGUAGE: dict[str, str] = {"python": CODE_EXECUTION_TOOL}
 # Extra wall-clock the HTTP call gets over the exec budget, so the backend
 # always answers before the client read timeout fires.
 _EXEC_TIMEOUT_BUFFER_S = 10.0
+# A response that keeps trickling in resets httpx's read timeout, so a canceled request needs its own bound.
+_CANCELLED_CLEANUP_LIMIT_S = 30.0
 
 
 def _contract_violation(exc: ValidationError) -> str:
@@ -65,6 +68,92 @@ def _contract_violation(exc: ValidationError) -> str:
     """
     fields = ", ".join(".".join(str(part) for part in error["loc"]) or "body" for error in exc.errors()) or "body"
     return f"response does not match the code-execution contract ({fields})"
+
+
+def _request_url(exc: httpx.RequestError) -> str | None:
+    """The redacted request URL a transport error names, when it has one.
+
+    ``RequestError.request`` raises ``RuntimeError`` when the error was built
+    without one, so the attribute is not safe to test for ``None``.
+    """
+    try:
+        request = exc.request
+    except RuntimeError:
+        return None
+    return redact_url_secrets(str(request.url))
+
+
+def _failure_detail(exc: Exception) -> str:
+    """Describe a failure without its text, which can render the request URL.
+
+    httpx writes the URL into an HTTP status error, and that URL can carry the
+    backend credential, so the summary is built from the response, the exception
+    type and a redacted URL.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.RequestError):
+        url = _request_url(exc)
+        return type(exc).__name__ if url is None else f"{type(exc).__name__} to {url}"
+    return type(exc).__name__
+
+
+def _chained_cause(exc: Exception) -> Exception | None:
+    """The cause kept on a wrapped failure: the exception itself, unless it renders the URL.
+
+    The chained traceback is rendered for every error response, and httpx's
+    status error carries the request in its text, so keeping it would put back
+    what the message just masked.
+    """
+    return None if isinstance(exc, httpx.HTTPStatusError) else exc
+
+
+async def _end_session(
+    client: httpx.AsyncClient,
+    stack: AsyncExitStack,
+    *,
+    delete_url: str,
+    session_id: str,
+    destroy: bool,
+) -> None:
+    """A cancellation during teardown still has to finish the DELETE before the client closes."""
+    pending: asyncio.CancelledError | None = None
+    if destroy:
+        try:
+            await _finish_cleanup(client.delete(delete_url))
+        except httpx.HTTPError:
+            logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
+        except asyncio.CancelledError as exc:
+            pending = exc
+    try:
+        await _finish_cleanup(stack.aclose())
+    except asyncio.CancelledError as exc:
+        pending = exc
+    finally:
+        if pending is not None:
+            raise pending
+
+
+async def _finish_cleanup(step: Awaitable[Any]) -> None:
+    """Wait out ``step`` even when this request is canceled, then pass the cancellation on."""
+    task = asyncio.ensure_future(step)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        deadline = asyncio.get_running_loop().time() + _CANCELLED_CLEANUP_LIMIT_S
+        while not task.done() and (left := deadline - asyncio.get_running_loop().time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=left)
+            except asyncio.CancelledError:
+                pass
+        if not task.done():
+            logger.warning("sandbox session cleanup gave up after %ss", _CANCELLED_CLEANUP_LIMIT_S)
+            task.cancel()
+        elif not task.cancelled():
+            exc = task.exception()
+            if isinstance(exc, httpx.HTTPError):
+                logger.warning("sandbox session cleanup failed", exc_info=exc)
+        raise
 
 
 class ProtocolCodeExecutionAdapter(CodeExecutionPort):
@@ -132,12 +221,13 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             yield session
         finally:
-            if not session.holds_across_requests:
-                try:
-                    await client.delete(f"{self._sandbox_url}/sessions/{session_id}")
-                except httpx.HTTPError:
-                    logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
-            await stack.aclose()
+            await _end_session(
+                client,
+                stack,
+                delete_url=f"{self._sandbox_url}/sessions/{session_id}",
+                session_id=session_id,
+                destroy=not session.holds_across_requests,
+            )
 
     async def _create_session(
         self, client: httpx.AsyncClient, *, image: str | None, keep_alive_s: float | None
@@ -162,7 +252,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
                 f"failed to create sandbox session at {self._safe_url}: {_contract_violation(exc)}"
             ) from None
         except (httpx.HTTPError, ValueError) as exc:
-            raise SandboxNotReachableError(f"failed to create sandbox session at {self._safe_url}: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"failed to create sandbox session at {self._safe_url}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
     async def _probe_session(self, client: httpx.AsyncClient, session_id: str) -> None:
         """Confirm a session to resume still exists, through the one read the contract offers.
@@ -174,7 +266,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             response = await client.get(f"{self._sandbox_url}/sessions/{session_id}/files/list")
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"failed to reach sandbox session at {self._safe_url}: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"failed to reach sandbox session at {self._safe_url}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
         if response.status_code == 404:
             raise SandboxSessionGoneError(f"sandbox session {session_id} is gone")
         if response.status_code == 503:
@@ -182,7 +276,9 @@ class ProtocolCodeExecutionAdapter(CodeExecutionPort):
         try:
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"sandbox session {session_id} could not be resumed: {exc}") from exc
+            raise SandboxNotReachableError(
+                f"sandbox session {session_id} could not be resumed: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
 
 class _ProtocolSession(CodeExecutionSession):
@@ -247,7 +343,7 @@ class _ProtocolSession(CodeExecutionSession):
             # payload into the span. See _contract_violation.
             raise SandboxNotReachableError(f"sandbox exec failed: {_contract_violation(exc)}") from None
         except (httpx.HTTPError, ValueError) as exc:
-            raise SandboxNotReachableError(f"sandbox exec failed: {exc}") from exc
+            raise SandboxNotReachableError(f"sandbox exec failed: {_failure_detail(exc)}") from _chained_cause(exc)
 
     async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
         try:
@@ -258,7 +354,7 @@ class _ProtocolSession(CodeExecutionSession):
             )
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise SandboxNotReachableError(f"sandbox refused {path!r}: {exc}") from exc
+            raise SandboxNotReachableError(f"sandbox refused {path!r}: {_failure_detail(exc)}") from _chained_cause(exc)
 
     async def list_files(self) -> list[SandboxFileEntry]:
         try:
@@ -267,8 +363,10 @@ class _ProtocolSession(CodeExecutionSession):
             entries = response.json().get("files")
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             # ``ListFiles`` is optional in the contract, so a backend without it
-            # simply reports nothing rather than failing the run.
-            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, exc)
+            # simply reports nothing rather than failing the run. The detail is
+            # built rather than rendered for the same reason the callers' is: a
+            # 404 here is routine and its text names the credentialed URL.
+            logger.debug("sandbox session %s workspace not listable: %s", self._session_id, _failure_detail(exc))
             return []
         listed: list[SandboxFileEntry] = []
         for entry in entries if isinstance(entries, list) else []:
@@ -286,13 +384,18 @@ class _ProtocolSession(CodeExecutionSession):
         return listed
 
     async def read_file(self, path: str, *, budget_bytes: int) -> AsyncGenerator[bytes, None]:
-        async with self._client.stream("GET", f"{self._base}/files", params={"path": path}) as response:
-            response.raise_for_status()
-            declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > budget_bytes:
-                raise OutputOverBudget
-            async for chunk in response.aiter_bytes():
-                yield chunk
+        try:
+            async with self._client.stream("GET", f"{self._base}/files", params={"path": path}) as response:
+                response.raise_for_status()
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > budget_bytes:
+                    raise OutputOverBudget
+                async for chunk in response.aiter_bytes():
+                    yield chunk
+        except httpx.HTTPError as exc:
+            raise SandboxNotReachableError(
+                f"sandbox could not read {path!r}: {_failure_detail(exc)}"
+            ) from _chained_cause(exc)
 
 
 def build_code_execution_port(

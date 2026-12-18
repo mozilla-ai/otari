@@ -36,7 +36,6 @@ import {
   callerOrganizationMembership,
   organizationContext,
   organizationSpendCeiling,
-  pendingOrganizationInvitation,
   SURFACES,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
@@ -116,8 +115,6 @@ function renderShell(
     operator?: boolean
     /** The caller belongs to no organization, so the context read 404s. */
     noOrganization?: boolean
-    /** How many invitations are waiting on the caller. */
-    pendingInvitations?: number
     /** What the route at `url` renders. */
     page?: ReactElement
     /** The organization's spend ceilings, for the rail's team budget. */
@@ -155,16 +152,6 @@ function renderShell(
     }
     if (path.includes(`${API_ROOT}/settings`)) {
       return Response.json(options.settings ?? SETTINGS_WITH_PRICING)
-    }
-    if (path.startsWith(`${API_ROOT}/organizations/me/pending-memberships`)) {
-      const waiting = Array.from(
-        { length: options.pendingInvitations ?? 0 },
-        (_, index) =>
-          pendingOrganizationInvitation({
-            organization_member_id: `44444444-4444-4444-4444-44444444444${index}`,
-          }),
-      )
-      return Response.json({ data: waiting, count: waiting.length })
     }
     if (options.noOrganization && path === `${API_ROOT}/organizations/me`) {
       return Response.json(
@@ -225,7 +212,7 @@ function renderShell(
     routes: [
       { path: "/", element: <div>HOME PAGE</div> },
       { path: "/organization", element: <div>ORG SETTINGS PAGE</div> },
-      { path: "/invitations", element: <div>INVITATIONS PAGE</div> },
+      { path: "/organization/members", element: <div>MEMBERS PAGE</div> },
       {
         path: "/organization/provider-keys",
         element: <div>ORG PROVIDER KEYS PAGE</div>,
@@ -510,13 +497,15 @@ describe("AppShell responsive layout", () => {
     const { container } = await renderShell()
 
     // A superset sets `--shell-corner-clearance` while it pins something to the
-    // bottom-right corner, so the end of a page can scroll out from under it.
+    // bottom-right corner, and the shell's own floating star prompt sets
+    // `--star-prompt-clearance`, so the end of a page scrolls out from under
+    // either. The padding takes the larger of the two.
     const content = container.querySelector("#main-content > div")!
     expect(content.className).toContain(
-      "pb-[calc(1.25rem+var(--shell-corner-clearance))]",
+      "pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
     expect(content.className).toContain(
-      "md:pb-[calc(1.5rem+var(--shell-corner-clearance))]",
+      "md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
   })
 
@@ -665,7 +654,9 @@ describe("AppShell for a caller with no organization", () => {
   })
 })
 
-describe("the invitations page in the chrome", () => {
+// A chrome destination, which no registry entry declares: the rails draw no
+// row for it, so the shell has to name and frame it from `CHROME_PAGE_LABELS`.
+describe("a chrome page in the shell", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -674,7 +665,7 @@ describe("the invitations page in the chrome", () => {
 
   it("draws no breadcrumb trail over the page", async () => {
     mockMatchMedia(false)
-    await renderShell(bootstrap(), { url: "/invitations" })
+    await renderShell(bootstrap(), { url: "/account" })
 
     await screen.findByRole("navigation", { name: "Sidebar" })
     expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull()
@@ -682,28 +673,9 @@ describe("the invitations page in the chrome", () => {
 
   it("titles the tab", async () => {
     mockMatchMedia(false)
-    await renderShell(bootstrap(), { url: "/invitations" })
+    await renderShell(bootstrap(), { url: "/account" })
 
-    await waitFor(() => expect(document.title).toBe("Invitations · Otari"))
-  })
-
-  it("closes the mobile drawer when the switcher opens the inbox", async () => {
-    mockMatchMedia(true)
-    const user = userEvent.setup()
-    await renderShell(bootstrap(), { pendingInvitations: 1 })
-
-    await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: /^Switch workspace/ }),
-    )
-    await user.click(
-      await screen.findByRole("button", { name: "1 invitation waiting" }),
-    )
-
-    expect(await screen.findByText("INVITATIONS PAGE")).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Open navigation" }),
-    ).toHaveAttribute("aria-expanded", "false")
+    await waitFor(() => expect(document.title).toBe("Account · Otari"))
   })
 })
 
@@ -1035,8 +1007,7 @@ describe("AppShell entitlement gating", () => {
     mockMatchMedia(false)
     // A page someone may not use is not a refusal panel for them, and not the
     // deployment's "not available here" panel either, which would be false:
-    // the deployment serves it, to someone else. Their address goes Home, as
-    // an unknown one does.
+    // the deployment serves it, to someone else.
     await renderShell(bootstrap(), {
       url: "/admin/accounts",
       operator: false,
@@ -1658,21 +1629,6 @@ describe("AppShell entitlement gating", () => {
     ).toBeNull()
   })
 
-  it("answers a page with no row with the panel when its own surface is gone", async () => {
-    mockMatchMedia(false)
-    // The roster opens from People and is served by the workspaces surface. A
-    // bookmark still reaches the route on a deployment without it, and the
-    // entry `navItemForPath` answers with carries that surface.
-    await renderShell(bootstrap({ surfaces: ["routing"] }), {
-      url: "/members",
-    })
-
-    expect(
-      await screen.findByText("Members is not available here"),
-    ).toBeInTheDocument()
-    expect(screen.queryByText("PAGE CONTENT")).toBeNull()
-  })
-
   it("publishes the rail's footprint to the stylesheet", async () => {
     mockMatchMedia(false)
     // Guards the wiring, not the geometry. `globals.css` turns `data-rail` into
@@ -2012,7 +1968,6 @@ describe("the workspace rail, per role", () => {
   })
 
   for (const [path, row] of [
-    ["/members", "People"],
     ["/routing", "Routing"],
     ["/routing/coding", "Routing"],
     ["/requests", "Traces"],

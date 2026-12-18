@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { readSignInAddress } from "@/features/auth/signInAddress"
+import { readReturnTo, rememberReturnTo } from "@/features/auth/signupReturn"
 import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage"
 import { ApiError, apiFetch } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -209,5 +210,70 @@ describe("the telemetry the verification page records", () => {
 
     await screen.findByRole("heading", { name: "Verify your email" })
     expect(recordEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe("VerifyEmailPage, after a sign-up that named a page", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&state=abc123"
+
+  const signUpFor = (returnTo: string, savedAt = Date.now()) =>
+    rememberReturnTo(
+      `/signup?returnTo=${encodeURIComponent(returnTo)}`,
+      savedAt,
+    )
+
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it("sends a verified person back to the approval they signed up for", async () => {
+    signUpFor(APPROVAL)
+    redeem.mockResolvedValue({ email: "ada@example.com" } as never)
+    renderPage("/verify-email?token=abc123")
+
+    await verifyWith("correct-horse")
+
+    expect(
+      await screen.findByRole("link", { name: "Go to sign in" }),
+    ).toHaveAttribute("href", APPROVAL)
+  })
+
+  it("carries it on the way back before the address is confirmed too", async () => {
+    signUpFor(APPROVAL)
+    renderPage("/verify-email?token=abc123")
+
+    expect(
+      await screen.findByRole("link", { name: "Back to sign in" }),
+    ).toHaveAttribute("href", APPROVAL)
+  })
+
+  it("opens exactly as it always has where the sign-up ran somewhere else", async () => {
+    // A different browser or device: nothing is stored, so the page must not
+    // mention it, fail, or point at an empty destination.
+    redeem.mockResolvedValue({ email: "ada@example.com" } as never)
+    renderPage("/verify-email?token=abc123")
+
+    await verifyWith("correct-horse")
+
+    expect(
+      await screen.findByRole("link", { name: "Go to sign in" }),
+    ).toHaveAttribute("href", "/")
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("drops a page remembered longer ago than it is good for", async () => {
+    // Thirty minutes, in minutes rather than in terms of the constant: the
+    // entry is abandoned, so it must not decide where this lands.
+    signUpFor(APPROVAL, Date.now() - 31 * 60 * 1000)
+    redeem.mockResolvedValue({ email: "ada@example.com" } as never)
+    renderPage("/verify-email?token=abc123")
+
+    await verifyWith("correct-horse")
+
+    expect(
+      await screen.findByRole("link", { name: "Go to sign in" }),
+    ).toHaveAttribute("href", "/")
+    expect(readReturnTo()).toBe("")
   })
 })

@@ -12,21 +12,40 @@ name: Otari SDK Codegen
 # CODEGEN_APP_ID (the app Client ID) and CODEGEN_APP_KEY (the app private key)
 # mint the token.
 # The default GITHUB_TOKEN cannot push to other repositories.
+#
+# The SDKs track Otari releases, not main. Regeneration PRs are auto-merged as
+# "feat:" commits and each one cuts an SDK release, so regenerating on every
+# spec change pushed to main shipped SDKs built from an unreleased spec stamped
+# 0.0.0-dev. Runs therefore happen only when an Otari release is published, or
+# by hand for a given release. Either way the spec and the endpoint manifest
+# come from that release's tag, while the generator comes from the checked-out
+# ref, so a manual run can re-generate an older release with today's generator.
 
 on:
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - 'docs/public/openapi.json'
-      - 'scripts/sdk_codegen/**'
-      - 'openapitools.json'
-      - '.github/workflows/otari-sdk-codegen.yml'
   workflow_dispatch:
+    inputs:
+      spec_version:
+        description: >-
+          Otari release to generate from (e.g. 0.73.0 or v0.73.0), normally the
+          latest. The spec is read from that release's tag and its version is
+          stamped into the generated cores.
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+# Every run force-pushes the same sdk-codegen/client-core branch in each SDK
+# repo, so a release run and a manual run landing together would race on
+# it and either one could open the PR from the other's output. One group for the
+# whole workflow makes runs queue instead. Nothing in progress is cancelled, so
+# a release run always finishes; GitHub keeps only the newest pending run, so a
+# third run arriving while two are queued replaces the waiting one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 # The OpenAPI Generator version is pinned in openapitools.json
 # (generator-cli.version). That file is the ONLY mechanism the
@@ -59,9 +78,13 @@ jobs:
     steps:
       - name: Checkout Otari
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
           python-version: 3.14
           activate-environment: true
 
@@ -75,31 +98,51 @@ jobs:
           java-version: '17'
 
       - name: Install OpenAPI Generator CLI
-        run: npm install -g @openapitools/openapi-generator-cli
+        run: npm install -g @openapitools/openapi-generator-cli # zizmor: ignore[adhoc-packages] no lockfile covers it
 
       - name: Install rustfmt (rust core is inlined and formatted in place)
         if: matrix.language == 'rust'
-        # Pinned to the stable branch tip (immutable SHA); the action still
-        # installs the latest stable toolchain at runtime.
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        # Pinned to the v1 tag rather than the `stable` branch, which is
+        # regenerated on each release and leaves an old pin unreachable.
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt
 
-      - name: Generate ${{ matrix.language }} client (full typed core)
-        # On a release, stamp the release version as the spec version into the
-        # generated core so each SDK can surface the Otari/spec version it was
-        # generated from. The leading "v" is stripped so the stamp is clean semver
-        # (matching how the SDK publish flows derive the version from the tag). On
-        # spec-change pushes there is no release tag, so the spec's own
-        # info.version is used.
+      - name: Use the spec and endpoint manifest from the release tag
+        # A release run already has the tag checked out. A manual run checks out
+        # the dispatching ref, whose spec may be ahead of the release, so the two
+        # spec-derived inputs are taken from the tag before anything reads them.
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.spec_version }}
         run: |
-          args=(--language "${{ matrix.language }}" --mode full --out-dir dist)
-          if [ -n "${RELEASE_TAG}" ]; then
-            args+=(--spec-version "${RELEASE_TAG#v}")
+          version="${RELEASE_TAG#v}"
+          # Official SemVer 2.0.0 pattern (semver.org): no leading zeros in
+          # numeric parts, no empty identifiers, prerelease and build optional.
+          num='(0|[1-9][0-9]*)'
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^${num}\.${num}\.${num}(-${pre_id}(\.${pre_id})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          if ! [[ "${version}" =~ ${semver} ]]; then
+            echo "::error::spec version '${RELEASE_TAG}' is not valid semver (expected X.Y.Z or vX.Y.Z)"
+            exit 1
           fi
-          uv run python scripts/sdk_codegen/generate.py "${args[@]}"
+          tag="v${version}"
+          if ! git fetch --no-tags --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"; then
+            echo "::error::Otari release tag '${tag}' not found"
+            exit 1
+          fi
+          git checkout "${tag}" -- docs/public/openapi.json scripts/sdk_codegen/sdk-endpoints.txt
+          echo "SPEC_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "Generating from the ${tag} spec."
+
+      - name: Generate ${{ matrix.language }} client (full typed core)
+        # Stamp the release version into the generated core so each SDK can
+        # surface the Otari version it was generated from. The leading "v" is
+        # already stripped, matching how the SDK publish flows derive versions.
+        run: |
+          uv run python scripts/sdk_codegen/generate.py \
+            --language "${{ matrix.language }}" --mode full --out-dir dist \
+            --spec-version "${SPEC_VERSION}"
 
       - name: Generate App token for ${{ matrix.sdk_repo }}
         id: app-token
@@ -113,6 +156,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Checkout ${{ matrix.sdk_repo }}
+        # zizmor: ignore[artipacked] create-pull-request pushes with these credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ matrix.sdk_repo }}
@@ -153,15 +197,28 @@ jobs:
           # breaks callers needs "feat!" in the squash subject, and under
           # COMMIT_OR_PR_TITLE a retitled PR does not reach it. Cancel auto-merge
           # and set the squash subject by hand instead.
-          commit-message: "feat: regenerate SDK client core from Otari OpenAPI spec"
+          #
+          # The Release-As footer versions the SDK with the Otari release it is
+          # generated from (Otari vX.Y.Z ships as SDK X.Y.Z). It goes in both the
+          # commit message and the PR body, because the SDK repos build the squash
+          # body from one or the other, and must stay the last paragraph of each so
+          # release-please parses it as a footer. Each SDK's release job only
+          # auto-merges a release PR whose version matches the stamped spec version.
+          commit-message: |
+            feat: regenerate SDK client core from Otari OpenAPI spec
+
+            Release-As: ${{ env.SPEC_VERSION }}
           title: "feat: regenerate SDK client core from Otari OpenAPI spec"
           body: |
             Automated regeneration of the generated typed client core (all
             endpoints) from the Otari OpenAPI spec. The hand-written shell
             (streaming, error mapping, ergonomic methods) is unaffected.
 
-            Source: ${{ github.repository }}@${{ github.sha }}
+            Spec: Otari v${{ env.SPEC_VERSION }}
+            Generator: ${{ github.repository }}@${{ github.sha }}
             Generated by `.github/workflows/otari-sdk-codegen.yml`.
+
+            Release-As: ${{ env.SPEC_VERSION }}
 
       - name: Queue auto-merge for the regeneration PR
         # Nobody meaningfully reviews tens of thousands of lines of generated
@@ -171,17 +228,39 @@ jobs:
         #
         # This needs "Allow auto-merge" enabled on the SDK repo. Where branch
         # protection still requires an approving review, the merge stays queued
-        # until someone approves, which is strictly better than the status quo: the
-        # approver no longer has to come back to press merge. Failing to queue must
-        # not fail the regeneration itself, so the error is downgraded to a warning.
+        # until someone approves, so the approver no longer has to come back to
+        # press merge.
+        #
+        # create-pull-request sets no PR number when the regenerated core matches
+        # the SDK repo's base branch, so this step is skipped when nothing changed.
+        # A PR that already has auto-merge queued, or that has already merged,
+        # passes. Any other failure to queue fails the job: as a warning, "Auto
+        # merge is not allowed for this repository" went unnoticed across releases
+        # while the regeneration PRs sat open.
         if: steps.regen_pr.outputs.pull-request-number
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SDK_REPO: ${{ matrix.sdk_repo }}
           PR_NUMBER: ${{ steps.regen_pr.outputs.pull-request-number }}
         run: |
-          if gh pr merge "${PR_NUMBER}" --repo "${SDK_REPO}" --auto --squash; then
-            echo "Auto-merge queued for ${SDK_REPO}#${PR_NUMBER}."
-          else
-            echo "::warning::Could not queue auto-merge for ${SDK_REPO}#${PR_NUMBER}. Check that 'Allow auto-merge' is enabled in that repository's settings."
+          pr="${SDK_REPO}#${PR_NUMBER}"
+          if ! status=$(gh pr view "${PR_NUMBER}" --repo "${SDK_REPO}" \
+              --json state,autoMergeRequest \
+              --jq '.state + " " + (.autoMergeRequest != null | tostring)'); then
+            echo "::error title=Auto-merge not queued::Could not read ${pr} to queue auto-merge."
+            exit 1
           fi
+          read -r state queued <<< "${status}"
+          if [ "${state}" = "MERGED" ]; then
+            echo "${pr} is already merged."
+            exit 0
+          fi
+          if [ "${queued}" = "true" ]; then
+            echo "Auto-merge is already queued for ${pr}."
+            exit 0
+          fi
+          if ! gh pr merge "${PR_NUMBER}" --repo "${SDK_REPO}" --auto --squash; then
+            echo "::error title=Auto-merge not queued::Could not queue auto-merge for ${pr}. The regeneration PR stays open until someone merges it. Check that 'Allow auto-merge' is enabled in ${SDK_REPO}'s settings and that the codegen App can merge pull requests there."
+            exit 1
+          fi
+          echo "Auto-merge queued for ${pr}."

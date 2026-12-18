@@ -1,5 +1,3 @@
-"""Apply the API keys config.yml declares."""
-
 import uuid
 from collections.abc import Callable, Collection
 from typing import Any
@@ -7,6 +5,7 @@ from typing import Any
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.exceptions.api_keys_exceptions import DeclaredKeySecretInUseError
+from gateway.models.api_keys import APIKey
 from gateway.repositories.api_keys import ApiKeyRepository
 
 
@@ -21,17 +20,8 @@ async def apply_declared_key(
     workspace_id: uuid.UUID,
     fingerprint: Callable[[str], str],
 ) -> tuple[str, bool]:
-    """Create the key ``config_name`` or write the declared values over it, and return its id.
-
-    Returns whether anything was written too. A key config.yml already wrote this
-    same entry over (its ``declared_digest``) is left as it is, so a change made
-    through the API since, such as deactivating it, survives the start.
-
-    The key is found by its config name, or else adopted by its secret, which is
-    how a key minted through the API comes under config.yml with its id, its end
-    users and its ceiling intact. A new key goes in the deployment's default
-    workspace; an existing one stays in its own. ``owner`` is the id of the
-    user the key bills to.
+    """An entry whose ``declared_digest`` matches is left alone, so a change made through the API
+    survives a restart.
     """
     secret = spec.secret.get_secret_value()
     key_hash = hash_key(secret)
@@ -85,3 +75,10 @@ async def apply_declared_key(
         }
     key = await keys.update(key, changes)
     return key.id, True
+
+
+async def declared_key_to_write(keys: ApiKeyRepository, config_name: str, spec: ApiKeyConfig) -> APIKey | None:
+    key = await keys.get_by_config_name(config_name)
+    if key is not None:
+        return None if key.declared_digest == spec.declaration_digest() else key
+    return await keys.get_by_hash(hash_key(spec.secret.get_secret_value()))

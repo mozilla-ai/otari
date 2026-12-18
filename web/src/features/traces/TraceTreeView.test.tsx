@@ -196,3 +196,21 @@ describe("TraceTreeView arrivals", () => {
     expect(arriving("turn-1")).toBe(false)
   })
 })
+
+describe("TraceTreeView private requests", () => {
+  it("marks a request served in a TEE, in the tree and in search results", () => {
+    const observations = [{ ...obs("deepseek"), isPrivate: true }, obs("gemma")]
+    const { rerender } = render(<Tree value={trace(observations)} />)
+
+    const privateRow = screen.getByRole("button", {
+      name: /^Span, deepseek, TEE,/,
+    })
+    expect(privateRow).toHaveTextContent("TEE")
+    expect(rowOf("gemma")).not.toHaveTextContent("TEE")
+
+    rerender(<Tree value={trace(observations)} query="deepseek" />)
+    expect(
+      screen.getByRole("button", { name: /^Span, deepseek, TEE,/ }),
+    ).toHaveTextContent("TEE")
+  })
+})

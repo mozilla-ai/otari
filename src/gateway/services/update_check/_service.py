@@ -1,5 +1,3 @@
-"""Whether this deployment checks for new releases, sending a check when one is due, and what the last one heard."""
-
 import asyncio
 import os
 import random
@@ -31,8 +29,8 @@ from gateway.services.update_check._schedule import (
 )
 from gateway.version import __version__
 
-# How long a claimed check holds the row. Longer than a check takes, so a replica
-# that dies mid-check leaves the row to be claimed again after it.
+# CLAIM_HOLD is longer than a check takes, so a replica that dies mid-check leaves the row to be
+# claimed again.
 CLAIM_HOLD = timedelta(minutes=10)
 POLL_SECONDS = 60.0
 
@@ -40,11 +38,7 @@ SendCheck = Callable[[str, str, uuid.UUID], Awaitable[UpdateCheckReply]]
 
 
 def preset(config: UpdateCheckSettings) -> tuple[bool, PresetSource] | None:
-    """The answer the deployment's own configuration gives and the setting that gave it, or None to ask an operator.
-
-    ``DO_NOT_TRACK`` (https://consoledonottrack.com) and ``CI`` answer no, unless ``update_check`` says otherwise,
-    so a CI run and an operator who opts out of every tool at once are neither asked nor counted.
-    """
+    """``DO_NOT_TRACK`` and ``CI`` answer no unless ``update_check`` says otherwise."""
     if config.update_check is not None:
         # The environment beats config.yml, so a set variable is the one that answered.
         return config.update_check, "OTARI_UPDATE_CHECK" if "OTARI_UPDATE_CHECK" in os.environ else "update_check"
@@ -56,7 +50,6 @@ def preset(config: UpdateCheckSettings) -> tuple[bool, PresetSource] | None:
 
 
 def preset_answer(config: UpdateCheckSettings) -> bool | None:
-    """The answer the deployment's own configuration gives, or None when an operator is to be asked."""
     answer = preset(config)
     return None if answer is None else answer[0]
 
@@ -66,8 +59,6 @@ async def _send(url: str, version: str, install_id: uuid.UUID) -> UpdateCheckRep
 
 
 class UpdateCheckService:
-    """Reads and records the operator's answer, and sends the daily check when it is on."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -120,7 +111,6 @@ class UpdateCheckService:
             return self._status(await self._state.get_or_create())
 
     async def answer(self, body: UpdateCheckAnswer) -> UpdateCheckStatus:
-        """Record an operator's answer. A yes is checked within a poll. Refused when the configuration answers."""
         if preset_answer(self._config) is not None:
             raise UpdateCheckSetInConfigError
         async with self._uow:
@@ -129,10 +119,8 @@ class UpdateCheckService:
             return self._status(row)
 
     async def check_if_due(self) -> bool:
-        """Claim a due check and send it, returning whether one was sent.
-
-        Nothing is sent unless the check is on, and never from a development build.
-        The request runs outside any transaction.
+        """Nothing is sent unless the check is on, or from a development build; the request runs
+        outside any transaction.
         """
         if self._release is None:
             return False
@@ -143,8 +131,6 @@ class UpdateCheckService:
                 return False
             install_id, seed = row.install_id, row.schedule_seed
             if row.next_check_at is None:
-                # Turned on by configuration rather than by an answer, so no check is due yet:
-                # the first one waits for the install's time of day like every later one.
                 await self._state.schedule_if_unset(next_daily_check(seed, now))
                 return False
             if await self._state.claim_due_check(now, now + CLAIM_HOLD) is None:
@@ -177,7 +163,6 @@ class UpdateCheckService:
 
     @staticmethod
     async def poll(build: Callable[[UnitOfWork], "UpdateCheckService"], interval: float = POLL_SECONDS) -> None:
-        """Poll for a due check forever, as every replica does. Errors are logged and retried; cancelled at shutdown."""
         while True:
             await asyncio.sleep(interval)
             try:
@@ -188,7 +173,8 @@ class UpdateCheckService:
             except DATABASE_ERRORS as exc:
                 logger.warning("Update check poll failed: %s; retrying in %ss", describe_database_error(exc), interval)
             except Exception as exc:
-                # The class only: an error a rolled-back unit of work raises chains the database error, and its row.
+                # Log the class only: an error from a rolled-back unit of work chains the database
+                # error and its row.
                 logger.warning("Update check poll failed (%s); retrying in %ss", type(exc).__name__, interval)
 
     def _log_news(self, reply: UpdateCheckReply) -> None:

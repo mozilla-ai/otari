@@ -84,7 +84,7 @@ The routing policies let you control how requests are routed across models and p
 2. Open **Routing**.
 3. Click **Create policy**.
 4. Choose the routing strategy:
-   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we’ll be testing in this guide.
+   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we'll be testing in this guide.
    * **Split traffic**: Distribute requests across multiple models based on the percentage weights you define.
    * **Spill over at rate limits**: Move to the next model when one hits its rate limit.
    * **Tier down on budget**: Automatically switch to a cheaper model when spending reaches a defined threshold, such as 80% of your budget.
@@ -140,7 +140,7 @@ The response's `Otari-Model` header names the model that answered, and `Otari-Fa
 
 ## Why this matters in practice
 
-Multi-provider routing is not just a nice-to-have abstraction. It changes how you operate AI in production.
+Multi-provider routing changes how you operate AI in production.
 
 * You stop hardcoding provider choices into application logic.
 * You can swap providers without rewriting every caller.
@@ -167,8 +167,8 @@ When you're done, remove the `fallback-test` key. If the workspace was pinned to
 **Routing** lists each policy with its main model, its backups in order, and who
 it applies to. A policy's **Test** section shows the models a request would try,
 in order, and any left out with the reason, without sending one; see
-[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists every model your
-organization sent requests to in the last 30 days, most requested first, by
+[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists models from the
+requests you can see in the last 30 days, most requested first, by
 catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row shows:
 
 - its request count;
@@ -179,9 +179,9 @@ catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row show
 
 That order is a baseline: automatic routing can reorder it per request, and a
 key's allow-list or a missing credential can leave a provider out. A row whose
-requests named a provider or a policy opens on the API keys that sent them. An
-owner or admin sees every workspace in the organization; anyone else, the
-workspaces they belong to.
+requests named a provider or a policy opens on the API keys that sent them. The
+[key names and request counts](review-usage-and-requests.md#requests) cover
+your own requests and all requests in workspaces you manage.
 
 ## A good first production pattern
 

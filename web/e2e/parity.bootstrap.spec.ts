@@ -31,6 +31,7 @@ test("the deployment bootstrap is served unauthenticated", async ({
       "organizations",
       "playground",
       "pricing",
+      "receipts",
       "routing",
       "settings",
       "subagent_savings",
@@ -60,12 +61,12 @@ test("the deployment bootstrap is served unauthenticated", async ({
     // stored row an operator sets to freeze them during a redeploy, and
     // nothing in this environment sets it.
     maintenance_mode: false,
-    // No public_base_url in this e2e environment, so the gateway can derive no
-    // WebAuthn relying-party ID and the account page offers no passkey form.
-    // Distinct from `passkey` in sign_in_methods above, which additionally
-    // needs a registered passkey; see docs/access-control.md.
+    // public_base_url is set in e2e/otari.yml, which mail needs, so the gateway
+    // derives a WebAuthn relying-party ID from its host. Distinct from `passkey`
+    // in sign_in_methods above, which additionally needs a registered passkey;
+    // see docs/access-control.md.
     passkeys_enabled: true,
-    passkeys_ready: false,
+    passkeys_ready: true,
     // organization_oidc_enabled keeps its default here, so an organization may configure its
     // own OIDC connection and the sign-in screen offers a company row. Off,
     // the two SSO route groups are not mounted and organization_sso leaves the
@@ -78,9 +79,10 @@ test("the deployment bootstrap is served unauthenticated", async ({
     platform_connect: true,
     // On in e2e/otari.yml, for the workload identity spec.
     federation_member_rules: true,
-    // No SMTP configured in this e2e environment, so invitations are
-    // creatable but not emailed; see docs/configuration.md#mail.
-    mail: "none",
+    // Pointed at the mail sink in e2e/otari.yml, because an invitation proves
+    // its address by reaching that mailbox and invitations are the only way a
+    // second account reaches this deployment; see docs/configuration.md#mail.
+    mail: "delivers",
     // The catalog stays behind the sign-in screen unless an operator opens it
     // with public_catalog; see docs/configuration.md#a-public-catalog.
     public_catalog: false,
@@ -88,6 +90,9 @@ test("the deployment bootstrap is served unauthenticated", async ({
     // force anyway: signup sends a verification link, so a deployment that
     // cannot send one registers nobody.
     open_signup: false,
+    // Empty by default, so no signup screen offers the IP consent box; see
+    // docs/configuration.md#ip-consent.
+    ip_consent_providers: [],
   })
 })
 
