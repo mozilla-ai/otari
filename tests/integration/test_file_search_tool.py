@@ -1514,3 +1514,28 @@ def test_many_openai_declarations_are_looked_up_in_one_query(
     assert "declare it once" in response.text
     assert not sent
     assert len(lookups) == 1
+
+
+def test_too_many_store_ids_across_declarations_are_refused_before_any_lookup(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookups: list[int] = []
+    real = VectorStoreService.reachable_store_ids
+
+    async def counted(self: VectorStoreService, caller: Any, store_ids: Any) -> dict[str, bool]:
+        lookups.append(len(store_ids))
+        return await real(self, caller, store_ids)
+
+    monkeypatch.setattr(VectorStoreService, "reachable_store_ids", counted)
+    body = _body(store_id)
+    # Eleven declarations of 100 distinct ids each: each fits, together they pass the request's limit.
+    body["tools"] = [
+        {"type": "file_search", "vector_store_ids": [f"vs_{n}_{i}" for i in range(100)]} for n in range(11)
+    ]
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert "at most 1000" in response.text
+    assert not sent
+    assert lookups == []

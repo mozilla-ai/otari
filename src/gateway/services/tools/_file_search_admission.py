@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 # What a key needs to search: the stores, the files' text the model reads, and the query's embedding.
 _SCOPES = (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
 _RESPONSES_ONLY = "otari_file_search runs on the Responses API only, for now."
+# The most distinct ids one request's OpenAI file_search declarations are looked up by, in one query.
+MAX_LOOKUP_IDS_PER_REQUEST = 1_000
 _KEY_REQUIRED = "File search needs an API key: a vector store belongs to the workspace of the key that searches it."
 
 
@@ -146,6 +148,11 @@ async def _openai_declarations_left_alone(tools: list[dict[str, Any]], port: Fil
     """
     declared = [(entry, listed_store_ids(entry)) for entry in tools if declares_openai_file_search(entry)]
     named = list(dict.fromkeys(store_id for _, ids in declared for store_id in ids or ()))
+    if port is not None and len(named) > MAX_LOOKUP_IDS_PER_REQUEST:
+        raise FileSearchDeclarationError(
+            f"the file_search tools name {len(named)} vector stores together; a request may name at most "
+            f"{MAX_LOOKUP_IDS_PER_REQUEST}"
+        )
     # One lookup for every declaration, however many the request makes.
     workspace = frozenset() if port is None or not named else await port.owned(named)
     left: set[int] = set()
