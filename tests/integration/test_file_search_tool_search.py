@@ -595,3 +595,39 @@ def test_a_session_that_fails_to_close_keeps_what_the_stores_found(
     (text,) = _outputs(sent)
     assert _SENTENCE in text
     assert _search_item(response)["status"] == "completed"
+
+
+def test_usage_totals_count_the_embedding_as_main_counts_a_side_call_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    # As a vision describe row: its own row, counted as a request in the totals, its cost in the cost.
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 1.0,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    test_db.expire_all()
+    rows = test_db.execute(select(UsageLog)).scalars().all()
+    (embedding,) = [row for row in rows if row.endpoint == FILE_SEARCH_EMBEDDING_ENDPOINT]
+    assert embedding.cost is not None and embedding.cost > 0
+    totals = client.get(f"{API_ROOT}/usage/summary", headers=master_key_header).json()["totals"]
+    assert totals["request_count"] == len(rows) == 2
+    assert totals["error_count"] == 0
+    assert totals["cost"] == pytest.approx(float(sum(row.cost or 0 for row in rows)))
