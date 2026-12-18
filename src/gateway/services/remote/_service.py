@@ -282,8 +282,8 @@ class RemoteSessionService:
             if isinstance(command, MessageCommand):
                 if state in _ENDED:
                     raise RemoteCommandRefusedError(f"the session is {state}")
-                busy = await self._repos.commands.has_pending_message(
-                    session_id, claimed_since=self._clock() - CLAIM_LEASE
+                busy = await self._repos.commands.has_pending(
+                    session_id, RunnerCommandKind.MESSAGE, claimed_since=self._clock() - CLAIM_LEASE
                 )
                 if state not in _IDLE or busy:
                     raise RemoteSessionBusyError()
@@ -306,6 +306,13 @@ class RemoteSessionService:
                 holds_calls = agent is not None and agent.capabilities.approvals
                 if command.mode != RemoteSessionMode.AUTO and not holds_calls:
                     raise RemoteCommandRefusedError(f"{session.agent} cannot hold a tool call")
+            elif command.kind == RemoteCommandKind.REVIEW:
+                if state in _ENDED:
+                    raise RemoteCommandRefusedError(f"the session is {state}")
+                if await self._repos.commands.has_pending(
+                    session_id, RunnerCommandKind.REVIEW, claimed_since=self._clock() - CLAIM_LEASE
+                ):
+                    raise RemoteCommandRefusedError("a review of this session is already on its way")
             queued = await self._repos.commands.add(
                 session_id=session_id,
                 command_id=command.command_id,

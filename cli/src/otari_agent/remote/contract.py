@@ -23,6 +23,7 @@ AGENT_MESSAGE_DELTA = "agent.message.delta"
 AGENT_MESSAGE = "agent.message"
 TOOL_STARTED = "tool.started"
 TOOL_COMPLETED = "tool.completed"
+WORKSPACE_REVIEWED = "workspace.reviewed"
 
 RUNNER_EVENT_TYPES = frozenset(
     {
@@ -40,6 +41,7 @@ RUNNER_EVENT_TYPES = frozenset(
         AGENT_MESSAGE,
         TOOL_STARTED,
         TOOL_COMPLETED,
+        WORKSPACE_REVIEWED,
     }
 )
 TURN_ENDS = frozenset({TURN_COMPLETED, TURN_INTERRUPTED, TURN_FAILED})

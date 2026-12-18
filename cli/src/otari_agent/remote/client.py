@@ -141,6 +141,8 @@ class Transcript:
         self.state = "created"
         self.waiting: set[str] = set()
         self.approval: str | None = None
+        self.reviews: set[str] = set()
+        self.reviewing: set[str] = set()
 
     @property
     def running(self) -> bool:
@@ -206,6 +208,39 @@ class Transcript:
         elif kind == "session.runner_lost":
             self.state = "unknown"
             self.note("the runner stopped reporting")
+        elif kind == contract.WORKSPACE_REVIEWED:
+            self._review(payload)
+
+    def _review(self, payload: dict[str, Any]) -> None:
+        """Shows the files and the diff of a review this client asked for, and a line for any other."""
+        self.reviewing.discard(payload.get("command_id", ""))
+        if payload.get("error"):
+            self.note(f"the review failed: {payload['error']}")
+            return
+        files = payload.get("files") or []
+        count = len(files) + payload.get("more_files", 0)
+        branch = plain(payload.get("branch") or "")
+        where = f" on {branch}" if branch else ""
+        at = f" at {payload['head'][:12]}" if payload.get("head") else ""
+        if not count:
+            self.note(f"review: no changes{where}{at}")
+            return
+        changed = f"review: {_files(count)} changed{where}{at}"
+        if payload.get("command_id") not in self.reviews:
+            self.note(f"{changed}. /review shows them")
+            return
+        self.note(changed)
+        for file in files:
+            counts = "" if file.get("insertions") is None else f" +{file['insertions']} -{file['deletions']}"
+            moved = f"{plain(file['previous_path'])} -> " if file.get("previous_path") else ""
+            self._line(f"  {_LETTERS.get(file['status'], '?')} {moved}{plain(file['path'])}{counts}")
+        if payload.get("more_files"):
+            more = payload["more_files"]
+            self.note(f"and {more} more {'file' if more == 1 else 'files'}")
+        for line in str(payload.get("diff") or "").splitlines():
+            self._line(plain(line))
+        if payload.get("diff_truncated"):
+            self.note("the diff stops here: it is longer than a review carries")
 
     def _line(self, text: str) -> None:
         self._echo(text)
@@ -219,6 +254,21 @@ class Transcript:
             self._mid_line = False
 
 
+def _files(count: int) -> str:
+    return "1 file" if count == 1 else f"{count} files"
+
+
+_LETTERS = {
+    "modified": "M",
+    "added": "A",
+    "deleted": "D",
+    "renamed": "R",
+    "copied": "C",
+    "type_changed": "T",
+    "conflicted": "U",
+    "untracked": "?",
+}
+
 _OUTCOMES = {
     contract.APPROVED: "approved",
     contract.DENIED: "denied",
@@ -227,7 +277,8 @@ _OUTCOMES = {
 
 HELP = (
     "Type a message and press Enter. /approve or /deny answers a tool call that waits,"
-    " /mode approval|plan|auto sets what may run without asking, /interrupt stops a turn,"
+    " /mode approval|plan|auto sets what may run without asking, /review shows what changed in the project,"
+    " /interrupt stops a turn,"
     " /close ends the session, /detach leaves it running."
 )
 
@@ -255,7 +306,7 @@ async def attach(
     async def watch() -> None:
         async for event in client.follow(session_id):
             transcript.show(event)
-            if transcript.ended or not (transcript.running or transcript.waiting or closing):
+            if transcript.ended or not (transcript.running or transcript.waiting or transcript.reviewing or closing):
                 settled.set()
             else:
                 settled.clear()
@@ -267,6 +318,9 @@ async def attach(
             receipt = await client.command(session_id, kind, text, **fields)
         except ClientError as exc:
             transcript.note(str(exc))
+            transcript.reviewing.discard(fields.get("command_id", ""))
+            if not (transcript.running or transcript.waiting or transcript.reviewing or closing):
+                settled.set()
             return
         if kind == "message" and not transcript.ended:
             transcript.waiting.add(receipt["command_id"])
@@ -294,6 +348,12 @@ async def attach(
                 transcript.note(HELP)
             elif line == "/interrupt":
                 await send("interrupt")
+            elif line == "/review":
+                review_id = contract.new_id("cmd")
+                transcript.reviews.add(review_id)
+                transcript.reviewing.add(review_id)
+                settled.clear()
+                await send("review", command_id=review_id)
             elif line in ("/approve", "/deny"):
                 if transcript.approval is None:
                     transcript.note("no tool call is waiting for a decision")

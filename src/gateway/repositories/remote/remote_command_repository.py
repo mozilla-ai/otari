@@ -50,13 +50,13 @@ class RemoteCommandRepository(BaseRepository[RemoteCommand, Never, Never]):
         await self.db.flush()
         return command
 
-    async def has_pending_message(self, session_id: str, *, claimed_since: datetime) -> bool:
-        """A message the runner claimed before ``claimed_since`` and never answered no longer counts."""
+    async def has_pending(self, session_id: str, kind: RunnerCommandKind, *, claimed_since: datetime) -> bool:
+        """A command the runner claimed before ``claimed_since`` and never answered no longer counts."""
         found = await self.db.scalar(
             select(RemoteCommand.command_id)
             .where(
                 RemoteCommand.session_id == session_id,
-                RemoteCommand.kind == RunnerCommandKind.MESSAGE,
+                RemoteCommand.kind == kind,
                 or_(
                     RemoteCommand.status == RemoteCommandStatus.QUEUED,
                     (RemoteCommand.status == RemoteCommandStatus.CLAIMED) & (RemoteCommand.claimed_at >= claimed_since),

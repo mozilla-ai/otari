@@ -138,13 +138,14 @@ async def send_remote_command(
     user_id: RemoteClientUser,
     remote: RemoteSessionServiceDep,
 ) -> RemoteCommandReceipt:
-    """Queue a message, an interrupt, a close, a decision on a waiting tool call, or a mode switch for
-    the session's runner.
+    """Queue a message, an interrupt, a close, a decision on a waiting tool call, a mode switch, or a
+    review of the project's changes for the session's runner.
 
     A message is refused with 409 while a turn is running or queued, and an interrupt while none
     is. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and
-    each approval takes one decision. Sending the same `command_id` again returns the first
-    command's receipt.
+    each approval takes one decision. A `review` is refused with 409 while another is on its way;
+    its answer arrives as a `workspace.reviewed` event. Sending the same `command_id` again returns
+    the first command's receipt.
     """
     return await remote.send_command(user_id, session_id, command)
 

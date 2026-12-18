@@ -7346,13 +7346,14 @@ export interface paths {
         put?: never;
         /**
          * Send Remote Command
-         * @description Queue a message, an interrupt, a close, a decision on a waiting tool call, or a mode switch for
-         *     the session's runner.
+         * @description Queue a message, an interrupt, a close, a decision on a waiting tool call, a mode switch, or a
+         *     review of the project's changes for the session's runner.
          *
          *     A message is refused with 409 while a turn is running or queued, and an interrupt while none
          *     is. An `approve` or `deny` is refused with 409 unless its approval is waiting and unexpired, and
-         *     each approval takes one decision. Sending the same `command_id` again returns the first
-         *     command's receipt.
+         *     each approval takes one decision. A `review` is refused with 409 while another is on its way;
+         *     its answer arrives as a `workspace.reviewed` event. Sending the same `command_id` again returns
+         *     the first command's receipt.
          */
         post: operations["remote-send_remote_command"];
         delete?: never;
@@ -23567,7 +23568,7 @@ export interface components {
         /** RemoteEventPage */
         RemoteEventPage: {
             /** Events */
-            events: (components["schemas"]["SessionCreated"] | components["schemas"]["SessionReady"] | components["schemas"]["SessionRunnerLost"] | components["schemas"]["SessionFailed"] | components["schemas"]["SessionClosed"] | components["schemas"]["SessionModeChanged"] | components["schemas"]["TurnStarted"] | components["schemas"]["TurnCompleted"] | components["schemas"]["TurnInterrupted"] | components["schemas"]["TurnFailed"] | components["schemas"]["ApprovalRequested"] | components["schemas"]["ApprovalResolved"] | components["schemas"]["AgentMessageDelta"] | components["schemas"]["AgentMessage"] | components["schemas"]["ToolStarted"] | components["schemas"]["ToolCompleted"])[];
+            events: (components["schemas"]["SessionCreated"] | components["schemas"]["SessionReady"] | components["schemas"]["SessionRunnerLost"] | components["schemas"]["SessionFailed"] | components["schemas"]["SessionClosed"] | components["schemas"]["SessionModeChanged"] | components["schemas"]["TurnStarted"] | components["schemas"]["TurnCompleted"] | components["schemas"]["TurnInterrupted"] | components["schemas"]["TurnFailed"] | components["schemas"]["ApprovalRequested"] | components["schemas"]["ApprovalResolved"] | components["schemas"]["AgentMessageDelta"] | components["schemas"]["AgentMessage"] | components["schemas"]["ToolStarted"] | components["schemas"]["ToolCompleted"] | components["schemas"]["WorkspaceReviewed"])[];
             /**
              * Last Sequence
              * @description The session's latest sequence when this page was read.
@@ -23578,7 +23579,7 @@ export interface components {
          * RemoteEventType
          * @enum {string}
          */
-        RemoteEventType: "session.created" | "session.ready" | "session.runner_lost" | "session.failed" | "session.closed" | "session.mode_changed" | "turn.started" | "turn.completed" | "turn.interrupted" | "turn.failed" | "approval.requested" | "approval.resolved" | "agent.message.delta" | "agent.message" | "tool.started" | "tool.completed";
+        RemoteEventType: "session.created" | "session.ready" | "session.runner_lost" | "session.failed" | "session.closed" | "session.mode_changed" | "turn.started" | "turn.completed" | "turn.interrupted" | "turn.failed" | "approval.requested" | "approval.resolved" | "agent.message.delta" | "agent.message" | "tool.started" | "tool.completed" | "workspace.reviewed";
         /** RemoteRunnerPublic */
         RemoteRunnerPublic: {
             /** Agents */
@@ -24023,6 +24024,48 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ReviewCommand
+         * @description Asks the runner for the project's Git status and diff, which arrive as ``workspace.reviewed``.
+         *     Refused while another review of the session is on its way.
+         */
+        ReviewCommand: {
+            /**
+             * Command Id
+             * @description Chosen by the client. Sending the same id again returns the first result instead of a new turn.
+             */
+            command_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "review";
+        };
+        /** ReviewedFile */
+        ReviewedFile: {
+            /** Deletions */
+            deletions?: number | null;
+            /**
+             * Insertions
+             * @description Unset for a binary or untracked file.
+             */
+            insertions?: number | null;
+            /**
+             * Path
+             * @description From the project's directory.
+             */
+            path: string;
+            /**
+             * Previous Path
+             * @description Where a renamed or copied file came from.
+             */
+            previous_path?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "modified" | "added" | "deleted" | "renamed" | "copied" | "type_changed" | "conflicted" | "untracked";
+        };
+        /**
          * RotateMasterKeyRequest
          * @description The proof a session-authenticated master-key rotation has to supply.
          *
@@ -24113,7 +24156,7 @@ export interface components {
          *     when a session is created.
          * @enum {string}
          */
-        RunnerCommandKind: "start" | "message" | "interrupt" | "close" | "approve" | "deny" | "set_mode";
+        RunnerCommandKind: "start" | "message" | "interrupt" | "close" | "approve" | "deny" | "set_mode" | "review";
         /**
          * RunnerEvent
          * @description An event as a runner reports it: the gateway gives it its session and sequence, then checks the
@@ -29496,6 +29539,80 @@ export interface components {
             trace_content_tool_output: boolean;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /** WorkspaceReviewed */
+        WorkspaceReviewed: {
+            /**
+             * Event Id
+             * @description Chosen by whoever emits the event; a resent event keeps its id.
+             */
+            event_id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            payload: components["schemas"]["WorkspaceReviewedPayload"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sequence
+             * @description Gapless and increasing within a session; the replay cursor.
+             */
+            sequence: number;
+            /** Session Id */
+            session_id: string;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "workspace.reviewed";
+        };
+        /**
+         * WorkspaceReviewedPayload
+         * @description The project's Git status and its diff against ``HEAD``, as the runner read them. The paths
+         *     and the diff are the project's content, as untrusted as agent text.
+         */
+        WorkspaceReviewedPayload: {
+            /** Branch */
+            branch?: string | null;
+            /**
+             * Command Id
+             * @description The ``review`` command this answers.
+             */
+            command_id: string;
+            /**
+             * Diff
+             * @description Unified, without untracked files.
+             * @default
+             */
+            diff: string;
+            /**
+             * Diff Truncated
+             * @default false
+             */
+            diff_truncated: boolean;
+            /**
+             * Error
+             * @description Why the runner could not read the changes, such as ``not_a_repository``.
+             */
+            error?: string | null;
+            /** Files */
+            files?: components["schemas"]["ReviewedFile"][];
+            /** Head */
+            head?: string | null;
+            /**
+             * More Files
+             * @description Changed files left out of ``files``.
+             * @default 0
+             */
+            more_files: number;
         };
         /** WorkspaceUpdate */
         WorkspaceUpdate: {
@@ -42135,7 +42252,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MessageCommand"] | components["schemas"]["InterruptCommand"] | components["schemas"]["CloseCommand"] | components["schemas"]["ApproveCommand"] | components["schemas"]["DenyCommand"] | components["schemas"]["SetModeCommand"];
+                "application/json": components["schemas"]["MessageCommand"] | components["schemas"]["InterruptCommand"] | components["schemas"]["CloseCommand"] | components["schemas"]["ApproveCommand"] | components["schemas"]["DenyCommand"] | components["schemas"]["SetModeCommand"] | components["schemas"]["ReviewCommand"];
             };
         };
         responses: {

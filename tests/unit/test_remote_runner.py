@@ -7,6 +7,7 @@ runner cannot import.
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -220,6 +221,39 @@ async def test_switching_mode_answers_a_waiting_call_as_the_new_mode_would(
     assert recorder.types[3:5] == ["session.mode_changed", "approval.resolved"]
     assert recorder.events[3]["payload"] == {"mode": mode}
     assert recorder.events[4]["payload"]["outcome"] == outcome
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_review_reports_the_projects_changes_without_moving_the_session(project: Project) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=project.path, check=True)
+    (project.path / "plan.md").write_text("draft\n")
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    await runner.review("rs_test", command_id="cmd_review_0001")
+
+    assert recorder.types == ["session.ready", "workspace.reviewed"]
+    reviewed = recorder.events[1]["payload"]
+    assert reviewed["command_id"] == "cmd_review_0001"
+    assert reviewed["files"] == [{"path": "plan.md", "status": "untracked"}]
+    assert recorder.replay() is RemoteSessionState.READY
+    await runner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_review_outside_git_reports_why_and_fails_its_command(project: Project) -> None:
+    recorder = _Recorder()
+    runner = _runner(project, recorder)
+    await runner.create_session("rs_test", project_id="demo", agent="fake", model=None)
+
+    with pytest.raises(RunnerError) as refused:
+        await runner.review("rs_test", command_id="cmd_review_0001")
+
+    assert refused.value.code == "not_a_repository"
+    assert recorder.events[-1]["payload"] == {"command_id": "cmd_review_0001", "error": "not_a_repository"}
     assert recorder.replay() is RemoteSessionState.READY
     await runner.shutdown()
 

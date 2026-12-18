@@ -3,6 +3,7 @@
 import asyncio
 import functools
 import json
+import subprocess
 import threading
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -279,6 +280,50 @@ def test_interrupt_and_close_follow_the_session_state(client: TestClient, member
     assert [command["kind"] for command in _poll(client, alice, runner_id)] == ["message", "interrupt", "close"]
 
 
+def test_a_review_is_queued_once_and_one_at_a_time(client: TestClient, member: Callable[[str], Member]) -> None:
+    alice = member("alice@example.com")
+    runner_id, session_id = _ready(client, alice)
+    commands = f"{REMOTE}/sessions/{session_id}/commands"
+
+    first = client.post(commands, json={"command_id": "cmd_review01", "kind": "review"}, headers=alice.control)
+    again = client.post(commands, json={"command_id": "cmd_review01", "kind": "review"}, headers=alice.control)
+    second = client.post(commands, json={"command_id": "cmd_review02", "kind": "review"}, headers=alice.control)
+    assert first.status_code == 202, first.text
+    assert again.json() == first.json()
+    assert (second.status_code, second.json()["code"]) == (409, "remote_command_refused")
+
+    [review] = _poll(client, alice, runner_id)
+    assert review["kind"] == "review"
+    invalid = {"command_id": "cmd_review01", "head": "not-a-commit"}
+    assert (
+        _report(client, alice, runner_id, session_id, _event("evt_bad", "workspace.reviewed", invalid)).status_code
+        == 422
+    )
+    reviewed = {
+        "command_id": "cmd_review01",
+        "branch": "main",
+        "files": [{"path": "app.py", "status": "modified", "insertions": 1, "deletions": 0}],
+        "diff": "+x = 2\n",
+    }
+    assert (
+        _report(client, alice, runner_id, session_id, _event("evt_rev", "workspace.reviewed", reviewed)).status_code
+        == 200
+    )
+    assert _ack(client, alice, runner_id, review).json()["status"] == "done"
+
+    page = client.get(f"{REMOTE}/sessions/{session_id}/events", params={"after": 2}, headers=alice.control).json()
+    assert [event["type"] for event in page["events"]] == ["workspace.reviewed"]
+    assert page["events"][0]["payload"]["files"][0]["path"] == "app.py"
+    assert client.get(f"{REMOTE}/sessions/{session_id}", headers=alice.control).json()["state"] == "ready"
+    next_review = client.post(commands, json={"command_id": "cmd_review02", "kind": "review"}, headers=alice.control)
+    assert next_review.status_code == 202
+
+    client.post(commands, json={"command_id": "cmd_close001", "kind": "close"}, headers=alice.control)
+    _report(client, alice, runner_id, session_id, _event("evt_closed", "session.closed", {}))
+    closed = client.post(commands, json={"command_id": "cmd_review03", "kind": "review"}, headers=alice.control)
+    assert (closed.status_code, closed.json()["code"]) == (409, "remote_command_refused")
+
+
 def test_a_runner_answers_each_claimed_command_once(client: TestClient, member: Callable[[str], Member]) -> None:
     alice = member("alice@example.com")
     runner_id, session_id = _ready(client, alice)
@@ -504,6 +549,8 @@ async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
     monkeypatch.setattr(remote_service, "STREAM_MAX_S", 0.5)
     carol = member("carol@example.com")
     link = runner_link(client, carol, tmp_path, ThroughTestClient(client))
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path / "work", check=True)
+    (tmp_path / "work" / "plan.md").write_text("draft\n")
     serving = asyncio.create_task(link.run())
     async with asyncio.timeout(15):
         while link.runner_id is None:
@@ -520,6 +567,7 @@ async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
 
     async def typed() -> Any:
         yield "hello there\n"
+        yield "/review\n"
         yield "change: rm -rf build\n"
         async with asyncio.timeout(15):
             while transcript.approval is None:
@@ -532,8 +580,10 @@ async def test_otari_remote_drives_a_session_on_a_runner_through_the_gateway(
     await asyncio.wait_for(attach(terminal, session["id"], typed(), transcript), 30)
 
     screen = "".join(shown)
-    assert screen.startswith(f"[session {session['id']}: fake in prj_otari, approval mode]\n[ready]\n> hello there\n")
-    assert "You said: hello there\n" in screen
+    assert screen.startswith(f"[session {session['id']}: fake in prj_otari, approval mode]\n[ready]\n")
+    assert "> hello there\nYou said: hello there\n" in screen
+    assert "[review: 1 file changed on " in screen
+    assert "]\n  ? plan.md\n" in screen
     assert "[bash wants to run: rm -rf build. /approve or /deny]\n" in screen
     assert "[approved]\n[bash rm -rf build]\n" in screen
     assert "You said: change: rm -rf build\n" in screen

@@ -103,6 +103,7 @@ def test_every_open_state_can_be_closed() -> None:
         (RemoteSessionState.READY, RemoteEventType.SESSION_READY),
         (RemoteSessionState.FAILED, RemoteEventType.SESSION_READY),
         (RemoteSessionState.FAILED, RemoteEventType.SESSION_MODE_CHANGED),
+        (RemoteSessionState.CLOSED, RemoteEventType.WORKSPACE_REVIEWED),
     ],
 )
 def test_refused_transitions(state: RemoteSessionState, event: RemoteEventType) -> None:
@@ -121,9 +122,10 @@ def test_turn_output_keeps_the_state_and_arrives_only_during_a_turn(event: Remot
             next_session_state(state, event)
 
 
-def test_a_mode_change_keeps_the_state_of_any_open_session() -> None:
+@pytest.mark.parametrize("event", [RemoteEventType.SESSION_MODE_CHANGED, RemoteEventType.WORKSPACE_REVIEWED])
+def test_a_mode_change_or_a_review_keeps_the_state_of_any_open_session(event: RemoteEventType) -> None:
     for state in set(RemoteSessionState) - {RemoteSessionState.FAILED, RemoteSessionState.CLOSED}:
-        assert next_session_state(state, RemoteEventType.SESSION_MODE_CHANGED) is state
+        assert next_session_state(state, event) is state
 
 
 def test_a_runner_back_from_a_loss_can_report_how_its_approval_ended() -> None:
