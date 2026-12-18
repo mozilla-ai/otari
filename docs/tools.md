@@ -1283,9 +1283,10 @@ the deployment's default tool. The request is still checked against the key's
 `allowed_tools`, rate-limited and timed out as that tool, or, with no default
 tool to pick, as `web_search` with a 30 second timeout. The response's
 `search_tool` and the usage row name the search `web_search` on the organization
-key's provider, and it is priced under `otari:web_search`; a search Otari
-refuses after picking the tool is recorded under the tool. A search that names a
-tool, in the path or in `search_tool_name`, runs on that tool with its own key.
+key's provider, and it is priced under `otari:web_search`; a usage row Otari
+writes for a search it refuses after picking the tool names the tool. A search
+that names a tool, in the path or in `search_tool_name`, runs on that tool with
+its own key.
 
 A deployment with no search tool falls back to the search backend the legacy
 settings describe (`web_search_provider` with its key, else `web_search_url`),
@@ -1638,10 +1639,10 @@ response's `search_tool` or `fetch_tool` and the usage row's model, and the
 key's provider is the usage row's provider. Both carried the name and provider
 of the deployment's default tool, which did not run the call, so a usage summary
 showed the organization's own searches under the deployment's provider. Usage
-rows already written keep their names, and a call Otari refuses after picking
-the default tool is recorded under it as before. The default tool still decides
-the access check, the `rate_limits` rules and the timeout, and the call is still
-priced under `otari:web_search` or `otari:web_fetch`.
+rows already written keep their names, and a usage row Otari writes for a call
+it refuses after picking the default tool names that tool as before. The default
+tool still decides the access check, the `rate_limits` rules and the timeout,
+and the call is still priced under `otari:web_search` or `otari:web_fetch`.
 
 ### From 0.48: a request that declares only Fetch
 
