@@ -1730,7 +1730,7 @@ export function OrganizationMembersPage() {
             <div className="flex flex-col gap-3">
               {demotion.held
                 ? demotionWarnings({
-                    from: demotion.held.member.role,
+                    from: demotedMember?.role ?? demotion.held.member.role,
                     role: demotion.held.role,
                     placements: demotedMember?.workspaces ?? [],
                     workspaces:

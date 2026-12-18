@@ -50,14 +50,14 @@ export function demotionWarnings({
         ? `To keep their access, cancel and add them to ${lost[0]} under Edit member first.`
         : "To keep their access to any of these, cancel and add them to those workspaces under Edit member first.",
     )
-  } else {
+  } else if (workspaces && workspaces.length > 0) {
     warnings.push(
       "They were added to every workspace by name, so they keep access to all of them.",
     )
   }
   if (selfMade.length > 0) {
     warnings.push(
-      `Any API keys they created for themselves in ${listNames(selfMade)} will stop working. They can turn those keys back on if they get a higher role again. Keys from before Otari recorded who made them will keep working.`,
+      `Any API keys they created for themselves in ${listNames(selfMade)} will stop working. They can turn those keys back on if they get a higher role again. Their keys there from before Otari recorded who made them will keep working.`,
     )
   }
   return warnings

@@ -23,7 +23,6 @@ import {
   useRefreshSpendCeilings,
   useUpdateOrganizationBudget,
 } from "@/shared/api/budgets"
-import { ApiError } from "@/shared/api/client"
 import { useOrganizationMembers } from "@/shared/api/organizations"
 import {
   useAllWorkspaceBudgetDefaults,
@@ -79,12 +78,18 @@ export function WorkspaceDefaultLimit({
   const [isRemoving, setRemoving] = useState(false)
   // Read while the editor is open: a default holds a budget, which other
   // workspaces and limits may hold too, and the editor names them.
-  const allWorkspaces = useWorkspaces(isEditing)
-  const allDefaults = useAllWorkspaceBudgetDefaults(
-    isEditing ? (allWorkspaces.data ?? []).map((one) => one.id) : NO_IDS,
+  const hasDefault = (defaults.data ?? []).some(
+    (one) => one.provider_key_id === null,
   )
-  const ceilings = useAllSpendCeilings(isEditing)
-  const members = useOrganizationMembers(isEditing)
+  const isCheckingSharing = isEditing && hasDefault
+  const allWorkspaces = useWorkspaces(isCheckingSharing)
+  const allDefaults = useAllWorkspaceBudgetDefaults(
+    isCheckingSharing
+      ? (allWorkspaces.data ?? []).map((one) => one.id)
+      : NO_IDS,
+  )
+  const ceilings = useAllSpendCeilings(isCheckingSharing)
+  const members = useOrganizationMembers(isCheckingSharing)
 
   if (workspaces.length === 0) return null
   // An unread list is not an empty one: setting a limit over it would make a
@@ -114,10 +119,14 @@ export function WorkspaceDefaultLimit({
           members: members.data ?? [],
           workspaceName: (id) =>
             allWorkspaces.data?.find((one) => one.id === id)?.name ??
-            "a workspace you cannot see",
+            members.data
+              ?.flatMap((member) => member.workspaces ?? [])
+              .find((place) => place.workspace_id === id)?.workspace_name ??
+            "another workspace",
         })
-      : { workspaces: [], otherLimits: 0 }
-  const isShared = sharing.workspaces.length + sharing.otherLimits > 0
+      : { workspaces: [], otherLimits: 0, isOwnTotal: false }
+  const isShared =
+    sharing.workspaces.length + sharing.otherLimits > 0 || sharing.isOwnTotal
 
   const save = async (amount: number) => {
     if (!workspaceId) return
@@ -161,19 +170,15 @@ export function WorkspaceDefaultLimit({
     setFailure(undefined)
     try {
       await deleteDefault.mutateAsync({ workspaceId, defaultId: current.id })
-      // The people the default already reached keep their limits, which hold
-      // the budget, and the server refuses to delete a budget in use. Only an
-      // unused one goes.
-      await deleteBudget
-        .mutateAsync(current.budget_id)
-        .catch((caught: unknown) => {
-          if (!(caught instanceof ApiError && caught.status === 409))
-            throw caught
-        })
-      setRemoving(false)
     } catch (caught) {
       setFailure({ workspaceId, error: caught })
+      return
     }
+    setRemoving(false)
+    // Best effort once the default is gone: the people it reached keep their
+    // limits, which hold the budget, and the server refuses to delete a budget
+    // in use. Only an unused one goes, and one left behind caps nobody.
+    await deleteBudget.mutateAsync(current.budget_id).catch(() => undefined)
   }
 
   return (
@@ -213,17 +218,29 @@ export function WorkspaceDefaultLimit({
             <RowAction
               icon={FiDollarSign}
               label="Change spend limit…"
-              onPress={() => setEditingId(workspaceId ?? "")}
+              onPress={() => {
+                setFailure(undefined)
+                setEditingId(workspaceId ?? "")
+              }}
             />
             <RowAction
               icon={FiTrash2}
               label="Remove default limit…"
               isDestructive
-              onPress={() => setRemoving(true)}
+              onPress={() => {
+                setFailure(undefined)
+                setRemoving(true)
+              }}
             />
           </RowActionRow>
         ) : defaults.data !== undefined ? (
-          <Button size="sm" onPress={() => setEditingId(workspaceId ?? "")}>
+          <Button
+            size="sm"
+            onPress={() => {
+              setFailure(undefined)
+              setEditingId(workspaceId ?? "")
+            }}
+          >
             Set default limit
           </Button>
         ) : null}
@@ -245,7 +262,7 @@ export function WorkspaceDefaultLimit({
         heading={`Remove ${workspace}’s default limit?`}
         body={`People added to ${workspace} from now on will not get it. Everyone added so far keeps the limit they have now.`}
         confirmLabel="Remove default limit"
-        isPending={deleteDefault.isPending || deleteBudget.isPending}
+        isPending={deleteDefault.isPending}
         error={error}
         onConfirm={() => void remove()}
       />
@@ -270,7 +287,7 @@ export function WorkspaceDefaultLimit({
               ? ""
               : isSharingUnread
                 ? "Otari could not check whether other workspaces or limits use this budget. Saving changes every limit that does."
-                : sharedBudgetWords(sharing)
+                : sharedBudgetWords(sharing, workspace)
           }
           submitLabel={isShared ? "Update shared budget" : "Save limit"}
           isSubmitBlocked={

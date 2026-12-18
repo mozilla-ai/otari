@@ -74,7 +74,11 @@ describe("budgetSharedWith", () => {
           budget_id: "b-1",
         }),
       ]),
-    ).toEqual({ workspaces: ["Design", "Support"], otherLimits: 0 })
+    ).toEqual({
+      workspaces: ["Design", "Support"],
+      otherLimits: 0,
+      isOwnTotal: false,
+    })
   })
 
   it("counts a limit outside any workspace that holds the budget", () => {
@@ -86,24 +90,62 @@ describe("budgetSharedWith", () => {
           budget_id: "b-1",
         }),
       ]),
-    ).toEqual({ workspaces: ["Support"], otherLimits: 1 })
+    ).toEqual({ workspaces: ["Support"], otherLimits: 1, isOwnTotal: false })
+  })
+
+  it("names this workspace's own total when the budget is that too", () => {
+    expect(
+      shared([
+        organizationSpendCeiling({
+          scope_type: "workspace",
+          scope_id: "w-research",
+          budget_id: "b-1",
+        }),
+      ]),
+    ).toEqual({ workspaces: ["Support"], otherLimits: 0, isOwnTotal: true })
   })
 })
 
 describe("sharedBudgetWords", () => {
   it("says nothing for a budget nothing else holds", () => {
-    expect(sharedBudgetWords({ workspaces: [], otherLimits: 0 })).toBe("")
+    expect(
+      sharedBudgetWords(
+        { workspaces: [], otherLimits: 0, isOwnTotal: false },
+        "Research",
+      ),
+    ).toBe("")
   })
 
   it("names one other workspace", () => {
-    expect(sharedBudgetWords({ workspaces: ["Support"], otherLimits: 0 })).toBe(
+    expect(
+      sharedBudgetWords(
+        { workspaces: ["Support"], otherLimits: 0, isOwnTotal: false },
+        "Research",
+      ),
+    ).toBe(
       "This budget is also the limit in Support. Saving changes that limit too.",
     )
   })
 
   it("adds limits outside a workspace", () => {
-    expect(sharedBudgetWords({ workspaces: ["Support"], otherLimits: 2 })).toBe(
-      "This budget is also the limit in Support. It also sets 2 other limits outside a workspace. Saving changes those limits too.",
+    expect(
+      sharedBudgetWords(
+        { workspaces: ["Support"], otherLimits: 2, isOwnTotal: false },
+        "Research",
+      ),
+    ).toBe(
+      "This budget is also the limit in Support. It also sets 2 other limits, on an API key or across the organization. Saving changes those limits too.",
+    )
+  })
+
+  it("names this workspace's own total first", () => {
+    expect(
+      sharedBudgetWords(
+        { workspaces: [], otherLimits: 0, isOwnTotal: true },
+        "Research",
+      ),
+    ).toBe(
+      "This budget is also Research’s limit for the whole workspace. Saving changes that limit too.",
     )
   })
 })

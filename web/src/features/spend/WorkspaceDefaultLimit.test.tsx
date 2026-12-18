@@ -354,6 +354,14 @@ describe("WorkspaceDefaultLimit", () => {
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(screen.getByText("Removal refused")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    expect(
+      within(await screen.findByRole("dialog")).queryByText("Removal refused"),
+    ).toBeNull()
+    await user.keyboard("{Escape}")
     await pickOption(user, "Workspace whose default limit to show", "Data")
     expect(screen.queryByText("Removal refused")).toBeNull()
   })
