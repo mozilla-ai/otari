@@ -24,8 +24,8 @@ from sqlalchemy.orm import Session
 from any_vector import In, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
-from gateway.api.routes import _file_search_tool
 from gateway.core.config import API_ROOT
+from gateway.core.database import create_session
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.models.vector_stores import VectorStore
@@ -577,7 +577,7 @@ def test_a_session_that_fails_to_close_keeps_what_the_stores_found(
     test_db: Session,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
-    real = _file_search_tool.create_session
+    real = create_session
 
     @asynccontextmanager
     async def closes_badly() -> Any:
@@ -586,7 +586,7 @@ def test_a_session_that_fails_to_close_keeps_what_the_stores_found(
         raise ConnectionResetError
 
     with (
-        patch.object(_file_search_tool, "create_session", new=closes_badly),
+        patch("gateway.api.routes._file_search_tool.create_session", new=closes_badly),
         _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
     ):
         response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
