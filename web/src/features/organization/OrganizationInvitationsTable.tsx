@@ -1,51 +1,25 @@
 import { useState } from "react"
-import { FiSend, FiXCircle } from "react-icons/fi"
 
-import type {
-  IssuedInvitation,
-  OrganizationInvitation,
-  ResendRefusal,
-} from "@/client"
+import type { OrganizationInvitation } from "@/client"
 import { RowMenu } from "@/design-system/actions/RowMenu"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
-import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Dot } from "@/design-system/indicators/Dot"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
-import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
-import { membershipLabel } from "@/features/organization/roles"
 import {
-  useCancelOrganizationMemberInvitation,
-  useOrganizationInvitations,
-  useResendOrganizationMemberInvitation,
-} from "@/shared/api/organizations"
+  isManagementRole,
+  membershipLabel,
+} from "@/features/organization/roles"
+import type { InvitationActions } from "@/features/organization/useInvitationActions"
+import { useOrganizationInvitations } from "@/shared/api/organizations"
 import { useWorkspaces } from "@/shared/api/workspaces"
 import { formatDateTime } from "@/shared/helpers/format"
-import { useToast } from "@/shared/hooks/useToast"
 
 const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
 
-/** Why this caller cannot send this invitation again, as a sentence for the disabled control. */
-function resendRefusal(
-  refusal: ResendRefusal,
-  availableAt: string | null,
-): string {
-  switch (refusal) {
-    case "organization_admins_only":
-      return "Only an organization owner or admin can send it again."
-    case "owner_role":
-      return "An owner invitation is an owner's to send again."
-    case "sso_enforced":
-      return "This organization's members arrive through its own connection, so invitations are not sent."
-    case "limit_spent":
-      return "This invitation has been sent as many times as this deployment allows."
-    case "too_soon":
-      return availableAt === null
-        ? "It was sent a moment ago."
-        : `It was sent a moment ago. You can send it again from ${formatDateTime(availableAt)}.`
-  }
-}
+/** The page size the table opens at, which a count read elsewhere can share. */
+export const INVITATIONS_PAGE_SIZE = 25
 
 function StateMark({ state }: { state: OrganizationInvitation["state"] }) {
   const expired = state === "expired"
@@ -59,29 +33,66 @@ function StateMark({ state }: { state: OrganizationInvitation["state"] }) {
   )
 }
 
+/** Who last sent the invitation, named as the roster names a member. */
+export function senderLabel(invitation: OrganizationInvitation): string {
+  const sender = invitation.invited_by
+  if (sender === null) return "A deleted account"
+  return sender.full_name || sender.email || sender.user_id
+}
+
 /**
- * The addresses this organization has invited and nobody has answered.
+ * The role an invitation brings someone into one workspace with: an
+ * organization owner or admin is in every workspace by that role, anyone else
+ * by the role the invitation offers there.
+ */
+export function roleInWorkspace(
+  invitation: OrganizationInvitation,
+  workspaceId: string,
+): string {
+  if (isManagementRole(invitation.role)) {
+    return `Organization ${invitation.role}`
+  }
+  const placement = invitation.workspaces.find(
+    (one) => one.workspace_id === workspaceId,
+  )
+  return placement ? membershipLabel(placement.role) : ""
+}
+
+/**
+ * The addresses this organization has invited and nobody has answered, or with
+ * `workspaceId` those it has invited into that workspace.
  *
- * Its own list rather than rows in Members and roles: an invitation names an
+ * Its own list rather than rows among the members: an invitation names an
  * address, and until it is accepted there is no account to carry a role, a
  * spend or a key.
  *
- * NOTE: Every action here manages the organization, so a caller must mount this
- * only for someone who may.
+ * `canAct` offers Send again and Cancel invitation, which manage the
+ * organization: a caller passes it only for an organization owner or admin.
+ * Anyone else who may read the list, an owner or admin of the workspace, reads
+ * it without them.
+ *
+ * `actions` belong to the page, which renders their dialogs, so an answer on
+ * its way still lands when the page swaps this table for another view or
+ * another workspace's list.
  */
-export function OrganizationInvitationsTable() {
+export function OrganizationInvitationsTable({
+  actions,
+  workspaceId = "",
+  canAct = true,
+}: {
+  actions: InvitationActions
+  workspaceId?: string
+  canAct?: boolean
+}) {
   const [page, setPage] = useState(0)
-  const [pageSize, setPageSize] = useState(25)
-  const [canceling, setCanceling] = useState<OrganizationInvitation>()
-  const [resent, setResent] = useState<IssuedInvitation>()
-  const toast = useToast()
+  const [pageSize, setPageSize] = useState(INVITATIONS_PAGE_SIZE)
   const invitations = useOrganizationInvitations({
     skip: page * pageSize,
     limit: pageSize,
+    workspaceId,
   })
-  const cancel = useCancelOrganizationMemberInvitation()
-  const resend = useResendOrganizationMemberInvitation()
   const rows = invitations.data?.data ?? []
+  const isScoped = workspaceId !== ""
 
   // Canceling the last row on a page leaves it empty while earlier pages still
   // hold rows. Adjusted during render, as `TablePagination` adjusts its own box.
@@ -94,9 +105,9 @@ export function OrganizationInvitationsTable() {
     setPage(page - 1)
   }
   // Reading every workspace is the shape `paging.ts` warns against, so it waits
-  // until a row on this page actually offers one.
+  // until a row on this page actually names one.
   const workspaces = useWorkspaces(
-    rows.some((one) => one.workspaces.length > 0),
+    !isScoped && rows.some((one) => one.workspaces.length > 0),
   )
 
   const names = new Map(
@@ -110,24 +121,46 @@ export function OrganizationInvitationsTable() {
       isRowHeader: true,
       cell: (one) => <span className="break-all">{one.email}</span>,
     },
+    ...(isScoped
+      ? ([
+          {
+            id: "role",
+            header: "Workspace role",
+            cell: (one) => roleInWorkspace(one, workspaceId),
+          },
+        ] satisfies DataTableColumn<OrganizationInvitation>[])
+      : ([
+          {
+            id: "role",
+            header: "Organization role",
+            cell: (one) => membershipLabel(one.role),
+          },
+          {
+            id: "workspaces",
+            header: "Workspaces",
+            cell: (one) =>
+              one.workspaces.length === 0 ? (
+                <span className="text-caption">None</span>
+              ) : (
+                workspaceList.format(
+                  one.workspaces.map(
+                    (place) =>
+                      names.get(place.workspace_id) ?? place.workspace_id,
+                  ),
+                )
+              ),
+          },
+        ] satisfies DataTableColumn<OrganizationInvitation>[])),
     {
-      id: "role",
-      header: "Organization role",
-      cell: (one) => membershipLabel(one.role),
-    },
-    {
-      id: "workspaces",
-      header: "Workspaces",
-      cell: (one) =>
-        one.workspaces.length === 0 ? (
-          <span className="text-caption">None</span>
-        ) : (
-          workspaceList.format(
-            one.workspaces.map(
-              (place) => names.get(place.workspace_id) ?? place.workspace_id,
-            ),
-          )
-        ),
+      id: "sender",
+      header: "Invited by",
+      cell: (one) => (
+        <span
+          className={`break-all ${one.invited_by === null ? "text-subtle" : ""}`}
+        >
+          {senderLabel(one)}
+        </span>
+      ),
     },
     {
       id: "state",
@@ -139,59 +172,25 @@ export function OrganizationInvitationsTable() {
       header: "Link expires",
       cell: (one) => formatDateTime(one.expires_at),
     },
-    {
-      id: "actions",
-      header: "Actions",
-      cell: (one) => (
-        <RowMenu
-          label={`Actions for ${one.email}`}
-          actions={[
-            {
-              id: "resend",
-              label: "Send again",
-              icon: FiSend,
-              isDisabled: one.resend.refusal !== null || resend.isPending,
-              hint:
-                one.resend.refusal === null
-                  ? undefined
-                  : resendRefusal(one.resend.refusal, one.resend.available_at),
-              run: () => {
-                resend.mutate(one.id, {
-                  onSuccess: (issued) => {
-                    if (issued.accept_link === null) {
-                      // Nothing to hand over, so the only sign it worked is this.
-                      toast.show({
-                        title: "Invitation sent again",
-                        description: issued.email,
-                      })
-                      return
-                    }
-                    setResent(issued)
-                  },
-                })
-              },
-            },
-            {
-              id: "cancel",
-              label: "Cancel invitation",
-              icon: FiXCircle,
-              isDestructive: true,
-              run: () => {
-                // The dialog shows this mutation's error, which until now
-                // belonged to whichever invitation was answered before it.
-                cancel.reset()
-                setCanceling(one)
-              },
-            },
-          ]}
-        />
-      ),
-    },
+    ...(canAct
+      ? ([
+          {
+            id: "actions",
+            header: "Actions",
+            cell: (one) => (
+              <RowMenu
+                label={`Actions for ${one.email}`}
+                actions={actions.actionsFor(one)}
+              />
+            ),
+          },
+        ] satisfies DataTableColumn<OrganizationInvitation>[])
+      : []),
   ]
 
   return (
     <>
-      <ErrorBanner error={invitations.error ?? resend.error} />
+      <ErrorBanner error={invitations.error ?? actions.error} />
 
       <TableScrollFrame className="otari-invitations-table">
         <DataTable
@@ -201,7 +200,11 @@ export function OrganizationInvitationsTable() {
           rows={rows}
           getRowKey={(one) => one.id}
           isLoading={invitations.isPending && !invitations.data}
-          emptyContent="Nobody is waiting on an invitation."
+          emptyContent={
+            isScoped
+              ? "Nobody is waiting on an invitation to this workspace."
+              : "Nobody is waiting on an invitation."
+          }
         />
       </TableScrollFrame>
 
@@ -216,42 +219,6 @@ export function OrganizationInvitationsTable() {
           setPage(0)
         }}
         isFetching={invitations.isFetching}
-      />
-
-      {resent?.accept_link ? (
-        <InvitationLinkDialog
-          email={resent.email}
-          acceptLink={resent.accept_link}
-          expiresAt={resent.invitation.expires_at}
-          isOpen
-          onClose={() => setResent(undefined)}
-          title="Share the new link"
-        />
-      ) : null}
-
-      <ConfirmDialog
-        isOpen={canceling !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setCanceling(undefined)
-        }}
-        heading="Cancel this invitation?"
-        body={`The link stops working, and ${canceling?.email ?? "this address"} leaves this list. The same address can be invited again.`}
-        confirmLabel="Cancel invitation"
-        isPending={cancel.isPending}
-        error={cancel.error}
-        onConfirm={() => {
-          if (canceling) {
-            const answered = canceling.id
-            cancel.mutate(answered, {
-              // The dialog is dismissable while the request is in flight, so
-              // this closes only the invitation it was opened for.
-              onSuccess: () =>
-                setCanceling((shown) =>
-                  shown?.id === answered ? undefined : shown,
-                ),
-            })
-          }
-        }}
       />
     </>
   )

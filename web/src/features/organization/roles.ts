@@ -182,7 +182,7 @@ function rowChangeBlockedReason({
     return "Only organization owners and admins can change memberships."
   }
   if (!member.organization_member_id) {
-    return "This row is a pending invitation, which has no membership to change yet."
+    return "This row has no membership to change."
   }
   if (member.role === "owner" && !isOwner(context)) {
     return "Only an owner can change another owner's membership."
@@ -272,9 +272,6 @@ export function restoreBlockedReason(input: {
   if (member.status === "active") {
     return "They are still in the organization."
   }
-  if (member.status === "invited") {
-    return "This member has an invitation to accept, which is theirs to answer."
-  }
   if (member.ended_reason !== "removed_by_admin") {
     return "No owner or admin removed this member, so inviting them again is the way back."
   }
@@ -283,16 +280,11 @@ export function restoreBlockedReason(input: {
 
 /**
  * The key a roster row is listed under: its own membership id, falling back to
- * the identity or the address a pending invitation names, since that row has no
- * membership yet.
+ * the identity or the address for a row the server sent without one.
  */
 export function memberRowKey(member: OrganizationMember): string {
   return (
-    member.organization_member_id ??
-    member.invitation_id ??
-    member.user_id ??
-    member.email ??
-    "unknown"
+    member.organization_member_id ?? member.user_id ?? member.email ?? "unknown"
   )
 }
 

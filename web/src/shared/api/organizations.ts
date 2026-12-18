@@ -27,6 +27,7 @@ import type {
   Organization,
   OrganizationContext,
   OrganizationDomain,
+  OrganizationInvitation,
   OrganizationInvitations,
   OrganizationMember,
   OrganizationMembers,
@@ -495,7 +496,7 @@ const RESEND_SETTLE = 5_000
  * allows.
  */
 export function untilNextResend(
-  page: OrganizationInvitations | undefined,
+  page: { data: readonly OrganizationInvitation[] } | undefined,
 ): number | false {
   const waits = (page?.data ?? [])
     .map((one) => one.resend.available_at)
@@ -506,22 +507,88 @@ export function untilNextResend(
     : Math.max(RESEND_SETTLE, Math.min(...waits))
 }
 
+// The most addresses the invitations list matches in one request, which is
+// also how many one bulk invitation takes.
+/** The most addresses one request may name, as the server counts them. */
+export const MAX_ADDRESSES = 100
+
+function invitationsPath(params: {
+  skip: number
+  limit: number
+  workspaceId?: string
+  emails?: readonly string[]
+}): string {
+  const query = new URLSearchParams({
+    skip: String(params.skip),
+    limit: String(params.limit),
+  })
+  if (params.workspaceId) query.set("workspace_id", params.workspaceId)
+  for (const email of params.emails ?? []) query.append("email", email)
+  return `/organizations/me/member-invitations?${query}`
+}
+
 // What this organization has invited and nobody has answered. The route caps
-// `limit` at its own page size, so a walk over every page is refused.
+// `limit` at its own page size, so a walk over every page is refused. With
+// `workspaceId`, only those that bring someone into that workspace: the one
+// form an owner or admin of a workspace may read without managing the
+// organization.
 export function useOrganizationInvitations(
-  { skip, limit }: { skip: number; limit: number },
+  {
+    skip,
+    limit,
+    workspaceId = "",
+  }: { skip: number; limit: number; workspaceId?: string },
   enabled = true,
 ) {
   return useQuery({
-    queryKey: [ORGANIZATION_INVITATIONS, skip, limit],
+    queryKey: [ORGANIZATION_INVITATIONS, skip, limit, workspaceId],
     queryFn: () =>
       apiFetch<OrganizationInvitations>(
-        `/organizations/me/member-invitations?skip=${skip}&limit=${limit}`,
+        invitationsPath({ skip, limit, workspaceId }),
       ),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
     refetchInterval: (query) => untilNextResend(query.state.data),
     enabled,
+  })
+}
+
+/** The addresses a lookup asked about, beside what it found for them. */
+export interface InvitationsTo {
+  addresses: readonly string[]
+  invitations: readonly OrganizationInvitation[]
+}
+
+// The invitations to these addresses, at most `MAX_ADDRESSES` of them. With
+// `workspaceId`, only those that bring someone into that workspace. The answer
+// names the addresses it covers, so while a new set loads the previous answer
+// stays in place and says which addresses it does not cover yet.
+export function useOrganizationInvitationsTo(
+  addresses: readonly string[],
+  workspaceId = "",
+) {
+  const asked = [...new Set(addresses.map((one) => one.trim().toLowerCase()))]
+    .sort()
+    .slice(0, MAX_ADDRESSES)
+  return useQuery({
+    queryKey: [ORGANIZATION_INVITATIONS, "to", workspaceId, asked],
+    queryFn: async (): Promise<InvitationsTo> => {
+      const page = await apiFetch<OrganizationInvitations>(
+        invitationsPath({
+          skip: 0,
+          limit: MAX_ADDRESSES,
+          workspaceId,
+          emails: asked,
+        }),
+      )
+      return { addresses: asked, invitations: page.data }
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) =>
+      untilNextResend(
+        query.state.data && { data: query.state.data.invitations },
+      ),
+    enabled: asked.length > 0,
   })
 }
 

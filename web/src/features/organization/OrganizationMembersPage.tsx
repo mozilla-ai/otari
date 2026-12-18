@@ -57,6 +57,7 @@ import {
 } from "@/features/models/ModelScopeControl"
 import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
 import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
   type LimitTarget,
@@ -946,6 +947,7 @@ export function OrganizationMembersPage() {
   // be asked to render a row from another view and must read the row's own status
   // rather than this state.
   const [view, setView] = useState<"members" | "invited">("members")
+  const invitationActions = useInvitationActions()
   const [endedReason, setEndedReason] = useState<EndedReason | "">("")
   const showsMembers = view === "members"
   const members = useOrganizationMembersPage(
@@ -1618,7 +1620,7 @@ export function OrganizationMembersPage() {
       ) : null}
 
       {view === "invited" ? (
-        <OrganizationInvitationsTable />
+        <OrganizationInvitationsTable actions={invitationActions} />
       ) : (
         <>
           <TableScrollFrame className="otari-members-table">
@@ -1655,6 +1657,7 @@ export function OrganizationMembersPage() {
         </>
       )}
 
+      {invitationActions.dialogs}
       {limiting ? (
         <SetLimitDialog
           key={limiting.scopeId}

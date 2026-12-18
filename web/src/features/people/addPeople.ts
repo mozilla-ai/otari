@@ -7,6 +7,7 @@
 import type {
   BulkInvitations,
   MembershipRole,
+  OrganizationInvitation,
   OrganizationMember,
   WorkspaceMemberRole,
 } from "@/client"
@@ -15,6 +16,7 @@ import {
   memberLabel,
   membershipLabel,
 } from "@/features/organization/roles"
+import { MAX_ADDRESSES } from "@/shared/api/organizations"
 import { looksLikeAddress, splitRecipients } from "@/shared/helpers/addresses"
 
 const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
@@ -60,26 +62,14 @@ export function invitationRoleFor(role: WorkspaceMemberRole): MembershipRole {
   return role === "viewer" ? "viewer" : "member"
 }
 
-/**
- * A member's role in one workspace: the one they hold, or the one their
- * invitation grants once they accept. Undefined when they are in neither. For
- * someone invited, the invitation wins: a placement left from an earlier
- * membership is replaced by the invitation's role when they accept.
- */
+/** A member's role in one workspace, or undefined when they were not added to it. */
 export function workspaceRoleOf(
-  member: Pick<
-    OrganizationMember,
-    "status" | "workspaces" | "pending_workspaces"
-  >,
+  member: Pick<OrganizationMember, "workspaces">,
   workspaceId: string,
 ): string | undefined {
-  const held = (member.workspaces ?? []).find(
+  return (member.workspaces ?? []).find(
     (one) => one.workspace_id === workspaceId,
   )?.role
-  const offered = (member.pending_workspaces ?? []).find(
-    (one) => one.workspace_id === workspaceId,
-  )?.role
-  return member.status === "invited" ? (offered ?? held) : (held ?? offered)
 }
 
 /**
@@ -98,7 +88,7 @@ export function isInheritedMember(
   )
 }
 
-/** Whether someone is in a workspace: added, invited, or by inheritance. */
+/** Whether someone is in a workspace: added, or by inheritance. */
 export function isInWorkspace(
   member: OrganizationMember,
   workspaceId: string,
@@ -153,21 +143,6 @@ export function organizationManagerLabel(orgRole: string): string | undefined {
 export const INHERITED_ACCESS = "Via organization role"
 
 /**
- * Whether an invited member's invitation has passed its expiry, at `now`
- * (milliseconds). The server lets an expired invitation be replaced with a
- * fresh one, while a live one blocks a second.
- */
-export function invitationExpired(
-  member: Pick<OrganizationMember, "status" | "invitation_expires_at">,
-  now: number,
-): boolean {
-  if (member.status !== "invited" || !member.invitation_expires_at) {
-    return false
-  }
-  return new Date(member.invitation_expires_at).getTime() <= now
-}
-
-/**
  * Every workspace name the roster mentions, by id: where each member is
  * placed, plus any the caller passes in (the ones they can open).
  */
@@ -208,6 +183,9 @@ export function addressProblem(
 ): string | undefined {
   if (addresses.length === 0 && pickedCount === 0) {
     return "Pick someone or enter at least one email address."
+  }
+  if (addresses.length > MAX_ADDRESSES) {
+    return `Enter at most ${MAX_ADDRESSES} addresses at once.`
   }
   const bad = addresses.filter((address) => !looksLikeAddress(address))
   if (bad.length === 0) return undefined
@@ -272,18 +250,27 @@ export function entryStatus(
   }
   switch (step?.kind) {
     case "add":
-      return {
-        word: "In the organization",
-        tone: "muted",
-      }
+      return { word: "In the organization", tone: "muted" }
+    case "checking":
+      return { word: "Checking", tone: "muted" }
     case "invite":
-      return step.expired
-        ? { word: "New invitation", tone: "accent" }
+      return step.replaces
+        ? { word: "Invitation expired", tone: "warning" }
         : { word: "To be invited", tone: "accent" }
     case "skip":
-      return { word: RESULT_WORDS.here, tone: "warning" }
+      return step.invitation
+        ? { word: "Already invited", tone: "warning" }
+        : { word: RESULT_WORDS.here, tone: "warning" }
     default:
-      return { word: "Cannot be added", tone: "danger" }
+      if (step?.kind === "refuse" && step.detail === NOT_CHECKED) {
+        return { word: "Not checked", tone: "danger" }
+      }
+      if (step?.invitation?.state === "expired") {
+        return { word: "Invitation expired", tone: "danger" }
+      }
+      return step?.invitation
+        ? { word: "Invited elsewhere", tone: "danger" }
+        : { word: "Cannot be added", tone: "danger" }
   }
 }
 
@@ -328,82 +315,160 @@ export type Addition =
   /** In the organization, not in the workspace: added straight away. */
   | { kind: "add"; label: string; userId: string; orgRole: string }
   /**
-   * Not in the organization: invited to it, and to the workspace. `expired`
-   * carries the organization role of an earlier invitation that lapsed, which
-   * the new one replaces.
+   * Not in the organization: invited to it, and to the workspace. `replaces` is
+   * an expired invitation to the same address, which the new one deletes.
    */
-  | { kind: "invite"; label: string; expired?: { orgRole: string } }
+  | { kind: "invite"; label: string; replaces?: OrganizationInvitation }
   /** Nothing to do, and the reason why. */
-  | { kind: "skip"; label: string; detail: string }
+  | {
+      kind: "skip"
+      label: string
+      detail: string
+      invitation?: OrganizationInvitation
+    }
   /** Something the caller cannot do. */
-  | { kind: "refuse"; label: string; detail: string }
+  | {
+      kind: "refuse"
+      label: string
+      detail: string
+      invitation?: OrganizationInvitation
+    }
+  /** An address whose invitations are still being looked up. */
+  | { kind: "checking"; label: string }
 
 export const NEEDS_ORGANIZATION_MANAGER =
   "Not in the organization yet. An organization owner or admin has to invite them."
 
 export const EXPIRED_NEEDS_ORGANIZATION_MANAGER =
-  "Their invitation to the organization has expired. An organization owner or admin has to invite them again."
+  "Their invitation to this workspace has expired. An organization owner or admin has to invite them again."
 
-const PENDING_ELSEWHERE =
-  "Has a pending invitation to the organization. Add them here once they accept it."
+export const NOT_CHECKED =
+  "Their invitations could not be checked, so nothing is sent to them. Try again."
+
+const ACTS_FOR_THEM =
+  "An organization owner or admin can send it again or cancel it."
+
+/** What an address's invitations were looked up for, and what was found. */
+export interface InvitationLookup {
+  /** The addresses the answer covers, lowercased. */
+  addresses: ReadonlySet<string>
+  invitations: readonly OrganizationInvitation[]
+  /** The lookup failed, so an address it does not cover cannot be checked. */
+  isFailed?: boolean
+}
+
+const listFormat = new Intl.ListFormat("en-US", { type: "conjunction" })
 
 /**
- * Why someone with a live invitation to other workspaces cannot be added here:
- * those workspaces by name, or the plain sentence when any name is unknown.
+ * What an invitation offers, in words: the organization role, and each
+ * workspace with its role. A workspace whose name is unknown is counted.
  */
-function pendingElsewhere(
-  member: OrganizationMember,
+export function offerWords(
+  invitation: Pick<OrganizationInvitation, "role" | "workspaces">,
   names: ReadonlyMap<string, string>,
 ): string {
-  if (isManagementRole(member.role)) {
-    return `Has a pending invitation as organization ${member.role}. They are in every workspace once they accept it.`
+  const role = `${withArticle(invitation.role)} of the organization`
+  if (isManagementRole(invitation.role)) {
+    return `${role}, which is in every workspace`
   }
-  const ids = (member.pending_workspaces ?? []).map((one) => one.workspace_id)
-  const named = ids.flatMap((id) => {
-    const name = names.get(id)
-    return name ? [name] : []
+  if (invitation.workspaces.length === 0) return `${role}, with no workspace`
+  const named = invitation.workspaces.flatMap((one) => {
+    const name = names.get(one.workspace_id)
+    return name ? [`${name} as ${withArticle(one.role)}`] : []
   })
-  if (ids.length === 0 || named.length < ids.length) return PENDING_ELSEWHERE
-  const list = new Intl.ListFormat("en-US", { type: "conjunction" }).format(
-    named,
+  const unnamed = invitation.workspaces.length - named.length
+  const places = [
+    ...named,
+    ...(unnamed === 0
+      ? []
+      : [
+          unnamed === 1 ? "one other workspace" : `${unnamed} other workspaces`,
+        ]),
+  ]
+  return `${role}, with ${listFormat.format(places)}`
+}
+
+/** Whether an invitation brings someone into this workspace when accepted. */
+function bringsInto(
+  invitation: OrganizationInvitation,
+  workspaceId: string,
+): boolean {
+  return (
+    isManagementRole(invitation.role) ||
+    invitation.workspaces.some((one) => one.workspace_id === workspaceId)
   )
-  return `Has a pending invitation to ${list}, not this workspace. Add them here once they accept it.`
+}
+
+/**
+ * Why an expired invitation is about to be replaced, said before anything is
+ * sent: what the old one offered beside what the new one will, so a role never
+ * changes without the caller reading it.
+ */
+export function replacementNote({
+  replaces,
+  role,
+  workspaceId,
+  workspaceName,
+  names,
+  isSent = false,
+}: {
+  replaces: OrganizationInvitation
+  role: WorkspaceMemberRole
+  workspaceId: string
+  workspaceName: string
+  names: ReadonlyMap<string, string>
+  /** Said after the new invitation went out, rather than before. */
+  isSent?: boolean
+}): string {
+  const next = offerWords(
+    {
+      role: invitationRoleFor(role),
+      workspaces: [{ workspace_id: workspaceId, role }],
+    },
+    new Map([...names, [workspaceId, workspaceName]]),
+  )
+  return isSent
+    ? `Their expired invitation offered ${offerWords(replaces, names)}. This one offers ${next} only.`
+    : `Their invitation expired. It offered ${offerWords(replaces, names)}. Inviting them replaces it with ${next} only.`
 }
 
 /**
  * What to do with each person: the members picked, then each address, matched
- * against the organization's roster without regard to case. Someone named
- * twice is planned once.
+ * against the organization's roster and its invitations without regard to
+ * case. Someone named twice is planned once.
  */
 export function planAdditions({
   addresses,
   pickedUserIds,
   members,
+  invitations,
   workspaceId,
   canInvite,
-  now,
   names = new Map(),
 }: {
   addresses: readonly string[]
   pickedUserIds: readonly string[]
   members: readonly OrganizationMember[]
+  /** The invitations to the addresses, as far as the lookup has answered. */
+  invitations: InvitationLookup
   workspaceId: string
   /** Whether the caller may invite people to the organization. */
   canInvite: boolean
-  /** The time to judge an invitation's expiry by, in milliseconds. */
-  now: number
-  /** Workspace names by id, to say where a pending invitation leads. */
+  /** Workspace names by id, to say where an invitation leads. */
   names?: ReadonlyMap<string, string>
 }): Addition[] {
   const byAddress = new Map(
     members
-      .filter((member) => member.email)
+      .filter((member) => member.email && member.status === "active")
       .map((member) => [(member.email ?? "").toLowerCase(), member]),
   )
   const byUser = new Map(
     members
-      .filter((member) => member.user_id)
+      .filter((member) => member.user_id && member.status === "active")
       .map((member) => [member.user_id ?? "", member]),
+  )
+  const invitedAt = new Map(
+    invitations.invitations.map((one) => [one.email.toLowerCase(), one]),
   )
   const planned = new Set<string>()
   const plan: Addition[] = []
@@ -411,13 +476,7 @@ export function planAdditions({
     const key = member.organization_member_id ?? member.user_id ?? label
     if (planned.has(key)) return
     planned.add(key)
-    const holds = (member.workspaces ?? []).some(
-      (one) => one.workspace_id === workspaceId,
-    )
-    const isInvitedHere = (member.pending_workspaces ?? []).some(
-      (one) => one.workspace_id === workspaceId,
-    )
-    if (member.status === "active" && holds) {
+    if (workspaceRoleOf(member, workspaceId) !== undefined) {
       plan.push({ kind: "skip", label, detail: "Already in this workspace." })
     } else if (isInheritedMember(member, workspaceId)) {
       plan.push({
@@ -425,56 +484,64 @@ export function planAdditions({
         label,
         detail: `Already in this workspace: an organization ${member.role} is a member of every one.`,
       })
-    } else if (member.status === "active" && member.user_id) {
+    } else if (member.user_id) {
       plan.push({
         kind: "add",
         label,
         userId: member.user_id,
         orgRole: member.role,
       })
-    } else if (invitationExpired(member, now)) {
-      // The server replaces a lapsed invitation with a fresh one for this
-      // workspace, so the address is invited again rather than refused.
-      if (planned.has(label.toLowerCase())) return
-      planned.add(label.toLowerCase())
-      plan.push(
-        canInvite
-          ? { kind: "invite", label, expired: { orgRole: member.role } }
-          : {
-              kind: "refuse",
-              label,
-              detail: EXPIRED_NEEDS_ORGANIZATION_MANAGER,
-            },
-      )
-    } else if (member.status === "invited" && isInvitedHere) {
-      plan.push({
-        kind: "skip",
-        label,
-        detail: "Already invited to this workspace.",
-      })
-    } else if (member.status === "invited") {
-      plan.push({
-        kind: "refuse",
-        label,
-        detail: pendingElsewhere(member, names),
-      })
-    } else {
-      // An ended membership: inviting the address again restores it.
-      planAddress(label)
     }
   }
   const planAddress = (address: string) => {
-    if (planned.has(address.toLowerCase())) return
-    planned.add(address.toLowerCase())
-    plan.push(
-      canInvite
-        ? { kind: "invite", label: address }
-        : {
-            kind: "refuse",
-            label: address,
-            detail: NEEDS_ORGANIZATION_MANAGER,
-          },
-    )
+    const key = address.toLowerCase()
+    if (planned.has(key)) return
+    planned.add(key)
+    if (!invitations.addresses.has(key)) {
+      plan.push(
+        invitations.isFailed
+          ? { kind: "refuse", label: address, detail: NOT_CHECKED }
+          : { kind: "checking", label: address },
+      )
+      return
+    }
+    const invitation = invitedAt.get(key)
+    if (invitation === undefined) {
+      plan.push(
+        canInvite
+          ? { kind: "invite", label: address }
+          : {
+              kind: "refuse",
+              label: address,
+              detail: NEEDS_ORGANIZATION_MANAGER,
+            },
+      )
+    } else if (invitation.state === "expired") {
+      plan.push(
+        canInvite
+          ? { kind: "invite", label: address, replaces: invitation }
+          : {
+              kind: "refuse",
+              label: address,
+              detail: EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+              invitation,
+            },
+      )
+    } else if (bringsInto(invitation, workspaceId)) {
+      plan.push({
+        kind: "skip",
+        label: address,
+        detail: `Already invited, as ${offerWords(invitation, names)}.${canInvite ? "" : ` ${ACTS_FOR_THEM}`}`,
+        invitation,
+      })
+    } else {
+      plan.push({
+        kind: "refuse",
+        label: address,
+        detail: `Already invited, as ${offerWords(invitation, names)}. Add them here once they accept, or cancel it and invite them again.`,
+        invitation,
+      })
+    }
   }
   for (const userId of pickedUserIds) {
     const member = byUser.get(userId)
@@ -515,13 +582,19 @@ export function additionResults({
   role,
   added,
   invited,
+  workspaceId,
+  workspaceName,
+  names,
 }: {
   plan: readonly Addition[]
   /** The workspace role they were added with. */
-  role: string
+  role: WorkspaceMemberRole
   /** Each `add` in the plan, in order: undefined for done, or the error's text. */
   added: readonly (string | undefined)[]
   invited: BulkInvitations | { error: string } | undefined
+  workspaceId: string
+  workspaceName: string
+  names: ReadonlyMap<string, string>
 }): AdditionResult[] {
   let addIndex = 0
   return plan.map((step): AdditionResult => {
@@ -530,6 +603,12 @@ export function additionResults({
         return { label: step.label, status: "here", detail: step.detail }
       case "refuse":
         return { label: step.label, status: "failed", detail: step.detail }
+      case "checking":
+        return {
+          label: step.label,
+          status: "failed",
+          detail: "Their invitations were not checked, so nothing was sent.",
+        }
       case "add": {
         const error = added[addIndex++]
         return error === undefined
@@ -569,44 +648,26 @@ export function additionResults({
         return {
           label: step.label,
           status: "invited",
-          detail:
-            step.expired === undefined
-              ? delivery
-              : [
-                  renewed(
-                    step.expired.orgRole,
-                    role,
-                    done?.accept_link === null,
-                  ),
-                  delivery,
-                ]
-                  .filter(Boolean)
-                  .join(" "),
+          detail: [
+            step.replaces
+              ? replacementNote({
+                  replaces: step.replaces,
+                  role,
+                  workspaceId,
+                  workspaceName,
+                  names,
+                  isSent: true,
+                })
+              : undefined,
+            delivery,
+          ]
+            .filter(Boolean)
+            .join(" "),
           acceptLink: done?.accept_link ?? undefined,
         }
       }
     }
   })
-}
-
-/**
- * What a fresh invitation in place of an expired one says. The new invitation
- * sets their organization role afresh, so a different one is named.
- */
-function renewed(
-  earlierOrgRole: string,
-  role: string,
-  isMailed: boolean,
-): string {
-  const said = isMailed
-    ? "Their earlier invitation had expired, so a new one was sent."
-    : "Their earlier invitation had expired, so this is a new one."
-  const workspaceRole = asWorkspaceRole(role)
-  if (workspaceRole === undefined) return said
-  const orgRole = invitationRoleFor(workspaceRole)
-  return orgRole === earlierOrgRole
-    ? said
-    : `${said} They join the organization as ${withArticle(orgRole)}, not ${withArticle(earlierOrgRole)}.`
 }
 
 function withArticle(role: string): string {

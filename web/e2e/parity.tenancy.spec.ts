@@ -335,6 +335,69 @@ test.describe("tenancy", () => {
     }
   })
 
+  test("invites an address from People, lists it under Invited, and cancels it from Add people", async ({
+    page,
+  }) => {
+    const email = `parity-invited-${Date.now()}@example.com`
+    try {
+      await login(page)
+      await openPage(page, "People", "People")
+      await page.getByRole("button", { name: "Add people" }).click()
+      const dialog = page.getByRole("dialog", { name: /^Add people to / })
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("To be invited")
+      await dialog.getByRole("button", { name: "Invite", exact: true }).click()
+      const result = page.getByRole("dialog", { name: /^Added to / })
+      await expect(result.getByText("Invited", { exact: true })).toBeVisible()
+      await result.getByRole("button", { name: "Done" }).click()
+
+      // Not a person until they accept: the address waits under Invited.
+      await expect(
+        tableRows(page, "People").filter({ hasText: email }),
+      ).toHaveCount(0)
+      await page.getByRole("button", { name: /^Invited \d+$/ }).click()
+      await expect(invitationRow(page, email)).toBeVisible()
+
+      // A second try says so before anything is sent, and can cancel it there.
+      await page.getByRole("button", { name: "Add people" }).click()
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("Already invited")
+      await dialog
+        .getByRole("button", { name: `Cancel invitation for ${email}` })
+        .click()
+      await page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Cancel invitation" })
+        .click()
+      await expect(page.getByRole("alertdialog")).toBeHidden()
+      // Checked again against the server: nothing holds the address now.
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("To be invited")
+    } finally {
+      // Leave the organization as this spec found it, whatever step failed.
+      const listed = await page.request.get(
+        `${API_ROOT}/organizations/me/member-invitations?email=${encodeURIComponent(email)}`,
+        { headers: authHeaders },
+      )
+      if (listed.ok()) {
+        for (const one of (await listed.json()).data as { id: string }[]) {
+          await page.request.delete(
+            `${API_ROOT}/organizations/me/member-invitations/${one.id}`,
+            { headers: authHeaders },
+          )
+        }
+      }
+    }
+  })
+
   test("an organization owner is a member of a workspace they were never added to", async ({
     browser,
     page,

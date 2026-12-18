@@ -38,10 +38,8 @@ describe("teamUsers", () => {
     expect(teamUsers(page([alice, bob]), false).isTeam).toBe(true)
   })
 
-  it("does not count an invitation or a removed member", () => {
-    const invited = { ...bob, status: "invited" }
+  it("does not count a removed member", () => {
     const suspended = { ...bob, status: "suspended" }
-    expect(teamUsers(page([alice, invited]), false).isTeam).toBe(false)
     expect(teamUsers(page([alice, suspended]), false).isTeam).toBe(false)
   })
 
