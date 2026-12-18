@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from gateway.core.config import GatewayConfig
@@ -19,7 +20,7 @@ from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSea
 from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
 from gateway.services.tools._file_search_declaration import read_file_search_declaration
 from gateway.services.tools._file_search_responses import RENDERING
-from gateway.services.tools._file_search_stores import _SharedEmbeddings
+from gateway.services.tools._file_search_stores import VectorStoreFileSearch, _SharedEmbeddings
 from gateway.services.tools._native import Dialect, NativeCall
 from gateway.services.tools._registry import native_rendering
 from gateway.services.tools._use_budget import ToolUseBudget
@@ -500,3 +501,20 @@ async def test_one_stores_database_failing_is_not_kept_for_the_next_store() -> N
 
     assert inner.sent == ["m:small"]
     assert up.count == 1
+
+
+@pytest.mark.parametrize(
+    ("status_code", "tag"),
+    [
+        (402, "embedding_budget_exceeded"),
+        (429, "embedding_rate_limited"),
+        (403, "embedding_refused"),
+        (400, "embedding_refused"),
+        # The provider failing is not the key being refused.
+        (500, "embedding_failed"),
+        (502, "embedding_failed"),
+        (504, "embedding_failed"),
+    ],
+)
+def test_an_embedding_call_s_answer_is_told_to_the_model_as_a_refusal_or_a_failure(status_code: int, tag: str) -> None:
+    assert VectorStoreFileSearch.failure_tag(HTTPException(status_code, "detail the model never sees")) == tag

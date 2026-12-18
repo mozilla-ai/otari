@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +24,7 @@ from sqlalchemy.orm import Session
 from any_vector import In, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.api.routes import _file_search_tool
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
@@ -564,3 +566,32 @@ def test_a_store_whose_deletion_starts_after_admission_fails_that_store(
     assert text == "[tool error] file search failed (store_being_removed)"
     assert _search_item(response)["status"] == "failed"
     assert embeddings.inputs == []
+
+
+def test_a_session_that_fails_to_close_keeps_what_the_stores_found(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    real = _file_search_tool.create_session
+
+    @asynccontextmanager
+    async def closes_badly() -> Any:
+        async with real() as db:
+            yield db
+        raise ConnectionResetError
+
+    with (
+        patch.object(_file_search_tool, "create_session", new=closes_badly),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text
+    assert _search_item(response)["status"] == "completed"
