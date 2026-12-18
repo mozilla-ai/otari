@@ -166,7 +166,7 @@ describe("ReceiptsBreakdown", () => {
     })
     expect(within(bySession).getByText("wei@example.com")).toBeVisible()
     const link = within(bySession).getByRole("link", {
-      name: "Open in Traces",
+      name: /^Open the .+ session in Traces$/,
     })
     const href = new URL(link.getAttribute("href") ?? "", "http://test")
     expect(href.pathname).toBe("/traces")
