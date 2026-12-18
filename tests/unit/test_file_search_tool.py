@@ -594,3 +594,16 @@ def test_a_score_threshold_out_of_range_is_refused_whatever_its_size(threshold: 
         read_file_search_declaration(
             [{"type": "file_search", "vector_store_ids": ["vs_a"], "ranking_options": {"score_threshold": threshold}}]
         )
+
+
+@pytest.mark.asyncio
+async def test_an_embedding_the_deadline_overtakes_before_it_is_sent_is_never_sent() -> None:
+    # The preparation (here, the delay before before_sending) outlives the deadline.
+    inner = _Embedder(delay=0.2)
+    shared = _SharedEmbeddings(inner)
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await shared.embed_query("m:a", "q", dimensions=None, before_sending=_Opened())
+
+    assert inner.sent == []

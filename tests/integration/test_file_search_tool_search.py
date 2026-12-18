@@ -32,6 +32,7 @@ from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore
+from gateway.services.budgets import reserve_budget
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import VectorStoreService
 
@@ -748,4 +749,36 @@ def test_an_embedding_that_fails_after_the_deadline_ends_the_call_with_every_sto
     assert len(embeddings.inputs) == 1
     test_db.expire_all()
     # Nothing is left held.
+    assert RESERVATION_ACTIVE not in {r.status for r in test_db.execute(select(BudgetReservation)).scalars()}
+
+
+def test_an_embedding_the_deadline_overtakes_while_it_is_prepared_is_never_sent_or_charged(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    real = reserve_budget
+
+    async def slow_reservation(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.6)
+        return await real(*args, **kwargs)
+
+    with (
+        patch("gateway.api.routes._passthrough.reserve_budget", new=slow_reservation),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (timeout)"
+    assert embeddings.inputs == []
+    assert _usage_rows(test_db) == []
+    test_db.expire_all()
     assert RESERVATION_ACTIVE not in {r.status for r in test_db.execute(select(BudgetReservation)).scalars()}

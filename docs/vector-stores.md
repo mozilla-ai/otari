@@ -1028,9 +1028,10 @@ When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
 call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
-An embedding the provider has already started is never cut off: it finishes and
-is charged, so a call can run past its deadline by at most one embedding call,
-which `provider_request_timeout_seconds` bounds.
+An embedding already sent to the provider is never cut off: it finishes and is
+charged, so a call can run past its deadline by at most one embedding call,
+which `provider_request_timeout_seconds` bounds. One the deadline overtakes
+before it is sent is not sent, and its hold is given back.
 A store whose deletion starts after the request was admitted, or whose embedding
 model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
 deadline) does the model get a short tool error such as

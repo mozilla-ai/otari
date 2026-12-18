@@ -101,18 +101,25 @@ class _SharedEmbeddings:
             await before_sending()
             return answer
         own: list[BaseException] = []
+        task = asyncio.current_task()
+        cancelling = task.cancelling() if task is not None else 0
+
+        def overtaken() -> None:
+            # The shield holds back the call's cancellation; until the embedding is sent, it still stops it.
+            if task is not None and task.cancelling() > cancelling:
+                raise asyncio.CancelledError
 
         async def prepare() -> None:
+            overtaken()
             try:
                 await before_sending()
             except BaseException as exc:
                 own.append(exc)
                 raise
+            overtaken()
 
-        task = asyncio.current_task()
-        cancelling = task.cancelling() if task is not None else 0
         try:
-            # The call's deadline cannot cancel an embedding once started: the provider bills it, so it is charged.
+            # The call's deadline cannot cancel an embedding once sent: the provider bills it, so it is charged.
             answer = await run_to_completion(
                 self._embedder.embed_query(target, text, dimensions=dimensions, before_sending=prepare)
             )
