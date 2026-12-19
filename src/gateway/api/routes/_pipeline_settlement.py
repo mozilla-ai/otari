@@ -156,6 +156,7 @@ from gateway.services.inference import (
     UpstreamFailure,
     is_provider_credential_rejection,
     is_provider_cut,
+    is_upstream_stream_interrupted,
     upstream_exception_shape,
 )
 from gateway.services.log_writer import LogWriter
@@ -1584,7 +1585,7 @@ def _automatic_unhealthy(exc: BaseException) -> bool:
         return False
     kind, code = upstream_exception_shape(exc)
     return (
-        isinstance(exc, IncompleteStreamError)
+        is_upstream_stream_interrupted(exc)
         or is_provider_credential_rejection(exc)
         or kind in {"timeout", "conn_err"}
         or code in (402, 429)

@@ -50,7 +50,7 @@ from gateway.services.inference._upstream_errors import (
 )
 from gateway.services.provider_kwargs import missing_credential
 from gateway.services.upstream_redaction import redacted_upstream_detail
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, is_incomplete_stream_error
 
 
 class ProviderErrorMapping(NamedTuple):
@@ -199,7 +199,7 @@ def _is_upstream_failure(exc: BaseException) -> bool:
 
 
 def _provider_failure_cause(exc: BaseException) -> str | None:
-    if isinstance(exc, IncompleteStreamError):
+    if is_incomplete_stream_error(exc):
         return ProviderDetail.STREAM_INTERRUPTED
     kind, status_code = upstream_exception_shape(exc)
     if status_code is not None:
