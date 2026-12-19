@@ -774,7 +774,9 @@ export function TracePeek({
                 }}
               />
               {navCollapsed ? null : navView === "tree" ? (
-                <div className="min-h-0 flex-1 overflow-auto">
+                // The resize handle straddles the pane border and covers 6px inside it;
+                // keep the scrollbar left of the handle so it stays grabbable.
+                <div className="min-h-0 flex-1 overflow-auto md:mr-2">
                   <TraceTreeView
                     trace={trace}
                     selectedId={observation?.id ?? null}
