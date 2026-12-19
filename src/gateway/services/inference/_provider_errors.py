@@ -412,6 +412,10 @@ class UpstreamFailure:
         """
         if _is_image_input_rejection(self.exc):
             return _unsupported_image_detail()
+        # SDK wrappers such as Mistral's "Body: ..." look like payload echoes to the usage log redactor.
+        if self.logged_status == 400 and upstream_body_messages(self.exc) is not None:
+            if mapping := self.mapping:
+                return mapping.detail
         return str(self.exc)
 
     @property

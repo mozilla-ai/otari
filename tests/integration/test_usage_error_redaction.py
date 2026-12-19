@@ -10,8 +10,10 @@ carries what went wrong and not what served the request.
 
 from typing import Any
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from mistralai.client.errors import SDKError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.routes._pipeline import log_usage
@@ -52,6 +54,24 @@ def test_stored_error_masks_credentials_topology_and_account(
     assert _ORG not in stored
     assert "[redacted]" in stored
     assert "check the model name" in stored
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_usage_row_keeps_the_mistral_error_without_the_sdk_body(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    stream: bool,
+) -> None:
+    message = "temperature is controlled by reasoning_effort for this model; omit it or use 1.0."
+    response = httpx2.Response(400, json={"message": message, "request_body": {"content": "secret prompt"}})
+    with _upstream_fails(SDKError("API error occurred", response, response.text)):
+        _chat(client, api_key_header, stream=stream)
+
+    [row] = _error_rows(client, master_key_header)
+    assert row["status_code"] == 400
+    assert row["error_message"] == message
 
 
 def test_stored_error_drops_an_echoed_request_payload(
