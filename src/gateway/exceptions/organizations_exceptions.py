@@ -111,11 +111,6 @@ class OrganizationMemberDeactivatedError(TenancyConflictError):
         super().__init__(f"{identifier} cannot hold a membership in this organization")
 
 
-class OrganizationMemberAddressUnresolvedError(TenancyConflictError):
-    def __init__(self, identifier: object):
-        super().__init__(f"{identifier} changed while it was being invited. Try again.")
-
-
 class OrganizationMemberAddressUnprovenError(TenancyConflictError):
     """A password set through an invitation link is only the inviting organization's word for the
     address, so a second organization must not take it.
@@ -129,26 +124,6 @@ class OrganizationMemberAddressUnprovenError(TenancyConflictError):
             "cannot invite it. Nothing about your own account needs to change: ask the person who "
             f'holds {identifier} to sign in with a provider, or to choose a password through "Forgot your '
             'password?", and then invite them again.'
-        )
-
-
-class OrganizationMemberDomainClaimedError(TenancyConflictError):
-    """The message names neither the other organization nor how to reach it, which is another
-    tenant's business.
-    """
-
-    def __init__(self, identifier: object):
-        super().__init__(
-            f"{identifier} is at an email domain another organization has verified, so only that "
-            "organization can invite it"
-        )
-
-
-class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
-    def __init__(self) -> None:
-        super().__init__(
-            "This member has an invitation to accept, and accepting it is what makes the membership active, "
-            "together with the workspaces it offers. Reissue the invitation first if it has expired."
         )
 
 
@@ -205,11 +180,6 @@ class PublicEmailDomainError(TenancyValidationError):
             f"'{domain}' is a public email provider and cannot be claimed for auto-join. "
             "Use a domain your organization controls."
         )
-
-
-class InvitationAlreadyPendingError(TenancyConflictError):
-    def __init__(self, identifier: object):
-        super().__init__(f"{identifier} already has a pending invitation. Reissue it to send a new link.")
 
 
 class WorkspaceNameRequiredError(TenancyValidationError):
@@ -340,37 +310,6 @@ class InvitationNotFoundError(TenancyNotFoundError):
             super().__init__(f"{identifier} not found or already used")
 
 
-class InvitationExpiredError(TenancyValidationError):
-    def __init__(self) -> None:
-        super().__init__("This invitation has expired. Ask whoever invited you for a new one.")
-
-
-class InvitationAlreadyUsedError(TenancyValidationError):
-    def __init__(self) -> None:
-        super().__init__(
-            "This invitation has already been used or is no longer valid. "
-            "Ask whoever invited you for a new one if you still need it."
-        )
-
-
-class InvitationClosedError(TenancyValidationError):
-    def __init__(self, status: str) -> None:
-        what = {
-            "accepted": "was already accepted",
-            "cancelled": "was already revoked or declined",
-        }.get(status, "has been replaced by a newer one")
-        super().__init__(f"This invitation {what}, so it cannot be revoked or reissued.")
-
-
-class InvitationPasswordNotAcceptedError(TenancyValidationError):
-    """Refused rather than applied: the inviter holds the link too, so letting it set a credential
-    would let any admin take over the account it names.
-    """
-
-    def __init__(self, way_in: str) -> None:
-        super().__init__(f"This link cannot set a password for this address. Accept without one, then {way_in}.")
-
-
 class AddressAlreadyInvitedError(TenancyConflictError):
     """Raised whether or not the invitee has declined. A decline is recorded quietly, so this
     refusal must not be how an admin learns one happened.
@@ -470,22 +409,16 @@ __all__ = [
     "DuplicateInvitationAddressError",
     "ForeignTenancyError",
     "InvalidRoleError",
-    "InvitationAlreadyPendingError",
-    "InvitationAlreadyUsedError",
-    "InvitationClosedError",
-    "InvitationExpiredError",
     "InvitationLimitCeiling",
     "InvitationAddressMismatchError",
     "InvitationLimitError",
     "InvitationNeedsSsoSignInError",
     "InvitationNoLongerValidError",
     "InvitationNotFoundError",
-    "InvitationPasswordNotAcceptedError",
     "InvitationRequestTooLargeError",
     "InvitationResendLimitError",
     "InvitationResendTooSoonError",
     "InvitationsNeedSsoError",
-    "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
     "MembershipUpdateError",
@@ -498,10 +431,8 @@ __all__ = [
     "OrganizationDomainNotVerifiedError",
     "OrganizationInUseError",
     "OrganizationMemberAddressUnprovenError",
-    "OrganizationMemberAddressUnresolvedError",
     "OrganizationMemberAlreadyExistsError",
     "OrganizationMemberDeactivatedError",
-    "OrganizationMemberDomainClaimedError",
     "OrganizationMemberNotFoundError",
     "OrganizationNameInvalidError",
     "OrganizationNameRequiredError",
