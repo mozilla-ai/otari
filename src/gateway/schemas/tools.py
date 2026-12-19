@@ -396,10 +396,12 @@ class ConfigSearchToolSchema(pydantic.BaseModel):
 
 
 class SearchToolsResponse(pydantic.BaseModel):
-    """Every search instance ``POST /api/v1/search`` can name, or every fetch instance, by where it came from."""
+    """A page of stored instances and all config instances for the requested kind."""
 
     stored: list[ListedSearchToolSchema]
     config: list[ConfigSearchToolSchema]
+    stored_total: int = pydantic.Field(description="Total number of stored instances of the requested kind.")
+    has_more: bool = pydantic.Field(description="Whether more stored instances follow this page.")
 
 
 class SearchToolCatalogEntry(pydantic.BaseModel):
