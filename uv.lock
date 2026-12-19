@@ -322,7 +322,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.59.1"
+version = "1.59.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -333,9 +333,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/84/a7/3fc2158890ce1975de5d8c123a20f84cc73d833b08d27cffe1985f0be5a0/any_llm_sdk-1.59.1.tar.gz", hash = "sha256:9985f1c89695f130381a156ca730b3e56afbdb5b9c649c7aade9dfdc3f4f7211", size = 385713, upload-time = "2026-12-14T17:58:17.182Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/e4/1ff662aa25e54fe96f752e3b224ee064bc5f41f39641c2aaf0a7c3c67a66/any_llm_sdk-1.59.2.tar.gz", hash = "sha256:df8e1f23b555e1be6294473083ce83c57ba49c8684a76304c2204c7880ec5709", size = 386303, upload-time = "2026-12-19T08:57:33.273Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/ca/b03c50dd35db77a93dd313aad4d9f71eb6593cc1fa6fce1b61e039add659/any_llm_sdk-1.59.1-py3-none-any.whl", hash = "sha256:a7d42f3d9ca1cd98c828cf0b37f8b45617c8c2aa9acab9e827af74b0fa9dcb05", size = 460478, upload-time = "2026-12-14T17:58:15.853Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/cc/288585defec839e81562419ce319adafbb0a7968d2286d398ed349e7d796/any_llm_sdk-1.59.2-py3-none-any.whl", hash = "sha256:e8e27332cbde9ff43e01dbe6d6743199bef0803c1d98d4782467c562853642f3", size = 460970, upload-time = "2026-12-19T08:57:31.572Z" },
 ]
 
 [package.optional-dependencies]
@@ -1490,7 +1490,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.59.1" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.59.2" },
     { name = "any-search", editable = "any-search" },
     { name = "any-vector", editable = "any-vector" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
