@@ -4038,3 +4038,95 @@ def test_the_old_gateway_flags_are_not_advertised(monkeypatch: pytest.MonkeyPatc
     assert "--api-key" not in setup_help.output
     setup_result = CliRunner().invoke(hook_cli.hook, ["setup", "--api-key", "x"])
     assert setup_result.exit_code == 2, setup_result.output
+
+
+_REQUIRED_ENV_GATE_YAML = (
+    "schema_version: '1.0'\npolicy:\n  id: test\ngates:\n"
+    "  - id: no-env\n"
+    "    type: path\n"
+    "    runs: [pre_tool_use.edit_target]\n"
+    "    enforcement: required\n"
+    "    forbidden: ['.env']\n"
+    "    message: no env\n"
+)
+
+
+def test_an_edit_target_outside_the_cwd_repo_is_checked_against_its_own_repo(tmp_path: Path) -> None:
+    """A session whose cwd holds several repositories still gates an edit inside one of them (#3575)."""
+    workspace = tmp_path / "workspace"
+    target_repo = workspace / "repo1"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(workspace),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target_repo / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_an_edit_target_in_another_repo_is_checked_against_that_repo(tmp_path: Path) -> None:
+    """`--add-dir`: the cwd's repository has no say over an edit to a second one."""
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    _guardrail_path(session_repo).write_text(_GATES_YAML, encoding="utf-8")
+    target_repo = tmp_path / "other"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target_repo / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_in_another_repo_into_the_cwd_repo_stays_with_the_cwd_repo(tmp_path: Path) -> None:
+    """A link elsewhere that resolves into the cwd's repository is still that repository's call (CWE-59)."""
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    _guardrail_path(session_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    (session_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    other_repo = tmp_path / "other"
+    (other_repo / ".git").mkdir(parents=True)
+    (other_repo / "link").symlink_to(session_repo / ".env")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(other_repo / "link")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_symlink_in_target_repo_into_another_repo_keeps_lexical_repo(tmp_path: Path) -> None:
+    """When cwd is outside both repos, a symlink in repo A into repo B still evaluates repo A's gates."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    repo_a = workspace / "repo_a"
+    (repo_a / ".git").mkdir(parents=True)
+    _guardrail_path(repo_a).write_text(
+        _REQUIRED_ENV_GATE_YAML.replace("['.env']", "['**/.env']"),
+        encoding="utf-8",
+    )
+    repo_b = workspace / "repo_b"
+    (repo_b / ".git").mkdir(parents=True)
+    (repo_b / "public").mkdir()
+    (repo_a / "link").symlink_to(repo_b / "public")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(workspace),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(repo_a / "link" / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
