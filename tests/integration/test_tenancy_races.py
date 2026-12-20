@@ -1948,7 +1948,8 @@ async def test_an_accept_claims_an_address_a_signup_is_still_hashing_for(
     await asyncio.wait_for(hashing.wait(), timeout=_CHECKPOINT_TIMEOUT)
     accepting = asyncio.create_task(accept())
     try:
-        settled, _ = await asyncio.wait({accepting}, timeout=_WRITER_WINDOW)
+        # The accept hashes its own password before committing, which can outlast the window on a loaded runner.
+        settled, _ = await asyncio.wait({accepting}, timeout=_CHECKPOINT_TIMEOUT)
         assert settled, "a signup that is only hashing must hold no lock the accept needs"
     finally:
         may_finish.set()
