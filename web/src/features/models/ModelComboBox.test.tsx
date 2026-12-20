@@ -220,9 +220,6 @@ describe("ModelComboBox", () => {
     })
 
     it("sends the search to the server rather than filtering what it fetched", async () => {
-      // otari#1380. Filtering the page it had fetched offered a subset of the
-      // catalog and said nothing about it, so a search for a model that exists
-      // could answer that there is none.
       const urls = mockBothSources()
       renderWithClient(
         <ModelComboBox

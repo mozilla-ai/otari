@@ -1,7 +1,5 @@
-"""One tiny completion to one offering, sent with the deployment's own credentials.
-
-A side call like ``services/vision.py``: it goes straight to the provider, so it
-writes no usage row, holds no budget and is counted by no rate limit.
+"""It goes straight to the provider like ``services/vision.py``, so it writes no usage row, holds no
+budget and counts toward no rate limit.
 """
 
 import asyncio
@@ -21,15 +19,13 @@ PROBE_TIMEOUT_SECONDS = 60.0
 PROBE_CONCURRENCY = 8
 _ERROR_LIMIT = 300
 _MAX_EXCEPTION_CHAIN = 5
-# The kinds a tiny chat completion reaches. A model of unknown kind is probed too:
-# a failure then names it, where a skip would hide a chat model nobody described.
+# A model of unknown kind is probed too: a failure then names it, where a skip would hide a chat
+# model nobody described.
 _PROBED_KINDS: frozenset[ModelType | None] = frozenset({"chat", "moderation", "decision", None})
 
 
 @dataclass(frozen=True)
 class HealthCheckOffering:
-    """One model a hosted provider serves: its selector, the hosted provider it names, and how to reach it."""
-
     selector: str
     provider: str
     reasoning: bool
@@ -51,12 +47,10 @@ class ProbeOutcome:
 
 
 def is_chat_model(kind: ModelType | None) -> bool:
-    """Whether a chat completion is the way to reach a model of this kind."""
     return kind in _PROBED_KINDS
 
 
 def _status_code(exc: BaseException) -> int | None:
-    """The HTTP status somewhere on the exception chain, with any-llm's own 404 counted as one."""
     queue: list[BaseException] = [exc]
     seen: set[int] = set()
     while queue and len(seen) < _MAX_EXCEPTION_CHAIN:
@@ -81,7 +75,6 @@ def _status_code(exc: BaseException) -> int | None:
 
 
 def capped_error(text: str) -> str:
-    """``text`` cut to the length a provider error may take on the Health page or in an alert."""
     return text if len(text) <= _ERROR_LIMIT else text[: _ERROR_LIMIT - 1] + "…"
 
 
@@ -94,7 +87,6 @@ def _describe(exc: BaseException) -> str:
 async def probe(
     target: HealthCheckOffering, *, prompt: str, max_tokens: int, timeout: float = PROBE_TIMEOUT_SECONDS
 ) -> ProbeOutcome:
-    """Send ``prompt`` to one offering. Any answer passes; an error or a timeout fails."""
     if not target.chat:
         return ProbeOutcome(target, "skip", None, "not a chat model", 0)
     started = time.monotonic()
@@ -127,7 +119,6 @@ async def probe_all(
     max_tokens: int,
     reasoning_max_tokens: int,
 ) -> list[ProbeOutcome]:
-    """Probe every target, a few at a time, so a run does not burst a provider's rate limit."""
     gate = asyncio.Semaphore(PROBE_CONCURRENCY)
 
     async def one(target: HealthCheckOffering) -> ProbeOutcome:

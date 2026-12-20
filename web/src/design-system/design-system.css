@@ -454,8 +454,8 @@
      `--color-primary-subtle`, a teal tint, which is the accent spent as
      decoration: colors.md gives it five jobs and a table header is none of
      them. Every converted table already overrode it back to transparent; the
-     three cards that render a bare DataTable (OrganizationBudgetsCard,
-     SpendCeilingsCard, OrganizationRosterCard) are the ones that were still
+     cards that render a bare DataTable (OrganizationBudgetsCard,
+     SpendCeilingsCard) are the ones that were still
      showing the tint, and this is what converts them. */
   background-color: transparent;
   border-bottom: 1px solid var(--color-border);
@@ -534,21 +534,10 @@
   );
 }
 
-/* Let the text in a row be highlighted with the mouse (issue #478). Two things
-   block it out of the box: the row carries `user-select: none` (HeroUI's styling
-   for a selectable row), and react-aria's usePress sets the same inline on the row
-   for the duration of a press, since useSelectableItem never passes
-   `allowTextSelectionOnPress`. Because `user-select: auto` on a cell resolves to
-   its parent's behavior, the value inside inherits "not selectable" and a drag
-   across an id selects nothing at all. `!important` is what outranks the inline
-   style, so it is deliberate here. Scoped to the body rows and their cells, so the
-   header (its sort buttons and resize handles) is untouched. The selection cell is
-   matched too, but a checkbox has no text to select.
-
-   CSS alone is not enough: the press also toggles the row's selection on pointer
-   down, and that re-render discards the browser's nascent selection. See
-   CopyableValue (which keeps the press off the value) and DataTable (which owns
-   pointer events on data cells where rows have a drill-in action). */
+/* HeroUI gives a selectable row `user-select: none` and react-aria's usePress
+   sets it inline during a press, hence `!important`. Body rows only, so the
+   header's controls are untouched. The press also discards the selection on
+   pointer down; CopyableValue and DataTable handle that. */
 .otari-table .table__row,
 .otari-table .table__row .table__cell {
   /* biome-ignore lint/complexity/noImportantStyles: HeroUI sets user-select on the row; this has to win */
@@ -710,6 +699,217 @@ main:has(.otari-bulk-bar)::after {
   }
 }
 
+/* Toast (`feedback/Toast`) and the stack it lives in (`feedback/Toaster`).
+ *
+ * A floating surface like every other one here: square, `--overlay` ground, the
+ * opaque control-edge hairline that replaced the shadow (see "Floating
+ * surfaces" in `globals.css`), and no elevation. The close is square too, and
+ * its countdown traces that square's edge.
+ *
+ * Not HeroUI's `Toast`: its close sits inside the surface, it owns its own
+ * queue, and neither the detached close with its countdown nor a full-height
+ * action behind a rule is reachable from its variables. */
+.otari-toast {
+  position: relative;
+  height: 100%;
+  color: var(--color-text);
+}
+.otari-toast-surface {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-height: 3.5rem;
+  overflow: hidden;
+  border: 1px solid var(--color-control-border);
+  background: var(--overlay);
+}
+.otari-toast-body {
+  justify-content: center;
+  padding: 0.75rem 1rem;
+  transition: opacity 150ms ease-out;
+}
+/* The action is the toast's right edge, full height, behind one rule. No
+   button frame: the rule is the separation and the whole lane is the target. */
+.otari-toast-action {
+  flex-shrink: 0;
+  min-width: 5rem;
+  padding: 0 1rem;
+  border-left: 1px solid var(--color-border);
+  color: var(--color-text);
+  transition:
+    background-color 100ms ease-out,
+    opacity 150ms ease-out;
+}
+.otari-toast-action[data-hovered] {
+  background: var(--color-surface-muted);
+}
+.otari-toast-action[data-pressed] {
+  background: var(--color-surface-subtle);
+}
+/* Inside, because the surface clips its overflow and an outward ring on the
+   right edge would sit on the toast's own border. */
+.otari-toast-action:focus-visible {
+  outline-offset: -4px;
+}
+/* The close sits off the top-right corner, outside the surface, so it never
+   takes room from the text or the action. Drawn 28px; a coarse pointer gets the
+   44px floor from the `before:` bleed the component sets. */
+.otari-toast-close {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.25rem);
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--color-control-border);
+  background: var(--overlay);
+  color: var(--color-text-subtle);
+  transition:
+    color 100ms ease-out,
+    opacity 150ms ease-out,
+    transform 100ms ease-out;
+}
+.otari-toast-close[data-hovered] {
+  color: var(--color-text);
+}
+.otari-toast-close[data-pressed] {
+  transform: scale(0.98);
+}
+/* The countdown: a stroke over the close's own edge, drawn clockwise from the
+ * middle of its top side over `--toast-duration`. A dash offset is a repaint
+ * per frame rather than a compositor transform, and that is the price of a
+ * stroke that grows along a path; it is one 28px square, and only while a toast
+ * is up. Paused on the same `data-paused` that holds the JS countdown, so the
+ * two cannot drift apart. The SVG overhangs the button by its 1px border so the
+ * stroke lands on that border rather than inside it. */
+.otari-toast-ring {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+}
+.otari-toast-ring-progress {
+  fill: none;
+  stroke: var(--color-text);
+  stroke-width: 2;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: otari-toast-ring var(--toast-duration, 5000ms) linear forwards;
+}
+.otari-toast[data-paused] .otari-toast-ring-progress {
+  animation-play-state: paused;
+}
+@keyframes otari-toast-ring {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* The stack. Fixed to the bottom of the viewport, right-aligned from 640px,
+   full width less the gutter below it. Above a dialog's backdrop, so a toast
+   raised while one stays open is drawn over it; `Toaster` also keeps it out of
+   the dialog's `inert`, so it can still be used. */
+.otari-toaster {
+  position: fixed;
+  z-index: calc(var(--z-index-overlay, 100000) + 1);
+  right: 1rem;
+  /* `--toaster-offset` lifts the stack over whatever the app pins to the
+     bottom edge; the design system names it and the app sets it. */
+  bottom: calc(
+    max(1rem, env(safe-area-inset-bottom)) +
+    var(--toaster-offset, 0px)
+  );
+  left: 1rem;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+@media (min-width: 640px) {
+  .otari-toaster {
+    right: 1.5rem;
+    bottom: calc(
+      max(1.5rem, env(safe-area-inset-bottom)) +
+      var(--toaster-offset, 0px)
+    );
+    left: auto;
+  }
+}
+.otari-toaster-list {
+  position: relative;
+  width: min(24rem, calc(100vw - 2rem));
+  pointer-events: auto;
+}
+.otari-toaster-list:empty {
+  display: none;
+}
+/* The front toast sits in flow and sizes the stack; the older ones are pinned
+ * to its box, lifted 14px a step from the top edge and narrowed 6% a step, so
+ * each one peeks above the last. Expanded, every step is a whole toast plus the
+ * close button's room above it, as a percentage of the toast's own height,
+ * which is what lets the fan-out need no measuring. */
+.otari-toaster-item {
+  /* One curve for everything that arrives or moves in the stack, so a new
+     toast landing and the ones it pushes back read as one motion. Leaving is
+     shorter (180ms, `TOAST_EXIT_MS`): the reader has already moved on. */
+  --toast-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  position: absolute;
+  inset: 0;
+  transform-origin: top center;
+  transform: translateY(calc(var(--toast-index, 0) * -0.875rem))
+    scale(calc(1 - var(--toast-index, 0) * 0.06));
+  transition:
+    transform 250ms var(--toast-ease),
+    opacity 250ms var(--toast-ease);
+  animation: otari-toast-in 250ms var(--toast-ease);
+}
+.otari-toaster-item[data-anchor] {
+  position: relative;
+}
+.otari-toaster-list[data-expanded] .otari-toaster-item {
+  transform: translateY(calc(var(--toast-index, 0) * -1 * (100% + 2.25rem)));
+}
+/* The gap under each fanned-out toast still belongs to the stack, or crossing
+   it from one toast to the next leaves the list and collapses it. */
+.otari-toaster-list[data-expanded]
+  .otari-toaster-item:not([data-front])::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 2.25rem;
+}
+.otari-toaster-item[data-hidden] {
+  opacity: 0;
+}
+.otari-toaster-item[data-leaving] {
+  opacity: 0;
+  translate: 0 0.5rem;
+  transition:
+    transform 250ms var(--toast-ease),
+    opacity 180ms ease-out,
+    translate 180ms ease-out;
+}
+/* Collapsed, a toast behind the front one is a surface and nothing more: its
+   words and controls would only be half-read through the one in front. */
+.otari-toaster-list:not([data-expanded])
+  .otari-toaster-item:not([data-front])
+  :is(.otari-toast-body, .otari-toast-action, .otari-toast-close) {
+  opacity: 0;
+}
+/* A short rise from the bottom edge, not a full height: the toast arrives
+   rather than travels. */
+@keyframes otari-toast-in {
+  from {
+    opacity: 0;
+    translate: 0 1rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .otari-detail-reveal {
     animation: none;
@@ -721,6 +921,22 @@ main:has(.otari-bulk-bar)::after {
   /* The arc stops where it stands rather than the ring disappearing: the panel
      still reads as the one thing on the sheet that is watching. */
   .otari-scan-border::after {
+    animation: none;
+  }
+  /* The stack still peeks and fans out, it just arrives there at once. The
+     ring holds at its start, leaving the close's own edge, and the toast still
+     dismisses on time: the countdown is JS, not this animation. */
+  .otari-toaster-item,
+  .otari-toaster-item[data-leaving] {
+    animation: none;
+    transition: none;
+  }
+  .otari-toast-body,
+  .otari-toast-action,
+  .otari-toast-close {
+    transition: none;
+  }
+  .otari-toast-ring-progress {
     animation: none;
   }
 }

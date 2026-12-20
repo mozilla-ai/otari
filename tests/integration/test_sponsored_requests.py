@@ -6,9 +6,10 @@ gateway asked of it (offers, claims, releases, charges), so each case names the
 call it expects or forbids. The fleet serves ``openai`` and nothing else.
 """
 
+import asyncio
 import itertools
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import AsyncIterator, Callable, Generator
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -17,6 +18,13 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from any_llm.types.completion import (
+    ChatCompletionChunk,
+    ChoiceDelta,
+    ChoiceDeltaToolCall,
+    ChoiceDeltaToolCallFunction,
+    ChunkChoice,
+)
 from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -29,7 +37,7 @@ from gateway.services.catalog import OfferingRow, build_selector_index, reset_se
 from gateway.services.secret_box import generate_secret_key
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
-from .test_deployment_paid_billing import MASTER, _completion, _price, _provider
+from .test_deployment_paid_billing import MASTER, USAGE, _completion, _price, _provider
 from .test_messages_route_dispatch import _text_response
 from .test_responses_route_dispatch import _response
 
@@ -47,8 +55,10 @@ CLAIM_CALLS = []  # Every claim that was asked for, taken or refused.
 RELEASES = []  # Every release asked for.
 CHARGES = []  # Every charge, with the keyword it arrived on.
 GATES = []  # Every funds gate the gateway ran.
+EXPLAINED = []  # Every (rule, reason) the gateway asked the port to explain a refusal by.
 STATE = {
     "offer": True,
+    "terms": True,
     "model": "openai:gpt-4o",
     "grants": 1,
     "ceiling": None,
@@ -57,6 +67,7 @@ STATE = {
     "url": "https://billing.invalid/add",
     "response_provider": "openai",
     "implementation": None,
+    "note": None,
 }
 
 
@@ -126,12 +137,18 @@ class ProbeBilling:
 
     async def sponsor_request(self, request):
         OFFERED.append(request)
+        if not STATE["terms"]:
+            return None
         return Sponsorship(
             model=STATE["model"],
             max_output_tokens=STATE["max_output_tokens"],
             max_prompt_chars=STATE["max_prompt_chars"],
             claim="grant",
         )
+
+    async def explain_declined_sponsorship(self, *, organization_id, rule, reason):
+        EXPLAINED.append((rule, reason))
+        return STATE["note"]
 
     async def claim_sponsorship(self, *, organization_id, claim, request_id, worst_case):
         CLAIM_CALLS.append({"claim": claim, "request_id": request_id, "worst_case": worst_case})
@@ -180,6 +197,7 @@ def sponsored(
         providers={"anthropic": {"api_key": "sk-ant"}},
         provider_endpoints_enabled=True,
         bootstrap=f"{name}:register",
+        streaming_first_chunk_hold_ms=50,
     )
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     try:
@@ -351,7 +369,13 @@ def test_a_second_request_is_refused_as_an_unfunded_one_and_the_port_is_asked_ag
 @pytest.mark.parametrize(
     "fields",
     [
-        {"tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]},
+        {"tools": [{"type": "web_search_20250305", "name": "web_search"}]},
+        {
+            "tools": [
+                {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}},
+                {"type": "web_search_20250305", "name": "web_search"},
+            ]
+        },
         {
             "messages": [
                 {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}
@@ -360,7 +384,7 @@ def test_a_second_request_is_refused_as_an_unfunded_one_and_the_port_is_asked_ag
         {"n": 2},
         {"messages": [{"role": "user", "content": "x" * 5000}]},
     ],
-    ids=["tools", "media", "two choices", "over the prompt cap"],
+    ids=["provider keyword", "function beside a provider keyword", "media", "two choices", "over the prompt cap"],
 )
 def test_a_request_the_terms_cannot_cover_is_refused_as_unfunded_and_claims_nothing(
     sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session], fields: dict[str, Any]
@@ -376,6 +400,442 @@ def test_a_request_the_terms_cannot_cover_is_refused_as_unfunded_and_claims_noth
     assert probe.CHARGES == []
     (row,) = _rows(db_session_factory)
     assert (row.status_code, row.requested_model) == (402, ASKED)
+
+
+_FUNCTION = {
+    "type": "function",
+    "function": {
+        "name": "lookup",
+        "description": "Look a thing up in the page's own data",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+    },
+}
+
+
+def _tool_call_stream(model: str) -> AsyncMock:
+    """A stream whose only output is a tool call, as an agentic app's first reply is."""
+
+    async def acompletion(**kwargs: Any) -> Any:
+        async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+            call = ChoiceDeltaToolCall(
+                index=0,
+                id="call_1",
+                type="function",
+                function=ChoiceDeltaToolCallFunction(name="lookup", arguments="{}"),
+            )
+            yield ChatCompletionChunk(
+                id="chunk-1",
+                object="chat.completion.chunk",
+                created=0,
+                model=model,
+                choices=[
+                    ChunkChoice(
+                        index=0, delta=ChoiceDelta(role="assistant", tool_calls=[call]), finish_reason="tool_calls"
+                    )
+                ],
+            )
+            yield ChatCompletionChunk(
+                id="chunk-1", object="chat.completion.chunk", created=0, model=model, choices=[], usage=USAGE
+            )
+
+        return chunks()
+
+    return AsyncMock(side_effect=acompletion)
+
+
+def test_functions_the_caller_runs_are_served_on_the_terms_and_reach_the_provider_unchanged(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    response, upstream = _chat(client, headers, tools=[_FUNCTION], tool_choice="auto")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert upstream.call_args.kwargs["model"] == FORCED
+    assert upstream.call_args.kwargs["tools"] == [_FUNCTION]
+    assert upstream.call_args.kwargs["max_tokens"] == CAP
+    assert len(probe.CLAIMS) == 1
+    assert probe.GATES == []
+    (row,) = _rows(db_session_factory)
+    assert (row.status, row.requested_model, row.deployment_paid) == ("success", ASKED, True)
+    (charge,) = probe.CHARGES
+    assert charge["sponsored"] is True
+
+
+def test_a_streamed_request_whose_only_output_is_a_tool_call_is_served_charged_and_keeps_the_grant_spent(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    response, upstream = _chat(
+        client,
+        headers,
+        provider=_tool_call_stream("gpt-4o"),
+        stream=True,
+        tools=[_FUNCTION],
+        tool_choice="auto",
+        max_tokens=CAP * 3,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert "call_1" in response.text
+    assert upstream.call_args.kwargs["tools"] == [_FUNCTION]
+    assert upstream.call_args.kwargs["max_tokens"] == CAP
+    assert len(probe.CLAIMS) == 1
+    assert probe.RELEASES == []
+    (row,) = _rows(db_session_factory)
+    assert (row.status, row.requested_model, row.deployment_paid) == ("success", ASKED, True)
+    (charge,) = probe.CHARGES
+    assert charge["sponsored"] is True
+
+    # The follow-up that carries the tool's result is a second request, and the grant is spent.
+    follow_up, again = _chat(client, headers, tools=[_FUNCTION])
+    _assert_refused_as_unfunded(follow_up, probe)
+    again.assert_not_awaited()
+
+
+def _failing_stream(model: str, *, text: str | None, late: bool) -> AsyncMock:
+    """A stream that opens, optionally says ``text`` (with its usage), and then errors.
+
+    ``late`` makes the error arrive after the first-chunk hold has given up waiting, so the
+    client already holds a 200 and the failure can only reach it as a stream event.
+    """
+
+    async def acompletion(**kwargs: Any) -> Any:
+        async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+            if late:
+                await asyncio.sleep(0.3)
+            if text is not None:
+                yield ChatCompletionChunk(
+                    id="chunk-1",
+                    object="chat.completion.chunk",
+                    created=0,
+                    model=model,
+                    choices=[ChunkChoice(index=0, delta=ChoiceDelta(role="assistant", content=text))],
+                    usage=USAGE,
+                )
+            raise RuntimeError("upstream broke")
+
+        return chunks()
+
+    return AsyncMock(side_effect=acompletion)
+
+
+def test_a_stream_the_provider_fails_before_any_output_hands_the_grant_back_and_the_next_request_is_served(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    failed, _ = _chat(client, headers, provider=_failing_stream("gpt-4o", text=None, late=True), stream=True)
+
+    assert failed.status_code == status.HTTP_200_OK, failed.text
+    assert "An error occurred during streaming" in failed.text
+    assert len(probe.CLAIMS) == 1
+    assert len(probe.RELEASES) == 1
+    assert probe.CHARGES == []
+
+    again, upstream = _chat(client, headers, provider=_tool_call_stream("gpt-4o"), stream=True)
+
+    assert again.status_code == status.HTTP_200_OK, again.text
+    assert upstream.call_args.kwargs["model"] == FORCED
+    assert len(probe.CLAIMS) == 2
+    assert len(probe.RELEASES) == 1
+
+
+def test_a_stream_the_provider_fails_after_output_keeps_the_grant_spent_and_charges_it(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    failed, _ = _chat(client, headers, provider=_failing_stream("gpt-4o", text="Hel", late=False), stream=True)
+
+    assert failed.status_code == status.HTTP_200_OK, failed.text
+    assert "Hel" in failed.text
+    assert probe.RELEASES == []
+    (charge,) = probe.CHARGES
+    assert charge["sponsored"] is True
+
+    follow_up, again = _chat(client, headers, stream=True)
+    _assert_refused_as_unfunded(follow_up, probe)
+    again.assert_not_awaited()
+
+
+def test_a_messages_and_a_responses_request_declaring_functions_are_served_on_the_terms(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def amessages(kwargs: dict[str, Any], **_: Any) -> Any:
+        seen["messages"] = kwargs
+        return _text_response()
+
+    async def aresponses(**kwargs: Any) -> Any:
+        seen["responses"] = kwargs
+        return _response()
+
+    with (
+        patch("gateway.services.inference._messages_responses_bridge.amessages_via_responses", new=amessages),
+        patch("gateway.api.routes.responses.aresponses", new=aresponses),
+    ):
+        first = client.post(
+            f"{API_ROOT}/messages",
+            json={
+                "model": ASKED,
+                "max_tokens": 100,
+                "messages": _HI,
+                "tools": [{"name": "lookup", "description": "x", "input_schema": {"type": "object"}}],
+            },
+            headers=headers,
+        )
+        probe.STATE["grants"] = 1
+        second = client.post(
+            f"{API_ROOT}/responses",
+            json={
+                "model": ASKED,
+                "input": "hi",
+                "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+            },
+            headers=headers,
+        )
+
+    assert first.status_code == status.HTTP_200_OK, first.text
+    assert second.status_code == status.HTTP_200_OK, second.text
+    assert len(probe.CLAIMS) == 2
+
+
+def test_a_request_carrying_a_tool_result_tells_the_port_it_continues_a_tool_call_on_every_dialect(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    first_chat = [{"role": "user", "content": "Hi"}]
+    chat_turn = [
+        *first_chat,
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+
+    async def amessages(kwargs: dict[str, Any], **_: Any) -> Any:
+        return _text_response()
+
+    async def aresponses(**kwargs: Any) -> Any:
+        return _response()
+
+    def seen() -> list[bool]:
+        return [request.invocation.continues_tool_call for request in probe.OFFERED]
+
+    with (
+        patch("gateway.services.inference._messages_responses_bridge.amessages_via_responses", new=amessages),
+        patch("gateway.api.routes.responses.aresponses", new=aresponses),
+    ):
+        for grants in range(6):
+            probe.STATE["grants"] = 1
+            if grants == 0:
+                _chat(client, headers, messages=first_chat, tools=[_FUNCTION])
+            elif grants == 1:
+                _chat(client, headers, messages=chat_turn, tools=[_FUNCTION], stream=False)
+            elif grants == 2:
+                client.post(
+                    f"{API_ROOT}/messages",
+                    json={
+                        "model": ASKED,
+                        "max_tokens": 100,
+                        "tools": [{"name": "lookup", "description": "x", "input_schema": {"type": "object"}}],
+                        "messages": [
+                            {"role": "user", "content": "Hi"},
+                            {
+                                "role": "assistant",
+                                "content": [{"type": "tool_use", "id": "t1", "name": "lookup", "input": {}}],
+                            },
+                            {
+                                "role": "user",
+                                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+                            },
+                        ],
+                    },
+                    headers=headers,
+                )
+            elif grants == 3:
+                client.post(
+                    f"{API_ROOT}/responses",
+                    json={
+                        "model": ASKED,
+                        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+                        "input": [
+                            {"role": "user", "content": "Hi"},
+                            {"type": "function_call", "call_id": "c1", "name": "lookup", "arguments": "{}"},
+                            {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+                        ],
+                    },
+                    headers=headers,
+                )
+            elif grants == 4:
+                _chat(client, headers, messages=[*chat_turn, {"role": "assistant", "content": "Done"}, *first_chat])
+            else:
+                output = {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+                _chat(client, headers, messages=first_chat, tools=[_FUNCTION], input=[output])
+
+    assert seen() == [False, True, True, True, False, False]
+
+
+def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_when_the_port_says_to(
+    sponsored: tuple[TestClient, ModuleType], caplog: pytest.LogCaptureFixture
+) -> None:
+    client, probe = sponsored
+    probe.STATE["note"] = "Your free request was not used."
+    headers = _world(client)
+
+    with caplog.at_level("INFO", logger="gateway"):
+        response, upstream = _chat(
+            client, headers, tools=[_FUNCTION, {"type": "web_search_20250305", "name": "web_search"}]
+        )
+
+    _assert_refused_as_unfunded(response, probe)
+    assert response.json()["detail"].startswith("Your free request was not used. Insufficient funds")
+    upstream.assert_not_awaited()
+    (rule, reason) = probe.EXPLAINED[0]
+    assert rule == "gateway_run_tools"
+    assert "web search" in reason
+    assert probe.CLAIM_CALLS == []
+    assert "kept off sponsored terms by rule gateway_run_tools" in caplog.text
+
+
+def test_a_tool_calls_follow_up_the_port_offers_no_terms_for_is_refused_with_the_ports_note_on_its_turn(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["terms"] = False
+    probe.STATE["note"] = "Your free first turn is used."
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    follow_up = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+
+    plain, _ = _chat(client, headers)
+    response, upstream = _chat(client, headers, messages=follow_up, tools=[_FUNCTION])
+
+    _assert_refused_as_unfunded(plain, probe)
+    assert plain.json()["detail"].startswith("Insufficient funds")
+    _assert_refused_as_unfunded(response, probe)
+    assert response.json()["detail"].startswith("Your free first turn is used. Insufficient funds")
+    upstream.assert_not_awaited()
+    assert [rule for rule, _ in probe.EXPLAINED] == ["continuation_not_covered"]
+
+
+def test_a_continuation_carrying_the_whole_tool_history_is_offered_terms_within_the_prompt_cap_and_declined_past_it(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["max_prompt_chars"] = 32_768
+    probe.STATE["grants"] = 3
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"hours"}'}}
+
+    def turn(result: str) -> list[dict[str, Any]]:
+        return [
+            {"role": "system", "content": "You are the front desk of a small business. " * 60},
+            {"role": "user", "content": "What time do you open on Sunday?"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": result},
+        ]
+
+    within, _ = _chat(client, headers, messages=turn("x" * 2_000), tools=[_FUNCTION], stream=False)
+    over, _ = _chat(client, headers, messages=turn("x" * 40_000), tools=[_FUNCTION], stream=False)
+
+    assert within.status_code == status.HTTP_200_OK, within.text
+    _assert_refused_as_unfunded(over, probe)
+    assert [rule for rule, _ in probe.EXPLAINED] == ["prompt_too_large"]
+    assert [request.invocation.continues_tool_call for request in probe.OFFERED] == [True, True]
+
+
+def test_a_refusal_for_funds_is_left_as_it_was_when_the_port_has_nothing_to_add(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    response, _ = _chat(client, headers, n=2)
+
+    _assert_refused_as_unfunded(response, probe)
+    assert response.json()["detail"].startswith("Insufficient funds")
+    assert [rule for rule, _ in probe.EXPLAINED] == ["many_choices"]
+
+
+def test_a_prompt_over_the_terms_cap_is_logged_when_it_is_declined_and_named_in_the_refusal(
+    sponsored: tuple[TestClient, ModuleType], caplog: pytest.LogCaptureFixture
+) -> None:
+    client, probe = sponsored
+    probe.STATE["note"] = "Your free request was not used."
+    headers = _world(client)
+
+    with caplog.at_level("INFO", logger="gateway"):
+        response, _ = _chat(client, headers, messages=[{"role": "user", "content": "x" * 5000}])
+
+    _assert_refused_as_unfunded(response, probe)
+    assert [rule for rule, _ in probe.EXPLAINED] == ["prompt_too_large"]
+    assert "Sponsored terms offered but declined" in caplog.text
+    assert probe.EXPLAINED[0][1].startswith("has 5,")
+
+
+@pytest.mark.parametrize(
+    ("asked", "sent"), [("none", "low"), ("minimal", "low"), ("high", "high"), ("medium", "medium"), ("auto", None)]
+)
+def test_the_setup_clis_test_request_is_served_with_its_reasoning_effort_read_on_the_forced_models_scale(
+    sponsored: tuple[TestClient, ModuleType], asked: str, sent: str | None
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    response, upstream = _chat(client, headers, max_tokens=100, reasoning_effort=asked)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert upstream.call_args.kwargs["model"] == FORCED
+    assert upstream.call_args.kwargs["max_tokens"] == 100
+    assert upstream.call_args.kwargs.get("reasoning_effort") == sent
+    assert len(probe.CLAIMS) == 1
+
+
+def test_a_streamed_request_and_a_responses_request_have_their_reasoning_read_on_the_scale_too(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    seen: list[dict[str, Any]] = []
+
+    async def acompletion(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return await _provider("gpt-4o", stream=True)(**kwargs)
+
+    streamed, _ = _chat(
+        client, headers, provider=AsyncMock(side_effect=acompletion), stream=True, reasoning_effort="none"
+    )
+
+    async def aresponses(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return _response()
+
+    probe.STATE["grants"] = 1
+    with patch("gateway.api.routes.responses.aresponses", new=aresponses):
+        second = client.post(
+            f"{API_ROOT}/responses",
+            json={"model": ASKED, "input": "hi", "reasoning": {"effort": "none", "summary": "auto"}},
+            headers=headers,
+        )
+
+    assert streamed.status_code == status.HTTP_200_OK, streamed.text
+    assert second.status_code == status.HTTP_200_OK, second.text
+    assert seen[0]["reasoning_effort"] == "low"
+    assert seen[1]["reasoning"] == {"effort": "low"}
 
 
 def test_a_port_that_offers_nothing_is_never_shown_the_request(sponsored: tuple[TestClient, ModuleType]) -> None:

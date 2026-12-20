@@ -15,8 +15,6 @@ def _uuid_or_none(value: str) -> uuid.UUID | None:
 
 
 class ScopeOwnership:
-    """Which organization a budget scope belongs to, answered by the domains that own the scopes."""
-
     def __init__(self, organizations: OrganizationService, api_keys: ApiKeyService) -> None:
         self._organizations = organizations
         self._api_keys = api_keys
@@ -27,11 +25,6 @@ class ScopeOwnership:
         return await self._organizations.get_organization_id_for_workspace(workspace_id)
 
     async def get_organization_id_for(self, scope_type: ScopeType, scope_id: str) -> uuid.UUID | None:
-        """Return the ID of the organization a scope sits in, or None when the scope resolves to nothing.
-
-        A scope ID that is not a UUID where one is required resolves to nothing rather than raising,
-        so a typo and another tenant's row are one answer.
-        """
         match scope_type:
             case "organization":
                 organization_id = _uuid_or_none(scope_id)
@@ -58,7 +51,6 @@ class ScopeOwnership:
                 assert_never(scope_type)
 
     async def get_scope_ids_in(self, organization_id: uuid.UUID) -> ScopeIdSets:
-        """Return the IDs of every scope of every kind inside an organization."""
         workspace_ids = await self._organizations.get_workspace_ids_in_organization(organization_id)
         organization_member_ids = await self._organizations.get_organization_member_ids(organization_id)
         workspace_member_ids = await self._organizations.get_workspace_member_ids_in_organization(organization_id)
@@ -73,14 +65,9 @@ class ScopeOwnership:
 
 
 async def lock_workspace_for_scope(organizations: OrganizationService, scope_type: ScopeType, scope_id: str) -> None:
-    """Take the row lock on the workspace a workspace or membership scope sits in.
-
-    The lock is held for the rest of the transaction, so a check of the scope and a write that
-    follows it cannot straddle that workspace's deletion.
-    Any other scope type, and any ID naming no workspace, locks nothing, and the set locked here
-    must stay the set a workspace's deletion sweeps.
-
-    Precondition: ``organizations`` must run in the transaction the following write commits in.
+    """The workspace row lock lasts the rest of the transaction so a scope check and its write
+    cannot straddle the workspace's deletion; the set locked must stay the set deletion sweeps.
+    The caller's write must run in the same transaction.
     """
     workspace_id: uuid.UUID | None
     match scope_type:

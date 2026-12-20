@@ -1,14 +1,3 @@
-"""The merged catalog: every selector one caller may be shown, before presentation.
-
-Discovery, stored prices, the models.dev defaults, aliases and routing
-policies folded into one view, scoped to the caller who asked. Two surfaces
-read it and must not disagree about which selectors exist or which of them a
-caller may see: the flat, OpenAI-shaped listing, and the catalog grouped by
-model.
-
-The wire shapes live here with the build because both surfaces serve them.
-"""
-
 import calendar
 import uuid
 from collections.abc import Sequence
@@ -17,7 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
@@ -90,9 +79,7 @@ if TYPE_CHECKING:
     from gateway.services.providers import HostedProviderService
 
 
-# ``owned_by`` reported for alias entries. Aliases intentionally hide the
-# underlying provider, so the gateway itself is named as the owner rather than
-# the real upstream.
+# Aliases hide the underlying provider, so the gateway is named as owner.
 ALIAS_OWNED_BY = "otari"
 
 
@@ -103,26 +90,11 @@ class ModelPricingInfo(BaseModel):
     output_price_per_million: float
     cache_read_price_per_million: float | None = None
     cache_write_price_per_million: float | None = None
-    # The same tiers SetPricingRequest accepts, so the response says what the
-    # request already promised. The permissive arm stays for the same reason as
-    # the billing shapes on a usage row, with one addition specific to here:
-    # dropping it would make Pydantic validate every stored tier against
-    # PricingTier's rules on read, which is validation this field never used to
-    # do, so a rule tightened later would turn old rows into a 500 on the listing.
-    #
-    # Deliberately left on pydantic's smart union, unlike the charge lines in
-    # schemas/usage_and_telemetry.py, which pin `union_mode="left_to_right"`. Smart mode takes
-    # the dict arm for a stored tier, which is what keeps the wire format clean.
-    # Do not "make it consistent" by adding left_to_right here: PricingTier is
-    # not one of the defaulted shapes, so it would write four null price keys per
-    # tier, and it would start rejecting the catalog-derived tiers that
-    # pricing_service._pricing_tiers emits (a `min_input_tokens` of 0 fails
-    # `gt=0`, and a tier with no rate override fails validate_has_rate_override).
+    # Stays on pydantic's smart union: left_to_right would write null price keys per tier and reject
+    # catalog-derived tiers.
     pricing_tiers: Sequence[PricingTier | dict[str, float | int]] = Field(default_factory=list)
-    # What the rates are per. A gateway-run tool's row is per million requests,
-    # and a reader that assumed tokens would be wrong by the whole unit; the
-    # catalog never lists one, but the field travels with the price so a caller
-    # reading one model is told too.
+    # A gateway-run tool's row is per million requests, so a reader assuming tokens would be wrong
+    # by the whole unit.
     unit: PriceUnit = "token"
     rates: RatesDocument | None = Field(
         default=None,
@@ -135,7 +107,6 @@ class ModelPricingInfo(BaseModel):
 
 
 def _deployment_access(db: AsyncSession) -> DeploymentAdministrationAccess:
-    """Build the reader that says whether a caller operates the deployment."""
     return DeploymentAdministrationAccess(
         UserRepository(db),
         OrganizationMemberRepository(db),
@@ -144,11 +115,9 @@ def _deployment_access(db: AsyncSession) -> DeploymentAdministrationAccess:
 
 
 def pricing_info(pricing: PriceRow) -> ModelPricingInfo:
-    """The wire shape of one stored, default, or override price row."""
     try:
         rates: RatesDocument | None = stored_rates(rates_of(pricing))
     except ValueError:
-        # One unreadable block costs its own detail, not the listing it is on.
         logger.warning("The rates of %s cannot be read for the catalog", pricing.model_key)
         rates = None
     return ModelPricingInfo(
@@ -157,8 +126,8 @@ def pricing_info(pricing: PriceRow) -> ModelPricingInfo:
         cache_read_price_per_million=as_float(pricing.cache_read_price_per_million),
         cache_write_price_per_million=as_float(pricing.cache_write_price_per_million),
         pricing_tiers=pricing.pricing_tiers or [],
-        # A transient row (a default, an override) is built without the column
-        # default that an insert would apply, so it reads back None here.
+        # A transient row (default, override) lacks the column default an insert applies, so unit
+        # reads back None.
         unit=pricing.unit or "token",
         rates=rates,
     )
@@ -172,39 +141,26 @@ class ModelObject(BaseModel):
     created: int
     owned_by: str
     pricing: ModelPricingInfo | None = None
-    # Where ``pricing`` came from: "organization" (the caller's organization's
-    # own rate), "configured" (DB), "default" (models.dev fallback, only when
-    # default_pricing is enabled), "dynamic" (a policy priced per request), or "none".
+    # One of organization, configured, default (models.dev, when default_pricing is on), dynamic
+    # (policy priced per request) or none.
     pricing_source: str = "none"
-    # Token limits (see ``model_limits``): the context window from the live models.dev
-    # catalog, then the pricing snapshot; the output limit from the live catalog alone.
-    # Metadata only, independent of the default_pricing toggle; ``None`` where neither knows one.
+    # Limits come from the live models.dev catalog (context also from the pricing snapshot),
+    # independent of default_pricing; None where unknown.
     context_window: int | None = None
     max_output_tokens: int | None = None
-    # Capabilities from the live models.dev catalog (see ``model_capabilities``), in the
-    # fields OpenRouter's listing uses, so an OpenAI-compatible client can tell which models
-    # take tools or images. ``None`` where models.dev has no entry: unknown, not unsupported.
+    # Capabilities come from models.dev; None means unknown, not unsupported.
     name: str | None = None
     supported_parameters: list[str] | None = None
     architecture: ModelArchitecture | None = None
-    # How reasoning can be set, from the same models.dev entry: the efforts it takes, and its default where
-    # models.dev records one. ``None`` where models.dev records no reasoning controls.
     reasoning: ModelReasoning | None = None
-    # What kind of model this is (``chat``, ``embedding``, ...; see ``services/catalog/_model_type``), so a
-    # client can offer chat models alone. ``None`` where neither the provider's listing nor models.dev says.
     type: ModelType | None = None
-    # models.dev's description, release date and training cutoff (``YYYY-MM-DD``, or ``YYYY-MM``), as the catalog's
-    # model page shows them. ``None`` where models.dev has no entry, and for an alias, whose target they would name.
+    # None for an alias, whose target they would name.
     description: str | None = None
     release_date: str | None = None
     knowledge_cutoff: str | None = None
-    # True when the deployment pays the upstream bill for this model, so the organization may not set its own rate.
-    # An alias or policy is a name, not a model, so it is always False.
+    # An alias or policy is a name, not a model, so always False.
     deployment_managed: bool = False
-    # The model's private offerings, which a client calls through their relay with the request encrypted for an
-    # attested enclave (see ``core/private_inference.py``). ``None`` where it has none.
     private_inference: "list[PrivateOffering] | None" = None
-    # True where every offering is private, so a request the client does not encrypt cannot be served.
     private_only: bool | None = None
 
 
@@ -221,7 +177,6 @@ ModelObject.model_rebuild()
 def mark_deployment_managed(
     config: GatewayConfig, model: ModelObject, *, deployment_supplied_providers: frozenset[str]
 ) -> ModelObject:
-    """Sets ``deployment_managed`` on ``model`` and returns it."""
     split = split_selector(model.id)
     model.deployment_managed = is_deployment_instance_key(config, model.id) or (
         split is not None and split[0] in deployment_supplied_providers
@@ -230,19 +185,13 @@ def mark_deployment_managed(
 
 
 def owner_from_key(model_key: str) -> str:
-    """The provider a ``provider:model`` key names, or "unknown" for a bare name."""
     provider, separator, _ = model_key.partition(":")
     return provider if separator else "unknown"
 
 
 def created_timestamp(model: "Model") -> int:
-    """A discovered model's creation timestamp, or 0 when the provider omits one.
-
-    ``Model.created`` is typed ``int`` but the OpenAI SDK builds response models
-    without validation, so an OpenAI-compatible provider that reports ``null``
-    (or a non-numeric value) reaches us as-is. Falling back to 0 matches what the
-    other catalog phases publish for models with no known creation time; raising
-    here would fail the whole listing over one provider's payload.
+    """Model.created is typed int but the OpenAI SDK skips validation, so a provider reporting null
+    reaches us as is; raising would fail the listing.
     """
     try:
         return int(model.created)
@@ -251,7 +200,6 @@ def created_timestamp(model: "Model") -> int:
 
 
 def model_from_pricing(pricing: ModelPricing) -> ModelObject:
-    """Convert a ModelPricing row to an OpenAI-compatible ModelObject."""
     created = int(calendar.timegm(pricing.created_at.utctimetuple()))
     return ModelObject(
         id=pricing.model_key,
@@ -271,13 +219,8 @@ def alias_model(
     models_dev: ModelsDevCatalog | None,
     organization_id: uuid.UUID | None = None,
 ) -> ModelObject:
-    """Build a ModelObject for an alias, from config.yml or from storage.
-
-    The alias id is what the caller sees; pricing is looked up from the resolved
-    target's canonical key so an alias shows the real model's price without
-    revealing the provider/model behind it. ``pricing_source`` describes where
-    that price came from, just as for a real model; the alias itself is
-    identified by ``owned_by``.
+    """Priced from the target's canonical key so an alias shows the real price without revealing the
+    provider/model.
     """
     canonical_target = normalize_pricing_key(config, target)
     pricing = pricing_lookup.get(canonical_target)
@@ -288,13 +231,11 @@ def alias_model(
         pricing=pricing_info(pricing) if pricing else None,
         pricing_source="configured" if pricing else "none",
     )
-    # Priced from the target, never from the alias's display name: the fallback
-    # keys on a real provider/model, and the display name is neither. Without
-    # this an alias to an unpriced model would report no price while the gateway
-    # billed it at the default rate.
+    # Priced from the target, never the display name, or an alias to an unpriced model would show no
+    # price while billing the default.
     apply_default_pricing(obj, pricing_selector=canonical_target)
-    # Limits and capabilities from the target too, for the same reason. Exposing them does not
-    # reveal the target; its display name would, so the alias gets none.
+    # Limits and capabilities come from the target too; they do not reveal it, but its display name
+    # would.
     apply_model_metadata(
         config,
         models_dev,
@@ -307,19 +248,12 @@ def alias_model(
 
 
 def alias_target_keys(config: GatewayConfig, aliases: dict[str, str]) -> set[str]:
-    """Canonical pricing keys of every alias target."""
     return {normalize_pricing_key(config, target) for target in aliases.values()}
 
 
 def dynamic_policy_model(policy_name: str) -> ModelObject:
-    """Build a ModelObject for a policy whose candidate depends on the request.
-
-    A router-driven or condition-driven policy has no single target, so it has no
-    single price either. Reporting the default candidate's price would be a guess
-    that happens to be wrong whenever the policy does its job. ``pricing_source``
-    already exists for exactly this kind of statement, so it carries ``"dynamic"``
-    rather than inventing a second field; ``pricing`` stays null, and a client that
-    does not know the new value sees "unpriced" instead of a fabricated rate.
+    """A dynamic policy has no single price; it reports pricing_source dynamic and null pricing
+    rather than guess the default candidate's.
     """
     return ModelObject(
         id=policy_name,
@@ -337,13 +271,8 @@ def catalog_aliases(
     caller_workspace_id: uuid.UUID | None,
     workspace_layer: bool,
 ) -> dict[str, str]:
-    """The aliases to list, with or without the workspace-scoped rows.
-
-    ``workspace_layer`` is false only for a session that may not see the
-    workspace ``effective_aliases`` would read (see
-    ``services/tenancy/organization_model_access``), where the configured aliases
-    are the whole answer: an alias name is not filtered by the model allow-list,
-    because the target it resolves to can be one every tenant may reach.
+    """An alias name is not filtered by the model allow-list, since its target can be one every
+    tenant may reach.
     """
     if not workspace_layer:
         return dict(config.aliases)
@@ -357,20 +286,8 @@ def policy_catalog_entries(
     *,
     workspace_layer: bool = True,
 ) -> tuple[dict[str, str], dict[str, PolicySpec]]:
-    """Split the policies in force into ``{name: target}`` and dynamic ones.
-
-    Reads through :func:`effective_policies`, so stored policies are listed
-    alongside the ones from ``config.yml`` and a caller's user-scoped policy wins,
-    exactly as it does at request time. Listing only the configured ones would mean
-    a policy created in the dashboard worked but was invisible in the catalog. The
-    exception is ``workspace_layer=False``, which is :func:`catalog_aliases`'s
-    and for the same reason: a stored policy is a workspace's row too.
-
-    A static policy is an alias in every way the catalog cares about (one name, one
-    target, priced from the target), so it is folded into the alias map and listed
-    that way. Its target stays in the listing though, unlike an alias's: see the
-    note on the listing. A dynamic one is listed separately by
-    :func:`dynamic_policy_model`.
+    """Reads through effective_policies so stored and user-scoped policies are listed as they apply
+    at request time.
     """
     if not workspace_layer:
         policies = dict(config.routing.policies) if config.routing.enabled else {}
@@ -387,29 +304,17 @@ def policy_catalog_entries(
 
 
 def pricing_key_candidates(config: GatewayConfig, target: str) -> list[str]:
-    """Stored key forms that could hold pricing for ``target``.
-
-    Keys are canonicalized on write, but rows predating that may still use the
-    legacy ``provider/model`` separator, so both forms are offered.
-    """
+    """Rows predating canonical writes may still use the legacy provider/model separator."""
     canonical = normalize_pricing_key(config, target)
     return sorted({target, canonical, canonical.replace(":", "/", 1)})
 
 
 def normalized_pricing_lookup(config: GatewayConfig, pricing_map: dict[str, ModelPricing]) -> dict[str, ModelPricing]:
-    """Re-key a pricing map by canonical model key, matching how targets resolve."""
     return {normalize_pricing_key(config, key): row for key, row in pricing_map.items()}
 
 
 def apply_default_pricing(obj: ModelObject, pricing_selector: str | None = None) -> None:
-    """Fill the models.dev default rate for a model that has no DB price.
-
-    No-op when the fallback is disabled or the model already carries a price, so
-    database pricing always takes precedence. Marks the source as "default".
-
-    ``pricing_selector`` names the model to price when that differs from
-    ``obj.id`` (an alias is priced from its target); it defaults to ``obj.id``.
-    """
+    """Database pricing always wins; pricing_selector prices an alias from its target."""
     if obj.pricing is not None or not default_pricing_enabled():
         return
     selector = pricing_selector if pricing_selector is not None else obj.id
@@ -427,14 +332,17 @@ async def get_pricing_map(
     provider_filter: str | None = None,
     model_keys: Sequence[str] | None = None,
 ) -> dict[str, ModelPricing]:
-    """Load latest model pricing per model_key, optionally filtered by provider prefix or key set.
-
-    Model-kind rows only: a search or fetch tool's own price is not a model.
+    """Model-kind rows at the rate in force, or the earliest scheduled one where none is yet, the rule
+    current_rates_page follows. A tool price is not a model.
     """
+    lookup_time = normalize_effective_at(None)
     latest_effective = (
         select(
             ModelPricing.model_key.label("model_key"),
-            func.max(ModelPricing.effective_at).label("effective_at"),
+            func.coalesce(
+                func.max(case((ModelPricing.effective_at <= lookup_time, ModelPricing.effective_at))),
+                func.min(ModelPricing.effective_at),
+            ).label("effective_at"),
         )
         .where(ModelPricing.kind == MODEL_KIND)
         .group_by(ModelPricing.model_key)
@@ -449,8 +357,7 @@ async def get_pricing_map(
     )
 
     if provider_filter:
-        # Both spellings a stored key may use: the canonical ``provider:model``
-        # and the legacy ``provider/model``.
+        # Stored keys may use the canonical provider:model or the legacy provider/model form.
         stmt = stmt.where(
             ModelPricing.model_key.startswith(f"{provider_filter}:")
             | ModelPricing.model_key.startswith(f"{provider_filter}/")
@@ -465,10 +372,24 @@ async def get_pricing_map(
     return {p.model_key: p for p in pricings}
 
 
+def _one_spelling_per_model(config: GatewayConfig, pricing_map: dict[str, ModelPricing]) -> dict[str, ModelPricing]:
+    """A model priced under both spellings keeps the one settlement bills: the canonical key, unless
+    only the legacy key has a rate in force.
+    """
+    now = normalize_effective_at(None)
+    kept = dict(pricing_map)
+    for model_key, pricing in pricing_map.items():
+        canonical = normalize_pricing_key(config, model_key)
+        twin = pricing_map.get(canonical) if canonical != model_key else None
+        if twin is None:
+            continue
+        legacy_wins = normalize_effective_at(pricing.effective_at) <= now < normalize_effective_at(twin.effective_at)
+        kept.pop(canonical if legacy_wins else model_key, None)
+    return kept
+
+
 @dataclass(frozen=True)
 class CatalogScope:
-    """What one caller may be shown of the catalog."""
-
     allowlist: list[str] | None
     """``None`` is unrestricted."""
 
@@ -553,10 +474,8 @@ class CatalogScope:
 
 
 def served_on_deployment_key(hosted_models: HostedModels, model_key: str) -> bool:
-    """Whether ``model_key`` names a model the caller reaches on a deployment-owned key.
-
-    Decided per model, not per provider: a model the port does not advertise
-    is reached on the organization's own key or not at all.
+    """Decided per model, not per provider: a model the port does not advertise is reached on the
+    organization's own key or not at all.
     """
     split = split_selector(model_key)
     if split is None:
@@ -569,10 +488,8 @@ def served_on_deployment_key(hosted_models: HostedModels, model_key: str) -> boo
 
 
 def _listed_hosted_keys(hosted_models: HostedModels) -> frozenset[str]:
-    """The selectors ``hosted_models`` switches on, for phase 2b to list.
-
-    A provider that advertises no particular models names none: it permits
-    whatever is priced on it, which the price list lists already.
+    """A provider that advertises no particular models names none; whatever is priced on it is
+    listed already.
     """
     entries = hosted_allowlist_entries(hosted_models, frozenset(hosted_models))
     return frozenset(entry for entry in entries if not entry.endswith(":*"))
@@ -583,17 +500,6 @@ def _without(hosted_models: HostedModels, providers: frozenset[str]) -> HostedMo
 
 
 def withheld_as_unadvertised(config: GatewayConfig, scope: CatalogScope, model_key: str) -> bool:
-    """Whether a priced key names a hosted model the deployment does not advertise.
-
-    A stored price is what lists a model discovery never heard of, and a hosted
-    deployment keeps a model's rates when it switches the model off, so the
-    price list alone would keep listing a model no request can be served on.
-    The port says which of a hosted provider's priced models are still
-    advertised. It says nothing about a provider that advertises no particular
-    models, about a configured instance (dialed on the deployment's own
-    credential, never the port's), or about a provider the caller reaches on a
-    key of its own.
-    """
     split = split_selector(model_key)
     if split is None:
         return False
@@ -619,14 +525,8 @@ async def hosted_providers_withheld_from(
     session_identity: TenancyUser | None,
     model_provider: ModelProviderPort | None,
 ) -> frozenset[str]:
-    """The hosted providers restricted to another organization than this caller's.
-
-    For a read that names models or rates outside the catalog, such as the
-    deployment price list, which would otherwise publish a restricted
-    provider's model names and rates to every reader. Empty for the deployment
-    itself, the master key and an operator session. A provider the caller's
-    organization holds a key of its own for, or a configured instance of the
-    same name, is the caller's to read and is not withheld.
+    """Used for reads outside the catalog so a restricted provider's model names and rates are not
+    published to every reader.
     """
     organization_id: uuid.UUID | None
     if session_identity is not None:
@@ -649,12 +549,6 @@ async def hosted_providers_withheld_from(
 
 
 async def _operator_offered_keys(db: AsyncSession, identity: TenancyUser) -> frozenset[str]:
-    """The offered models of the organization a deployment operator is acting in.
-
-    ``active_organization_id`` is the pointer the rest of the tenancy surface
-    reads, and an operator who points at nothing has no organization's models to
-    be shown.
-    """
     if identity.active_organization_id is None:
         return frozenset()
     return await resolve_organization_offered_keys(db, identity.active_organization_id)
@@ -671,25 +565,10 @@ async def catalog_scope(
     include_offered: bool = True,
     workspace_id: uuid.UUID | None = None,
 ) -> CatalogScope:
-    """Returns what this caller may be shown, by how they authenticated.
-
-    An API key gets its stored allow-list.
-    A master key, and a session that operates the deployment, are unrestricted.
-    Any other session gets what its organization can reach,
-    and the workspace-scoped rows only for workspaces it may see.
-    A session that names ``workspace_id`` gets what that workspace may call,
-    an operator's included, the way a key in it would.
-    A visitor to the public catalog gets the configured instances and what the
-    hosted port advertises to every organization.
-    ``include_offered=False`` leaves out the organization's offered models, for
-    the deployment-wide view the selector index is built from, which reads every
-    organization's offerings separately.
+    """include_offered=False omits offered models for the deployment-wide selector index, which
+    reads every organization's offerings separately.
     """
-    # A visitor, while the catalog is public: what the deployment itself
-    # serves, its configured instances and the hosted providers every
-    # organization reaches, and nothing that belongs to a tenant. Not a member
-    # of anything, so no BYO key, no workspace's aliases or policies, and no
-    # provider restricted to one organization.
+    # A visitor sees only what the deployment itself serves, never anything belonging to a tenant.
     if anonymous:
         hosted_models = await resolve_hosted_models(model_provider, NO_ORGANIZATION)
         hosted = frozenset(hosted_models)
@@ -705,16 +584,11 @@ async def catalog_scope(
         )
     if session_identity is not None:
         if workspace_id is None and await _deployment_access(db).has_administration_access(session_identity):
-            # Unrestricted, and still carrying its *own* organization's offered
-            # models. Not every organization's, which would cross the tenant line
-            # the rest of this function draws, and not none: on a deployment with
-            # one organization the operator is also its owner, so
-            # an empty set would hide the model they just adopted on Providers
-            # from the catalog they were told it joined.
+            # Unrestricted still carries its own organization's offered models, not every
+            # organization's and not none.
             organization_id: uuid.UUID | None = session_identity.active_organization_id
             hosted_models = await resolve_hosted_models(model_provider, organization_id)
-            # Read only once something is advertised: neither reader consults
-            # them otherwise, and the keys cost a decryption each.
+            # Read only once something is advertised, since each key costs a decryption.
             operator_byo_providers: frozenset[str] = frozenset()
             organization_key_providers: frozenset[str] = frozenset()
             if hosted_models:
@@ -732,10 +606,8 @@ async def catalog_scope(
                 organization_id=organization_id,
                 hosted_models=hosted_models,
                 byo_providers=operator_byo_providers,
-                # The label's line is the member flag's, not the withhold's: a
-                # key one workspace calls on leaves the deployment paying for
-                # the others, so only a key every workspace calls on takes a
-                # provider out.
+                # A key one workspace calls on leaves the deployment paying for the others, so only
+                # a key every workspace calls on withholds a provider.
                 deployment_key_models=deployment_key_models,
                 hosted_keys=_listed_hosted_keys(deployment_key_models),
             )
@@ -751,8 +623,8 @@ async def catalog_scope(
             organization_id=session_identity.active_organization_id,
         )
     api_key, is_master_key = auth
-    # An API key's hosted models stay unflagged, because its organization is
-    # resolved to ask the port and not to say who pays the bill.
+    # An API key's hosted models stay unflagged: its organization is resolved to ask the port, not
+    # to say who pays.
     workspace_id = api_key.workspace_id if api_key is not None else None
     organization_id = None if workspace_id is None else await organization_for_workspace_id(db, workspace_id)
     hosted_models = await resolve_hosted_models(model_provider, None if is_master_key else organization_id)
@@ -764,13 +636,9 @@ async def catalog_scope(
         deployment_hosts = frozenset(await resolve_hosted_models(model_provider, None))
     if organization_id is not None:
         withheld_providers = deployment_hosts - frozenset(hosted_models)
-    # The key active where this caller dispatches from, which for the master key
-    # is the deployment's default workspace, exactly as pricing resolves it. Read
-    # only once something is advertised, and never for the selector index's
-    # deployment-wide view, which must not depend on any organization's keys.
+    # For the master key this is the default workspace; never read for the selector index's
+    # deployment-wide view.
     byo_providers: frozenset[str] = frozenset()
-    # Only on a deployment that hosts something: one that hosts nothing keeps
-    # listing its whole price list, as it always has.
     withhold_unserved = include_offered and bool(deployment_hosts)
     default_workspace_id = await lookup_default_workspace_id(db) if is_master_key and include_offered else None
     if (hosted_models or withhold_unserved) and include_offered:
@@ -778,17 +646,14 @@ async def catalog_scope(
         byo_providers = await resolve_workspace_byo_providers(db, dispatch_workspace_id)
     deployment_key_models = _without(hosted_models, byo_providers)
     if default_workspace_id is not None:
-        # The master key's offered keys are the default workspace's organization's.
         organization_id = await organization_for_workspace_id(db, default_workspace_id)
     return CatalogScope(
         organization_id=organization_id if include_offered else None,
         allowlist=None if is_master_key else await resolve_request_allowlist(db, api_key),
         reads_workspace_layer=True,
         deployment_supplied_providers=frozenset(),
-        # A master key is the deployment acting on its own behalf, which lands in
-        # the default workspace exactly as pricing resolution does for it; a real
-        # key names its own workspace, and what that workspace's organization
-        # offers is what it may be shown.
+        # A master key lands in the default workspace; a real key is shown what its own workspace's
+        # organization offers.
         offered_keys=(
             frozenset()
             if not include_offered
@@ -807,13 +672,6 @@ async def catalog_scope(
 
 @dataclass
 class MergedCatalog:
-    """Every selector one caller may be shown, before any presentation.
-
-    Shared by the flat listing and the catalog grouped by model, so the two
-    cannot disagree about which selectors exist or which of them the caller may
-    see.
-    """
-
     models: dict[str, ModelObject]
     aliases: dict[str, str]
     dynamic_policies: dict[str, PolicySpec]
@@ -841,34 +699,14 @@ async def build_merged_catalog(
     withhold_alias_targets: bool = True,
     workspace_id: uuid.UUID | None = None,
 ) -> MergedCatalog:
-    """Merge discovery, stored prices, defaults, aliases and policies for one caller.
-
-    ``anonymous`` is the public catalog's visitor, who is answered from what
-    the deployment itself serves; see :func:`catalog_scope`.
-
-    ``cached_only`` builds the view without dialing any provider or fetching
-    models.dev, for a caller that runs off the request path; see
-    :func:`discover_all_models`.
-
-    Passing ``None`` as ``model_provider`` lists no hosted providers, and
-    ``include_offered=False`` leaves out the caller's organization's offered
-    models; both are what the selector index's deployment-wide build wants.
-
-    ``withhold_alias_targets=False`` keeps an alias's target in the listing
-    beside the alias. The flat listing hides the target behind its alias, but a
-    reader that lists real models only (the grouped catalog, the selector index)
-    would otherwise list the model nowhere once something aliases it.
+    """withhold_alias_targets=False keeps an alias's target listed, or a real-models-only reader
+    would list the model nowhere once aliased.
     """
-    # Aliases are scoped, so the catalog is too: a caller sees their workspace's
-    # aliases and the configured ones, plus their own user-scoped layer, never
-    # another user's and never another workspace's. A master-key caller has no key
-    # to read either off, so it sees the configured layer plus the default
-    # workspace's, which is where its own writes land.
+    # Aliases are scoped to the caller's workspace and user layer; a master key sees the configured
+    # layer plus the default workspace's.
     caller_user_id = auth[0].user_id if auth[0] is not None else None
     caller_workspace_id = auth[0].workspace_id if auth[0] is not None else None
-    # Resolved before the alias and policy layers are read, not only before they
-    # are filtered: it decides whether the workspace-scoped rows may be read at
-    # all, which no filter over targets can decide afterwards.
+    # Scope is resolved first because it decides whether workspace-scoped rows may be read at all.
     scope = await catalog_scope(
         db,
         config,
@@ -879,20 +717,12 @@ async def build_merged_catalog(
         include_offered=include_offered,
         workspace_id=workspace_id,
     )
-    pricing_map = await get_pricing_map(db, provider_filter=provider)
-    # Snapshot before phase 1 mutates ``pricing_map`` (it pops matched keys), so
-    # alias pricing can still be looked up by the target's canonical key. Keys are
-    # canonicalized because an alias target is always canonical while a stored row
-    # may use the legacy "provider/model" form; without this a legacy-form row
-    # would be withheld from the listing by phase 2 yet never match its alias, so
-    # its price would show nowhere.
+    pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
+    # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
+    # would otherwise never match their alias.
     pricing_lookup = normalized_pricing_lookup(config, pricing_map)
-    # Read once: phase 2 withholds these targets and phase 3 lists the names, and
-    # the two must agree even if a write lands between them.
-    # A static policy is an alias for catalog purposes (one name, one target,
-    # priced from the target), so it joins the alias map and is listed the same
-    # way. Startup validation refuses a policy that collides with an alias name,
-    # so this merge cannot silently shadow one.
+    # Read once so phases 2 and 3 agree if a write lands between them; a static policy counts as an
+    # alias here.
     configured_aliases = catalog_aliases(
         config,
         caller_user_id=caller_user_id,
@@ -906,20 +736,8 @@ async def build_merged_catalog(
         workspace_layer=scope.reads_workspace_layer,
     )
     aliases = {**configured_aliases, **static_policies}
-    # Alias targets are withheld from every phase that could surface the real
-    # model, discovery (phase 1) as well as pricing-only (phase 2): publishing the
-    # target under either would expose the provider:model name the alias exists to
-    # hide. Computed before phase 1 so discovery honors it too.
-    #
-    # A *policy's* candidates are not withheld, which is why only the alias map
-    # feeds this. The two indirections look alike but exist for different reasons:
-    # an alias is a naming device whose whole purpose is to stand in for a target,
-    # while a policy decides where traffic goes among models the caller may name
-    # directly anyway. Hiding its candidates cost more than it bought: one policy
-    # naming a fallback chain could empty most of the catalog, a model priced by
-    # the models.dev default then vanished from the dashboard along with its
-    # rate, and the single-model read served the same model with its price all
-    # along, so nothing was actually kept off the wire.
+    # Alias targets are withheld from every phase so the name the alias hides is never published; a
+    # policy's candidates are not withheld.
     targets = alias_target_keys(config, configured_aliases)
     alias_targets = targets if withhold_alias_targets else set()
     models_dev = await load_catalog_metadata(config, cached_only=cached_only)
@@ -927,14 +745,10 @@ async def build_merged_catalog(
     merged: dict[str, ModelObject] = {}
     discovered_keys: set[str] = set()
 
-    # Phase 1: auto-discovered models from upstream providers.
     if config.model_discovery:
         try:
-            # Cache-only when a refresher owns the dialing. The listing is
-            # reachable with any API key, so it deliberately has no ``refresh``
-            # escape hatch: forcing a fanout across every configured provider is
-            # an operator action, and lives on the operator-gated discovery and
-            # provider-health reads instead.
+            # Cache-only: forcing a fanout across every provider is an operator action, so the
+            # listing has no refresh.
             discovered = await discover_all_models(
                 config,
                 provider_filter=provider,
@@ -950,7 +764,7 @@ async def build_merged_catalog(
             if normalize_pricing_key(config, model_key) in alias_targets:
                 continue
             discovered_keys.add(model_key)
-            pricing = pricing_map.pop(model_key, None)
+            pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
             merged[model_key] = ModelObject(
                 id=model_key,
                 created=created_timestamp(model),
@@ -959,48 +773,25 @@ async def build_merged_catalog(
                 pricing_source="configured" if pricing else "none",
             )
 
-    # Phase 2: pricing-only models (not discovered but have pricing entries).
-    # An alias target is skipped: billing keys on the real model, so aliasing one
-    # forces a pricing entry for it, and publishing that entry here would expose
-    # the very name the alias exists to hide. Whether real models are listed is
-    # governed by ``model_discovery`` (phase 1), never by pricing config.
+    # An alias target is skipped: billing forces it a pricing entry, and listing that entry would
+    # expose the hidden name.
     legacy_tool_keys = legacy_tool_price_keys(config)
     for model_key, pricing in pricing_map.items():
         if model_key in merged or normalize_pricing_key(config, model_key) in alias_targets:
             continue
         if withheld_as_unadvertised(config, scope, model_key):
             continue
-        # A gateway-run tool is priced under the reserved ``otari:`` provider (see
-        # ``gateway_tool_pricing_key``). It is not a model: publishing it would put a
-        # selectable entry in the OpenAI-compatible catalog whose per-request rate
-        # reads as a per-million-token price, and calling it would fail.
+        # Tools priced under the reserved otari: provider are not models; listing one would read a
+        # per-request rate as per-million-token.
         if model_key.startswith(f"{GATEWAY_TOOL_PRICING_PROVIDER}:"):
             continue
-        # Nor is a tool's rate still under its old ``<provider>:<instance>`` key.
+        # Tool rates still under the old <provider>:<instance> key are skipped too.
         if model_key in legacy_tool_keys:
             continue
         merged[model_key] = model_from_pricing(pricing)
 
-    # Phase 2b: models the caller's organization offers on its own provider keys,
-    # and the ones a hosted provider switched on for it.
-    #
-    # Neither phase above can list these. Neither is a discovery source
-    # (phase 1 dials ``config.providers`` instances only), and an organization's
-    # own rate lives in ``organization_model_pricing`` rather than in the
-    # deployment price list phase 2 reads, which a hosted model switched on
-    # unpriced is not in either. Without this phase a model can be served while
-    # the catalog says it does not exist.
-    #
-    # Priced by phase 3 and then by the per-viewer pass, which reads the
-    # organization's own rate, so nothing here carries a price of its own: doing
-    # so would state a rate from the wrong rung.
-    #
-    # ``?provider=`` filters these like any real model, and the allow-list filter
-    # at the end still applies: an offered model the caller's key may not use is
-    # withheld exactly as a discovered one would be.
-    # Compared canonically: phase 2 lists a price stored under the legacy
-    # ``provider/model`` spelling, and listing the selector again would show the
-    # model twice, once without its rate.
+    # Compared canonically, since a price stored under the legacy provider/model spelling would
+    # otherwise list the model twice.
     listed = {normalize_pricing_key(config, model_key) for model_key in merged}
     hosted_only: set[str] = set()
     for model_key in sorted(scope.offered_keys | scope.hosted_keys):
@@ -1020,49 +811,33 @@ async def build_merged_catalog(
             pricing_source="none",
         )
 
-    # Phase 3: fill the models.dev default for unpriced models, so the catalog
-    # shows the effective rate when the fallback is active, and every model's
-    # token limits. Database pricing (phases 1-2) always wins; this only touches
-    # models still without a price. Runs before aliases are added: this fills
-    # from ``id``, and an alias's id is a display name the fallback must never be
-    # asked to price. Aliases fill both from the resolved target in phase 4.
+    # Defaults fill only unpriced models and run before aliases, whose display-name ids must never
+    # be priced.
     for obj in merged.values():
         apply_default_pricing(obj)
         apply_model_metadata(config, models_dev, obj, organization_id=scope.organization_id)
 
-    # A hosted model phase 2b listed has no stored rate, and an organization's
-    # override does not admit it past ``require_pricing`` either, so with the
-    # gate on, the default just filled is all that makes it callable.
+    # With require_pricing on, the default just filled is all that makes a hosted model from phase
+    # 2b callable.
     if config.require_pricing:
         for model_key in hosted_only:
             if merged[model_key].pricing is None:
                 del merged[model_key]
 
-    # Phase 4: aliases, from config.yml and from storage alike. An alias is a
-    # display name, not a provider, so it is only listed for the unfiltered
-    # listing; a ``?provider=`` filter asks for one provider's real models and
-    # must not leak the alias mapping.
+    # Aliases are listed only unfiltered, so a ?provider= filter does not leak the alias mapping.
     if provider is None:
         for alias, target in aliases.items():
             merged[alias] = alias_model(
                 config, alias, target, pricing_lookup, models_dev=models_dev, organization_id=scope.organization_id
             )
-        # Phase 5: policies whose candidate is decided per request. Listed last so
-        # nothing else can price them, and excluded from a ``?provider=`` filter
-        # for the same reason aliases are.
         for policy_name in dynamic_policies:
             merged[policy_name] = dynamic_policy_model(policy_name)
 
-    # Model access control: hide models the calling key may not use, so the
-    # catalog never advertises a model that would 403 at inference. Both surfaces
-    # feed the SAME matcher the SAME canonical instance:model key; an alias id is a
-    # display name, so it is matched on its resolved target. Master key sees all.
+    # Matched on the canonical instance:model key; an alias is matched on its resolved target.
     key_allowlist = scope.allowlist
     if key_allowlist is not None:
-        # A dynamic policy is listed when the key may use *any* of its candidates,
-        # which is what the compiler will do at request time: it drops the ones the
-        # key cannot use and serves from the rest. Hiding it unless every candidate
-        # were permitted would withhold a policy the caller can in fact call.
+        # A dynamic policy is listed when the key may use any candidate, since the compiler drops
+        # the ones it cannot.
         dynamic_reachable = {
             name: [normalize_pricing_key(config, selector) for selector in spec.static_selectors()]
             for name, spec in dynamic_policies.items()
@@ -1077,9 +852,8 @@ async def build_merged_catalog(
 
         merged = {mid: obj for mid, obj in merged.items() if _permitted(mid)}
 
-    # The workspace's own narrowing reaches an alias or a policy only through its
-    # target, which the scope above never sees, so each is judged by the gate
-    # dispatch applies to that target.
+    # Workspace narrowing reaches an alias or policy only through its target, so each is judged by
+    # the gate dispatch applies.
     narrowing_workspace = caller_workspace_id if session_identity is None else workspace_id
     if narrowing_workspace is not None and provider is None:
         named = {alias: [aliases[alias]] for alias in aliases if alias in merged}
@@ -1093,8 +867,7 @@ async def build_merged_catalog(
                 for target in named[mid]
             )
         }
-    # A workspace requiring zero data retention is refused every model on an
-    # undeclared provider, so none is listed, whichever reader built this.
+    # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed.
     if narrowing_workspace is not None and workspace_requires_zero_data_retention(narrowing_workspace):
         merged = {
             mid: obj
@@ -1128,10 +901,8 @@ async def build_real_model_catalog(
     model_provider: ModelProviderPort | None,
     workspace_id: uuid.UUID | None = None,
 ) -> MergedCatalog:
-    """The merged catalog for a view that lists real models and never an alias.
-
-    Such a view keeps an alias's target: hiding it behind the alias, as the flat
-    listing does, would list the model nowhere once something aliases it.
+    """Keeps an alias's target, since hiding it would list the model nowhere once something aliases
+    it.
     """
     return await build_merged_catalog(
         db,
@@ -1146,8 +917,6 @@ async def build_real_model_catalog(
 
 
 class ViewerPrice(NamedTuple):
-    """The rate one viewer is charged for an offering, and which rung it came from."""
-
     pricing: ModelPricingInfo | None
     source: PriceSource | None
     reference: str | None
@@ -1162,14 +931,8 @@ def viewer_price(
     model_id: str,
     as_of: datetime,
 ) -> ViewerPrice:
-    """Price one offering for the organization whose overrides are loaded.
-
-    The order is settlement's, and is stated once in
-    :func:`pricing_service.find_model_pricing`: the organization's own override,
-    then the deployment's stored row, then the models.dev default. The merged
-    catalog has already folded the last two into ``obj`` (phases 2 and 3), so
-    what is left here is the override, resolved against the same key forms
-    settlement offers, and naming which rung answered.
+    """Order matches settlement (find_model_pricing): organization override, deployment row,
+    models.dev default; the last two are already in obj.
     """
     override = resolve_organization_override(overrides, pricing_key_forms(obj.id), as_of)
     if override is not None:
@@ -1184,11 +947,8 @@ def viewer_price(
 async def viewer_organization(
     db: AsyncSession, caller: tuple[APIKey | None, bool] | None, session_identity: TenancyUser | None
 ) -> uuid.UUID | None:
-    """The organization whose overrides price this viewer's requests.
-
-    Resolved the way settlement resolves it: a session acts in its active
-    organization, an API key in its workspace's, and a master key in the default
-    workspace's. Never from the request. A visitor has none.
+    """Resolved as settlement does, never from the request: session's active organization, key's
+    workspace, master key's default workspace.
     """
     if session_identity is not None:
         return session_identity.active_organization_id
@@ -1199,12 +959,8 @@ async def viewer_organization(
 
 
 def viewer_reads_usage(caller: tuple[APIKey | None, bool] | None) -> bool:
-    """Whether this viewer reads usage at all, before the organization it would read is known.
-
-    A visitor the public catalog admits reads none. An API key needs
-    ``usage:read``, the scope the usage routes require, so a key that only calls
-    models learns nothing about what its organization spends. The master key and
-    a dashboard session read. Which organization is the caller's own question.
+    """An API key needs usage:read, so a key that only calls models learns nothing about what its
+    organization spends.
     """
     if caller is None:
         return False
@@ -1214,16 +970,11 @@ def viewer_reads_usage(caller: tuple[APIKey | None, bool] | None) -> bool:
 
 @dataclass(frozen=True)
 class ZeroDataRetention:
-    """The provider instances declared to keep no prompt or completion data, by whose key serves them."""
-
     hosted: frozenset[str]
     organization: frozenset[str]
 
     def declared(self, instance: str, served_on: Literal["deployment", "hosted", "organization"]) -> bool:
-        """Whether an offering on ``instance`` is declared, by whoever holds the key it is ``served_on``.
-
-        A ``config.yml`` instance carries no declaration.
-        """
+        """A config.yml instance carries no declaration."""
         if served_on == "hosted":
             return instance in self.hosted
         if served_on == "organization":
@@ -1236,7 +987,6 @@ async def viewer_zero_data_retention(
     org_provider_keys: OrgProviderKeyService,
     organization_id: uuid.UUID | None,
 ) -> ZeroDataRetention:
-    """What the hosted providers and the viewer's organization have declared zero data retention."""
     return ZeroDataRetention(
         hosted=await hosted_providers.zero_data_retention_names(organization_id=organization_id),
         organization=(
@@ -1249,22 +999,14 @@ async def viewer_zero_data_retention(
 
 @dataclass(frozen=True)
 class DataLocations:
-    """Where the viewer's hosted providers and their regions keep request data; an undeclared location is left out."""
-
     hosted: dict[str, tuple[str, ...]]
     """By a hosted provider's name."""
     regions: dict[str, tuple[str, ...]]
     """By a region's name (``tokenhub@sg``), for an offering pinned to it."""
 
     def of(self, instance: str, served_on: Literal["deployment", "hosted", "organization"]) -> list[str]:
-        """The declared locations of an offering on ``instance``, distinct and sorted.
-
-        A ``hosted`` offering is its provider's. An offering on a name that is
-        a hosted region's is that region's, whether the catalog labels it
-        hosted or organization, because a pinned region is not itself listed as
-        a hosted provider. Nothing else declares one: a ``config.yml`` instance
-        and an organization's own key never take a location, not even from a
-        hosted provider or region of the same name.
+        """A pinned hosted region is not itself listed as a hosted provider; a config.yml instance
+        or organization key never takes a location.
         """
         if served_on == "deployment":
             return []
@@ -1276,10 +1018,6 @@ class DataLocations:
 async def viewer_data_locations(
     hosted_providers: "HostedProviderService", organization_id: uuid.UUID | None, workspace_id: uuid.UUID | None = None
 ) -> DataLocations:
-    """What the hosted providers serveable to the viewer's organization declare as their data locations.
-
-    ``workspace_id`` is the workspace the catalog is narrowed to, if any: only the locations it accepts are kept.
-    """
     declared = await hosted_providers.data_locations(organization_id=organization_id, workspace_id=workspace_id)
 
     def declared_only(found: dict[str, tuple[str | None, ...]]) -> dict[str, tuple[str, ...]]:
@@ -1295,18 +1033,14 @@ async def apply_organization_pricing(
     aliases: dict[str, str],
     organization_id: uuid.UUID | None,
 ) -> None:
-    """Price each of ``models`` at the organization's own rate where it holds one.
-
-    Settlement charges an organization's override ahead of the deployment's
-    stored row and the models.dev default, so a listing that stopped at those
-    two would state a rate, and a ``pricing_source``, the request is not billed
-    at. An alias is priced from its target, as everywhere else in the catalog;
-    a dynamic policy has no single target and keeps no price.
+    """Settlement charges an organization's override first, so a listing stopping at the stored row
+    or default would state a rate not billed.
     """
     if organization_id is None:
         return
+    # Normalized because a model priced only under its legacy spelling is listed under that spelling.
     keys = {
-        obj.id: normalize_pricing_key(config, aliases[obj.id]) if obj.id in aliases else obj.id
+        obj.id: normalize_pricing_key(config, aliases.get(obj.id, obj.id))
         for obj in models
         if obj.pricing_source != "dynamic"
     }

@@ -209,3 +209,10 @@ def test_relabel_no_model_field_is_noop() -> None:
     obj = _Bare()
     relabel_model(obj, "fastmodel")  # must not raise
     assert not hasattr(obj, "model")
+
+
+def test_an_alias_named_like_a_provider_does_not_block_targets_at_that_provider() -> None:
+    # Stored alias names span every workspace, so another tenant's alias may be named 'openai'.
+    config = GatewayConfig(providers={})
+
+    config.validate_alias("fast", "openai:gpt-4o", alias_names={"openai"})

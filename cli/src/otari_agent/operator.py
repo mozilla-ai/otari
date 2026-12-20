@@ -1,5 +1,3 @@
-"""`otari operator`: deployment administration a running gateway serves over HTTP."""
-
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -7,8 +5,6 @@ import click
 
 from otari_agent.usage_import import API_ROOT
 
-# The admin list's largest page. An email search rarely matches more than one
-# account, and the exact match is picked out below.
 _SEARCH_LIMIT = 1000
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -49,7 +45,8 @@ def handover(email: str, url: str, master_key: str | None, yes: bool) -> None:
         base_url=f"{url.rstrip('/')}{API_ROOT}",
         headers={"Authorization": f"Bearer {master_key}"},
         timeout=30.0,
-        # Plain HTTP is allowed only to this machine, so no proxy from the environment may carry it elsewhere.
+        # Plain HTTP is allowed only to this machine, so no environment proxy may carry it
+        # elsewhere.
         trust_env=parts.scheme == "https",
     ) as client:
         target = _find_account(client, email)
@@ -69,7 +66,6 @@ def handover(email: str, url: str, master_key: str | None, yes: bool) -> None:
 
 
 def _find_account(client: Any, email: str) -> dict[str, Any]:
-    """Resolve EMAIL to its one account, matching the whole address case-insensitively."""
     body = _request(client, "GET", "/admin/users", params={"search": email, "limit": _SEARCH_LIMIT})
     if body.get("count", 0) > len(body.get("data", [])):
         raise click.ClickException(
@@ -88,7 +84,6 @@ def _find_account(client: Any, email: str) -> dict[str, Any]:
 
 
 def _request(client: Any, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
-    """Send one request and turn anything but a success into the server's own reason."""
     import httpx
 
     try:

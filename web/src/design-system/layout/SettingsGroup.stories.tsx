@@ -10,7 +10,7 @@ import { SettingsBlock, SettingsGroup } from "./SettingsGroup"
  *
  * Replaces `deprecated/SettingsSection`, whose only difference was an
  * `export const` arrow and a name that shadowed this one. That module has no
- * call site anywhere and is pinned at zero by `deprecated/deprecated.test.ts`.
+ * call site anywhere.
  */
 const meta = {
   title: "Design system/Layout/SettingsGroup",

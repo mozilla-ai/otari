@@ -1,19 +1,6 @@
 /**
- * The bootstrap as an older deployment can actually send it, how to read one,
- * and the questions its mail state answers.
- *
- * `DeploymentBootstrap` describes the gateway this dashboard was built beside,
- * where every field is present. A gateway built before a field was added does
- * not send it, and nothing on the wire says so: the generated type promises
- * `oauth_providers: string[]`, the payload carries no `oauth_providers`, and
- * the first `.filter` on it throws (otari#806). Version skew is a normal
- * condition while developing and an ordinary one in production, where the
- * dashboard is served by whichever gateway an operator has deployed.
- *
- * So the payload is read as the possibly older shape it is and completed once,
- * here, rather than guarded at each call site that would otherwise have to
- * remember. The alternative was tried and is what #806 is about: a guard added
- * where the crash was seen leaves the same field unguarded three lines up.
+ * An older gateway omits fields the generated type promises, so the payload is
+ * completed once here rather than guarded at each call site.
  */
 
 import type { DeploymentBootstrap, MailReadiness } from "@/client"
@@ -53,6 +40,8 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     // screen already has a sentence for a deployment offering none.
     sign_in_methods: wire.sign_in_methods ?? [],
     oauth_providers: wire.oauth_providers ?? [],
+    // Empty: a gateway old enough to omit this held no provider to IP consent.
+    ip_consent_providers: wire.ip_consent_providers ?? [],
     docs_url: wire.docs_url ?? null,
     terms_url: wire.terms_url ?? null,
     privacy_url: wire.privacy_url ?? null,

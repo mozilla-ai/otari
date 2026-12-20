@@ -634,7 +634,12 @@ class SearchResponse(pydantic.BaseModel):
     """A completed direct search."""
 
     object: Literal["search"] = "search"
-    search_tool: str = pydantic.Field(description="The configured search tool that served the request")
+    search_tool: str = pydantic.Field(
+        description=(
+            "The configured search tool that served the request, or web_search when the workspace's "
+            "organization search key served it"
+        )
+    )
     results: list[SearchResultItem]
     raw: dict[str, Any] | None = pydantic.Field(
         default=None,
@@ -689,7 +694,12 @@ class FetchResponse(pydantic.BaseModel):
     """A completed direct fetch: one page's text and where it came from."""
 
     object: Literal["fetch"] = "fetch"
-    fetch_tool: str = pydantic.Field(description="The configured fetch tool that served the request")
+    fetch_tool: str = pydantic.Field(
+        description=(
+            "The configured fetch tool that served the request, or web_fetch when the workspace's "
+            "organization fetch key served it"
+        )
+    )
     url: str = pydantic.Field(description="The URL fetched, as asked, in canonical form.")
     final_url: str = pydantic.Field(
         description=(

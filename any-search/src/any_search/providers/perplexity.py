@@ -46,13 +46,14 @@ the result count or the page text asked for; a search with no results is
 billed, a refused one is not. 50 requests a second per account.
 """
 
-from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, UnsupportedValueError, safe_tag
+from any_search._errors import UnsupportedValueError
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 20
@@ -173,7 +174,7 @@ class PerplexityProvider(AnySearch):
         response = await self._http.request(
             "POST", endpoint, json=payload, headers={"Authorization": f"Bearer {self._api_key or ''}"}
         )
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -182,24 +183,13 @@ class PerplexityProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Perplexity answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        error = body.get("error") if isinstance(body, dict) else None
-        tag = safe_tag(error.get("type")) if isinstance(error, dict) else None
-        raise ProviderError(PerplexityProvider.METADATA.name, response.status_code, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(PerplexityProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """Perplexity's ``error.type``."""
+    error = body.get("error")
+    return error.get("type") if isinstance(error, dict) else None
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Perplexity documents, or carries one of the wrong type."""
-    return ProviderError(PerplexityProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, PerplexityProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
@@ -209,20 +199,7 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
     url, title, snippet = item.get("url"), item.get("title"), item.get("snippet")
     if not isinstance(url, str) or not url or not isinstance(title, str) or not isinstance(snippet, str):
         raise _unexpected(response)
-    published = None
-    if item.get("date") is not None:
-        published = _published(item["date"])
-        if published is None:
-            raise _unexpected(response)
+    published = parse_iso_datetime(
+        item.get("date"), provider=PerplexityProvider.METADATA.name, response=response, invalid="raise"
+    )
     return SearchHit(url=url, title=title, snippet="", text=snippet or None, published=published, raw=item)
-
-
-def _published(value: Any) -> datetime | None:
-    """Perplexity's ``date``: an ISO 8601 date, ``YYYY-MM-DD``. A value without a zone is taken as UTC."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)

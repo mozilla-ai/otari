@@ -1,5 +1,3 @@
-"""The pricing domain: which meter a rate prices, what an attempt costs at it, and the models.dev default prices."""
-
 from gateway.services.pricing._deployment_pricing_service import DeploymentPricingService
 from gateway.services.pricing._price_rules import (
     NO_FACTS,
@@ -12,6 +10,7 @@ from gateway.services.pricing._price_rules import (
 from gateway.services.pricing._slot_pricing import (
     UNIT_METER,
     Quantities,
+    block_is_free,
     estimate_slot_cost,
     price_slot,
     search_rate,
@@ -25,6 +24,7 @@ from gateway.services.pricing._tool_pricing import (
     ToolRateLookup,
     UnpricedToolLabel,
     billed_provider_searches,
+    bills_searches_per_request,
     charge_tool_calls,
     model_search_rate,
     paid_by_the_deployment,
@@ -110,6 +110,8 @@ __all__ = [
     "add_accepted_generation",
     "apply_rules",
     "billed_provider_searches",
+    "bills_searches_per_request",
+    "block_is_free",
     "billed_search_units",
     "bundled_catalog",
     "bundled_generation",

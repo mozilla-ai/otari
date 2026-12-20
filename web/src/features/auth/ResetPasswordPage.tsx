@@ -10,6 +10,7 @@ import { tokenFromRoute } from "@/shared/helpers/routeParams"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 import { AuthPasswordField } from "./AuthFields"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
 import { TermsNotice } from "./TermsNotice"
 import { CheckingLinkPanel, UnusableLinkPanel } from "./UnusableLinkPanel"
@@ -39,6 +40,7 @@ export function ResetPasswordPage({ route }: { route: string }) {
   const { terms_url } = useDeployment()
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [ipConsent, setIpConsent] = useState(false)
 
   const problem = newPasswordProblem(password, confirmPassword)
   const isComplete = password !== "" && confirmPassword !== ""
@@ -63,6 +65,7 @@ export function ResetPasswordPage({ route }: { route: string }) {
       token,
       new_password: password,
       ...(terms_url !== null ? { terms_accepted: true } : {}),
+      ...(ipConsent ? { ip_consent: true } : {}),
     })
   }
 
@@ -158,6 +161,11 @@ export function ResetPasswordPage({ route }: { route: string }) {
             clearError()
           }}
           autoComplete="new-password"
+        />
+        <IpConsentCheckbox
+          isSelected={ipConsent}
+          onChange={setIpConsent}
+          isDisabled={reset.isPending}
         />
         <ErrorBanner error={reset.error} />
         <Button

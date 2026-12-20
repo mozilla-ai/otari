@@ -239,9 +239,6 @@ describe("AccountMenu", () => {
     expect(link).toHaveClass("md:hidden")
   })
 
-  // #832: the trigger names a person rather than a standing, read off the
-  // caller rather than off the bootstrap, which describes the deployment and
-  // not who is signed in to it.
   it("names the person signed in, not a role", async () => {
     mockCaller({
       user_id: "44444444-4444-4444-4444-444444444444",
@@ -295,8 +292,6 @@ describe("AccountMenu", () => {
     expect(within(trigger).queryByText("AL")).not.toBeInTheDocument()
   })
 
-  // The label is the visible half of #832's fix; this is the half a screen
-  // reader gets, and on the collapsed rail it is the only half there is.
   it("names the person in the trigger's accessible name too", async () => {
     mockCaller({
       user_id: "88888888-8888-8888-8888-888888888888",

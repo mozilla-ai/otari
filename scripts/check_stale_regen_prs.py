@@ -1,24 +1,8 @@
 #!/usr/bin/env python3
 """Alert when an SDK regeneration PR needs attention.
 
-The gateway opens a regeneration PR against each SDK repo whenever the OpenAPI
-spec changes (``.github/workflows/otari-sdk-codegen.yml``, branch
-``sdk-codegen/client-core``). That PR is the human review gate: the generated
-core can land in the spec without the matching hand-written shell wiring, so the
-PR is meant to be reviewed and merged, not left open.
-
-A PR is flagged for either of two reasons:
-
-* **Failing checks.** Flagged immediately, at any age. A red regeneration PR
-  cannot be merged, so age tells you nothing you did not already know.
-* **Age.** Open longer than ``--max-age-days`` while otherwise mergeable.
-
-Age alone used to be the only trigger, and it lagged badly: in #438 all four
-PRs were red for over two weeks, and the alert reported "open 18 days" rather
-than "these cannot merge, here is what broke". Checking the rollup surfaces the
-actionable fact on the first run after a break.
-
-Pure selection/rendering is unit-tested; the ``gh`` calls are thin wrappers.
+Flags open ``sdk-codegen/client-core`` PRs across the SDK repos that either have
+failing status checks or have been open longer than ``--max-age-days``.
 
 Usage:
     python scripts/check_stale_regen_prs.py --max-age-days 7

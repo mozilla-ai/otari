@@ -20,8 +20,9 @@ shows how those pieces fit together. Each one has its own page with the steps.
 ## How they relate
 
 - **People** belong to an organization and to some of its workspaces, with one
-  of four [roles](workspaces.md#roles) in each. A person signs in as an
-  identity, and their spend is recorded against the user behind it.
+  of four [roles](workspaces.md#roles) in each. Organization owners and admins
+  are members of every workspace. A person signs in as an identity, and their
+  spend is recorded against the user behind it.
 - **Applications** never sign in. They send an API key, which ties each request
   to one workspace and one user.
 - **The workspace** decides which provider keys, aliases, routing policies and

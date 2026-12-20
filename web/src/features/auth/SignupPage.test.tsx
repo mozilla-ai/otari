@@ -29,12 +29,6 @@ vi.mock("@/shared/telemetry/overlayTelemetry", async () => {
   return { useTelemetry: vi.fn(() => telemetrySpy) }
 })
 
-// `PublicAuthPage` passes the whole route down, so the plain page is the one
-// reached from the sign-in screen and a `?email=` one is the accept page's
-// handoff (otari#835).
-// The page reads `open_signup`, `terms_url` and `privacy_url` off the bootstrap, so every
-// render goes through a DeploymentProvider. Closed signup and no published
-// terms is the default, matching a deployment that configured neither.
 function renderPage(
   route = "/signup",
   deployment: {
@@ -42,6 +36,7 @@ function renderPage(
     termsUrl?: string | null
     privacyUrl?: string | null
     oauthProviders?: string[]
+    ipConsentProviders?: string[]
   } = {},
 ) {
   const client = new QueryClient({
@@ -55,6 +50,7 @@ function renderPage(
           terms_url: deployment.termsUrl ?? null,
           privacy_url: deployment.privacyUrl ?? null,
           oauth_providers: deployment.oauthProviders ?? [],
+          ip_consent_providers: deployment.ipConsentProviders ?? [],
         })}
       >
         <ThemeProvider>
@@ -175,8 +171,6 @@ describe("SignupPage", () => {
     session.mockRestore()
   })
 
-  // otari-ai#2100: the same form, reading as registration where the deployment
-  // takes an address nobody added.
   it("reads as registration where signup is open", async () => {
     vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
     const user = userEvent.setup()
@@ -232,6 +226,44 @@ describe("SignupPage", () => {
     })
   })
 
+  it("offers the IP consent box unchecked, and sends no consent until it is checked", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage("/signup", { ipConsentProviders: ["openai"] })
+
+    const box = screen.getByRole("checkbox", {
+      name: "To use OpenAI models, I agree that this service stores my IP address and the country it comes from.",
+    })
+    expect(box).not.toBeChecked()
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).toEqual({
+      email: "ada@example.com",
+      password: "correct-horse",
+    })
+  })
+
+  it("sends the consent when the IP consent box is checked", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
+    const user = userEvent.setup()
+    renderPage("/signup", { ipConsentProviders: ["openai"] })
+
+    await user.click(screen.getByRole("checkbox", { name: /OpenAI models/ }))
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    const [, init] = vi.mocked(apiFetch).mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).toEqual({
+      email: "ada@example.com",
+      password: "correct-horse",
+      ip_consent: true,
+    })
+  })
+
   it("links the privacy policy to read where both are published", () => {
     renderPage("/signup", {
       termsUrl: "https://otari.example.com/terms",
@@ -250,10 +282,6 @@ describe("SignupPage", () => {
   })
 
   it("shows a password problem in the field's own message line", async () => {
-    // One line, not two: the message takes the description's place rather than
-    // stacking under it, so the card is the same height whether or not the
-    // field is speaking. A card that changes height moves the animated
-    // background measured against it (otari-ai#2146).
     const user = userEvent.setup()
     renderPage()
     // The hint and the too-short message share their words, so the check is
@@ -586,6 +614,26 @@ describe("OAuth first", () => {
     expect(
       follows(screen.getByRole("button", { name: "Create account" }), notice()),
     ).toBe(true)
+  })
+
+  it("carries a checked IP consent box into the provider round trip", async () => {
+    const assign = stubNavigation()
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        authorization_url: "https://accounts.google.com/o/oauth2/auth?x=1",
+        state: "the-state",
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage("/signup", { ...open, ipConsentProviders: ["openai"] })
+
+    await user.click(screen.getByRole("checkbox", { name: /OpenAI models/ }))
+    await user.click(
+      screen.getByRole("button", { name: "Sign up with Google" }),
+    )
+
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled())
+    expect(window.sessionStorage.getItem("otari.oauth.ip-consent")).toBe("true")
   })
 
   it("carries the accepted terms into the provider round trip", async () => {

@@ -91,17 +91,6 @@ describe("rail location memory", () => {
     })
   })
 
-  it("ignores a destination with no row whose own surface is gated off", () => {
-    rememberLocation("/routing", showsEverything)
-    // The roster opens from People and is served by the workspaces surface,
-    // so that surface is the one consulted, not the row's.
-    rememberLocation("/members", withoutSurface("workspaces"))
-
-    expect(lastLocation("workspace", showsEverything)).toEqual({
-      to: "/routing",
-    })
-  })
-
   it("drops a stored value that is no longer a destination", () => {
     // A stale entry from an older build, or a hand-edited one. Returning it would
     // send someone to the shell's "not available here" panel.

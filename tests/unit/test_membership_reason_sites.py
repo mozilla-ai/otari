@@ -4,11 +4,6 @@ A table model skips validation, so neither column can be checked where it is
 assigned. These tests read the call sites instead: each one is classified by the
 value it writes, an unclassified site fails, and a classification whose site is
 gone fails too, so neither list can sit here pre-approving a site nobody wrote.
-
-The architecture check holds the other half, which modules may write the columns
-at all (``COLUMN_WRITERS`` in ``scripts/check_architecture.py``). It cannot reach
-the value, and these tests cannot reach a module it does not know about, so both
-are needed.
 """
 
 from __future__ import annotations
@@ -79,7 +74,7 @@ _VALIDATION_SITES: dict[str, str] = {
     "services/tenancy/organization_service.py:restore_active_organization_member_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:reissue_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:remove_active_organization_member_for_user": _LOCK_RELEASE,
-    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _EXPLICIT_COMMIT,
+    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:update_active_organization_member_for_user": _LOCK_RELEASE,
 }
 

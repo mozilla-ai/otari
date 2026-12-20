@@ -12,32 +12,33 @@ name: Otari SDK Codegen
 # CODEGEN_APP_ID (the app Client ID) and CODEGEN_APP_KEY (the app private key)
 # mint the token.
 # The default GITHUB_TOKEN cannot push to other repositories.
+#
+# The SDKs track Otari releases, not main. Regeneration PRs are auto-merged as
+# "feat:" commits and each one cuts an SDK release, so regenerating on every
+# spec change pushed to main shipped SDKs built from an unreleased spec stamped
+# 0.0.0-dev. Runs therefore happen only when an Otari release is published, or
+# by hand for a given release. Either way the spec and the endpoint manifest
+# come from that release's tag, while the generator comes from the checked-out
+# ref, so a manual run can re-generate an older release with today's generator.
 
 on:
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - 'docs/public/openapi.json'
-      - 'scripts/sdk_codegen/**'
-      - 'openapitools.json'
-      - '.github/workflows/otari-sdk-codegen.yml'
   workflow_dispatch:
     inputs:
       spec_version:
         description: >-
-          Version to stamp into the generated cores (e.g. 0.73.0 or v0.73.0),
-          normally the latest Otari release. Leave empty to use the spec's
-          info.version (0.0.0-dev).
-        required: false
+          Otari release to generate from (e.g. 0.73.0 or v0.73.0), normally the
+          latest. The spec is read from that release's tag and its version is
+          stamped into the generated cores.
+        required: true
         type: string
 
 permissions:
   contents: read
 
 # Every run force-pushes the same sdk-codegen/client-core branch in each SDK
-# repo, so a release run and a spec-change push landing together would race on
+# repo, so a release run and a manual run landing together would race on
 # it and either one could open the PR from the other's output. One group for the
 # whole workflow makes runs queue instead. Nothing in progress is cancelled, so
 # a release run always finishes; GitHub keeps only the newest pending run, so a
@@ -108,32 +109,40 @@ jobs:
           toolchain: stable
           components: rustfmt
 
-      - name: Generate ${{ matrix.language }} client (full typed core)
-        # On a release, stamp the release version as the spec version into the
-        # generated core so each SDK can surface the Otari/spec version it was
-        # generated from. The leading "v" is stripped so the stamp is clean semver
-        # (matching how the SDK publish flows derive the version from the tag). On
-        # spec-change pushes there is no release tag, so the spec's own
-        # info.version is used. A manual run can pass the version to stamp via
-        # the spec_version input (e.g. to re-stamp the latest release).
+      - name: Use the spec and endpoint manifest from the release tag
+        # A release run already has the tag checked out. A manual run checks out
+        # the dispatching ref, whose spec may be ahead of the release, so the two
+        # spec-derived inputs are taken from the tag before anything reads them.
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.spec_version }}
         run: |
-          args=(--language "${{ matrix.language }}" --mode full --out-dir dist)
-          if [ -n "${RELEASE_TAG}" ]; then
-            version="${RELEASE_TAG#v}"
-            # Official SemVer 2.0.0 pattern (semver.org): no leading zeros in
-            # numeric parts, no empty identifiers, prerelease and build optional.
-            num='(0|[1-9][0-9]*)'
-            pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-            semver="^${num}\.${num}\.${num}(-${pre_id}(\.${pre_id})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
-            if ! [[ "${version}" =~ ${semver} ]]; then
-              echo "::error::spec version '${RELEASE_TAG}' is not valid semver (expected X.Y.Z or vX.Y.Z)"
-              exit 1
-            fi
-            args+=(--spec-version "${version}")
+          version="${RELEASE_TAG#v}"
+          # Official SemVer 2.0.0 pattern (semver.org): no leading zeros in
+          # numeric parts, no empty identifiers, prerelease and build optional.
+          num='(0|[1-9][0-9]*)'
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^${num}\.${num}\.${num}(-${pre_id}(\.${pre_id})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          if ! [[ "${version}" =~ ${semver} ]]; then
+            echo "::error::spec version '${RELEASE_TAG}' is not valid semver (expected X.Y.Z or vX.Y.Z)"
+            exit 1
           fi
-          uv run python scripts/sdk_codegen/generate.py "${args[@]}"
+          tag="v${version}"
+          if ! git fetch --no-tags --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"; then
+            echo "::error::Otari release tag '${tag}' not found"
+            exit 1
+          fi
+          git checkout "${tag}" -- docs/public/openapi.json scripts/sdk_codegen/sdk-endpoints.txt
+          echo "SPEC_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "Generating from the ${tag} spec."
+
+      - name: Generate ${{ matrix.language }} client (full typed core)
+        # Stamp the release version into the generated core so each SDK can
+        # surface the Otari version it was generated from. The leading "v" is
+        # already stripped, matching how the SDK publish flows derive versions.
+        run: |
+          uv run python scripts/sdk_codegen/generate.py \
+            --language "${{ matrix.language }}" --mode full --out-dir dist \
+            --spec-version "${SPEC_VERSION}"
 
       - name: Generate App token for ${{ matrix.sdk_repo }}
         id: app-token
@@ -188,15 +197,28 @@ jobs:
           # breaks callers needs "feat!" in the squash subject, and under
           # COMMIT_OR_PR_TITLE a retitled PR does not reach it. Cancel auto-merge
           # and set the squash subject by hand instead.
-          commit-message: "feat: regenerate SDK client core from Otari OpenAPI spec"
+          #
+          # The Release-As footer versions the SDK with the Otari release it is
+          # generated from (Otari vX.Y.Z ships as SDK X.Y.Z). It goes in both the
+          # commit message and the PR body, because the SDK repos build the squash
+          # body from one or the other, and must stay the last paragraph of each so
+          # release-please parses it as a footer. Each SDK's release job only
+          # auto-merges a release PR whose version matches the stamped spec version.
+          commit-message: |
+            feat: regenerate SDK client core from Otari OpenAPI spec
+
+            Release-As: ${{ env.SPEC_VERSION }}
           title: "feat: regenerate SDK client core from Otari OpenAPI spec"
           body: |
             Automated regeneration of the generated typed client core (all
             endpoints) from the Otari OpenAPI spec. The hand-written shell
             (streaming, error mapping, ergonomic methods) is unaffected.
 
-            Source: ${{ github.repository }}@${{ github.sha }}
+            Spec: Otari v${{ env.SPEC_VERSION }}
+            Generator: ${{ github.repository }}@${{ github.sha }}
             Generated by `.github/workflows/otari-sdk-codegen.yml`.
+
+            Release-As: ${{ env.SPEC_VERSION }}
 
       - name: Queue auto-merge for the regeneration PR
         # Nobody meaningfully reviews tens of thousands of lines of generated

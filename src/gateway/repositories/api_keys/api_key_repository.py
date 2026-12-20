@@ -16,11 +16,6 @@ _NAMES_BATCH = 10_000
 
 
 class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
-    """Query API keys.
-
-    Built on a Unit of Work, and on the request's session for authentication, which only reads.
-    """
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, APIKey)
 
@@ -39,7 +34,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         expires_at: datetime | None = None,
         reject_user_mismatch: bool | None = None,
     ) -> None:
-        """Stage a budget-enforced, self-service key with inherited access restrictions."""
         self.db.add(
             APIKey(
                 id=key_id,
@@ -60,12 +54,10 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         await self.db.flush()
 
     async def owner_holds_any(self, user_id: str) -> bool:
-        """Whether any key, in any state, is billed to this user."""
         result = await self.db.execute(select(APIKey.id).where(APIKey.user_id == user_id).limit(1))
         return result.scalar_one_or_none() is not None
 
     async def get_workspace_id_for_key(self, key_id: str) -> uuid.UUID | None:
-        """Return the ID of the workspace that owns a key, or None when no key has that ID."""
         result = await self.db.execute(select(APIKey.workspace_id).where(APIKey.id == key_id))
         return result.scalar_one_or_none()
 
@@ -78,12 +70,10 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         )
 
     async def get_key_ids_in_workspaces(self, workspace_ids: Sequence[uuid.UUID]) -> list[str]:
-        """Return the IDs of the keys in these workspaces, in no particular order."""
         result = await self.db.execute(select(APIKey.id).where(APIKey.workspace_id.in_(workspace_ids)))
         return list(result.scalars().all())
 
     async def revoke_in_workspaces(self, workspace_ids: Collection[uuid.UUID]) -> None:
-        """Stage revoking every key in these workspaces, whoever it is billed to."""
         if not workspace_ids:
             return
         await self.db.execute(
@@ -94,24 +84,18 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         )
 
     async def reload_locked(self, key: APIKey) -> None:
-        """Re-read ``key`` from the database and lock its row until the commit."""
         await self.db.refresh(key, with_for_update=True)
 
     def _owned_in_workspaces(
         self, user_id: str, workspace_ids: Collection[uuid.UUID], *, self_service_only: bool
     ) -> Update:
-        """An UPDATE over the keys billed to ``user_id`` in these workspaces."""
         statement = update(APIKey).where(APIKey.user_id == user_id, APIKey.workspace_id.in_(workspace_ids))
         return statement.where(APIKey.self_service.is_(True)) if self_service_only else statement
 
     async def disable_owned_in_workspaces(
         self, user_id: str, workspace_ids: Collection[uuid.UUID], *, self_service_only: bool
     ) -> None:
-        """Disable the keys billed to ``user_id`` that are still enabled in these workspaces.
-
-        Records no reason, so the owner can enable them again.
-        ``self_service_only`` narrows it to the keys the owner created themselves.
-        """
+        """Records no reason, so the owner can enable the keys again."""
         if not workspace_ids:
             return
         statement = self._owned_in_workspaces(user_id, workspace_ids, self_service_only=self_service_only)
@@ -125,13 +109,7 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         self_service_only: bool,
         reason: DisabledReason,
     ) -> None:
-        """Disable every key billed to ``user_id`` in these workspaces and record ``reason`` on it.
-
-        Reaches a key the owner had already disabled, since the reason is what the
-        owner cannot clear. A key that already carries a reason keeps it, so this
-        never replaces one with a reason that is easier to clear.
-        ``self_service_only`` narrows it to the keys the owner created themselves.
-        """
+        """A key that already carries a reason keeps it; the reason is what the owner cannot clear."""
         if not workspace_ids:
             return
         await self.db.execute(
@@ -142,10 +120,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         )
 
     async def disable_self_service_owned(self, user_id: str) -> None:
-        """Disable the still-enabled keys ``user_id`` created themselves, in every workspace.
-
-        Records no reason, so the owner can enable them again once their account is active.
-        """
         await self.db.execute(
             update(APIKey)
             .where(APIKey.user_id == user_id, APIKey.self_service.is_(True), APIKey.is_active.is_(True))
@@ -155,10 +129,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
     async def names_by_id(
         self, key_ids: Collection[str], *, workspace_ids: Collection[uuid.UUID] | None
     ) -> dict[str, str | None]:
-        """Each of these keys that still exists in these workspaces, or in any with ``None``, to its name.
-
-        Read in batches, so the ids never exceed a driver's bound-parameter limit.
-        """
         ids = sorted(key_ids)
         names: dict[str, str | None] = {}
         in_workspaces = [] if workspace_ids is None else [APIKey.workspace_id.in_(sorted(workspace_ids))]
@@ -172,7 +142,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         return names
 
     async def names_defaulting_end_users_to(self, budget_id: str) -> list[str]:
-        """Name each key that starts its end users on ``budget_id`` by default, by its name or else its id."""
         result = await self.db.execute(
             select(APIKey.key_name, APIKey.id).where(APIKey.end_user_budget_id == budget_id).order_by(APIKey.id)
         )
@@ -181,7 +150,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
     async def summaries_in_workspace(
         self, workspace_id: uuid.UUID, key_ids: Collection[str] | None = None
     ) -> list[tuple[str, str | None, str | None, bool]]:
-        """A workspace's keys as ``(id, name, user id, active)``, oldest first; only ``key_ids`` when given."""
         statement = (
             select(APIKey.id, APIKey.key_name, APIKey.user_id, APIKey.is_active)
             .where(APIKey.workspace_id == workspace_id)
@@ -195,7 +163,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         ]
 
     async def owners_in_workspace(self, workspace_id: uuid.UUID, user_ids: Collection[str]) -> set[str]:
-        """Which of ``user_ids`` own at least one key in the workspace."""
         result = await self.db.execute(
             select(APIKey.user_id)
             .where(APIKey.workspace_id == workspace_id, APIKey.user_id.in_(list(user_ids)))
@@ -204,44 +171,34 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         return {user_id for user_id in result.scalars().all() if user_id is not None}
 
     async def remove_end_user_budget(self, budget_id: str) -> None:
-        """Take ``budget_id`` off every key's ``end_user_budget_ids``.
-
-        Filtered here rather than in SQL, which has no portable JSON containment
-        test; only service keys carry a list, and there are few of them.
-        """
+        """Filtered in Python because SQL has no portable JSON containment test."""
         result = await self.db.execute(select(APIKey).where(APIKey.end_user_budget_ids.is_not(None)))
         for key in result.scalars():
             if key.end_user_budget_ids and budget_id in key.end_user_budget_ids:
                 key.end_user_budget_ids = [listed for listed in key.end_user_budget_ids if listed != budget_id]
 
     async def access_lists(self) -> list[tuple[str | None, list[str] | None, list[str] | None]]:
-        """Each active key's user and its ``allowed_models`` and ``allowed_tools``, for the startup check."""
         result = await self.db.execute(
             select(APIKey.user_id, APIKey.allowed_models, APIKey.allowed_tools).where(APIKey.is_active.is_(True))
         )
         return [(user_id, models, tools) for user_id, models, tools in result.all()]
 
     async def keys_reading_tools_off_models(self, user_id: str) -> list[APIKey]:
-        """A user's keys with a model list of their own and no ``allowed_tools``.
-
-        Filtered here rather than in SQL: an explicit ``None`` in a JSON column is
-        stored as JSON ``null``, which ``IS NULL`` does not match.
+        """Filtered in Python: an explicit None in a JSON column is stored as JSON null, which IS
+        NULL does not match.
         """
         result = await self.db.execute(select(APIKey).where(APIKey.user_id == user_id))
         return [key for key in result.scalars() if key.allowed_models is not None and key.allowed_tools is None]
 
     async def get_by_config_name(self, config_name: str) -> APIKey | None:
-        """Return the key config.yml declares under this name, or None."""
         result = await self.db.execute(select(APIKey).where(APIKey.config_name == config_name))
         return result.scalar_one_or_none()
 
     async def get_by_hash(self, key_hash: str) -> APIKey | None:
-        """Return the key whose secret hashes to ``key_hash``, or None."""
         result = await self.db.execute(select(APIKey).where(APIKey.key_hash == key_hash))
         return result.scalar_one_or_none()
 
     async def touch_last_used(self, key_id: str, when: datetime) -> None:
-        """Record that the key ``key_id`` was used at ``when``."""
         await self.db.execute(update(APIKey).where(APIKey.id == key_id).values(last_used_at=when))
 
     async def add_declared_if_absent(
@@ -254,9 +211,8 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         key_prefix: str,
         key_suffix: str,
     ) -> bool:
-        """Stage a declared key, returning False when a row already holds its name or its secret.
-
-        The insert runs in a SAVEPOINT, so losing that race to another replica rolls back this row alone.
+        """The insert runs in a SAVEPOINT, so losing the race to another replica rolls back this row
+        alone.
         """
         try:
             async with self.db.begin_nested():
@@ -278,7 +234,6 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         return True
 
     async def release_config_names(self, keep: Collection[str]) -> list[str]:
-        """Clear the config name of every key config.yml no longer declares, returning the names cleared."""
         result = await self.db.execute(
             select(APIKey).where(APIKey.config_name.is_not(None), APIKey.config_name.not_in(list(keep)))
         )

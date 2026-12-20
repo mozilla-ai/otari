@@ -212,6 +212,69 @@ def test_a_member_reads_their_own_sessions_and_an_admin_the_whole_organization(
     assert _listed(client, world["outsider"]) == ["s-theirs"]
 
 
+def test_sessions_are_counted_per_user_inside_the_callers_scope(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    def by_user(cookie: str, **params: str) -> dict[str, int]:
+        response = _as(client, cookie, "GET", "/organizations/me/traces/count/by-user", params=params)
+        assert response.status_code == 200, response.text
+        return {item["user_id"]: item["count"] for item in response.json()["items"]}
+
+    # A session that names no one is counted for no one.
+    assert by_user(world["admin"]) == {}
+    _give_s_one_to(db_session_factory, "m@a.test")
+    _give_trace_to(db_session_factory, "s-two", "a@a.test")
+    _give_trace_to(db_session_factory, "s-theirs", "o@b.test")
+    member = str(_user_id(db_session_factory, "m@a.test"))
+    admin = str(_user_id(db_session_factory, "a@a.test"))
+
+    assert by_user(world["member"]) == {member: 1}
+    assert by_user(world["admin"]) == {member: 1, admin: 1}
+    assert by_user(world["outsider"]) == {str(_user_id(db_session_factory, "o@b.test")): 1}
+    two = str(_workspace_id(db_session_factory, "Two"))
+    assert by_user(world["admin"], workspace_id=two) == {admin: 1}
+    assert by_user(world["admin"], start=(_T0 + timedelta(hours=1)).isoformat()) == {}
+
+    operator = _operator_get(client, world, "/traces/count/by-user")
+    assert operator.status_code == 200, operator.text
+    assert {item["user_id"]: item["count"] for item in operator.json()["items"]} == {member: 1, admin: 1}
+
+    # A workspace's manager counts its members' sessions, and nothing from a workspace they only belong to.
+    with db_session_factory() as session:
+        one = _workspace_id(db_session_factory, "One")
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        manager = _identity(session, email="ws-admin@a.test", organization_id=alpha, role="member")
+        user = session.scalars(select(User).where(col(User.email) == "ws-admin@a.test")).one()
+        session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role="admin", status="active"))
+        session.commit()
+    assert by_user(manager) == {member: 1}
+
+
+def test_an_organization_admin_added_to_no_workspace_is_counted_for_its_managers(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _give_s_one_to(db_session_factory, "a@a.test")
+    admin = str(_user_id(db_session_factory, "a@a.test"))
+    one = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        manager = _identity(session, email="ws-admin@a.test", organization_id=alpha, role="member")
+        user = session.scalars(select(User).where(col(User.email) == "ws-admin@a.test")).one()
+        session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role="admin", status="active"))
+        session.commit()
+
+    def by_user(cookie: str) -> dict[str, int]:
+        params = {"workspace_id": str(one)}
+        response = _as(client, cookie, "GET", "/organizations/me/traces/count/by-user", params=params)
+        assert response.status_code == 200, response.text
+        return {item["user_id"]: item["count"] for item in response.json()["items"]}
+
+    assert by_user(world["admin"]) == {admin: 1}
+    assert by_user(manager) == {admin: 1}
+    # A plain member counts only their own.
+    assert by_user(world["member"]) == {}
+
+
 def test_in_a_workspace_only_its_managers_read_every_members_sessions(
     client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
@@ -244,6 +307,48 @@ def test_in_a_workspace_only_its_managers_read_every_members_sessions(
         named = _as(client, cookies[role], "GET", "/organizations/me/traces", params={"user_id": owner_id})
         assert named.json()["items"] == [], role
     assert _listed(client, world["member"]) == ["s-one"]
+
+
+def test_native_searches_read_under_the_exact_attempt_with_no_timing(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with db_session_factory() as session:
+        workspace = session.execute(select(Trace.workspace_id).where(Trace.trace_id == "s-one")).scalar_one()
+        for span_id, ordinal, outcome in [("native-a", 1, "error"), ("native-z", 0, "unknown")]:
+            session.add(
+                TraceSpan(
+                    workspace_id=workspace,
+                    trace_id="s-one",
+                    span_id=span_id,
+                    parent_span_id="llm-req-1",
+                    kind="tool",
+                    origin="gateway",
+                    name="execute_tool",
+                    operation="execute_tool",
+                    outcome=outcome,
+                    provider="anthropic",
+                    tool_type="provider",
+                    tool_name="web_search",
+                    attributes={
+                        "otari.tool.executor": "provider",
+                        "otari.tool.timing_source": "unavailable",
+                        "otari.tool.ordinal": ordinal,
+                    },
+                )
+            )
+        session.commit()
+    response = _operator_get(client, world, "/traces/s-one")
+    assert response.status_code == status.HTTP_200_OK
+    detail = response.json()
+    observations = [span for span in detail["spans"] if span["tool_type"] == "provider"]
+    assert [span["span_id"] for span in observations] == ["native-z", "native-a"]
+    for span in observations:
+        assert span["parent_span_id"] == "llm-req-1"
+        assert all(span[key] is None for key in ("start_time", "end_time", "duration_ms", "cost"))
+        assert not span["approximate"]
+    assert detail["turns"][0]["tool_calls"] == 3
+    assert detail["turns"][0]["errors"] == 1
+    assert detail["turns"][0]["state"] == "completed"
 
 
 def test_another_organizations_trace_is_not_found(client: TestClient, world: dict[str, str]) -> None:
@@ -742,9 +847,13 @@ def _seal_tool_call(db_session_factory: Callable[[], Session], command: str = "p
 
 
 def _give_s_one_to(db_session_factory: Callable[[], Session], email: str) -> None:
+    _give_trace_to(db_session_factory, "s-one", email)
+
+
+def _give_trace_to(db_session_factory: Callable[[], Session], trace_id: str, email: str) -> None:
     with db_session_factory() as session:
         owner = session.scalars(select(User).where(col(User.email) == email)).one()
-        trace = session.scalars(select(Trace).where(col(Trace.trace_id) == "s-one")).one()
+        trace = session.scalars(select(Trace).where(col(Trace.trace_id) == trace_id)).one()
         session.add(BillingUser(user_id=str(owner.id)))
         session.flush()
         trace.user_id = str(owner.id)

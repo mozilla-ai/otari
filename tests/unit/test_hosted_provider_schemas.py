@@ -1,11 +1,3 @@
-"""The wire shapes of the hosted-providers surface.
-
-Two things are pinned without a database. No response shape has a field that
-could carry a credential, which is what keeps the stored key from ever leaving
-the process over the API. And a price is the input/output pair or nothing, so
-``model_pricing`` is never asked to store half a row.
-"""
-
 import pytest
 from pydantic import ValidationError
 from sqlmodel import SQLModel

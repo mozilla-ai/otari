@@ -1,16 +1,5 @@
-"""Filtering and grouping usage by a tag key holding a double quote.
-
-``tags`` is a JSON document, and a tag key is any string of 1 to 64 characters,
-so a key can hold a double quote. Reading one compiles a JSON path from the key,
-and the quote ends the path's member early, so SQLite rejects the whole query:
-filtering or grouping usage by such a key raised a ``bad JSON path`` database
-error rather than reading its rows. The key is read from the object's own
-members now, so it selects the rows that carry it and groups them under its own
-name.
-
-Every key below must behave, and those without a quote already did.
-``tests/integration/test_usage_repository_filters.py`` runs the same keys
-against Postgres.
+"""A tag key may hold a double quote, which would end a compiled JSON path's member early and make
+SQLite reject the query.
 """
 
 import uuid
@@ -40,7 +29,6 @@ pytestmark = pytest.mark.asyncio
 _WORKSPACE = uuid.UUID("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 _WHEN = datetime(2026, 6, 1, tzinfo=UTC)
 
-# The quoted key first: it is the one that broke, so a failure names it.
 _KEYS = ('team"eu', "team.eu", "team eu", "team$eu", "team")
 
 # ``nested`` is a ``team`` member inside a ``team`` object, which a path that read
@@ -77,7 +65,6 @@ def _row(row_id: str, tags: dict[str, object]) -> UsageLog:
 
 
 def _carrying(key: str) -> set[str]:
-    """The rows whose ``key`` reads ``acme``, which is what the filter below asks for."""
     return {row_id for row_id, tags in _ROWS.items() if tags.get(key) == "acme"}
 
 
@@ -105,25 +92,34 @@ async def test_each_tag_key_filters_and_groups_its_own_rows(repo: UsageLogReposi
         rows = await repo.page(UsageFilters(tags={key: ["acme"]}), scope, skip=0, limit=10)
         assert {row.id for row in rows} == _carrying(key), key
 
-        # Grouped by the same key, every row carrying it reads its value and no other
-        # row does, so the group's spend is the rows the filter above selected.
         groups = await repo.groups(UsageFilters(), scope, tag_key=key, limit=None)
         assert {"acme": len(_carrying(key))}.items() <= {group.key: group.requests for group in groups}.items(), key
 
 
+async def test_tool_filters_handle_missing_and_null_namespaces(repo: UsageLogRepository) -> None:
+    scope = UsageScope(workspaces={_WORKSPACE})
+    for name, tools in (("null", None), ("mcp", {"custom": {"billed": 1}}), ("fetch", {"web_fetch": {"billed": 2}})):
+        row = _row(name, {})
+        row.billing_meters = {"tools": tools}
+        await repo.add(row)
+    await repo.add(_row("missing", {}))
+
+    assert await repo.count_matching(UsageFilters(tool="any"), scope) == 2
+    assert await repo.count_matching(UsageFilters(tool="web_fetch"), scope) == 1
+    assert await repo.count_matching(UsageFilters(tool="code_execution"), scope) == 0
+    assert [(row.tool, row.calls) for row in await repo.tool_usage(UsageFilters(), scope)] == [("web_fetch", 2)]
+
+
 def _dialect_of(name: str) -> Dialect:
-    """The dialect the repository would compile for, without a driver engine."""
     return create_mock_engine("sqlite://" if name == "sqlite" else "postgresql://", None).dialect
 
 
 def _sql(condition: object, dialect: Dialect) -> str:
-    """A condition compiled for one engine, as the statement it would run."""
     return str(condition.compile(dialect=dialect))  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
 def test_the_key_reaches_neither_dialect_as_sql_text(dialect: str) -> None:
-    """A key is compared, not parsed: no quote, path member or its escape enters the statement."""
     key = 'team"eu\\back'
     engine = _dialect_of(dialect)
     conditions = usage_conditions(UsageFilters(tags={key: ["acme"]}), UsageScope(workspaces={_WORKSPACE}), dialect)
@@ -132,5 +128,4 @@ def test_the_key_reaches_neither_dialect_as_sql_text(dialect: str) -> None:
 
 
 def _bound(condition: object, dialect: Dialect) -> dict[str, object]:
-    """The values a condition binds, rather than writes into its text."""
     return dict(condition.compile(dialect=dialect).params)  # type: ignore[attr-defined]

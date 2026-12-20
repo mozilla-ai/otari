@@ -192,6 +192,20 @@ export const DirtyGuard: Story = {
 }
 
 /**
+ * `isCloseBlocked`: something started from the body is still on its way, and
+ * its answer needs the dialog open. Close, Cancel and the submit wait, and so
+ * does Discard if the guard is showing.
+ */
+export const CloseBlocked: Story = {
+  args: { isCloseBlocked: true },
+  render: (args) => (
+    <FormDialog {...args}>
+      <KeyFields />
+    </FormDialog>
+  ),
+}
+
+/**
  * The success step is not a prop. The caller swaps the children and the submit
  * label once the mutation resolves; the frame stays mounted, so the secret
  * appears where the form was rather than in a second surface.
@@ -403,4 +417,25 @@ export const FromTrigger: Story = {
       </div>
     )
   },
+}
+
+/**
+ * A notice pinned with the buttons: what submitting will do, kept in view
+ * while the body scrolls under the header. Scroll the body to see it stay.
+ */
+export const WithFooterNotice: Story = {
+  args: {
+    submitLabel: "Invite 2 people",
+    footerNotice:
+      "2 people are not in Acme yet. They will be invited to the organization as Members, with access to Platform only.",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      {Array.from({ length: 12 }, (_, index) => (
+        <p key={index} className="text-body">
+          Row {index + 1} of a form long enough to scroll.
+        </p>
+      ))}
+    </FormDialog>
+  ),
 }

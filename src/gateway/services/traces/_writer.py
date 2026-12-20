@@ -1,20 +1,5 @@
-"""Hands recorded traces to the trace store, off the request path and within fixed limits.
-
-Tracing is best-effort, and best-effort here is a set of limits rather than a
-promise to try hard:
-
-- ``submit`` never waits. It is called as a response finishes, so nothing a
-  store does (slow, down, full) can hold a response or a connection open.
-- The queue is bounded in spans. When a request's spans do not fit, they are
-  dropped whole, so a stored trace is never a fragment of what happened.
-- One task writes, one batch at a time, so tracing holds at most one
-  connection of the request pool, and never one of the metering pool that
-  keeps usage rows flowing.
-- Each batch has a time limit, and shutdown has one. Past either, the spans
-  are dropped rather than retried.
-
-Every drop is counted on ``gateway_trace_spans_dropped`` with its reason, so an
-operator can see what tracing lost. Nothing is logged per span.
+"""Tracing never waits and drops whole requests that do not fit, so a stored trace is never a
+fragment and no store problem holds a response.
 """
 
 import asyncio
@@ -54,13 +39,10 @@ QUEUED_SPANS = Gauge(
 # theirs that was already running when they were erased can still take.
 _ERASED_FOR_S = 3600.0
 
-# Stores one batch and says how its spans were accounted for.
 StoreTraces = Callable[[tuple[TraceWrite, ...]], Awaitable[WriteResult]]
 
 
 class TraceWriter:
-    """Queue traces and store them in batches, dropping what does not fit."""
-
     def __init__(
         self,
         store: StoreTraces,
@@ -86,13 +68,8 @@ class TraceWriter:
         self._task: asyncio.Task[None] | None = None
 
     async def erase_user(self, user_id: str) -> int:
-        """Keep a user's traces from being written again, before what is stored is erased.
-
-        Erasure deletes what is stored, so anything of theirs this writer would write
-        afterwards brings their traces back: what is queued is dropped, the batch in
-        flight is waited for (it commits before the erasure, which then deletes it),
-        and what their still-running requests submit later is refused. Returns the
-        queued spans dropped.
+        """What is queued is dropped, the batch in flight commits before the erasure deletes it, and
+        later submits are refused.
         """
         now = monotonic()
         self._erased = {erased: at for erased, at in self._erased.items() if now - at < _ERASED_FOR_S}
@@ -113,7 +90,6 @@ class TraceWriter:
         return erased_at is not None and monotonic() - erased_at < _ERASED_FOR_S
 
     def submit(self, trace: TraceWrite, *, truncated: int = 0) -> None:
-        """Queue one request's spans, or drop them all when they do not fit. Never waits."""
         if truncated:
             SPANS_DROPPED.labels(reason="truncated").inc(truncated)
         size = len(trace.spans)
@@ -135,7 +111,6 @@ class TraceWriter:
         self._task = asyncio.create_task(self._run(), name="trace-writer")
 
     async def stop(self) -> None:
-        """Stop writing, then flush what is queued for at most the shutdown limit and drop the rest."""
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -189,12 +164,8 @@ class TraceWriter:
         except asyncio.CancelledError:
             SPANS_DROPPED.labels(reason="shutdown").inc(size)
             raise
-        # A batch is one transaction, so one trace the database refuses for what it
-        # holds (its API key deleted since the request) would sink every tenant's
-        # spans with it: that batch is retried a trace at a time, and only the trace
-        # that still fails is dropped. Any other error (the database unreachable,
-        # the pool exhausted) would fail each retry the same way, so the batch is
-        # dropped at once rather than stalling the writer.
+        # One trace the database refuses would sink every tenant's spans, so that batch retries per
+        # trace; any other error drops the batch at once.
         except DATA_ERRORS as exc:
             if len(batch) > 1:
                 for position, trace in enumerate(batch):

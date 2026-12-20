@@ -7,7 +7,7 @@ const UPDATE_QUESTION_SLOT = "update-check-prompt"
 /** The rail's navigation landmark, which the docked panel shares space with. */
 const SIDEBAR_NAV = 'nav[aria-label="Sidebar"]'
 /** The panel itself, on screen only once every wait has resolved. */
-export const STAR_PROMPT_SLOT = '[data-slot="star-prompt"]'
+const STAR_PROMPT_SLOT = '[data-slot="star-prompt"]'
 /** The gap the rail column puts between the nav and the panel. */
 const RAIL_GAP_PX = 12
 

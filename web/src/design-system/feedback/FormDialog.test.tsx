@@ -41,6 +41,24 @@ describe("FormDialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
+  it("pins a footer notice outside the scrolling body, above the buttons", () => {
+    render(
+      <FormDialog {...base} isOpen footerNotice="Two people will be invited.">
+        {withField}
+      </FormDialog>,
+    )
+    const notice = screen.getByText("Two people will be invited.")
+    const field = screen.getByRole("textbox")
+    const submit = screen.getByRole("button", { name: base.submitLabel })
+    // Not inside the element that holds the fields, which is what scrolls.
+    expect(notice.contains(field)).toBe(false)
+    expect(field.closest(".overflow-y-auto")?.contains(notice)).toBe(false)
+    // Before the buttons in reading order.
+    expect(
+      notice.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it("is a dialog rather than an alertdialog, because a form is not an alert", () => {
     render(
       <FormDialog {...base} isOpen>
@@ -407,6 +425,41 @@ describe("FormDialog", () => {
         </FormDialog>,
       )
       await user.click(screen.getByRole("button", { name: "Close" }))
+      await user.click(screen.getByRole("button", { name: "Discard" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
+    it("refuses Discard while the owner blocks closing, and allows it after", async () => {
+      // Work started from the body, not the submit, can still be in flight
+      // after the guard took the footer.
+      const onOpenChange = vi.fn()
+      const user = userEvent.setup()
+      const { rerender } = render(
+        <FormDialog {...base} isOpen isDirty onOpenChange={onOpenChange}>
+          {withField}
+        </FormDialog>,
+      )
+      await user.click(screen.getByRole("button", { name: "Close" }))
+      rerender(
+        <FormDialog
+          {...base}
+          isOpen
+          isDirty
+          isCloseBlocked
+          onOpenChange={onOpenChange}
+        >
+          {withField}
+        </FormDialog>,
+      )
+      const discard = screen.getByRole("button", { name: "Discard" })
+      expect(discard).toBeDisabled()
+      expect(onOpenChange).not.toHaveBeenCalled()
+
+      rerender(
+        <FormDialog {...base} isOpen isDirty onOpenChange={onOpenChange}>
+          {withField}
+        </FormDialog>,
+      )
       await user.click(screen.getByRole("button", { name: "Discard" }))
       expect(onOpenChange).toHaveBeenCalledWith(false)
     })

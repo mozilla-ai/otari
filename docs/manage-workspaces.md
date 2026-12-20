@@ -20,11 +20,13 @@ To select which provider keys a workspace can use, open the workspace from the l
 
 ## Manage a workspace
 
-From the main dashboard, select the workspace in the top-left corner. Its menu has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** links to the workspace's member list.
+From the main dashboard, select the workspace in the top-left corner. It lists the workspaces you are a member of. Organization owners and admins are members of every workspace.
+
+The sidebar of a workspace has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** lists the workspace's members and invitations, and is where people are added to it and their workspace role is set; see [Add people to a workspace](members.md#add-people-to-a-workspace).
 
 Open the account menu in the bottom-left corner and choose **Organization settings**, then use the sidebar to move between different areas:
 
-* **Members & roles**: to invite members and manage their workspace-specific access.
+* **Members & roles**: to invite members, set their organization role, and see every workspace each person is in.
 * **Spend & budgets**: to define how much can be spent and over what period. To enforce the budget, you need to create a **spend ceiling** that applies it to an organization or workspace.
 * **Providers**: to manage provider-key access. All workspaces within the organization can use the credentials for connecting to model providers, but you can also choose which provider keys a workspace can use (see **Create a workspace**, above).
 * **Guardrails**: to check the content users send to a model. Each guardrail can be applied to specific workspaces and configured to either block requests that meet its conditions or record them for monitoring without blocking them.

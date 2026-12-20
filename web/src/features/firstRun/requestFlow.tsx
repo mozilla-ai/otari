@@ -22,7 +22,10 @@ import {
 } from "@/shared/api/activation"
 import { useModels } from "@/shared/api/models"
 import { useCliSetupAvailable } from "@/shared/api/oauthApps"
-import { useOrganizationContext } from "@/shared/api/organizations"
+import {
+  openableWorkspaces,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
@@ -120,8 +123,7 @@ export function useRequestFlow({
     readSource(workspaceId),
   )
   const source = fixedSource ?? storedSource
-  // Whether this visit chose the source, which is what lets the page make a key
-  // on arrival; a source restored from storage waits for a press (#3000).
+  // A key is minted on arrival only when this visit chose the source.
   const [choseHere, setChoseHere] = useState(false)
   const [language, setLanguage] = useState<CodeLanguage>("curl")
   const [copiedAt, setCopiedAt] = useState<number | undefined>(undefined)
@@ -251,6 +253,8 @@ export function useRequestFlow({
     sentToComputer,
     context,
     modelList,
+    catalogStatus: models.status,
+    retryCatalog: () => void models.refetch(),
     modelsSettled: !models.isPending,
     /** The list answered, again if asked, and holds no model to name. */
     hasNoModel: !models.isPending && !models.isFetching && picked === undefined,
@@ -320,7 +324,10 @@ export function useRequestFlowEffects(
   // while the CLI's test request is still on its way.
   const waitsForRequest =
     step === "source" || step === "request" || step === "handoff"
-  if (flow.isListening !== waitsForRequest) flow.setIsListening(waitsForRequest)
+  const { setIsListening } = flow
+  useEffect(() => {
+    setIsListening(waitsForRequest)
+  }, [setIsListening, waitsForRequest])
 
   // The phone's choice, once shown, is where a later visit resumes.
   const isPhoneChoice = isShowing && step === "handoff"
@@ -439,8 +446,8 @@ export function renderFlowStep(
   },
 ): ReactNode {
   const { data, source, workspaceId } = flow
-  const workspaceName = flow.context?.workspace_memberships?.find(
-    (membership) => membership.workspace_id === workspaceId,
+  const workspaceName = openableWorkspaces(flow.context).find(
+    (one) => one.workspace_id === workspaceId,
   )?.name
   if ((step === "source" || step === "request") && flow.hasNoModel) {
     return (
@@ -487,6 +494,8 @@ export function renderFlowStep(
         <AgentSetupStep
           baseUrl={resolveSnippetBaseUrl()}
           models={flow.modelList}
+          catalogStatus={flow.catalogStatus}
+          retryCatalog={flow.retryCatalog}
           commandKey={flow.commandKey}
           copiedAt={flow.copiedAt}
           failure={failure}

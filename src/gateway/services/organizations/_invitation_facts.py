@@ -1,5 +1,3 @@
-"""What an invitee is told about an invitation to join an organization."""
-
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -15,11 +13,8 @@ from gateway.services.organizations._workspace_assignments import workspace_id_o
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationFacts:
-    """What an invitee is told about an invitation before deciding to join.
-
-    ``inviter_email`` is None unless the inviter's account is active and the inviter has verified the address.
-    ``proven_domains`` holds each email domain that the organization has proven, unless the proof has expired.
-    ``workspace_names`` holds the workspaces the invitee joins, A to Z.
+    """``inviter_email`` is None unless the inviter's account is active and has verified the
+    address.
     """
 
     inviter_email: str | None
@@ -31,8 +26,6 @@ class InvitationFacts:
 
 
 class InvitationTerms(Protocol):
-    """The values of an invitation that decide what its invitee is told."""
-
     @property
     def invited_by_user_id(self) -> uuid.UUID | None: ...
 
@@ -51,8 +44,6 @@ def _workspace_ids(assignments: Sequence[WorkspaceAssignment]) -> list[uuid.UUID
 
 
 class InvitationFactsReader:
-    """Reads what an invitee is told about an invitation."""
-
     def __init__(
         self,
         *,
@@ -67,13 +58,6 @@ class InvitationFactsReader:
         self._workspaces = workspaces
 
     async def read(self, terms: InvitationTerms, *, now: datetime) -> InvitationFacts | None:
-        """Return the facts of an invitation as they are at ``now``, or None when the organization no longer exists.
-
-        A workspace that is no longer in the organization is left out.
-        A workspace whose stored ID is not a UUID is left out too.
-
-        NOTE: Callers must call this inside an open Unit of Work block.
-        """
         organization_id = terms.organization_id
         organization = await self._organizations.get(organization_id)
         if organization is None:

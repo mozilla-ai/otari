@@ -1,7 +1,7 @@
 import { Button, Popover } from "@heroui/react"
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiCheck, FiChevronDown, FiMail, FiPlus } from "react-icons/fi"
+import { FiCheck, FiChevronDown, FiPlus } from "react-icons/fi"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { ProductMark } from "@/design-system/ProductMark"
 import { CreateOrganizationForm } from "@/features/organization/CreateOrganizationForm"
@@ -11,7 +11,6 @@ import {
   isNoOrganizationError,
   useOrganizationContext,
   useOrganizationMemberships,
-  usePendingOrganizationInvitations,
   useSwitchOrganization,
 } from "@/shared/api/organizations"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -51,8 +50,36 @@ function PlusMark() {
   return <FiPlus aria-hidden="true" className="size-5 shrink-0" />
 }
 
-function MailMark() {
-  return <FiMail aria-hidden="true" className="size-5 shrink-0" />
+function WorkspaceRow({
+  name,
+  isCurrent,
+  onSelect,
+}: {
+  name: string
+  isCurrent: boolean
+  onSelect: () => void
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        className={`${MENU_ROW} ${
+          isCurrent ? MENU_ROW_CURRENT : MENU_ROW_RESTING
+        }`}
+        onClick={onSelect}
+      >
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {/* The check is the only thing distinguishing the current workspace, so
+            it carries text a screen reader reads rather than an attribute the
+            role does not. */}
+        {isCurrent ? (
+          <CheckMark />
+        ) : (
+          <span aria-hidden="true" className="size-4 shrink-0" />
+        )}
+      </button>
+    </li>
+  )
 }
 
 // The organization and the workspace the shell is looking at, and the control
@@ -84,15 +111,11 @@ export function WorkspaceSwitcher({
   // await. The app never passes it, so the default stands.
   createHold?: () => Promise<void>
 }) {
-  const { memberships, selected, select, isLoading } = useSelectedWorkspace()
+  const { workspaces, selected, select, isLoading } = useSelectedWorkspace()
   const context = useOrganizationContext()
   const { open_signup } = useDeployment()
   const navigate = useNavigate()
   const organizations = useOrganizationMemberships()
-  // What is waiting on the caller, as against what they already belong to.
-  // Read here because this is where somebody looks for an organization they
-  // cannot find, and it is the only chrome that names organizations at all.
-  const pendingInvitations = usePendingOrganizationInvitations()
   const switchOrganization = useSwitchOrganization()
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -121,7 +144,8 @@ export function WorkspaceSwitcher({
   const hasNoOrganization =
     context.data === undefined && isNoOrganizationError(context.error)
   // Where signup is closed the server refuses to create an organization for a
-  // caller who belongs to none, so the menu points at the inbox instead.
+  // caller who belongs to none. They join one by answering an invitation link,
+  // which the chrome has no part in.
   const offersCreateOrganization = open_signup || !hasNoOrganization
   // Every organization the caller is an active member of. One row is the
   // overwhelmingly common case (a deployment provisions one and most keep
@@ -129,13 +153,6 @@ export function WorkspaceSwitcher({
   // a menu item whose only effect is to close the menu reads as broken.
   const organizationRows = organizations.data ?? []
   const isSwitchable = organizationRows.length > 1
-  // Absent rather than shown empty: a permanent row reading "0 invitations"
-  // would be chrome for something that is almost always nothing. A failed or
-  // unserved read (an older gateway) lands here as "nothing
-  // waiting" too, which is the right way for chrome to fail. A caller with no
-  // organization keeps the row, because the inbox is their one way in.
-  const invitationCount = pendingInvitations.data?.length ?? 0
-
   // Both hops optional: the context can answer without an organization (a
   // failed read, or a shape a test supplies), and the switcher is chrome that
   // renders around whatever else is wrong rather than taking the shell down.
@@ -186,12 +203,6 @@ export function WorkspaceSwitcher({
         >
           {/* The mark is the switcher's hero, as in the prototype: the product
             name is not repeated in the header, so this is where it lives. */}
-          {/* A 28px lane, so the mark sits where a nav row's icon sits rather
-              than floating at its own size. No fill: the lane used to paint
-              `bg-surface-subtle`, which is the fill a SELECTED nav row wears,
-              so the product mark read both as a logo on a gray box and as the
-              one row in the rail that was chosen. The alignment was the half
-              worth keeping (otari-ai#2123). */}
           <span className="flex h-7 w-7 shrink-0 items-center justify-center">
             {/* Width only: the mark is 273 by 250, so a height of its own would
                 stretch it. It fills the tile's width and centers on the short
@@ -216,7 +227,7 @@ export function WorkspaceSwitcher({
             </>
           )}
         </Button>
-        <Popover.Content placement="bottom start">
+        <Popover.Content placement="bottom start" className="overflow-y-auto">
           {/* Named for the same reason the create modal below is: a dialog with
               no accessible name is announced as an unnamed one, and the
               trigger's name does not carry over to the surface it opens. */}
@@ -282,26 +293,6 @@ export function WorkspaceSwitcher({
                 <CheckMark />
               </div>
             )}
-            {invitationCount > 0 || hasNoOrganization ? (
-              <button
-                type="button"
-                className={`${MENU_ROW} ${MENU_ROW_RESTING}`}
-                onClick={() => {
-                  setOpen(false)
-                  onNavigate?.()
-                  void navigate({ to: "/invitations" })
-                }}
-              >
-                <MailMark />
-                <span className="min-w-0 flex-1 truncate">
-                  {invitationCount === 0
-                    ? "Invitations"
-                    : invitationCount === 1
-                      ? "1 invitation waiting"
-                      : `${invitationCount} invitations waiting`}
-                </span>
-              </button>
-            ) : null}
             {/* In the organization group rather than under the workspaces, so
               it is not mistaken for the workspace create beside it. Not gated
               on a role, unlike Create workspace: creating an organization is
@@ -323,51 +314,29 @@ export function WorkspaceSwitcher({
             ) : null}
             <div className={MENU_DIVIDER} />
             <p className={`${MENU_HEADING} min-h-8`}>
-              Workspaces ({memberships.length})
+              {isLoading ? "Workspaces" : `Workspaces (${workspaces.length})`}
             </p>
-            {isLoading ? (
+            {isLoading || workspaces.length === 0 ? (
               <p className="px-2.5 py-1 text-shell-secondary text-muted">
-                Loading workspaces…
-              </p>
-            ) : memberships.length === 0 ? (
-              <p className="px-2.5 py-1 text-shell-secondary text-muted">
-                You do not belong to a workspace yet.
+                {isLoading
+                  ? "Loading workspaces…"
+                  : "You do not belong to a workspace yet."}
               </p>
             ) : (
               <ul className="flex flex-col">
-                {memberships.map((membership) => {
-                  const isCurrent =
-                    membership.workspace_id === selected?.workspace_id
-                  return (
-                    <li key={membership.workspace_id}>
-                      <button
-                        type="button"
-                        className={`${MENU_ROW} ${
-                          isCurrent ? MENU_ROW_CURRENT : MENU_ROW_RESTING
-                        }`}
-                        onClick={() => {
-                          select(membership.workspace_id)
-                          setOpen(false)
-                        }}
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {membership.name}
-                        </span>
-                        {/* The check is the only thing distinguishing the current
-                          workspace, so it carries text a screen reader reads
-                          rather than an attribute the role does not. */}
-                        {isCurrent ? (
-                          <CheckMark />
-                        ) : (
-                          <span
-                            aria-hidden="true"
-                            className="size-4 shrink-0"
-                          />
-                        )}
-                      </button>
-                    </li>
-                  )
-                })}
+                {workspaces.map((workspace) => (
+                  <WorkspaceRow
+                    key={workspace.workspace_id}
+                    name={workspace.name}
+                    isCurrent={
+                      workspace.workspace_id === selected?.workspace_id
+                    }
+                    onSelect={() => {
+                      select(workspace.workspace_id)
+                      setOpen(false)
+                    }}
+                  />
+                ))}
               </ul>
             )}
             {managesOrganization ? (
@@ -408,7 +377,7 @@ export function WorkspaceSwitcher({
         // was started from: the shell's scope moves, and the overview is where
         // that scope reads. Selecting by id is enough even though the switcher's
         // list comes from the organization context: the mutation invalidates
-        // that context, and the selection resolves against the membership as
+        // that context, and the selection resolves against the workspace as
         // soon as it arrives. Navigating also leaves whatever
         // organization-scoped page the operator was on, which the new scope does
         // not apply to.

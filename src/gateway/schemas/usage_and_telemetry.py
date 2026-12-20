@@ -22,14 +22,22 @@ way out.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from gateway.core.metered_pricing import COST_QUANTUM
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
 from gateway.models.money import as_float
-from gateway.models.usage import SERVED_HERE_SLUG, StreamCutBy, UsageLog
+from gateway.models.usage import (
+    SERVED_HERE_SLUG,
+    TASK_BRANCH_MAX_LENGTH,
+    TASK_REPO_MAX_LENGTH,
+    StreamCutBy,
+    UsageLog,
+)
 
 # The meter namespace inside ``UsageLog.billing_meters``. Tool meters are nested
 # under one reserved key rather than sitting flat next to the token meters:
@@ -417,6 +425,10 @@ class UsageEntry(BaseModel):
         )
 
 
+class UsageCost(BaseModel):
+    cost: float
+
+
 class UsageCount(BaseModel):
     """Total number of usage logs matching a set of filters."""
 
@@ -429,14 +441,17 @@ class RequestSettlement(BaseModel):
     A routed request writes a row per attempt and a vision-normalized one a row for
     the describe call, all sharing the ``Otari-Request-ID`` the caller was sent as
     their ``request_group_id``, so this is the request's whole bill rather than one
-    attempt's. ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
+    attempt's. A Responses request's file search embeddings write rows of their
+    own in the group too; their cost is added in, and their status is not read.
+    ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
     when no row was priced. ``tool_cost_usd`` is the part of it that is per-call
     tool charges, in the same format, for a completion (Chat Completions,
     Messages, Responses); it is null where ``cost_usd`` is, for any other kind
     of request, and where a priced row does not record it (written before the
     gateway did, or where looking up its tools' prices failed). ``status`` is
-    ``error`` if any row is an error, and ``incomplete`` for a stream the client
-    abandoned before the provider reported any usage.
+    ``error`` if any of the request's own rows is an error (a failed file search
+    embedding does not make a successful request read as one), and ``incomplete``
+    for a stream the client abandoned before the provider reported any usage.
     """
 
     request_id: str
@@ -470,7 +485,7 @@ class UsageTotals(BaseModel):
     # allow-list incident read as a pricing misconfiguration.
     unpriced_requests: int = 0
     # Billed input tokens (fresh input plus both cache buckets), normalized via
-    # each row's billing meters where present (see ``_billed_expr``). Unlike
+    # each row's billing meters where present (see ``billed_expr``). Unlike
     # ``prompt_tokens`` this is convention-independent, so cache hit rate
     # (cache_read_tokens / billed_input_tokens) is meaningful across providers.
     billed_input_tokens: int = 0
@@ -537,7 +552,7 @@ class UsageSeriesPoint(BaseModel):
 
     ``tokens`` stays the raw provider-reported total (the field predates the
     composition split and external consumers may read it). The billed
-    composition fields are normalized via billing meters (see ``_billed_expr``):
+    composition fields are normalized via billing meters (see ``billed_expr``):
     ``input_tokens`` includes both cache buckets, so a chart derives fresh input
     as ``max(0, input_tokens - cache_read_tokens - cache_write_tokens)`` and the
     billed total as ``fresh + cache_read + cache_write + output``.
@@ -643,3 +658,133 @@ class UsageGroupedSeries(BaseModel):
     group_by: SeriesGroupBy
     groups: list[UsageGroupRow]
     points: list[UsageGroupedSeriesPoint]
+
+
+# A name Git could have written: at least one visible character and no control character.
+# PostgreSQL stores no NUL, and a name of spaces or line breaks is a row nobody can read.
+_CONTROL = r"\x00-\x1f\x7f-\x9f"
+_GIT_NAME = rf"^[^{_CONTROL}]*[^\s{_CONTROL}][^{_CONTROL}]*$"
+
+
+class TaskContextReport(BaseModel):
+    """Where an agent's session is working, as the `otari hook` on its machine read it from Git."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Trimmed as the session header of a request is, so both name one session.
+    session_id: Annotated[str, StringConstraints(strip_whitespace=True)] = Field(
+        min_length=1, max_length=512, description="The harness's own id for the session, the one its requests carry."
+    )
+    harness: str = Field(min_length=1, max_length=64, description="The coding agent that ran the hook.")
+    repo: str = Field(
+        min_length=1,
+        max_length=TASK_REPO_MAX_LENGTH,
+        pattern=_GIT_NAME,
+        description="The repository's name: `owner/name` from its origin remote, else its directory's name.",
+    )
+    branch: str = Field(
+        min_length=1, max_length=TASK_BRANCH_MAX_LENGTH, pattern=_GIT_NAME, description="The branch checked out."
+    )
+    observed_at: datetime = Field(description="When the hook read it. A time in the future is read as now.")
+
+
+class TaskContextRecorded(BaseModel):
+    recorded: bool = Field(description="False when the session already reported this repository and branch.")
+
+
+TaskBudgetSource = Literal["set", "history"]
+
+
+class TaskBudget(BaseModel):
+    """What one user means to spend on a branch, and what they have spent on it.
+
+    Advice for the agent working on the branch: no request is refused for it.
+    """
+
+    spent_usd: float = Field(
+        description="What the user's sessions on the branch cost, as far back as reports are kept."
+    )
+    limit_usd: float | None = Field(description="The budget in force, or null when there is none.")
+    source: TaskBudgetSource | None = Field(
+        description="`set` when the user chose the budget, `history` when it is `suggested_usd`, null with no budget."
+    )
+    suggested_usd: float | None = Field(
+        description="What three of four of the user's other branches in the repository cost at most; null below five."
+    )
+    history_tasks: int = Field(description="How many other branches `suggested_usd` was read from.")
+
+
+class TaskBudgetState(TaskBudget):
+    repo: str
+    branch: str
+
+
+class TaskBudgetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(min_length=1, max_length=TASK_REPO_MAX_LENGTH, pattern=_GIT_NAME)
+    branch: str = Field(min_length=1, max_length=TASK_BRANCH_MAX_LENGTH, pattern=_GIT_NAME)
+    limit_usd: float | None = Field(
+        ge=float(COST_QUANTUM),
+        le=1_000_000,
+        description="The budget in USD. Null removes the one set, so history decides again.",
+    )
+
+
+class Receipt(BaseModel):
+    """What one branch of one repository cost in the window."""
+
+    repo: str
+    branch: str
+    cost: float
+    tokens: int = Field(description="Billed tokens: input including both cache buckets, plus output.")
+    requests: int
+    sessions: int = Field(description="How many agent sessions spent on this branch.")
+    first_activity: str
+    last_activity: str
+    budget: TaskBudget | None = Field(
+        default=None, description="The caller's own budget for the branch, when `with_budget` asked and it is theirs."
+    )
+
+
+class ReceiptList(BaseModel):
+    """The window's branches, dearest first."""
+
+    items: list[Receipt]
+    has_more: bool = Field(description="Whether the window holds branches past this page.")
+    start: str
+    end: str
+
+
+class ReceiptModel(BaseModel):
+    model: str
+    cost: float
+    tokens: int
+    requests: int
+
+
+class ReceiptSession(BaseModel):
+    """One agent session's share of a branch's cost."""
+
+    trace_id: str = Field(description="The session's trace id, as the traces API names it.")
+    user_id: str | None
+    user_alias: str | None = None
+    cost: float
+    tokens: int
+    requests: int
+    first_activity: str
+    last_activity: str
+
+
+class ReceiptDetail(BaseModel):
+    """One branch's cost in the window, by model and by session."""
+
+    repo: str
+    branch: str
+    cost: float
+    tokens: int
+    requests: int
+    by_model: list[ReceiptModel] = Field(
+        description="Dearest first, at most 100. Past that, the models listed add up to less than `cost`."
+    )
+    sessions: list[ReceiptSession] = Field(description="Newest first, at most 200.")

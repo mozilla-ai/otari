@@ -1,0 +1,88 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Generic, TypeVar
+
+from gateway.log_config import logger
+
+S = TypeVar("S")
+
+
+async def run_periodic_refresher(
+    interval_seconds: float,
+    refresh: Callable[[], Awaitable[object]],
+    *,
+    name: str,
+    on_error: Callable[[Exception], str | None] | None = None,
+) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await refresh()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            detail = on_error(exc) if on_error is not None else None
+            if detail is not None:
+                logger.warning("%s refresh failed (%s); retrying in %ss", name, detail, interval_seconds)
+            else:
+                logger.warning("%s refresh failed; retrying in %ss", name, interval_seconds, exc_info=True)
+
+
+class PeriodicCache(Generic[S]):
+    def __init__(
+        self,
+        *,
+        empty: S | Callable[[], S],
+        loader: Callable[[], Awaitable[S]],
+        name: str,
+        on_error: Callable[[Exception], str | None] | None = None,
+    ) -> None:
+        self._empty_factory: Callable[[], S] = empty if callable(empty) else (lambda: empty)
+        self._loader = loader
+        self._name = name
+        self._on_error = on_error
+        self._snapshot: S = self._empty_factory()
+        self._version: int = 0
+
+    @property
+    def snapshot(self) -> S:
+        return self._snapshot
+
+    def replace(self, snapshot: S) -> None:
+        self._version += 1
+        self._snapshot = snapshot
+
+    def reset(self) -> None:
+        self._snapshot = self._empty_factory()
+
+    async def refresh_with(self, loader: Callable[[], Awaitable[S]]) -> S:
+        version = self._version
+        fresh = await loader()
+        if self._version == version:
+            self._version += 1
+            self._snapshot = fresh
+        return self._snapshot
+
+    async def refresh(self) -> S:
+        return await self.refresh_with(self._loader)
+
+    async def load_at_startup(self, *, failure_message: str | None = None) -> S | None:
+        self.reset()
+        try:
+            return await self.refresh()
+        except Exception as exc:
+            detail = self._on_error(exc) if self._on_error is not None else None
+            message = failure_message or f"Failed to load {self._name}"
+            if detail is not None:
+                logger.error("%s (%s)", message, detail)
+            else:
+                logger.exception("%s", message)
+            return None
+
+    async def run_refresher(self, interval_seconds: float, *, name: str | None = None) -> None:
+        await run_periodic_refresher(
+            interval_seconds,
+            self.refresh,
+            name=name or self._name,
+            on_error=self._on_error,
+        )

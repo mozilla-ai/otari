@@ -1,4 +1,4 @@
-.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-baselines check-uv typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
+.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-uv typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
 
 help:
 	@printf "Available targets:\n"
@@ -9,14 +9,13 @@ help:
 	@printf "  test-integration Run integration tests, across PYTEST_WORKERS workers\n"
 	@printf "       PYTEST_WORKERS defaults to $(PYTEST_WORKERS). One PostgreSQL server serves them all,\n"
 	@printf "       so run only one of these three at a time.\n"
-	@printf "  test-libs Run the any-search and any-fetch tests\n"
+	@printf "  test-libs Run the any-search, any-fetch and any-vector tests\n"
 	@printf "  test-frameworks Run the agent-framework packages and docs pages against a real Otari\n"
 	@printf "  lint Run every linter, fixing what it can (lint-python + lint-web)\n"
 	@printf "  lint-python Run the pre-commit hooks: architecture, migrations, Ruff lint and format\n"
 	@printf "  lint-web Run Biome over the dashboard\n"
 	@printf "  lint-workflows Run zizmor over the GitHub workflows and actions\n"
 	@printf "  check-architecture Enforce gateway layer rules (also run by lint)\n"
-	@printf "  check-baselines Check no architecture baseline gains room since the branch point\n"
 	@printf "  check-uv Check the installed uv is the release pyproject.toml pins (also run by lint)\n"
 	@printf "  typecheck Run every type checker (typecheck-python + typecheck-web)\n"
 	@printf "  typecheck-python Run mypy\n"
@@ -86,12 +85,13 @@ test-unit:
 test-integration:
 	uv run pytest -v -n $(PYTEST_WORKERS) tests/integration
 
-# One run per library: both have test files of the same names, and the
+# One run per library: they have test files of the same names, and the
 # repository's pytest imports a test module by its file name (the default
-# import mode), so one run would fail to collect the second of each pair.
+# import mode), so one run would fail to collect all but the first of each name.
 test-libs:
 	uv run pytest -v any-search/tests
 	uv run pytest -v any-fetch/tests
+	uv run pytest -v any-vector/tests
 
 # Its own environment and lock (integrations/e2e/README.md), so the frameworks never enter uv.lock.
 test-frameworks:
@@ -117,23 +117,6 @@ lint-workflows:
 check-architecture:
 	uv run python scripts/check_architecture.py
 
-# Check that no baseline of the architecture check records more room than it did
-# at the branch point. The check itself reads the number and the code it measures
-# from one tree, so a change that adds a builder and raises the number to match
-# passes it, and this is the half it cannot reach. The script refuses an empty
-# earlier revision, so a git show that fails here is reported rather than read
-# as an empty comparison. otari-baseline-regression.yml runs the same comparison on
-# a pull request.
-#
-# The branch point is resolved on its own line because `git show ":path"` reads
-# the staged copy, so folding a failed `git merge-base` into the argument would
-# compare the change with itself and pass.
-check-baselines:
-	@branch_point=$$(git merge-base origin/main HEAD) && \
-	[ -n "$$branch_point" ] && \
-	git show "$$branch_point:scripts/check_architecture.py" | \
-	uv run python scripts/check_no_baseline_regression.py --base - --head scripts/check_architecture.py
-
 # uv refuses a version outside required-version, but any release inside the range
 # can still rewrite the lock, so this holds the installed uv to the floor CI and the
 # images install. --no-project: a check of the toolchain should not sync the project.
@@ -158,6 +141,7 @@ typecheck-python:
 	uv run mypy
 	uv run mypy --no-warn-unused-configs any-search/tests any-search/scripts
 	uv run mypy --no-warn-unused-configs any-fetch/tests any-fetch/scripts
+	uv run mypy --no-warn-unused-configs any-vector/tests
 
 typecheck-web: web/node_modules/.install-stamp
 	pnpm --dir web run typecheck

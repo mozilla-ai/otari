@@ -1,11 +1,3 @@
-"""How a ``providers:`` entry of config.yml is copied onto a hosted provider of its name.
-
-The entry is read once, its ``${VAR}`` references already resolved, and the
-hosted provider serves the name from then on, with every control a hosted
-provider has and every model it lists switched on. An entry a hosted provider
-cannot hold keeps serving from config.yml, and this says why.
-"""
-
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -17,22 +9,17 @@ from gateway.exceptions import TenancyError
 from gateway.schemas.providers import HostedProviderCreateRequest
 from gateway.services.providers._hosted_credentials import normalize_provider
 
-# What a hosted provider holds of an entry. Anything else configures the
-# instance in a way a hosted provider has no field for.
 _IMPORTED_KEYS = frozenset({"api_key", "api_base", "provider_type", "client_args"})
 
 
 @dataclass(frozen=True)
 class PlannedImport:
-    """One entry's plan: the create that copies it, or why it stays in config.yml."""
-
     name: str
     create: HostedProviderCreateRequest | None = None
     reason: str | None = None
 
 
 def plan_import(name: str, entry: Mapping[str, Any], *, hosted_names: set[str]) -> PlannedImport:
-    """Plan the copy of one ``providers:`` entry; ``hosted_names`` are the stored hosted providers."""
     extra = sorted(set(entry) - _IMPORTED_KEYS)
     if extra:
         return PlannedImport(name, reason=f"it sets {', '.join(extra)}, which a hosted provider has no field for")

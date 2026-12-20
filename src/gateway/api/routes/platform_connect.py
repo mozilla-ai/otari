@@ -1,13 +1,3 @@
-"""Connect this deployment to otari.ai from the dashboard.
-
-An operator starts an attempt, approves it on otari.ai, and the gateway stores
-the key otari.ai issues as the ``otari-ai`` hosted provider. The wire contract
-with otari.ai is ``docs/platform-connect-protocol.md``.
-
-Gated as the hosted-providers surface is, on the router: the result is one of
-the deployment's own credentials. No route returns the device code or the key.
-"""
-
 import socket
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -38,12 +28,6 @@ _FALLBACK_GATEWAY_NAME = "Otari gateway"
 
 
 def _gateway_name(request: Request, config: GatewayConfig) -> str:
-    """What otari.ai shows the operator this gateway as, on its approval page and on the key.
-
-    The host of ``public_base_url`` where the deployment has one, else the
-    machine's own name, which a person recognizes where ``127.0.0.1`` says
-    nothing, else the address the request came in on.
-    """
     configured = urlsplit(config.public_base_url or "").hostname
     if configured:
         return configured

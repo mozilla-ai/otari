@@ -1,5 +1,3 @@
-"""Settings for the check for new otari releases and security fixes."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, Field

@@ -1,8 +1,5 @@
-"""The Subagent router's admin surface: list, add, change and remove the stored recommenders.
-
-Each write is one Unit of Work block, and the rows it committed are handed to
-this worker's in-memory copy at once, so the request after it is answered with
-them. Other workers pick them up on their next refresh.
+"""Each committed write is handed to this worker's in-memory copy at once; other workers pick it up
+on their next refresh.
 """
 
 import uuid
@@ -53,28 +50,16 @@ def _public(row: AgentRecommender) -> AgentRecommenderPublic:
 
 
 class AgentRecommenderService:
-    """Configure the deployment's subagent routers."""
-
     def __init__(self, uow: UnitOfWork, recommenders: AgentRecommenderRepository) -> None:
         self._uow = uow
         self._rows = recommenders
 
     async def list(self) -> AgentRecommendersPublic:
-        """Every stored recommender, oldest first."""
         async with self._uow:
             rows = await self._rows.list_all()
         return AgentRecommendersPublic(data=[_public(row) for row in rows])
 
     async def create(self, body: AgentRecommenderCreate) -> AgentRecommenderPublic:
-        """Add a recommender, switched on when it is the first stored.
-
-        Raises:
-            InvalidAgentRecommenderError: the configuration could not work.
-            AgentRecommenderUnsafeApiBaseError: the SSRF gate refuses the API base.
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
-            AgentRecommenderSwitchConflictError: another one was switched on at the same moment.
-
-        """
         api_base = normalize_api_base(body.api_base)
         price = RecommenderPrice(to_usd(body.input_price_per_million), to_usd(body.output_price_per_million))
         await self._check(provider=body.provider, has_api_key=body.api_key is not None, api_base=api_base, price=price)
@@ -96,21 +81,8 @@ class AgentRecommenderService:
         return _public(row)
 
     async def update(self, recommender_id: uuid.UUID, patch: AgentRecommenderUpdate) -> AgentRecommenderPublic:
-        """Change a recommender; switching it on switches every other one off.
-
-        The stored key is kept when none is sent and neither the provider nor
-        the API base changed: the key goes to that address. An API base sent
-        back as the masked form the API showed keeps the stored one, and one
-        carrying a mask that is not the stored base echoed back is refused.
-
-        Raises:
-            AgentRecommenderNotFoundError: no recommender has this id.
-            InvalidAgentRecommenderError: the configuration could not work, or
-                the API base carries a mask that is not the stored one.
-            AgentRecommenderUnsafeApiBaseError: the SSRF gate refuses the API base.
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``.
-            AgentRecommenderSwitchConflictError: another one was switched on at the same moment.
-
+        """The stored key is kept when none is sent and neither provider nor API base changed, since
+        the key goes to that address.
         """
         async with self._uow:
             row = await self._get(recommender_id)
@@ -144,12 +116,6 @@ class AgentRecommenderService:
         return _public(row)
 
     async def delete(self, recommender_id: uuid.UUID) -> None:
-        """Remove a recommender and its key. With none left, nothing answers.
-
-        Raises:
-            AgentRecommenderNotFoundError: no recommender has this id.
-
-        """
         async with self._uow:
             await self._rows.delete_row(await self._get(recommender_id))
             rows = await self._rows.list_all()
@@ -163,13 +129,6 @@ class AgentRecommenderService:
 
     @staticmethod
     def _api_base(patch: AgentRecommenderUpdate, *, stored: str | None) -> str | None:
-        """The endpoint the patch asks for, with the mask the API showed read as an unchanged base.
-
-        Raises:
-            InvalidAgentRecommenderError: the endpoint carries a mask that is not
-                the stored base echoed back, so there is no telling which
-                credential it stood for.
-        """
         if "api_base" not in patch.model_fields_set:
             return stored
         api_base = normalize_api_base(patch.api_base)
@@ -184,7 +143,6 @@ class AgentRecommenderService:
         return api_base
 
     async def _check(self, *, provider: str, has_api_key: bool, api_base: str | None, price: RecommenderPrice) -> None:
-        """The pure rules, then the SSRF gate, which resolves the address."""
         try:
             check_recommender(provider=provider, has_api_key=has_api_key, api_base=api_base, price=price)
         except ValueError as exc:
@@ -210,7 +168,6 @@ def _or(value: float | None, stored: Decimal) -> Decimal:
 
 
 def _carries_mask(api_base: str) -> bool:
-    """Whether the credential in a URL's userinfo or query is still masked."""
     try:
         parts = urlsplit(api_base)
         username, password = parts.username, parts.password

@@ -1,16 +1,8 @@
-"""The copy of the email-verification message.
-
-The mechanics (layout, escaping, header sanitization, the one-pass fill) belong
-to ``services.mail``; what lives here is this message's own values and the
-wording around them, the same split ``invitation_email`` makes for its message.
-"""
-
 from gateway.core.tokens import format_expiry
 from gateway.services.mail import MailMessage, render_email
 
 
 def render_verification_email(*, verify_link: str, expiry_hours: int, asset_root: str | None) -> MailMessage:
-    """Render the email-verification message for one recipient."""
     return render_email(
         "verify_email",
         subject="Verify your email for Otari",

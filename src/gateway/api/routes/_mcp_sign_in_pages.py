@@ -1,8 +1,5 @@
-"""The plain pages a person sees after opening an MCP sign-in link from a conversation.
-
-Served by the gateway itself rather than the dashboard, because the person may have no dashboard
-session: they came from a coding agent's chat. Nothing is loaded from elsewhere and no other site may
-frame one. Every value is escaped into its page. The one script is the opener's, pinned by its hash.
+"""No other site may frame these pages and nothing loads from elsewhere; the one script is the
+opener's, pinned by its hash.
 """
 
 import base64
@@ -15,8 +12,6 @@ from fastapi.responses import HTMLResponse
 
 
 class SignInPage(StrEnum):
-    """Which of the pages to show."""
-
     CONNECTED = "connected"
     FAILED = "failed"
     LINK_EXPIRED = "link_expired"
@@ -85,7 +80,6 @@ _CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-an
 def _response(
     title: str, body: str, *, status_code: int, head: str = "", csp: str = _CSP, referrer_policy: str = "no-referrer"
 ) -> HTMLResponse:
-    """A page from its title and its body, which is HTML the caller has already escaped every value into."""
     return HTMLResponse(
         _PAGE.format(title=escape(title, quote=False), head=head, body=body),
         status_code=status_code,
@@ -103,7 +97,6 @@ def _paragraph(text: str, *, css_class: str | None = None) -> str:
 
 
 def conversation_page(page: SignInPage, *, server_name: str | None = None) -> HTMLResponse:
-    """One of the pages, with the server's name escaped into it where it has one."""
     title, body = _TEXT[page]
     return _response(
         title,
@@ -112,7 +105,6 @@ def conversation_page(page: SignInPage, *, server_name: str | None = None) -> HT
     )
 
 
-# Moves the link's ticket out of the fragment and into a POST, then takes it out of the address bar and history.
 _OPENER_SCRIPT = (
     'var t=new URLSearchParams(location.hash.slice(1)).get("ticket")||"";'
     'history.replaceState(null,"",location.pathname);'
@@ -122,15 +114,12 @@ _OPENER_CSP = (
     f"{_CSP}; script-src 'sha256-{base64.b64encode(hashlib.sha256(_OPENER_SCRIPT.encode()).digest()).decode()}'; "
     "form-action 'self'"
 )
-# The value the confirmation page's form sends, which is what tells Continue apart from opening the link.
 CONTINUE_STEP = "continue"
 
 
 def opener_page() -> HTMLResponse:
-    """What a sign-in link's address serves: a page that posts the ticket from the link's fragment back here.
-
-    The ticket travels in the fragment, which a browser never sends, so the address an access log or a
-    proxy records carries no working link. The post only shows the confirmation page; it starts nothing.
+    """The ticket travels in the fragment, which a browser never sends, so an access log or proxy
+    records no working link.
     """
     body = (
         '<form method="post"><input type="hidden" name="ticket" value=""></form>'
@@ -145,11 +134,6 @@ def opener_page() -> HTMLResponse:
 def confirm_page(
     *, ticket: str, server_name: str, server_host: str, user_label: str, opened_as: str | None, needs_session: bool
 ) -> HTMLResponse:
-    """Ask before a link's sign-in starts: which server, and which Otari user the account will be attached to.
-
-    Starts nothing itself. The form posts the ticket back to this same address, which is the only
-    place the page may post to.
-    """
     body = (
         _paragraph(
             f"You are about to sign in to {server_name} ({server_host}). The account you sign in with will be "
@@ -185,7 +169,6 @@ def confirm_page(
 
 
 def other_user_page(*, server_name: str, user_label: str, opened_as: str) -> HTMLResponse:
-    """Refuse a link opened in the dashboard session of somebody it was not made for. Offers no way on."""
     body = _paragraph(
         f"This link attaches a {server_name} account to the Otari user {user_label}. You are signed in to Otari "
         f"as {opened_as}, which is a different user, so nothing was started."
@@ -198,9 +181,7 @@ def other_user_page(*, server_name: str, user_label: str, opened_as: str) -> HTM
 
 
 def leaving_page(authorization_url: str) -> HTMLResponse:
-    """Send the browser on to the server's own sign-in page, once the person confirmed.
-
-    A page rather than a redirect: a browser holds a redirect that follows a form to the page's
+    """A page rather than a redirect: a browser holds a redirect that follows a form to the page's
     ``form-action``, which names this gateway alone.
     """
     url = escape(authorization_url)

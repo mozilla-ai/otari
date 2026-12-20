@@ -1,10 +1,5 @@
-"""The organizations domain: organizations, workspaces, members and invitations.
-
-Most of it is still in ``services/tenancy``; code new to the domain lands here.
-"""
-
 from gateway.repositories.users_repository import AccessLists, BudgetUse
-from gateway.services.organizations._acceptance import InvitationAcceptance
+from gateway.services.organizations._acceptance import AcceptingPerson, InvitationAcceptance
 from gateway.services.organizations._account_release import AccountRelease, ReleasedOrganizations
 from gateway.services.organizations._admission import AdmittedMember, MembershipAdmission
 from gateway.services.organizations._blocked_addresses import BlockedAddresses
@@ -20,7 +15,16 @@ from gateway.services.organizations._delivery_rule import DeliveryRule
 from gateway.services.organizations._invitation_facts import InvitationFactsReader
 from gateway.services.organizations._invitation_link import InvitationLink
 from gateway.services.organizations._invitation_mail_limit import InvitationMailLimit
-from gateway.services.organizations._invitations import InvitationPolicy, Invitations
+from gateway.services.organizations._invitations import (
+    MAX_INVITATION_PAGE_SIZE,
+    ActingMember,
+    InvitationEntry,
+    InvitationOffer,
+    InvitationPolicy,
+    Invitations,
+    IssuedInvitation,
+    OfferedWorkspace,
+)
 from gateway.services.organizations._membership_listener import (
     MembershipListener,
     MembershipListeners,
@@ -30,8 +34,11 @@ from gateway.services.organizations._sso_enforcement import SsoEnforcement
 from gateway.services.organizations._user_access import UserAccess
 
 __all__ = [
+    "MAX_INVITATION_PAGE_SIZE",
+    "AcceptingPerson",
     "AccessLists",
     "AccountRelease",
+    "ActingMember",
     "AdmittedMember",
     "BlockedAddresses",
     "BootstrapOperatorMarker",
@@ -42,14 +49,18 @@ __all__ = [
     "ExpiredInvitationCleanup",
     "InvitationAcceptance",
     "InvitationDelivery",
+    "InvitationEntry",
     "InvitationFactsReader",
     "InvitationLink",
     "InvitationMailLimit",
+    "InvitationOffer",
     "InvitationPolicy",
     "Invitations",
+    "IssuedInvitation",
     "MembershipAdmission",
     "MembershipListener",
     "MembershipListeners",
+    "OfferedWorkspace",
     "OrganizationClaimedDomains",
     "OrganizationReach",
     "ReleasedOrganizations",

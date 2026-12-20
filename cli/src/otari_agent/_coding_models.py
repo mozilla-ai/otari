@@ -1,0 +1,44 @@
+"""Coding models and personal additions in the order served by the gateway."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# Match model names, including provider-prefixed selectors, but never a provider's name.
+_CODING = re.compile(
+    r"(?:^|[._-])(?:code|coder|codex|codestral|devstral)(?:$|[._-])"
+    r"|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3)(?:$|[._-])",
+    re.IGNORECASE,
+)
+type Catalog = dict[str, dict[str, Any]]
+
+
+def chat_models(rows: list[dict[str, Any]]) -> Catalog:
+    """IDs reach shell snippets and OpenCode's file and environment expansion."""
+    return {
+        model: row
+        for row in rows
+        if isinstance(model := row.get("id"), str)
+        and re.fullmatch(r"[a-zA-Z0-9._:/@+][a-zA-Z0-9._:/@+-]*", model)
+        and model not in ("__proto__", "constructor", "prototype")
+        and not row.get("private_only")
+        and row.get("type") in (None, "chat")
+    }
+
+
+def is_coding(model: str) -> bool:
+    # A slash separates the model from its provider, a trailing colon can name a variant.
+    name = model.rsplit("/", 1)[-1]
+    if "/" not in model and not re.fullmatch(r"[^:]+:(?:free|latest|[0-9][^:]*)", name, re.IGNORECASE):
+        name = name.split(":", 1)[-1]
+    name = name.split(":", 1)[0]
+    return _CODING.search(name) is not None
+
+
+def selection(chat: Catalog, wanted: str | None, preferences: dict[str, Any]) -> Catalog:
+    added = set(preferences.get("added", []))
+    chosen = {name: row for name, row in chat.items() if preferences.get("all") or name in added or is_coding(name)}
+    if wanted is not None and wanted in chosen:
+        return {wanted: chosen[wanted], **chosen}
+    return chosen

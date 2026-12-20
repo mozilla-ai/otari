@@ -7,17 +7,24 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.exc import OperationalError
 
 from gateway.api.routes import messages
 from gateway.api.routes._pipeline import (
+    _admit_candidates,
     _DeclaredClaims,
     _refuse_after_admission,
     _release_unused_claims,
     _ToolRefusal,
 )
+from gateway.core.config import GatewayConfig
+from gateway.core.error_codes import ErrorKind
 from gateway.exceptions.tools_exceptions import WebToolDeclarationError
+from gateway.models.tools import ResolvedWebSearchConfig
 from gateway.services.code_execution.containers import ContainerLease
+from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
+from gateway.services.tools import WEB_SEARCH_TOOL_NAME, CandidateTools
 
 # What a candidate is refused with after its admission: the declaration this
 # deployment cannot serve. A missing scope is refused before any admission.
@@ -61,7 +68,7 @@ async def test_a_claim_only_refused_candidates_took_is_given_back_once() -> None
 
     await _release_unused_claims([_refused(admitted), _refused(admitted)])
 
-    release.assert_awaited_once_with("cntr_held")
+    release.assert_awaited_once_with(admitted.container_lease)
 
 
 @pytest.mark.asyncio
@@ -95,3 +102,64 @@ async def test_a_release_that_fails_is_logged_without_its_statement(caplog: pyte
 
     assert "could not release container claim cntr_held" in caplog.text
     assert "s3cr3t" not in caplog.text
+
+
+class _WebOff:
+    async def read(self, requested_tools: Any) -> ResolvedWebSearchConfig:
+        del requested_tools
+        return ResolvedWebSearchConfig(
+            enabled=True,
+            max_results=None,
+            purpose_hint=None,
+            allowed_domains=None,
+            blocked_domains=None,
+            provider_options=None,
+            authorized_tools=frozenset(),
+        )
+
+
+def _chat_adapter() -> Any:
+    return SimpleNamespace(
+        name="chat",
+        endpoint="/v1/chat/completions",
+        error=lambda status_code, message, kind=ErrorKind.API, headers=None: HTTPException(
+            status_code, message, headers
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_web_refusal_after_code_admission_releases_the_container_claim() -> None:
+    release = AsyncMock()
+    lease = ContainerLease(
+        container_id="otari_cntr_abc",
+        provider="local",
+        provider_session_id="session",
+        expires_at=datetime.now(UTC),
+        hard_expires_at=datetime.now(UTC),
+    )
+    admitted = SimpleNamespace(
+        container_lease=lease,
+        containers=SimpleNamespace(release=release),
+        tools_after_sandbox=[{"type": "otari_web_search"}],
+        use_sandbox=True,
+        session_image=None,
+    )
+
+    class _Code:
+        async def admit(self, *, claimed: bool, beside_sandbox: bool) -> Any:
+            del claimed, beside_sandbox
+            return admitted
+
+    ctx: Any = SimpleNamespace(config=GatewayConfig(), workspace_id=None)
+    code: Any = _Code()
+    web_policy: Any = _WebOff()
+    claimed = frozenset({CODE_EXECUTION_TOOL_NAME, WEB_SEARCH_TOOL_NAME})
+    answers = await _admit_candidates(
+        _chat_adapter(), ctx, code, [CandidateTools(claimed=claimed)], web_policy=web_policy
+    )
+
+    refusal = answers[claimed]
+    assert isinstance(refusal, _ToolRefusal)
+    assert refusal.error.status_code == 403
+    release.assert_awaited_once_with(lease)

@@ -16,7 +16,6 @@ import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AliasesRouteImport } from './routes/aliases'
 import { Route as BudgetsRouteImport } from './routes/budgets'
 import { Route as HealthChecksRouteImport } from './routes/health-checks'
-import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as McpServersRouteImport } from './routes/mcp-servers'
 import { Route as MembersRouteImport } from './routes/members'
@@ -62,6 +61,7 @@ import { Route as RoutingIndexRouteImport } from './routes/routing.index'
 import { Route as RoutingNameRouteImport } from './routes/routing.$name'
 import { Route as RulesIndexRouteImport } from './routes/rules.index'
 import { Route as RulesRuleIdRouteImport } from './routes/rules.$ruleId'
+import { Route as SettingsApiKeysRouteImport } from './routes/settings_.api-keys'
 import { Route as ToolsIndexRouteImport } from './routes/tools.index'
 import { Route as ToolsCodeExecutionRouteImport } from './routes/tools.code-execution'
 import { Route as ToolsGuardrailsRouteImport } from './routes/tools.guardrails'
@@ -107,11 +107,6 @@ const BudgetsRoute = BudgetsRouteImport.update({
 const HealthChecksRoute = HealthChecksRouteImport.update({
   id: '/health-checks',
   path: '/health-checks',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InvitationsRoute = InvitationsRouteImport.update({
-  id: '/invitations',
-  path: '/invitations',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KeysRoute = KeysRouteImport.update({
@@ -341,6 +336,11 @@ const RulesRuleIdRoute = RulesRuleIdRouteImport.update({
   path: '/rules/$ruleId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
+  id: '/settings_/api-keys',
+  path: '/settings/api-keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ToolsIndexRoute = ToolsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -414,7 +414,6 @@ export interface FileRoutesByFullPath {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -452,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -479,7 +479,6 @@ export interface FileRoutesByTo {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/members': typeof MembersRoute
   '/playground': typeof PlaygroundRoute
@@ -509,6 +508,7 @@ export interface FileRoutesByTo {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -539,7 +539,6 @@ export interface FileRoutesById {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -577,6 +576,7 @@ export interface FileRoutesById {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings_/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -608,7 +608,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -646,6 +645,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -673,7 +673,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/members'
     | '/playground'
@@ -703,6 +702,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -732,7 +732,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -770,6 +769,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings_/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -800,7 +800,6 @@ export interface RootRouteChildren {
   AliasesRoute: typeof AliasesRoute
   BudgetsRoute: typeof BudgetsRoute
   HealthChecksRoute: typeof HealthChecksRoute
-  InvitationsRoute: typeof InvitationsRoute
   KeysRoute: typeof KeysRoute
   McpServersRoute: typeof McpServersRouteWithChildren
   MembersRoute: typeof MembersRoute
@@ -824,6 +823,7 @@ export interface RootRouteChildren {
   McpConnectionsCallbackRoute: typeof McpConnectionsCallbackRoute
   PeoplePersonIdRoute: typeof PeoplePersonIdRoute
   RulesRuleIdRoute: typeof RulesRuleIdRoute
+  SettingsApiKeysRoute: typeof SettingsApiKeysRoute
   GuardrailsIndexRoute: typeof GuardrailsIndexRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   RulesIndexRoute: typeof RulesIndexRoute
@@ -878,13 +878,6 @@ declare module '@tanstack/react-router' {
       path: '/health-checks'
       fullPath: '/health-checks'
       preLoaderRoute: typeof HealthChecksRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/invitations': {
-      id: '/invitations'
-      path: '/invitations'
-      fullPath: '/invitations'
-      preLoaderRoute: typeof InvitationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/keys': {
@@ -1202,6 +1195,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RulesRuleIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings_/api-keys': {
+      id: '/settings_/api-keys'
+      path: '/settings/api-keys'
+      fullPath: '/settings/api-keys'
+      preLoaderRoute: typeof SettingsApiKeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tools/': {
       id: '/tools/'
       path: '/'
@@ -1446,7 +1446,6 @@ const rootRouteChildren: RootRouteChildren = {
   AliasesRoute: AliasesRoute,
   BudgetsRoute: BudgetsRoute,
   HealthChecksRoute: HealthChecksRoute,
-  InvitationsRoute: InvitationsRoute,
   KeysRoute: KeysRoute,
   McpServersRoute: McpServersRouteWithChildren,
   MembersRoute: MembersRoute,
@@ -1470,6 +1469,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpConnectionsCallbackRoute: McpConnectionsCallbackRoute,
   PeoplePersonIdRoute: PeoplePersonIdRoute,
   RulesRuleIdRoute: RulesRuleIdRoute,
+  SettingsApiKeysRoute: SettingsApiKeysRoute,
   GuardrailsIndexRoute: GuardrailsIndexRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   RulesIndexRoute: RulesIndexRoute,

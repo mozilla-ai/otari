@@ -26,14 +26,15 @@ picked beside the window when there is more than one:
   shows or on all of them.
 
 **Where it went** then breaks the window's spend down by **People**,
-**API keys**, **Models**, **Providers** or **Workspaces** (offered when there is
+**API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
 more than one workspace). Each row shows what it spent, its tokens and its share
 of the total; outside **Models**, it also shows its top model, and outside
 **Models** and **Providers** the spend limit it works under. The five largest
 rows show first, and **Show all** lists the rest. A row opens its sessions over
 the same window, a provider's row its requests, and a workspace's row narrows
 the table to that workspace's people. A row's menu sets or changes its spend
-limit, and a key's row can be opened in **API keys**.
+limit, and a key's row can be opened in **API keys**. **Tasks** lists what
+each Git branch cost instead; see [See what each branch cost](receipts.md).
 
 **Providers** names the provider each request went to, or the instance an
 operator named, which is the figure to match against each provider's own bill
@@ -48,6 +49,7 @@ how much of it is left. Where several limits are on them, it is the one closest
 to its cap.
 **Where it went** breaks their spend down by **API keys**, **Models** or
 **Providers**, and a row opens its sessions, or a provider's row its requests.
+**Tasks** lists what each of their Git branches cost.
 Someone with no active key and no session yet is offered
 **Create API key**; someone who may not create keys is told whom to ask.
 
@@ -65,8 +67,18 @@ Requests share one time range and the model, user, API key and status filters,
 which stay in place when you switch between them and are kept in the URL.
 **Status** narrows Requests, and Sessions for errors and successes. **Provider** narrows Requests
 only, so it stays behind when you switch to Sessions. On Requests, dragging
-across the chart narrows the range. Both views show everyone's requests in the workspace; pick
-yourself under **User** to see only yours.
+across the chart narrows the range.
+
+Both views and their filters follow your role in each workspace. As a member or
+viewer, you see only your own requests and sessions. As a workspace owner or
+admin, you see everyone's in that workspace. Organization owners and admins see
+them across the organization. For example, if you manage Engineering and belong
+to Design as a member, **All workspaces** shows everyone's requests in
+Engineering and only yours in Design.
+
+**People** lists the workspace roster. The same rules apply to spend, tokens,
+models, sessions and refusals. **Private** means you cannot see that person's
+usage in the selected workspace.
 
 The views follow the workspace selected in the dashboard. A link from Activity opens
 them on the workspace Activity showed instead, or on all workspaces, and a

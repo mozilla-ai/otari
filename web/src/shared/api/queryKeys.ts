@@ -99,6 +99,9 @@ export const ORGANIZATION_CONTEXT = [ORGANIZATIONS, "context"] as const
 // organizations invalidates both, but a role change invalidates only the roster,
 // and nesting would re-read the context (and every page gated on it) as well.
 export const ORGANIZATION_MEMBERS = "organization-members"
+// Its own key, not nested under the members list: an invitation writes no
+// membership, so inviting, canceling and resending touch this list alone.
+export const ORGANIZATION_INVITATIONS = "organization-invitations"
 export const DEPLOYMENT_ADMIN = "deployment-admin"
 // The providers the deployment serves on its own keys, and below it each one's
 // offered models: a catalog sweep touches every provider at once, so one
@@ -122,6 +125,8 @@ export const HOSTED_PRICE_RESET_PREVIEW = "hosted-price-reset-preview"
 export const AGENT_RECOMMENDERS = "agent-recommenders"
 // What the subagent router saved, read per window and scope.
 export const SUBAGENT_SAVINGS = "subagent-savings"
+// What each branch cost, read per window and scope; one branch's detail is a child.
+export const RECEIPTS = "receipts"
 // The signed-in identity read on its own (`GET /v1/auth/profile`), for a caller
 // the organization context cannot describe because it has no organization. Not
 // a child of ORGANIZATIONS: switching organization does not change who you are.

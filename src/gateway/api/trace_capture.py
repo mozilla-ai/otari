@@ -1,12 +1,3 @@
-"""Opens a request's trace in the preamble and hands it to the trace writer once the response is sent.
-
-The middleware's ``finally`` is the one place every request passes exactly once:
-a streamed response outlives its route handler, and the settlement paths branch
-a dozen ways, which is why the in-flight registry drops its entries here too.
-The trace is closed with what the client actually got: the status line, and
-whether the body was sent in full.
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -20,9 +11,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-# Namespaced ASGI scope key holding the request id whose trace is open.
 TRACE_SCOPE_KEY = "otari.trace_request_id"
-# Set by a route whose client received the whole answer, though it hung up before the response ended.
 ANSWER_DELIVERED_SCOPE_KEY = "otari.answer_delivered"
 
 
@@ -31,7 +20,6 @@ def _state(scope: MutableMapping[str, Any]) -> Any:
 
 
 def begin_request_trace(request: Request, trace: RequestTrace) -> None:
-    """Register ``trace`` as the open trace of ``request``. A no-op where nothing collects traces."""
     traces: RequestTraces | None = getattr(_state(request.scope), "request_traces", None)
     if traces is None:
         return
@@ -40,18 +28,10 @@ def begin_request_trace(request: Request, trace: RequestTrace) -> None:
 
 
 def mark_answer_delivered(request: Request) -> None:
-    """Record that ``request``'s client received the whole answer, so its trace counts the response complete.
-
-    For a route that knows more than the transport does: a client may hang up
-    once it has the last chunk, before a response still waiting on its upstream
-    has ended, and the answer it was sent is no less whole for that.
-    """
     request.scope[ANSWER_DELIVERED_SCOPE_KEY] = True
 
 
 class TraceCaptureMiddleware:
-    """Closes each request's trace after its response, and submits it to the writer."""
-
     def __init__(self, app: ASGIApp, *, traces: RequestTraces) -> None:
         self.app = app
         self.traces = traces

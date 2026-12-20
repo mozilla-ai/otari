@@ -96,6 +96,8 @@ def _post_with_sandbox_patched(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen.max_iterations = max_iterations
         return _text_response("via-sandbox-loop")
@@ -284,6 +286,8 @@ def test_a_streaming_request_gets_the_same_ceilings(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen.max_iterations = max_iterations
         yield MessageStopEvent(type="message_stop")

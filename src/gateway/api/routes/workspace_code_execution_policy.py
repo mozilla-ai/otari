@@ -1,13 +1,3 @@
-"""Per-workspace code-execution policy.
-
-The deployment-wide sandbox configuration (its URL, its purpose hint) stays on
-``/api/v1/tool-settings``; this surface says which workspaces on that deployment may
-use it and within which limits. Thin composition over the tools service's
-`WorkspaceCodeExecutionPolicyService`, following
-`routes/workspace_member_budget_policies.py`'s shape (master key on the router,
-plus the caller's tenancy identity for the per-workspace role checks).
-"""
-
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -15,9 +5,6 @@ from fastapi import APIRouter, Depends
 from gateway.api.deps import CurrentIdentity, WorkspaceCodeExecutionPolicyServiceDep, verify_master_key
 from gateway.services.tools import WorkspaceCodeExecutionPolicyPublic, WorkspaceCodeExecutionPolicyUpdate
 
-# Auth is declared on the router, matching `routes/workspace_member_budget_policies.py`:
-# every handler here needs the master key, and a future one that forgot the
-# decorator would be unauthenticated with nothing to notice.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/code-execution-policy",
     tags=["workspace-code-execution-policy"],

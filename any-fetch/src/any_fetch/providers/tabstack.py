@@ -30,12 +30,13 @@ API: https://docs.tabstack.ai/api/resources/extract/methods/markdown. Pricing,
 read 2026-10-13: https://docs.tabstack.ai/pricing, 10 credits per call.
 """
 
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_fetch._api import AnyFetch
-from any_fetch._errors import ProviderError
+from any_fetch._response import read_json_object, unexpected_response
 from any_fetch._types import FetchedPage, OptionSpec, ProviderMetadata
 
 
@@ -94,7 +95,8 @@ class TabstackProvider(AnyFetch):
         response = await self._http.request(
             "POST", endpoint, json=payload, headers={"Authorization": f"Bearer {self._api_key or ''}"}
         )
-        body = _body(response)
+        # An error body is a sentence that can quote the URL, so only the status is kept.
+        body = read_json_object(self.METADATA.name, response)
         text, final_url = body.get("content"), body.get("url")
         if not isinstance(text, str) or not isinstance(final_url, str) or not final_url:
             raise _unexpected(response)
@@ -111,25 +113,7 @@ class TabstackProvider(AnyFetch):
         )
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Tabstack answered with, or raise the error it signaled.
-
-    An error body is a sentence that can quote the URL, so only the status is kept.
-    """
-    if response.status_code >= 400:
-        raise ProviderError(TabstackProvider.METADATA.name, response.status_code, "http_error")
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise ProviderError(TabstackProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
-
-
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Tabstack documents, or carries one of the wrong type."""
-    return ProviderError(TabstackProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, TabstackProvider.METADATA.name)
 
 
 def _title(body: dict[str, Any], response: httpx.Response) -> str:

@@ -1,5 +1,3 @@
-"""Web search in Chat Completions' ``otari_tool_calls`` field (decision 67)."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
@@ -19,34 +17,23 @@ if TYPE_CHECKING:
 
 
 class ChatWebSearchRendering:
-    """Gateway-run searches as ``otari_tool_calls`` entries, one when a search starts and one when it ends.
-
-    Both carry the same ``id``, in the Responses rendering's ``otari_ws_`` form, so a
-    client replaces the started entry with the ended one.
+    """Both carry the same ``id``, in the Responses rendering's ``otari_ws_`` form, so a client
+    replaces the started entry with the ended one.
     """
 
     def declared(self, tool_entry: Mapping[str, Any] | None) -> bool:
-        """Every caller: a client that does not know the field ignores it."""
         del tool_entry
         return True
 
     def started(self, call: NativeCall) -> list[Any]:
-        """The entry for a search about to run, with its query."""
         return [_entry(call, "in_progress")]
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """The ended entry: ``failed``, or ``completed`` with the hits the backend kept.
-
-        A failed search's ``error`` is the failure the search backend kept: the
-        provider, its status, the tag and whether a retry may help, or
-        ``internal_error`` for a search that raised.
-        """
         if call.failed:
             return [_entry(call, "failed", error=ran_error(call, pool))]
         return [_entry(call, "completed", sources=_sources(take_last_hits(pool) or []))]
 
     def refused(self, call: NativeCall, reason: Refusal) -> list[Any]:
-        """The ended entry for a search refused before it ran."""
         return [_entry(call, "failed", error=refusal_error(reason))]
 
 
@@ -69,10 +56,8 @@ def _entry(
 
 
 def _sources(results: Iterable[SearchHit]) -> list[OtariToolCallSource]:
-    """Each hit's URL, title and date, never its text, within the byte limit of the model-facing result.
-
-    The title and date are capped already; the limit is the backstop for the URL,
-    which nothing else bounds. A source that would cross it is left out.
+    """The title and date are capped already; the byte limit is the backstop for the URL, which
+    nothing else bounds.
     """
     sources: list[OtariToolCallSource] = []
     size = 0

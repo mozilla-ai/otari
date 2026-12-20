@@ -57,20 +57,8 @@ export function useCatalog(
 }
 
 /**
- * The catalog narrowed to a search term, for a picker.
- *
- * The term goes to the server, so what comes back is the matches out of the
- * whole catalog rather than the matches out of whatever page was fetched
- * (otari#1380). Bounded because a picker shows a handful of rows: the popover
- * cannot render a thousand, and `count` is what tells the reader how many more
- * there are.
- *
- * Debounce the term before it gets here (`useDebounced`), or every keystroke is
- * a request and the answers race.
- *
- * `workspaceId` narrows the matches to what a request billed to that workspace
- * may call; empty is the caller's whole reach, and `null` holds the read until
- * the workspace is known (`useNarrowingWorkspace`).
+ * Debounce the term first (`useDebounced`), or the answers race. An empty
+ * `workspaceId` is the caller's whole reach; `null` holds the read.
  */
 export function useCatalogSearch(
   search: string,
@@ -147,11 +135,8 @@ function catalogPageQuery({ skip, limit }: CatalogPage, workspaceId: string) {
 }
 
 /**
- * A page of the providers this deployment serves, each with how many models it
- * offers. Readable by any session, and by a visitor where the catalog is
- * public. `workspaceId` narrows to what a request billed to that workspace may
- * call; empty is the caller's whole reach. Keyed under CATALOG so a hosted
- * provider or pricing write refreshes it.
+ * All hosted providers plus other providers with visible models.
+ * `workspaceId` limits the models counted for each provider.
  */
 export function useCatalogProviders(
   page: CatalogPage,

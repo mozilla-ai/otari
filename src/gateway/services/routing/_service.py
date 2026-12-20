@@ -1,5 +1,3 @@
-"""The routing domain's service: what callers get from routing, read for one organization."""
-
 import uuid
 from collections import Counter
 from collections.abc import Collection
@@ -7,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from gateway.core.config import GatewayConfig
+from gateway.core.sql import UsageScope
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.repositories.routing import RoutingPolicyRepository
@@ -50,8 +49,6 @@ class PinnedTraffic:
 
 @dataclass(frozen=True)
 class AutomaticFallback:
-    """One model callers used in the window, its offerings in baseline order, and its traffic."""
-
     id: str
     name: str
     offerings: tuple[FallbackOffering, ...]
@@ -75,13 +72,10 @@ class _Tally:
 
 
 def _served_selectors(row: ServedTraffic) -> tuple[str, ...]:
-    """The spellings of the offering a row reached: ``provider:model``, or the whole selector an older row carries."""
     return (f"{row.provider}:{row.model}", row.model) if row.provider else (row.model,)
 
 
 class RoutingService:
-    """What routing gives an organization's callers."""
-
     def __init__(
         self,
         config: GatewayConfig,
@@ -98,7 +92,6 @@ class RoutingService:
         self._organizations = organizations
 
     async def is_first_policy_in_organization(self, organization_id: uuid.UUID) -> bool:
-        """Whether the policy just stored is the only one in any of the organization's workspaces."""
         workspace_ids = await self._organizations.get_workspace_ids_in_organization(organization_id)
         async with self._uow:
             return await RoutingPolicyRepository(self._uow).count_in_workspaces(workspace_ids) == 1
@@ -108,31 +101,15 @@ class RoutingService:
         *,
         organization_id: uuid.UUID,
         workspace_ids: Collection[uuid.UUID],
+        scope: UsageScope,
         serving_workspace_id: uuid.UUID | None = None,
     ) -> list[AutomaticFallback]:
-        """Every model these workspaces sent requests to in the window, most requested first.
-
-        The catalog order is a baseline; automatic selection can reorder it
-        per request. A catalog request moves to the next offering when one fails;
-        one that named an offering itself
-        (``bedrock:…``) or a routing policy is counted as pinned. A row is
-        matched to a model by the catalog ID it sent, else by the offering it
-        reached, so traffic on an offering the catalog no longer serves is left
-        out. The order is the catalog's, before a key's allow-list or a missing
-        credential drops an offering, or automatic selection reorders it.
-
-        ``serving_workspace_id`` keeps only the offerings a request billed to
-        that workspace may call, and the models left with one.
-
-        Raises:
-            WorkspaceNotFoundError: ``serving_workspace_id`` is not one of
-                ``workspace_ids``, the workspaces the caller may see.
+        """A row is matched to a model by its catalog ID, else by the offering it reached, so
+        traffic on an offering the catalog no longer serves is left out.
         """
         if serving_workspace_id is not None and serving_workspace_id not in workspace_ids:
             raise WorkspaceNotFoundError(serving_workspace_id)
-        traffic = await self._usage.served_traffic(
-            workspace_ids=workspace_ids, since=datetime.now(UTC) - FALLBACK_WINDOW
-        )
+        traffic = await self._usage.served_traffic(scope=scope, since=datetime.now(UTC) - FALLBACK_WINDOW)
         models = {model.id: model for model in catalog_models(organization_id=organization_id)}
         model_of = {selector: model.id for model in models.values() for selector in model.offerings}
         tallies: dict[str, _Tally] = {}

@@ -24,6 +24,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       # The suite boots the gateway through `uv run otari serve`, so its
       # dependency resolution is part of what has to still work.
       - 'pyproject.toml'
@@ -37,6 +38,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/otari-dashboard-parity.yml'
@@ -59,6 +61,22 @@ jobs:
             browsers: chromium webkit
           - suite: docs
             browsers: chromium
+
+    # The deployment the suite boots sends invitation mail, because an invitation
+    # proves its address by reaching that mailbox and invitations are the only way
+    # a second account reaches it. This holds what it sends and delivers it to
+    # nobody, and the specs read each token out of its inbox. The image is the one
+    # docker-compose.yml's `mail` profile carries, so a laptop and CI run the same
+    # sink. It accepts any credential, which is why nothing here sets one.
+    services:
+      mailpit:
+        image: docker.io/axllent/mailpit:v1.34.0
+        ports:
+          - 1025:1025
+          - 8025:8025
+        env:
+          MP_SMTP_AUTH_ACCEPT_ANY: "true"
+          MP_SMTP_AUTH_ALLOW_INSECURE: "true"
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

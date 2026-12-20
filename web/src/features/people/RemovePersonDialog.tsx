@@ -1,52 +1,39 @@
-import { useNavigate } from "@tanstack/react-router"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import type { PersonRow } from "@/features/people/people"
-import {
-  useRemoveOrganizationMember,
-  useRevokeOrganizationMemberInvitation,
-} from "@/shared/api/organizations"
+import { useRemoveWorkspaceMember } from "@/shared/api/workspaces"
 
-/**
- * Remove from organization: a member's membership is suspended, as Members &
- * roles does it; an invitation not yet accepted is revoked. Either way the
- * person leaves People, and the page goes back to the list.
- */
+/** Take someone out of one workspace. They stay in the organization. */
 export function RemovePersonDialog({
   person,
+  workspaceId,
+  workspaceName,
   isOpen,
   onOpenChange,
 }: {
   person: PersonRow
+  workspaceId: string
+  workspaceName: string
   isOpen: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const navigate = useNavigate()
-  const remove = useRemoveOrganizationMember()
-  const revoke = useRevokeOrganizationMemberInvitation()
-  const memberId = person.member.organization_member_id
-  const invitationId = person.member.invitation_id
-  const done = {
-    onSuccess: () => {
-      onOpenChange(false)
-      void navigate({ to: "/people" })
-    },
+  const remove = useRemoveWorkspaceMember()
+  const userId = person.member.user_id
+  const done = { onSuccess: () => onOpenChange(false) }
+  // Closing mid-request would unmount this before its error could show.
+  const setOpen = (open: boolean) => {
+    if (open || !remove.isPending) onOpenChange(open)
   }
   return (
     <ConfirmDialog
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
-      heading={`Remove ${person.name}?`}
-      body={
-        person.isInvited
-          ? "Their invitation stops working, and they leave this list."
-          : "They leave this list. What they already ran and spent stays on record, and inviting the same address again restores the same membership."
-      }
-      confirmLabel="Remove from organization"
-      isPending={remove.isPending || revoke.isPending}
-      error={remove.error ?? revoke.error}
+      onOpenChange={setOpen}
+      heading={`Remove ${person.name} from ${workspaceName}?`}
+      body={`They stay in the organization and can be added back. Their API keys for ${workspaceName} stop working.`}
+      confirmLabel="Remove from workspace"
+      isPending={remove.isPending}
+      error={remove.error}
       onConfirm={() => {
-        if (person.isInvited && invitationId) revoke.mutate(invitationId, done)
-        else if (memberId) remove.mutate(memberId, done)
+        if (userId) remove.mutate({ workspaceId, userId }, done)
       }}
     />
   )

@@ -214,10 +214,6 @@ describe("RoutingPage", () => {
   })
 
   it("names the policy in a confirm dialog before deleting it", async () => {
-    // otari-ai#2110: the confirmation used to arm inside the row, where it read
-    // as part of the table rather than as a decision. It is a modal now, and
-    // the policy it is about has to be named in it: the row is behind the
-    // backdrop, so the name on the row is no longer the operator's reference.
     const { calls } = mockApi([policy("fast", CHAIN)])
     const user = userEvent.setup()
     renderPage(<RoutingPage />)
@@ -472,8 +468,6 @@ describe("RoutingPage", () => {
 
   it("lists the tenant-scoped policies read-only for a non-operator", async () => {
     const user = userEvent.setup()
-    // The member half of otari-ai#1942: the page reads
-    // /v1/organizations/me/routing-policies and offers nothing that writes.
     mockApi([], null, [], {
       context: organizationContext({
         deployment_operator: false,
@@ -486,7 +480,7 @@ describe("RoutingPage", () => {
     const row = (await screen.findByText("fast")).closest("tr")!
     expect(within(row).getByText("gpt-5-mini")).toBeInTheDocument()
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
+      screen.queryByRole("button", { name: "Create policy" }),
     ).not.toBeInTheDocument()
     expect(await findRowMenuItem(user, /^Edit(?: |$)/, row)).toBeNull()
     expect(await findRowMenuItem(user, /^Delete(?: |$)/, row)).toBeNull()
@@ -595,10 +589,6 @@ describe("RoutingPage", () => {
   })
 })
 
-// otari-ai#2087: the page showed an operator every tenant's stored rows and an
-// admin every workspace of their organization's, while resolution is scoped to
-// one workspace. Both reads and both writes name the selected workspace now,
-// and the surface they land on is still the caller's role.
 describe("RoutingPage, whoever reads it", () => {
   for (const role of ["owner", "admin", "member", "viewer"] as const) {
     it(`titles it Routing, with no Guardrails page chrome, for a ${role}`, async () => {
@@ -695,9 +685,6 @@ describe("RoutingPage scoped to the selected workspace", () => {
   })
 })
 
-// otari-ai#1969: the Build pages are Edit for admins. An organization admin
-// writes the tenant-scoped routers, which name the workspace and take no user
-// scope; an operator keeps the deployment-wide ones, unchanged above.
 describe("RoutingPage for an organization admin", () => {
   it("deletes through the tenant-scoped router, naming the workspace", async () => {
     const { calls } = mockApi([], null, [], {
@@ -772,15 +759,19 @@ describe("RoutingPage for an organization admin", () => {
     expect(deleted?.url).toContain(`workspace_id=${OTHER_WORKSPACE}`)
   })
 
-  it("withholds the write affordances from an admin in no workspace", async () => {
-    const user = userEvent.setup()
-    // The switcher is seeded from the caller's own memberships, so an admin who
-    // joined none has no workspace to scope a write to and gets the read-only
-    // page rather than a form whose only outcome is a 422.
+  it("offers the write affordances to an admin who was not added to the workspace", async () => {
     mockApi([], null, [], {
       context: organizationContext({
         deployment_operator: false,
         role: "admin",
+        workspaces: [
+          {
+            workspace_id: ADMIN_WORKSPACE,
+            name: "Alpha one",
+            role: "admin",
+            inherited: true,
+          },
+        ],
       }),
       memberPolicies: [policy("mine", CHAIN)],
     })
@@ -788,7 +779,25 @@ describe("RoutingPage for an organization admin", () => {
 
     await screen.findByText("mine")
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
+      await screen.findByRole("button", { name: "Create policy" }),
+    ).toBeInTheDocument()
+  })
+
+  it("withholds the write affordances from an admin with no workspace to open", async () => {
+    const user = userEvent.setup()
+    mockApi([], null, [], {
+      context: organizationContext({
+        deployment_operator: false,
+        role: "admin",
+        workspaces: [],
+      }),
+      memberPolicies: [policy("mine", CHAIN)],
+    })
+    renderInWorkspace(<RoutingPage />)
+
+    await screen.findByText("mine")
+    expect(
+      screen.queryByRole("button", { name: "Create policy" }),
     ).not.toBeInTheDocument()
     expect(await findRowMenuItem(user, /^Delete(?: |$)/)).toBeNull()
   })
@@ -809,7 +818,7 @@ describe("RoutingPage for an organization admin", () => {
 
     await screen.findByText("mine")
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
+      screen.queryByRole("button", { name: "Create policy" }),
     ).not.toBeInTheDocument()
     expect(await findRowMenuItem(user, /^Delete(?: |$)/)).toBeNull()
   })

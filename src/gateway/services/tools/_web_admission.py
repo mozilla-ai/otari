@@ -1,14 +1,3 @@
-"""Admit the managed web tools one request declared, before any search runs.
-
-:func:`read_web_declarations` reads who the request asked to run a provider's own
-search or fetch keyword, which ``decide_candidate_tools`` then answers per candidate.
-For the candidates that share one answer, the pipeline calls the rest in order:
-:func:`extract_web_tools` takes the managed web tools out of the request, refusing an
-ambiguous declaration, and :func:`admit_web_access` applies the workspace's web search
-policy, read once for the whole request, and resolves what the admitted tools run on,
-refusing a search nothing can serve.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -40,16 +29,16 @@ from gateway.services.tools._web_declarations import (
 )
 from gateway.services.tools._web_names import WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from gateway.services.tools._web_search import in_loop_search_for, resolve_fetch, resolve_search, search_resolves
+from gateway.services.traces import RequestClient
 from gateway.services.web_retrieval_policy import MAX_WEB_SEARCH_DOMAINS, DomainPolicy, read_domain_list
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from gateway.core.config import GatewayConfig
     from gateway.models.tools import ResolvedWebSearchConfig, WebSearchCredential
     from gateway.services.tools._web_search import InLoopSearch, ResolvedFetch
 
-# Who a workspace pinned to run a provider's own search and fetch keywords, ``None`` where it did not.
 WorkspaceWebExecutors = tuple[CodeExecutor | None, CodeExecutor | None]
 
 WEB_SEARCH_HEADER_INVALID_DETAIL = f"{WEB_SEARCH_HEADER} must be one of auto, otari, provider"
@@ -71,6 +60,10 @@ WEB_SEARCH_NOT_CONFIGURED_DETAIL = (
     "and the workspace has no usable organization search key. "
     "Remove otari_web_search from `tools`, or ask an administrator to add one."
 )
+WEB_SEARCH_CACHED_ONLY_DETAIL = "Otari cannot run a cached-only web search"
+WEB_SEARCH_EXTERNAL_INVALID_DETAIL = "web_search external_web_access must be a boolean"
+WEB_SEARCH_FILTERS_INVALID_DETAIL = "Unsupported web_search filters"
+WEB_SEARCH_DOMAINS_DUPLICATE_DETAIL = "Specify web_search allowed_domains only once"
 WEB_SEARCH_MAX_USES_INVALID_DETAIL = "web_search max_uses must be a non-negative integer"
 WEB_FETCH_MAX_USES_INVALID_DETAIL = "web_fetch max_uses must be a non-negative integer"
 WEB_FETCH_NOT_ENABLED_DETAIL = (
@@ -101,24 +94,14 @@ def _read_max_uses(entry: dict[str, Any] | None, invalid_detail: str) -> int | N
 
 
 def read_web_search_max_uses(entry: dict[str, Any] | None) -> int | None:
-    """A Search declaration's ``max_uses``, or ``None`` where it names none.
-
-    Raises ``ValueError`` for a value that is not a non-negative integer.
-    """
     return _read_max_uses(entry, WEB_SEARCH_MAX_USES_INVALID_DETAIL)
 
 
 def read_web_fetch_max_uses(entry: dict[str, Any] | None) -> int | None:
-    """A Fetch declaration's ``max_uses``, read as :func:`read_web_search_max_uses` reads a Search one."""
     return _read_max_uses(entry, WEB_FETCH_MAX_USES_INVALID_DETAIL)
 
 
 def _canonicalize_request_domains(tool_entry: dict[str, Any]) -> None:
-    """Canonicalize a declaration's own domain rules in place, by the rules a workspace's policy is read with.
-
-    Raises:
-        ValueError: a list ``read_domain_list`` refuses.
-    """
     for field in ("allowed_domains", "blocked_domains"):
         values = tool_entry.get(field)
         if values is not None:
@@ -152,18 +135,11 @@ def _function_tool_name(entry: dict[str, Any]) -> str | None:
 
 @dataclass(frozen=True)
 class WebClaims:
-    """Which provider-named web keywords the gateway runs itself rather than forwarding."""
-
     search: bool = False
     fetch: bool = False
 
 
 def validate_web_declarations(tools: list[dict[str, Any]] | None, *, claims: WebClaims) -> None:
-    """Refuse a managed web declaration that is ambiguous once ``claims`` are taken, before any policy or network I/O.
-
-    Raises:
-        WebToolDeclarationError: a tool is declared twice, malformed, or named after a managed one.
-    """
     entries = [entry for entry in tools or [] if isinstance(entry, dict)]
     search_count = sum(
         entry.get("type") == "otari_web_search"
@@ -188,30 +164,63 @@ def validate_web_declarations(tools: list[dict[str, Any]] | None, *, claims: Web
         raise WebToolDeclarationError(WEB_TOOL_RESERVED_NAME_DETAIL)
 
 
+@dataclass(frozen=True)
+class WebSearchDefaults:
+    auto: bool = False
+    omit_if_claimed: bool = False
+
+
+def responses_search_defaults(
+    headers: Mapping[str, str], tools: list[dict[str, Any]] | None, tool_choice: str | dict[str, Any] | None
+) -> WebSearchDefaults:
+    search = first_provider_web_search_tool(tools)
+    if search is None or RequestClient.of(headers).harness != "codex":
+        return WebSearchDefaults()
+    cached = search.get("external_web_access") is False
+    if isinstance(tool_choice, dict) and tool_choice.get("type") == "allowed_tools":
+        allowed = tool_choice.get("tools")
+        mode = tool_choice.get("mode")
+        if not isinstance(allowed, list) or not allowed or mode not in ("auto", "required"):
+            return WebSearchDefaults(auto=True)
+        excluded = all(_non_search_tool(tool) for tool in allowed)
+        optional = mode == "auto" or any(_non_search_tool(tool) for tool in allowed)
+        omit = excluded or (cached and optional)
+    elif isinstance(tool_choice, dict):
+        omit = _non_search_tool(tool_choice)
+    elif tool_choice == "required":
+        omit = cached and any(_non_search_tool(tool) for tool in tools or ())
+    else:
+        omit = tool_choice == "none" or (cached and tool_choice in (None, "auto"))
+    return WebSearchDefaults(auto=True, omit_if_claimed=omit)
+
+
+def _non_search_tool(tool: Any) -> bool:
+    kind = tool.get("type") if isinstance(tool, dict) else None
+    return isinstance(kind, str) and kind != "otari_web_search" and not is_provider_web_search_tool_type(kind)
+
+
+def adjust_omitted_search_choice(fields: dict[str, Any], *, use_tool_loop: bool) -> None:
+    if not fields.get("tools") and not use_tool_loop:
+        fields.pop("tool_choice", None)
+        fields.pop("parallel_tool_calls", None)
+        return
+    choice = fields.get("tool_choice")
+    if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
+        remaining = [tool for tool in choice["tools"] if _non_search_tool(tool)]
+        # An empty auto allowlist permits a text answer, never the other declared tools.
+        fields["tool_choice"] = {**choice, "tools": remaining} if remaining else "none"
+
+
 async def read_web_declarations(
     tools: list[dict[str, Any]] | None,
     *,
     web_search_header: str | None,
+    default_search_auto: bool = False,
     web_fetch_header: str | None = None,
     config: GatewayConfig,
     uniform: bool,
     resolve_executors: Callable[[], Awaitable[WorkspaceWebExecutors]] | None = None,
 ) -> list[ProviderToolDeclaration]:
-    """The provider web keywords one request declared, and who it asked to run each.
-
-    Only with a backend to run it on does Otari claim a keyword. Interception claims
-    every search keyword, and nothing below it can take that back. Next the workspace's
-    pin decides, then the request's header; without any of them the keyword is forwarded.
-    ``uniform`` decides every candidate alike, Otari's for all where any one needs it.
-
-    ``resolve_executors`` reads the workspace's pins, as ``(search, fetch)``, and is
-    awaited only when the request declares a provider keyword this deployment could run.
-
-    Raises:
-        WebToolDeclarationError: a header cannot be read.
-        WebSearchInterceptedError: the header hands the provider a search this deployment runs itself.
-        WebToolExecutorPinnedError: the header asks for other than what the workspace pinned.
-    """
     try:
         requested_web_search = parse_web_search_header(web_search_header)
     except ValueError:
@@ -240,6 +249,8 @@ async def read_web_declarations(
             if intercept_web_search
             else _pinned(requested_web_search, workspace_search_executor, WEB_SEARCH_EXECUTOR_PINNED_DETAIL)
         )
+        if search_preference is None and default_search_auto:
+            search_preference = CodeExecutor.AUTO
     fetch_preference: CodeExecutor | None = None
     if fetch_claimable:
         fetch_preference = _pinned(requested_web_fetch, workspace_fetch_executor, WEB_FETCH_EXECUTOR_PINNED_DETAIL)
@@ -257,11 +268,6 @@ async def read_web_declarations(
 
 
 def _pinned(requested: CodeExecutor | None, workspace: CodeExecutor | None, refusal: str) -> CodeExecutor | None:
-    """The workspace's pin where it set one, refusing a header that asks otherwise; else the header.
-
-    Raises:
-        WebToolExecutorPinnedError: the header asks for other than what the workspace pinned.
-    """
     if workspace is None:
         return requested
     if requested is not None and requested is not workspace:
@@ -271,11 +277,10 @@ def _pinned(requested: CodeExecutor | None, workspace: CodeExecutor | None, refu
 
 @dataclass(frozen=True)
 class DeclaredWebTools:
-    """The managed web tools one request declared, and the tools it declared besides them."""
-
     fetch_tool_entry: dict[str, Any] | None
     remaining_user_tools: list[dict[str, Any]] | None
     search_tool_entry: dict[str, Any] | None
+    omitted_search: bool = False
 
     @property
     def declared_any(self) -> bool:
@@ -283,7 +288,6 @@ class DeclaredWebTools:
 
     @property
     def requested_tools(self) -> list[WebTool]:
-        """The managed web tools declared, Search before Fetch."""
         return [
             tool
             for tool, entry in ((WebTool.SEARCH, self.search_tool_entry), (WebTool.FETCH, self.fetch_tool_entry))
@@ -296,19 +300,25 @@ def extract_web_tools(
     *,
     config: GatewayConfig,
     claims: WebClaims,
+    omit_claimed_search: bool = False,
 ) -> DeclaredWebTools:
-    """Take the managed web tools out of ``tools``, refusing one this deployment cannot serve.
-
-    ``claims`` names the provider keywords Otari runs. Each one taken is a copy, since
-    another candidate of the same request may forward the caller's own entry.
-
-    Raises:
-        WebToolDeclarationError: a declared web tool is ambiguous, malformed or not served here.
+    """Each keyword taken is a copy, since another candidate of the same request may forward the
+    caller's own entry.
     """
     validate_web_declarations(tools, claims=claims)
     search_tool_entry, tools_after_search = extract_web_search_tool(tools, intercept=claims.search)
+    # Otari search backends issue live queries. A cached-only tool can only run upstream.
+    omitted_search = False
     if search_tool_entry is not None:
         search_tool_entry = dict(search_tool_entry)
+        external = search_tool_entry.get("external_web_access", True)
+        if not isinstance(external, bool):
+            raise WebToolDeclarationError(WEB_SEARCH_EXTERNAL_INVALID_DETAIL)
+        if claims.search and omit_claimed_search:
+            omitted_search = True
+            search_tool_entry = None
+        elif not external:
+            raise WebToolDeclarationError(WEB_SEARCH_CACHED_ONLY_DETAIL)
     try:
         read_web_search_max_uses(search_tool_entry)
     except ValueError as exc:
@@ -328,6 +338,14 @@ def extract_web_tools(
         except ValueError as exc:
             raise WebToolDeclarationError(WEB_FETCH_REQUEST_DOMAIN_INVALID_DETAIL) from exc
     if search_tool_entry is not None:
+        filters = search_tool_entry.get("filters")
+        if is_provider_web_search_tool_type(search_tool_entry.get("type")) and filters is not None:
+            if not isinstance(filters, dict) or set(filters) - {"allowed_domains"}:
+                raise WebToolDeclarationError(WEB_SEARCH_FILTERS_INVALID_DETAIL)
+            if filters.get("allowed_domains") is not None:
+                if search_tool_entry.get("allowed_domains") is not None:
+                    raise WebToolDeclarationError(WEB_SEARCH_DOMAINS_DUPLICATE_DETAIL)
+                search_tool_entry["allowed_domains"] = filters["allowed_domains"]
         try:
             _canonicalize_request_domains(search_tool_entry)
         except ValueError as exc:
@@ -335,27 +353,16 @@ def extract_web_tools(
     return DeclaredWebTools(
         fetch_tool_entry=fetch_tool_entry,
         remaining_user_tools=remaining_user_tools,
+        omitted_search=omitted_search,
         search_tool_entry=search_tool_entry,
     )
 
 
 @dataclass(frozen=True)
 class AdmittedWebTools:
-    """The managed web tools one request may use once its workspace's policy applies, and what runs them.
-
-    ``search_tool_entry`` is the search declaration as the policy narrowed it,
-    ``None`` where none was declared, and ``fetch_tool_entry`` the fetch
-    declaration. ``in_loop_search`` is what the searches run on through the
-    libraries, ``None`` where none was declared, ``enrichment`` the
-    fetch that reads the pages of their hits, ``None`` where no page is read,
-    and ``fetch`` the instance the fetch tool runs on, ``None`` where it was
-    not declared.
-    """
-
     search_tool_entry: dict[str, Any] | None
     fetch_tool_entry: dict[str, Any] | None
     fetch_policy: DomainPolicy
-    # The workspace's own search key, set only where it declared a search.
     search_credential: WebSearchCredential | None = None
     in_loop_search: InLoopSearch | None = None
     enrichment: ResolvedFetch | None = None
@@ -366,10 +373,6 @@ NO_WEB_TOOLS = AdmittedWebTools(search_tool_entry=None, fetch_tool_entry=None, f
 
 
 def enrichment_for(config: GatewayConfig, in_loop: InLoopSearch | None) -> ResolvedFetch | None:
-    """The fetch that reads the pages of ``in_loop``'s hits without text, or ``None`` where no page is read.
-
-    No page is read with enrichment off.
-    """
     return in_loop.enrichment if in_loop is not None and enrichment_enabled(config) else None
 
 
@@ -379,21 +382,8 @@ def admit_web_access(
     policy: ResolvedWebSearchConfig | None,
     config: GatewayConfig,
 ) -> AdmittedWebTools:
-    """Narrow the declared web tools to what the workspace's web search ``policy`` permits, and resolve them.
-
-    A declared search, and a declared fetch tool, are resolved here, once for the
-    candidates the answer serves, so a credential the resolver cannot use
-    refuses them before any attempt runs. A search runs on the workspace's
-    organization key or the deployment's own search, whichever the resolver
-    finds, and is refused when it finds neither.
-
-    Raises:
-        WebAccessRefusedError: the policy refuses the request, and the subclass says why.
-        WorkspaceWebSearchDomainsExcludedError: the request's domains share nothing with the workspace's.
-        WebSearchOptionRefusedError: the request names an option its search's provider does not take.
-        WebSearchCredentialRefusedError: the search's or the fetch tool's credential lacks what its provider needs.
-        SearchToolMisconfiguredError: the search's instance cannot be run.
-        WebToolDeclarationError: a search is declared and there is nothing to search with.
+    """A declared search or fetch is resolved here, once, so a credential the resolver cannot use
+    refuses it before any attempt runs.
     """
     # A workspace with web access off and nothing to search with is told what the
     # deployment lacks, since turning its switch on would not let the search run.

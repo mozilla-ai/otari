@@ -24,6 +24,7 @@ import type {
   SignupRequest,
   SignupResponse,
   UpdateAvatarRequest,
+  UpdateIpConsentRequest,
   UpdateProfileRequest,
   VerifyEmailRequest,
   VerifyEmailResponse,
@@ -55,31 +56,11 @@ export function useRotateMasterKey() {
 }
 
 /**
- * Set or change the password the signed-in identity uses to reach this
- * dashboard (`PUT /v1/auth/password`).
- *
- * Always the caller's own identity: the endpoint takes no id, and there is
- * deliberately no way for an operator to set somebody else's password. The
- * first call on a deployment supplies an address as well, which is the act that
- * claims it and retires master-key sign-in (otari-ai#1716).
- *
- * Three things this changes are cached elsewhere, and they are cached
- * differently. The bootstrap's `sign_in_methods` is a context read once per
- * load rather than a query, so no invalidation could reach it: the caller
- * reports the claim through `useRetireMasterKeySignIn` instead. The roster is
- * an ordinary query, and a claim writes `user.email` from null to the address,
- * so the Members page would otherwise show the row it fetched before the claim
- * for the rest of its `staleTime`. That one is invalidated here.
- *
- * The third is the membership context's `caller`, which the account page builds
- * its form from. The address and `has_password` both move on this call and the
- * account page has to see them move, or the card that just set a first password
- * goes on offering to set one. Seeded from the response before being
- * invalidated, for the reason `useUpdateProfile` does the same: the page
- * settles on the same tick rather than a round trip later.
- *
- * Every *other* session this identity holds is revoked server-side; this one is
- * kept, so no 401 follows.
+ * `sign_in_methods` lives in the bootstrap context, not a query, so a claim is
+ * reported through `useRetireMasterKeySignIn`. The membership context is seeded
+ * from the response before it is invalidated, so the account page settles
+ * without a round trip. The server revokes this identity's other sessions but
+ * keeps this one.
  */
 export function useSetPassword() {
   const queryClient = useQueryClient()
@@ -227,6 +208,25 @@ export function useUpdateAvatar() {
       queryClient.setQueryData([ORGANIZATIONS, "context"], previous?.context)
       queryClient.setQueryData([PROFILE], previous?.profile)
     },
+    onSuccess: (caller) => seatCaller(queryClient, caller),
+  })
+}
+
+/**
+ * Give or withdraw the signed-in identity's consent to the deployment storing
+ * its IP address (`PUT /v1/auth/profile/ip-consent`).
+ *
+ * Not optimistic, unlike the avatar: the answer carries the time the gateway
+ * recorded, and the box should not read as agreed before the gateway agrees.
+ */
+export function useUpdateIpConsent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (consent: UpdateIpConsentRequest["consent"]) =>
+      apiFetch<CallerIdentity>("/auth/profile/ip-consent", {
+        method: "PUT",
+        body: JSON.stringify({ consent } satisfies UpdateIpConsentRequest),
+      }),
     onSuccess: (caller) => seatCaller(queryClient, caller),
   })
 }
