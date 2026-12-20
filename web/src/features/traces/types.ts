@@ -5,6 +5,7 @@ import type {
   TraceGateSummary,
   TraceSearchCharge,
   TraceSearchChargeLine,
+  TraceSpan,
   TraceToolCost,
 } from "@/client"
 
@@ -143,6 +144,10 @@ export interface Trace {
     stats: SessionStats
     /** Its last model request with any input, and its fullest, which the context map is read from. */
     context?: SessionRequests
+    /** Model-request spans as returned by trace detail, before presentation tree expansion. */
+    modelSpans: TraceSpan[]
+    /** True when trace detail contains only part of the session's spans. */
+    truncated: boolean
   }
 }
 

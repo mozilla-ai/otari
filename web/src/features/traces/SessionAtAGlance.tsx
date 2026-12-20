@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useId, useState } from "react"
 import { FiChevronRight } from "react-icons/fi"
 
+import type { TraceSpan } from "@/client"
 import { Dot } from "@/design-system/indicators/Dot"
 import {
   formatNumber,
@@ -18,6 +19,7 @@ import {
 } from "./contextMap"
 import { formatDuration, formatShare, plural } from "./format"
 import type { GuardrailVerdict } from "./gateway"
+import { PromptCache } from "./PromptCacheView"
 import {
   costParts,
   type Part,
@@ -586,11 +588,17 @@ export function SessionAtAGlance({
   stats,
   cost,
   context,
+  modelSpans,
+  truncated,
+  onSelect,
 }: {
   stats: SessionStats
   /** The session's total as recorded; the parts split what of it was priced. */
   cost: number
   context?: SessionRequests
+  modelSpans?: readonly TraceSpan[]
+  truncated?: boolean
+  onSelect?: (spanId: string) => void
 }) {
   const time = timeBreakdown(stats)
   return (
@@ -599,6 +607,11 @@ export function SessionAtAGlance({
       <div className="flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
         <Cost stats={stats} total={cost} />
+        <PromptCache
+          spans={modelSpans}
+          truncated={truncated}
+          onSelect={onSelect}
+        />
         {context ? <Context requests={context} /> : null}
         <Gates gates={stats.gates} />
       </div>
