@@ -189,6 +189,9 @@ export function GatewayPanel({
         cost={gateway.cost}
         context={gateway.context}
         servedBy={gateway.servedBy}
+        modelSpans={gateway.modelSpans}
+        truncated={gateway.truncated}
+        onSelect={onSelect}
       />
       <Spend
         cost={gateway.cost}

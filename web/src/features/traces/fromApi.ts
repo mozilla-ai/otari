@@ -648,6 +648,8 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           stats: sessionStats(summary, detail),
           servedBy: servedBy(detail),
           context: sessionRequests(observations, inSubagentOf(detail.spans)),
+          modelSpans: detail.spans.filter((span) => span.kind === "llm"),
+          truncated: detail.truncated,
         }
       : undefined,
   }
