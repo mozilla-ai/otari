@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Protocol, runtime_checkable
 
 from gateway.models.routing import WEIGHTED_BACKEND
 
 __all__ = [
+    "CHEAPEST_BACKEND",
     "PRIORITY_BACKEND",
     "WEIGHTED_BACKEND",
+    "CheapestRouterBackend",
     "PriorityRouterBackend",
     "RouterBackend",
     "RoutingContext",
     "RoutingDecision",
+    "backend_is_cheapest",
     "backend_is_priority",
     "backend_is_weighted",
     "clear_router_backend_cache",
@@ -23,6 +27,7 @@ __all__ = [
     "owes_missing_backend_warning",
 ]
 
+CHEAPEST_BACKEND = "cheapest"
 PRIORITY_BACKEND = "priority"
 
 
@@ -51,6 +56,9 @@ class RoutingContext:
     opening messages), for a backend that keeps a conversation on one provider.
     ``None`` when the request carries none of them."""
 
+    costs: dict[str, Decimal | None] = field(default_factory=dict)
+    """Estimated request cost by policy selector. Missing prices rank last."""
+
 
 @dataclass
 class RoutingDecision:
@@ -72,6 +80,23 @@ class RoutingDecision:
 @runtime_checkable
 class RouterBackend(Protocol):
     async def rank(self, ctx: RoutingContext) -> RoutingDecision: ...
+
+
+class CheapestRouterBackend:
+    async def rank(self, ctx: RoutingContext) -> RoutingDecision:
+        if not ctx.candidate_pool:
+            return RoutingDecision.decline("no candidate in the pool is usable by this caller")
+
+        def cost(selector: str) -> Decimal:
+            estimate = ctx.costs.get(selector)
+            return estimate if estimate is not None else Decimal("Infinity")
+
+        return RoutingDecision(
+            ordered_models=sorted(ctx.candidate_pool, key=cost),
+            confidence=1.0,
+            rationale="lowest estimated request cost first",
+            log_decision=False,
+        )
 
 
 class PriorityRouterBackend:
@@ -99,7 +124,11 @@ def clear_router_backend_cache() -> None:
 
 
 def known_backends() -> tuple[str, ...]:
-    return (PRIORITY_BACKEND, WEIGHTED_BACKEND)
+    return (CHEAPEST_BACKEND, PRIORITY_BACKEND, WEIGHTED_BACKEND)
+
+
+def backend_is_cheapest(name: str | None) -> bool:
+    return name is not None and name.strip().lower() == CHEAPEST_BACKEND
 
 
 def backend_is_weighted(name: str | None) -> bool:
@@ -120,6 +149,8 @@ def owes_missing_backend_warning(workspace_id: uuid.UUID | None, policy_name: st
 
 def get_router_backend(name: str) -> RouterBackend | None:
     backend = name.strip().lower()
+    if backend == CHEAPEST_BACKEND:
+        return CheapestRouterBackend()
     if backend == PRIORITY_BACKEND:
         return PriorityRouterBackend()
     if backend == WEIGHTED_BACKEND:

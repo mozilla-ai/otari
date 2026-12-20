@@ -180,6 +180,29 @@ the rest of the conversation's weighted ordering, then `on_failure`.
 Caller allow-lists filter candidates before weights are normalized. Use
 `otari routing explain` to see the effective split for a restricted caller.
 
+## Choose the cheapest model
+
+Use `cheapest` when several models work equally well for a task.
+
+```yaml
+routing:
+  policies:
+    summarize:
+      select:
+        - router: cheapest
+          candidates:
+            - vertex:gemini-2.5-flash
+            - mistral:mistral-small
+        - default: vertex:gemini-2.5-flash
+```
+
+Otari estimates each eligible model's cost using the organization's current
+prices, the prompt size, and the requested output limit or configured default.
+The lowest estimate goes first. Actual usage can differ. Ties keep the listed
+order. Candidates without a price come last. If none have prices, Otari uses
+the listed order.
+The remaining candidates serve as backups before `on_failure`.
+
 ## Spill over when a model is full (priority routing)
 
 The priority router keeps its candidates in the order written. Each request goes
@@ -224,7 +247,7 @@ routing:
 
 ## Per-request control
 
-Send `Otari-Router: off` to skip weighted or priority selection for one request
+Send `Otari-Router: off` to skip weighted, cheapest, or priority selection for one request
 and use the policy default. There is no header that forces a router on: the
 policy decides that.
 
@@ -569,6 +592,9 @@ The Routing page manages stored policies.
   and list at least one backup under "If unavailable, use", each a model other
   than the main one and the other backups. The backups are `on_failure`, in the
   order shown.
+- **Cheapest model** compares [estimated request costs](#choose-the-cheapest-model).
+  Choose the interchangeable models and mark the one to use on opt-out.
+  The test panel and CLI show policy order because they have no request to price.
 - **Spill over at rate limits**
   ([priority routing](#spill-over-when-a-model-is-full-priority-routing)): order
   the models with the arrows, and add the limit under Settings, Rate limit

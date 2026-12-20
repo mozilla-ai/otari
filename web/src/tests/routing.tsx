@@ -50,7 +50,7 @@ export const CHAIN: PolicySpec = {
 /** A policy naming a router backend this build does not have. */
 export const UNKNOWN_ROUTER: PolicySpec = {
   select: [
-    { router: "cheapest", candidates: ["openai:gpt-5-nano", "openai:gpt-5"] },
+    { router: "custom", candidates: ["openai:gpt-5-nano", "openai:gpt-5"] },
     { default: "openai:gpt-5" },
   ],
 }

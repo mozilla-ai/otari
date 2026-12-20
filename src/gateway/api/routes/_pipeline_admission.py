@@ -213,6 +213,7 @@ from gateway.services.routing import (
     AutomaticRouter,
     BudgetState,
     CompiledPlan,
+    EstimateCandidates,
     NoEligibleCandidatesError,
     RoutingSignal,
     compile_catalog_plan,
@@ -1563,6 +1564,7 @@ async def _compile_request_plan(
     endpoint: str,
     started_at: float,
     routing_signal: Callable[[], RoutingSignal] | None = None,
+    estimate_candidates: EstimateCandidates | None = None,
     workspace_id: uuid.UUID,
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
@@ -1606,6 +1608,7 @@ async def _compile_request_plan(
             policy_name=model,
             user_id=user_id,
             allowlist=allowlist,
+            estimate_candidates=estimate_candidates,
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
         )
@@ -1944,6 +1947,20 @@ async def resolve_request_context(
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
     prices = _facade_attr("get_request_prices", get_request_prices, _orig_get_request_prices)(db, organization_id)
+
+    async def estimate_candidates(candidates: list[tuple[str, str]]) -> dict[str, Decimal | None]:
+        return await prices.estimate_candidates(
+            candidates,
+            partial(
+                estimate_cost,
+                prompt_chars=estimate_prompt_chars,
+                max_output_tokens=estimate_max_output_tokens,
+                default_output_tokens=config.budget_estimate_default_output_tokens,
+                cache_write_ttl=estimate_cache_write_ttl,
+                facts=price_facts,
+            ),
+        )
+
     plan = await _facade_attr("_compile_request_plan", _compile_request_plan, _orig__compile_request_plan)(
         adapter=adapter,
         db=db,
@@ -1956,6 +1973,7 @@ async def resolve_request_context(
         endpoint=adapter.endpoint,
         started_at=started_at,
         routing_signal=routing_signal,
+        estimate_candidates=estimate_candidates,
         workspace_id=workspace_id,
         request_id=request_id,
         tags=tags,
@@ -1966,17 +1984,7 @@ async def resolve_request_context(
         plan, model, config.automatic_routing
     ):
         automatic_router = get_automatic_router(raw_request)
-        costs = await prices.estimate_candidates(
-            [(candidate.instance, candidate.model) for candidate in plan.attempts],
-            partial(
-                estimate_cost,
-                prompt_chars=estimate_prompt_chars,
-                max_output_tokens=estimate_max_output_tokens,
-                default_output_tokens=config.budget_estimate_default_output_tokens,
-                cache_write_ttl=estimate_cache_write_ttl,
-                facts=price_facts,
-            ),
-        )
+        costs = await estimate_candidates([(candidate.instance, candidate.model) for candidate in plan.attempts])
         signal = routing_signal() if routing_signal is not None else RoutingSignal()
         plan = automatic_router.rank(
             plan,
