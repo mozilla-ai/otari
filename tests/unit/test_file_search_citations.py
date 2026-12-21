@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from openai.types.responses import (
     Response,
     ResponseCompletedEvent,
@@ -108,6 +109,24 @@ def test_a_bracket_after_a_word_or_opening_a_link_is_text() -> None:
 
     assert part.text == "Read rows[1] and [1](https://example.com), then: done"
     assert [index for _, _, index in _notes(part)] == [47, 53]
+
+
+def test_a_marker_inside_code_is_text() -> None:
+    text = "Use `rows [1]` here [1].\n```\nprint(table [1])\n```\nAfter the block [1]."
+
+    part = _cited(text, _citations((1, "file-a")))
+
+    assert part.text == "Use `rows [1]` here.\n```\nprint(table [1])\n```\nAfter the block."
+    assert [index for _, _, index in _notes(part)] == [19, len(part.text) - 1]
+
+
+def test_a_quoted_number_never_shown_this_request_is_text() -> None:
+    text = 'The policy says "see section [4]" [1].'
+
+    part = _cited(text, _citations((1, "file-a")))
+
+    assert part.text == 'The policy says "see section [4]".'
+    assert _notes(part) == [("file_citation", "file-a", 33)]
 
 
 def test_a_file_path_annotation_keeps_its_list_index() -> None:
@@ -254,6 +273,34 @@ def test_a_stream_keeps_a_markdown_link_split_after_its_bracket() -> None:
     assert "".join(texts) == "See [1](https://example.com) and."
     (added,) = [event for event in sent if event.type == "response.output_text.annotation.added"]
     assert _dumped(added.annotation)["index"] == len("See [1](https://example.com) and")
+
+
+def test_a_stream_reads_a_code_fence_split_across_deltas() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+
+    sent = _run(stream, [_delta("Code: ``"), _delta("`\nx [1]\n``"), _delta("`\nDone [1].")])
+    sent += stream.flush()
+
+    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
+    assert "".join(texts) == "Code: ```\nx [1]\n```\nDone."
+    (added,) = [event for event in sent if event.type == "response.output_text.annotation.added"]
+    assert _dumped(added.annotation)["index"] == len("Code: ```\nx [1]\n```\nDone")
+
+
+@pytest.mark.parametrize("ending", ["response.incomplete", "response.failed", None])
+def test_a_stream_that_ends_without_finishing_its_text_still_sends_what_was_held(ending: str | None) -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    terminal = _stream_tail("x")[-1].model_copy(update={"type": ending}) if ending else None
+
+    sent = _run(stream, [_delta("Cut off mid [")] + ([terminal] if terminal else []))
+    if terminal is None:
+        sent += stream.flush()
+
+    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
+    assert "".join(texts) == "Cut off mid ["
+    if terminal is not None:
+        assert sent[-1].type == ending
+    assert [event.sequence_number for event in sent] == list(range(len(sent)))
 
 
 def test_a_stream_flushes_held_text_when_the_text_ends() -> None:

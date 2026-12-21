@@ -1713,3 +1713,28 @@ def test_a_passage_a_guardrail_withheld_is_never_cited(
     part = _answer_part(response.json()["output"])
     assert part["text"] == _ANSWER
     assert part["annotations"] == []
+
+
+def test_text_held_as_a_possible_marker_reaches_the_client_when_the_stream_fails(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    async def cut_off() -> AsyncIterator[Any]:
+        async for event in _streamed_answer("Refunds take 30 days [1", "]. Then ["):
+            if event.type == "response.output_text.done":
+                raise RuntimeError("provider dropped the stream")
+            yield event
+
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted([_streamed_call({"query": _QUERY}), cut_off()]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, stream=True), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    payloads = _sse_payloads(response.text)
+    deltas = "".join(p["delta"] for p in payloads if p.get("type") == "response.output_text.delta")
+    assert deltas == "Refunds take 30 days. Then ["
+    assert [p["annotation"]["index"] for p in payloads if p.get("type") == "response.output_text.annotation.added"] == [
+        len("Refunds take 30 days")
+    ]
+    assert "event: error" in response.text

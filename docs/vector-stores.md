@@ -1083,15 +1083,18 @@ where the citation goes in the text the client receives, counted in characters
 (Unicode code points). A marker naming passages of one file gives one annotation
 for that file. Only a marker whose every number names a passage the model was
 shown in this request counts; any other bracketed number, such as `[2024]`,
-stays in the text, and so does one written straight after a letter or digit
-(`rows[1]`, as in code) or opening a Markdown link (`[1](https://...)`). A passage a guardrail withheld from the model is never cited.
+stays in the text, and so does one inside code (inline backticks or a fenced
+block), one written straight after a letter or digit (`rows[1]`), or one opening
+a Markdown link (`[1](https://...)`). A marker the model copies from a passage's
+own text counts like one it wrote, when its number names a shown passage. A passage a guardrail withheld from the model is never cited.
 So only the files the answer cites are annotated, and a model that writes no
 markers gets none. Annotations the provider added are kept, their positions
 moved to match the text. A stream holds back the end of a text delta that could
 still become a marker until the next delta settles it, so no marker reaches the
 client, and sends each citation as `response.output_text.annotation.added` after
 the delta it lands in; the finished part, item and response carry the same text
-and annotations.
+and annotations. Text still held when the stream ends or fails is sent before
+the end.
 
 **Billing.** A call embeds the query at most once per embedding model and
 requested dimensions among the stores it searches (a call whose stores are all

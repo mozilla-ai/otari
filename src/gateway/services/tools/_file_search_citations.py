@@ -4,8 +4,9 @@ The model is asked to write a passage's number in square brackets, ``[3]``, righ
 took from it. A marker whose every number names a passage this request showed the model is taken
 out of the text, with the spaces before it, and becomes one ``file_citation`` annotation per cited
 file at the place it stood, as OpenAI's own file search returns them: clean text, and an ``index``
-saying where a citation goes. Any other bracketed number is the answer's own text and stays. A
-model that writes no marker gets no annotation. An ``index`` counts characters (code points) of
+saying where a citation goes. Any other bracketed number is the answer's own text and stays, and
+so is any inside code: between backtick runs of one length, which covers inline code and fences.
+A model that writes no marker gets no annotation. An ``index`` counts characters (code points) of
 the text the client receives; an annotation the provider added has its positions moved to match.
 """
 
@@ -28,8 +29,10 @@ if TYPE_CHECKING:
 
 # Not straight after a letter or digit (``x[1]`` is code) and not opening a Markdown link (``[1](url)``).
 _MARKER = re.compile(r"[ \t]*(?<!\w)\[(\d{1,6}(?:[ \t]*,[ \t]*\d{1,6})*)\](?!\()")
-# The end of streamed text that may still become a marker, or one whose next character is not known yet.
-_OPEN_TAIL = re.compile(r"[ \t]*(?:\[[\d, \t]*\]?)?\Z")
+# The end of streamed text that may still become a marker, or one whose next character is not known yet,
+# or a backtick run that may grow.
+_OPEN_TAIL = re.compile(r"(?:`+|[ \t]*(?:\[[\d, \t]*\]?)?)\Z")
+_BACKTICKS = re.compile(r"`+")
 # Longer than any marker worth waiting for: past it, the held text is sent as it is.
 _HOLD_MAX_CHARS = 64
 _POSITION_FIELDS = ("index", "start_index", "end_index")
@@ -80,6 +83,8 @@ class _PartCitations:
         self._raw_settled = 0
         # Where markers were taken out, in positions of the text as the model wrote it.
         self._removed: list[tuple[int, int]] = []
+        # The backtick run that opened the code the text is in, if it is in code.
+        self._code: str | None = None
         self.text = ""
         self.annotations: list[Any] = []
 
@@ -91,6 +96,10 @@ class _PartCitations:
             held = 0
         self._pending = pending[len(pending) - held :]
         return self._settle(pending[: len(pending) - held])
+
+    @property
+    def holding(self) -> bool:
+        return bool(self._pending)
 
     def finish(self) -> tuple[str, list[AnnotationFileCitation]]:
         """Whatever was held back, settled: the text has ended."""
@@ -108,7 +117,12 @@ class _PartCitations:
         made: list[AnnotationFileCitation] = []
         clean = len(self.text)
         position = 0
+        scanned = 0
         for match in _MARKER.finditer(raw):
+            self._code = _code_after(self._code, raw[scanned : match.start()])
+            scanned = match.start()
+            if self._code is not None:
+                continue
             files = self._citations.files_for(int(number) for number in match.group(1).split(","))
             if files is None:
                 continue
@@ -120,6 +134,7 @@ class _PartCitations:
             )
             self._removed.append((self._raw_settled + match.start(), self._raw_settled + match.end()))
             position = match.end()
+        self._code = _code_after(self._code, raw[scanned:])
         pieces.append(raw[position:])
         text = "".join(pieces)
         self._raw_settled += len(raw)
@@ -129,6 +144,16 @@ class _PartCitations:
 
     def _clean_position(self, raw: int) -> int:
         return raw - sum(min(raw, end) - start for start, end in self._removed if start < raw)
+
+
+def _code_after(code: str | None, text: str) -> str | None:
+    """Whether ``text`` leaves the answer in code: a backtick run opens code and the same run closes it."""
+    for run in _BACKTICKS.finditer(text):
+        if code is None:
+            code = run.group()
+        elif run.group() == code:
+            code = None
+    return code
 
 
 def _with_positions(annotation: Any, moved: Any) -> Any:
@@ -199,6 +224,8 @@ class CitedResponsesStream:
         self._citations = citations
         # A part that began before any passage was shown is passed through as it is.
         self._parts: dict[tuple[str, int], _PartCitations | None] = {}
+        # Each part's last text event, which a delta made of its held text is addressed like.
+        self._addressed: dict[tuple[str, int], Any] = {}
         self._sequence = 0
 
     def events(self, event: Any) -> list[Any]:
@@ -215,13 +242,26 @@ class CitedResponsesStream:
         elif kind == "response.output_item.done":
             out = [self._item_done(event)]
         elif kind in _TERMINAL_EVENTS:
-            out = [self._terminal(event)]
+            out = [*self._held(), self._terminal(event)]
         else:
             out = [event]
         return [self._numbered(item) for item in out]
 
+    def flush(self) -> list[Any]:
+        """The text every part still holds, for a stream that ended or failed before its text was done."""
+        return [self._numbered(item) for item in self._held()]
+
+    def _held(self) -> list[Any]:
+        out: list[Any] = []
+        for key, part in self._parts.items():
+            if part is not None and part.holding:
+                text, made = part.finish()
+                out.extend(self._sent(self._addressed[key], part, text, made))
+        return out
+
     def _part(self, event: Any) -> _PartCitations | None:
         key = (str(getattr(event, "item_id", "")), int(getattr(event, "content_index", 0) or 0))
+        self._addressed[key] = event
         if key not in self._parts:
             self._parts[key] = _PartCitations(self._citations) if self._citations.any() else None
         return self._parts[key]

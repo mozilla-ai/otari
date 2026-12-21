@@ -865,10 +865,19 @@ async def responses_tool_loop_stream(
         )
     ) as inner:
         citations = _file_search_citations(pool)
-        cited = CitedResponsesStream(citations) if citations is not None else None
-        async for event in inner:
-            if cited is None:
+        if citations is None:
+            async for event in inner:
                 yield event
-                continue
-            for shown in cited.events(event):
+            return
+        cited = CitedResponsesStream(citations)
+        try:
+            async for event in inner:
+                for shown in cited.events(event):
+                    yield shown
+        except Exception:
+            # Text held back as a possible marker was written by the model; the client gets it before the error.
+            for shown in cited.flush():
                 yield shown
+            raise
+        for shown in cited.flush():
+            yield shown
