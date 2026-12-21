@@ -18,7 +18,7 @@ export interface FailureFacts {
   model?: string | null
   /** The client ended the stream: nothing failed. */
   isCancelled: boolean
-  incompleteRetry?: boolean
+  retryOutcome?: "unknown" | "cancelled"
   /** Another candidate of the same request answered, and what that cost. */
   answer?: { provider: string | null; cost: number | null }
   /** What this attempt cost, where the usage row was read. */
@@ -147,14 +147,20 @@ export function classifyFailure(
   hasMessage: boolean,
 ): Failure {
   const failure = classify(facts, hasMessage)
-  if (facts.incompleteRetry)
+  if (facts.retryOutcome)
     return {
       ...failure,
       short: "Retry",
-      title: "Retry outcome unknown",
+      title:
+        facts.retryOutcome === "cancelled"
+          ? "Retry cancelled"
+          : "Retry outcome unknown",
       tone: "warning",
       origin: failure.source,
-      copy: "This attempt failed. Routing tried another candidate, but the trace does not show how the request ended.",
+      copy:
+        facts.retryOutcome === "cancelled"
+          ? "This attempt failed. The client disconnected while Otari tried another candidate."
+          : "This attempt failed. Routing tried another candidate, but the trace does not show how the request ended.",
       next: null,
       charge: null,
       action: null,

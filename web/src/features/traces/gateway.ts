@@ -183,7 +183,7 @@ function guardrailEvent(
 }
 
 export type LaterCalls = {
-  terminalFailure: boolean
+  terminalOutcome: "error" | "cancelled" | undefined
   // The first later call of the request that answered.
   answer: TraceSpan | undefined
   // The first later call of the request, whatever its outcome.
@@ -209,7 +209,7 @@ export function laterCalls(
       answer: undefined,
       next: undefined,
       last: false,
-      terminalFailure: false,
+      terminalOutcome: undefined,
     }
   const own = spans.indexOf(span)
   const later = spans
@@ -229,10 +229,14 @@ export function laterCalls(
         a.index - b.index,
     )
     .map(({ other }) => other)
+  const terminal = later.findLast(
+    (other) =>
+      !other.recovered &&
+      (other.outcome === "cancelled" || other.outcome === "error"),
+  )?.outcome
   return {
-    terminalFailure: later.some(
-      (other) => other.outcome === "error" && !other.recovered,
-    ),
+    terminalOutcome:
+      terminal === "cancelled" || terminal === "error" ? terminal : undefined,
     answer: later.find((other) => other.outcome === "ok"),
     next: later[0],
     // A recovered next call is not the request's end, even when the call routing
@@ -253,8 +257,8 @@ export function failureFactsOf(
   const later = span.recovered ? laterCalls(span, spans) : undefined
   const answer = later?.answer
   return {
-    ...(later && !answer && !later.terminalFailure
-      ? { incompleteRetry: true }
+    ...(later && !answer && later.terminalOutcome !== "error"
+      ? { retryOutcome: later.terminalOutcome ?? "unknown" }
       : {}),
     statusCode: statusOf(span.error_class),
     errorCode: span.error_code ?? null,

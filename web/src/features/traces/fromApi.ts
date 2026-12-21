@@ -113,8 +113,8 @@ function spanLevel(
   if (span.outcome === "blocked") return "WARNING"
   if (span.outcome !== "error") return "DEFAULT"
   if (!span.recovered) return "ERROR"
-  const { answer, terminalFailure } = laterCalls(span, siblings)
-  return terminalFailure && !answer ? "ERROR" : "WARNING"
+  const { answer, terminalOutcome } = laterCalls(span, siblings)
+  return terminalOutcome === "error" && !answer ? "ERROR" : "WARNING"
 }
 
 function returnedError(span: TraceSpan): boolean {
@@ -164,9 +164,11 @@ function spanStatus(
   }
   const error = failureLabel(span.error_class)
   if (!span.recovered) return error
-  const { answer, terminalFailure } = laterCalls(span, siblings)
+  const { answer, terminalOutcome } = laterCalls(span, siblings)
   if (answer) return `${error}, recovered by a fallback`
-  return terminalFailure
+  if (terminalOutcome === "cancelled")
+    return `${error}, the client disconnected during the retry`
+  return terminalOutcome === "error"
     ? `${error}, the fallback also failed`
     : `${error}, routing tried the next candidate`
 }

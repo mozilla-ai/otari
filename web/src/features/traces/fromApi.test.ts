@@ -237,7 +237,27 @@ describe("toTrace", () => {
     it("leaves a missing successor unresolved", () => {
       const row = read([failedAttempt("a", 1, true)], "a")
       expect(row?.chip).toEqual({ label: "Retry", tone: "warning" })
-      expect(row?.failure?.incompleteRetry).toBe(true)
+      expect(row?.failure?.retryOutcome).toBe("unknown")
+    })
+
+    it("distinguishes a cancelled retry from a missing successor", () => {
+      const spans = [
+        failedAttempt("a", 1, true),
+        failedAttempt("b", 2, true),
+        attempt("c", 3, { outcome: "cancelled" }),
+      ]
+      for (const id of ["a", "b"]) {
+        const row = read(spans, id)
+        expect(row?.failure).toMatchObject({
+          retryOutcome: "cancelled",
+          isCancelled: false,
+        })
+        expect(row?.statusMessage).toContain(
+          "client disconnected during the retry",
+        )
+        expect(row?.chip?.tone).toBe("warning")
+      }
+      expect(read(spans, "c")?.chip?.label).toBe("Disconnected")
     })
 
     it("does not hide a failed turn behind an answered fallback", () => {

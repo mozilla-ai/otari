@@ -56,6 +56,22 @@ describe("Agent prompts", () => {
     )
     expect(prompt).not.toMatch(/private|\$|0\.009|0\.001/)
   })
+  it("reports a recorded disconnect after an unsuccessful attempt", () => {
+    const text = errorPrompt(
+      {
+        ...facts,
+        statusCode: 503,
+        answer: undefined,
+        retryOutcome: "cancelled",
+      },
+      null,
+    )
+    expect(text).toContain(
+      "The client disconnected while Otari tried another candidate.",
+    )
+    expect(text).toContain("Check the client timeout")
+    expect(text).not.toMatch(/unknown|does not show|before sending/)
+  })
   it("omits the answering price after a context error", () => {
     const text = errorPrompt(
       { ...facts, errorCode: "context_length_exceeded" },
