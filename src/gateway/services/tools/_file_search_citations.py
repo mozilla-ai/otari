@@ -74,6 +74,13 @@ class FileSearchCitations:
         return list(files.values()) or None
 
 
+@dataclass(frozen=True)
+class _Found:
+    start: int
+    end: int
+    numbers: str
+
+
 class _PartCitations:
     """One ``output_text`` part's text as it arrives, its markers taken out and their citations made."""
 
@@ -85,6 +92,8 @@ class _PartCitations:
         self._removed: list[tuple[int, int]] = []
         # The backtick run that opened the code the text is in, if it is in code.
         self._code: str | None = None
+        # The last character settled, which decides whether a marker starting the next text follows a word.
+        self._before = ""
         self.text = ""
         self.annotations: list[Any] = []
 
@@ -118,26 +127,30 @@ class _PartCitations:
         clean = len(self.text)
         position = 0
         scanned = 0
-        for match in _MARKER.finditer(raw):
-            self._code = _code_after(self._code, raw[scanned : match.start()])
-            scanned = match.start()
+        # The search starts past ``self._before``, which the marker's look back still reads.
+        seen = self._before + raw
+        for found in _MARKER.finditer(seen, len(self._before)):
+            match = _Found(found.start() - len(self._before), found.end() - len(self._before), found.group(1))
+            self._code = _code_after(self._code, raw[scanned : match.start])
+            scanned = match.start
             if self._code is not None:
                 continue
-            files = self._citations.files_for(int(number) for number in match.group(1).split(","))
+            files = self._citations.files_for(int(number) for number in match.numbers.split(","))
             if files is None:
                 continue
-            pieces.append(raw[position : match.start()])
-            clean += match.start() - position
+            pieces.append(raw[position : match.start])
+            clean += match.start - position
             made.extend(
                 AnnotationFileCitation(type="file_citation", file_id=file.file_id, filename=file.filename, index=clean)
                 for file in files
             )
-            self._removed.append((self._raw_settled + match.start(), self._raw_settled + match.end()))
-            position = match.end()
+            self._removed.append((self._raw_settled + match.start, self._raw_settled + match.end))
+            position = match.end
         self._code = _code_after(self._code, raw[scanned:])
         pieces.append(raw[position:])
         text = "".join(pieces)
         self._raw_settled += len(raw)
+        self._before = raw[-1:] or self._before
         self.text += text
         self.annotations.extend(made)
         return text, made
@@ -238,9 +251,9 @@ class CitedResponsesStream:
         elif kind == "response.output_text.done":
             out = self._text_done(event)
         elif kind == "response.content_part.done":
-            out = [self._part_done(event)]
+            out = [*self._held(), self._part_done(event)]
         elif kind == "response.output_item.done":
-            out = [self._item_done(event)]
+            out = [*self._held(), self._item_done(event)]
         elif kind in _TERMINAL_EVENTS:
             out = [*self._held(), self._terminal(event)]
         else:

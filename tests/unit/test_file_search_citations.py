@@ -275,6 +275,30 @@ def test_a_stream_keeps_a_markdown_link_split_after_its_bracket() -> None:
     assert _dumped(added.annotation)["index"] == len("See [1](https://example.com) and")
 
 
+def test_a_stream_keeps_an_index_split_from_its_name() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+
+    sent = _run(stream, [_delta("x = arr"), _delta("["), _delta("1"), _delta("]"), _delta(" + 2")]) + stream.flush()
+
+    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
+    assert "".join(texts) == "x = arr[1] + 2"
+    assert not [event for event in sent if event.type == "response.output_text.annotation.added"]
+
+
+def test_held_text_is_sent_as_a_delta_even_without_a_text_done_event() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    tail = [event for event in _stream_tail("Ends [") if event.type != "response.output_text.done"]
+
+    sent = _run(stream, [_delta("Ends [")] + tail)
+
+    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
+    assert "".join(texts) == "Ends ["
+    kinds = [event.type for event in sent]
+    assert kinds.index("response.content_part.done") > max(
+        index for index, kind in enumerate(kinds) if kind == "response.output_text.delta"
+    )
+
+
 def test_a_stream_reads_a_code_fence_split_across_deltas() -> None:
     stream = CitedResponsesStream(_citations((1, "file-a")))
 
