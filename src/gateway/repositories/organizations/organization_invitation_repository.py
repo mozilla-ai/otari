@@ -74,6 +74,30 @@ def _in_organization(invitation_id: uuid.UUID, organization_id: uuid.UUID) -> tu
     return (OrganizationInvitation.id == invitation_id, OrganizationInvitation.organization_id == organization_id)
 
 
+def _stored_email_or_raise(email: str) -> str:
+    stored = stored_address(email)
+    if stored is None:
+        msg = "An invitation needs an email address that can be stored."
+        raise ValueError(msg)
+    return stored
+
+
+def _invitation_row(email: str, new: NewInvitation) -> OrganizationInvitation:
+    return OrganizationInvitation(
+        created_at=new.created_at,
+        email=email,
+        expires_at=new.expires_at,
+        invited_by_user_id=new.invited_by_user_id,
+        last_send_requested_at=new.created_at,
+        next_send_at=new.next_send_at,
+        organization_id=new.organization_id,
+        role=new.role,
+        send_count=1,
+        token_hash=new.token_hash,
+        workspace_assignments=list(new.workspace_assignments),
+    )
+
+
 class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Never, Never]):
     """Every address is stored and matched in its normalized form."""
 
@@ -81,23 +105,7 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         super().__init__(db, OrganizationInvitation)
 
     async def add(self, new: NewInvitation) -> OrganizationInvitation | None:
-        email = stored_address(new.email)
-        if email is None:
-            msg = "An invitation needs an email address that can be stored."
-            raise ValueError(msg)
-        invitation = OrganizationInvitation(
-            created_at=new.created_at,
-            email=email,
-            expires_at=new.expires_at,
-            invited_by_user_id=new.invited_by_user_id,
-            last_send_requested_at=new.created_at,
-            next_send_at=new.next_send_at,
-            organization_id=new.organization_id,
-            role=new.role,
-            send_count=1,
-            token_hash=new.token_hash,
-            workspace_assignments=list(new.workspace_assignments),
-        )
+        invitation = _invitation_row(_stored_email_or_raise(new.email), new)
         rows = await insert_ignoring_duplicates(
             self.db,
             [invitation],
@@ -113,30 +121,9 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         """
         if not news:
             return []
-        validated: list[tuple[str, NewInvitation]] = []
-        for new in news:
-            email = stored_address(new.email)
-            if email is None:
-                msg = "An invitation needs an email address that can be stored."
-                raise ValueError(msg)
-            validated.append((email, new))
+        validated = [(_stored_email_or_raise(new.email), new) for new in news]
         validated.sort(key=lambda item: item[0])
-        invitations = [
-            OrganizationInvitation(
-                created_at=new.created_at,
-                email=email,
-                expires_at=new.expires_at,
-                invited_by_user_id=new.invited_by_user_id,
-                last_send_requested_at=new.created_at,
-                next_send_at=new.next_send_at,
-                organization_id=new.organization_id,
-                role=new.role,
-                send_count=1,
-                token_hash=new.token_hash,
-                workspace_assignments=list(new.workspace_assignments),
-            )
-            for email, new in validated
-        ]
+        invitations = [_invitation_row(email, new) for email, new in validated]
         return await insert_ignoring_duplicates(
             self.db,
             invitations,
