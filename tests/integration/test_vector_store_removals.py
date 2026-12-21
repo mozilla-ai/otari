@@ -518,16 +518,17 @@ def test_an_unexpected_failure_is_retried_with_growing_waits_and_given_up_after_
         raise RuntimeError("a kind of failure nobody expected")
 
     monkeypatch.setattr(_removals_module, "and_", broken)
-    assert run_removals(client, fake_db) == 1
+    start = datetime.now(UTC)
+    assert run_removals(client, fake_db, since=start) == 1
     (leftover,) = _leftovers(test_db)
     assert (leftover.last_error, leftover.failures) == ("unexpected", 1)
-    assert run_removals(client, fake_db, later=timedelta(seconds=59)) == 0
-    assert run_removals(client, fake_db, later=timedelta(minutes=1)) == 1
+    assert run_removals(client, fake_db, since=start, later=timedelta(seconds=59)) == 0
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=1)) == 1
     (leftover,) = _leftovers(test_db)
     assert leftover.failures == 2
-    assert run_removals(client, fake_db, later=timedelta(minutes=4)) == 0
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=4)) == 0
 
-    run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
+    run_removals(client, fake_db, since=start, later=GIVE_UP_AFTER + timedelta(minutes=1))
     assert _leftovers(test_db) == []
     (record,) = _given_up(test_db)
     assert record.reason == "unreachable"

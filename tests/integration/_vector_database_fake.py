@@ -316,12 +316,13 @@ class FakeDatabases:
         )
 
 
-def run_removals(client: Any, databases: Any, *, later: timedelta = timedelta(0)) -> int:
-    """Work through every removal due ``later`` from now, as the ingestion workers do; how many records were worked."""
+def run_removals(client: Any, databases: Any, *, later: timedelta = timedelta(0), since: datetime | None = None) -> int:
+    """Work through every removal due ``later`` from ``since`` (now by default), as the ingestion workers do; how many
+    records were worked."""
     from gateway.core.unit_of_work import create_unit_of_work  # noqa: PLC0415
     from gateway.services.vector_stores import VectorStoreRemovals  # noqa: PLC0415
 
-    at = datetime.now(UTC) + later
+    at = (since or datetime.now(UTC)) + later
     removals = VectorStoreRemovals(
         units=create_unit_of_work, databases=databases, config=client.app.state.config, clock=lambda: at
     )
