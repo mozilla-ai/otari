@@ -83,6 +83,7 @@ const SORT_COLUMNS: Record<TraceSortKey, string> = {
   errors: "levels",
   latency: "latency",
   tokens: "tokens",
+  spans: "spans",
   cost: "cost",
 }
 const isSortKey = (value: string): value is TraceSortKey =>
