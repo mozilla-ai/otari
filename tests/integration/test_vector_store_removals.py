@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import create_engine, delete, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -27,6 +28,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.files import FileObject
 from gateway.models.vector_stores import (
     ForgottenVectorStore,
+    VectorDatabaseConnection,
     VectorStoreFile,
     VectorStoreJob,
     VectorStoreLeftover,
@@ -334,7 +336,7 @@ def test_of_two_workers_taking_one_removal_one_wins_and_a_stalled_one_records_no
 
     async def finish(leftover_id: uuid.UUID, attempt: int) -> bool:
         async with create_unit_of_work() as uow, uow:
-            return await VectorStoreRepositories.on(uow).leftovers.finish(leftover_id, attempt)
+            return await VectorStoreRepositories.on(uow).leftovers.finish(leftover_id, attempt) is not None
 
     async def settle(leftover_id: uuid.UUID, attempt: int) -> bool:
         async with create_unit_of_work() as uow, uow:
@@ -608,3 +610,183 @@ def test_an_outcome_that_cannot_be_recorded_still_waits_longer_each_time(
     assert leftover.failures == 2
     assert run_removals(client, fake_db, later=timedelta(minutes=5)) == 0
     assert run_removals(client, fake_db, later=timedelta(minutes=7)) == 1
+
+
+def _keep_and_drop_the_connection(test_db: Session, workspace_id: str) -> uuid.UUID:
+    """What a connection delete commits, done from another session while a worker is mid-removal."""
+    connection = test_db.execute(
+        select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+    ).scalar_one()
+    kept = VectorStoreRemovalDatabase(
+        workspace_id=connection.workspace_id,
+        connection_id=connection.id,
+        provider=connection.provider,
+        api_base=connection.api_base,
+        encrypted_api_key=connection.encrypted_api_key,
+    )
+    test_db.add(kept)
+    test_db.flush()
+    test_db.execute(
+        update(VectorStoreLeftover)
+        .where(VectorStoreLeftover.connection_id == connection.id)
+        .values(kept_database_id=kept.id)
+    )
+    test_db.delete(connection)
+    test_db.commit()
+    return kept.id
+
+
+def _one_pass_store_removal(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    test_db: Session,
+    fake_db: FakeDatabases,
+) -> str:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # Finished by its first delete, so the pass that saw the connection is the one that finishes it.
+    test_db.execute(update(VectorStoreLeftover).values(late_writes_until=None))
+    test_db.commit()
+    return store_id
+
+
+def test_a_copy_kept_while_a_worker_deletes_is_erased_when_it_finishes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_id = _one_pass_store_removal(client, master_key_header, api_key_header, workspace_id, test_db, fake_db)
+    original = _removals_module.VectorStoreRemovals._delete
+
+    async def connection_deleted_meanwhile(self: Any, database: Any, claims: Any) -> str | None:
+        _keep_and_drop_the_connection(test_db, workspace_id)
+        return await original(self, database, claims)
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", connection_deleted_meanwhile)
+    assert run_removals(client, fake_db) == 1
+    assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    assert _leftovers(test_db) == []
+    assert _kept(test_db) == []
+
+
+def test_a_removal_whose_connection_went_after_its_claim_uses_the_kept_copy(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_id = _one_pass_store_removal(client, master_key_header, api_key_header, workspace_id, test_db, fake_db)
+    original = _removals_module.VectorStoreRemovals._database
+
+    async def connection_deleted_first(self: Any, repos: Any, claimed: Any) -> Any:
+        _keep_and_drop_the_connection(test_db, workspace_id)
+        return await original(self, repos, claimed)
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_database", connection_deleted_first)
+    opened = len(fake_db.state.opened)
+    assert run_removals(client, fake_db) == 1
+    assert [database.api_base for database in fake_db.state.opened[opened:]] == ["https://1.1.1.1:6333"]
+    assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    assert _given_up(test_db) == []
+    assert _kept(test_db) == []
+
+
+def test_a_kept_copy_no_removal_names_is_erased_by_the_next_sweep(
+    client: TestClient, fake_db: FakeDatabases, test_db: Session, workspace_id: str
+) -> None:
+    test_db.add(
+        VectorStoreRemovalDatabase(
+            workspace_id=uuid.UUID(workspace_id),
+            connection_id=uuid.uuid4(),
+            provider="qdrant",
+            api_base="https://1.1.1.1:6333",
+            encrypted_api_key="encrypted",
+        )
+    )
+    test_db.commit()
+    assert run_removals(client, fake_db) == 0
+    assert _kept(test_db) == []
+
+
+def test_a_failure_of_one_removal_alone_does_not_hold_back_the_others_on_its_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    failing, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    healthy, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    for store_id in (failing, healthy):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    test_db.execute(
+        update(VectorStoreLeftover)
+        .where(VectorStoreLeftover.vector_store_id == failing)
+        .values(run_after=datetime.now(UTC) - timedelta(minutes=5))
+    )
+    test_db.commit()
+    original = _removals_module.VectorStoreRemovals._delete
+
+    async def one_store_refused(self: Any, database: Any, claims: Any) -> str | None:
+        if claims[0].store_id == failing:
+            return "invalid_settings"
+        return await original(self, database, claims)
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", one_store_refused)
+    assert run_removals(client, fake_db) == 2
+    assert f"otari_{healthy}_v1" not in fake_db.state.collections
+    (held,) = [row for row in _leftovers(test_db) if row.vector_store_id == healthy]
+    assert held.deleted_once and held.failures == 0
+
+
+def test_a_worker_never_waits_on_a_removal_another_transaction_holds(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    postgres_url: str,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    first, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    second, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    for store_id in (first, second):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    fake_db.state.unreachable = True
+
+    engine = create_engine(postgres_url)
+    holder = engine.connect()
+    holding = holder.begin()
+    try:
+        holder.execute(
+            select(VectorStoreLeftover.id).where(VectorStoreLeftover.vector_store_id == second).with_for_update()
+        )
+        done = threading.Event()
+        worked: list[int] = []
+
+        def work() -> None:
+            worked.append(run_removals(client, fake_db))
+            done.set()
+
+        threading.Thread(target=work, daemon=True).start()
+        finished_in_time = done.wait(timeout=20)
+    finally:
+        holding.rollback()
+        holder.close()
+        engine.dispose()
+    assert finished_in_time
+    assert worked == [1]

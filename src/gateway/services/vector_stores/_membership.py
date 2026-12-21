@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from gateway.models.tenancy import OrganizationMember, WorkspaceMember
 from gateway.repositories.vector_stores import VectorStoreRepositories
@@ -7,10 +7,18 @@ from gateway.services.vector_stores._removals import keep_for_removals
 
 
 class VectorStoreMembershipListener:
-    """A workspace's connection goes with it by cascade, so what its waiting removals need is kept first."""
+    """A workspace's connection goes with it by cascade, so what its waiting removals need is kept first.
 
-    def __init__(self, repositories: VectorStoreRepositories) -> None:
+    ``organization_workspaces`` gives every workspace of the deleted one's organization, itself included.
+    """
+
+    def __init__(
+        self,
+        repositories: VectorStoreRepositories,
+        organization_workspaces: Callable[[uuid.UUID], Awaitable[Sequence[uuid.UUID]]],
+    ) -> None:
         self._repos = repositories
+        self._organization_workspaces = organization_workspaces
 
     async def member_joined(self, member: WorkspaceMember) -> None: ...
 
@@ -23,8 +31,10 @@ class VectorStoreMembershipListener:
     ) -> None: ...
 
     async def workspace_deleted(self, workspace_id: uuid.UUID, member_ids: Sequence[uuid.UUID]) -> None:
-        # A store still there refuses the delete. One being deleted now is waited for, so its removal is seen.
-        if await self._repos.stores.lock_in_workspace(workspace_id):
+        # A store still there refuses the delete. One being deleted now is waited for, so its removal is seen. The
+        # whole organization's, in one id order, since deleting it calls this once per workspace.
+        stores = await self._repos.stores.lock_in_workspaces(await self._organization_workspaces(workspace_id))
+        if any(owner == workspace_id for _, owner in stores):
             return
         connection = await self._repos.connections.for_workspace_locked(workspace_id)
         if connection is not None:

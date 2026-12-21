@@ -1,3 +1,5 @@
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Annotated
 
@@ -63,12 +65,22 @@ def get_user_access(uow: UnitOfWorkDep) -> UserAccess:
     return UserAccess(OrganizationRepositories.on(uow))
 
 
+def _organization_workspaces(uow: UnitOfWork) -> Callable[[uuid.UUID], Awaitable[Sequence[uuid.UUID]]]:
+    workspaces = WorkspaceRepository(uow)
+
+    async def of(workspace_id: uuid.UUID) -> Sequence[uuid.UUID]:
+        (workspace,) = await workspaces.get_by_ids([workspace_id])
+        return await workspaces.get_ids_by_organization(workspace.organization_id)
+
+    return of
+
+
 def get_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
     return MembershipListeners(
         BudgetMembershipListener(BudgetRepositories.on(uow)),
         ApiKeyMembershipListener(ApiKeyRepositories.on(uow)),
         TraceMembershipListener(TracesRepositories.on(uow)),
-        VectorStoreMembershipListener(VectorStoreRepositories.on(uow)),
+        VectorStoreMembershipListener(VectorStoreRepositories.on(uow), _organization_workspaces(uow)),
         McpGrantMembershipListener(
             uow,
             OrganizationReach(

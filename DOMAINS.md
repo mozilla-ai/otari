@@ -197,7 +197,12 @@ collections to delete; the ingestion workers delete them from the tenant's
 database, twice to catch a write that lands late, retry with backoff, and after
 a day list the removal with the forgotten stores. The files domain tells this
 one of files it stops serving through `FileRemovalListener`, inside its own Unit
-of Work, and each attachment of them is removed the same way. A workspace manager may instead forget a store whose
+of Work, and each attachment of them is removed the same way. Deleting or
+re-pointing a connection, or deleting its workspace (seen through the
+organizations domain's `MembershipListener`), copies its address and encrypted
+key to `vector_store_removal_databases`, also without foreign keys, for the
+removals still waiting on it; only the workers read it, and the last of those
+removals erases it. A workspace manager may instead forget a store whose
 database is gone, which removes its rows without reaching the database and keeps
 a record, with no foreign keys, of the collections it leaves behind. A store is
 private to the user who created it unless that user shares it with the

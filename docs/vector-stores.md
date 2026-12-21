@@ -78,9 +78,13 @@ it was, nothing in the API or the dashboard can read or use it, and it is erased
 as soon as the last of those removals is done or given up. With nothing
 waiting, the delete erases everything at once.
 
-Pointing a connection at another `api_base` works the same way: removals
-already waiting go to the database it left, with its old key, and nothing is
-deleted on the new one.
+Pointing a connection at another `api_base` works the same way: for up to a
+day, Otari still contacts the old address with the old key to remove deleted
+stores' data there, and deletes nothing on the new one.
+
+Erasing the account that owned the workspace blanks a kept key at once, as it
+does the workspace's live keys. The removals waiting on it then fail, and are
+given up and listed with the forgotten stores a day after they were made.
 
 ### The deployment's database
 

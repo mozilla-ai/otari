@@ -9,7 +9,7 @@ and listed.
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from any_vector import AnyVectorError, Capability, NotFoundError, and_, in_
@@ -61,6 +61,8 @@ _DATABASE_CHANGED = "database_changed"
 _UNCONFIGURED = "unconfigured"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
+# Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
+_DATABASE_WIDE = frozenset({"timeout", "network", "authentication", "invalid_header", _UNCONFIGURED, _DATABASE_CHANGED})
 
 
 REMOVALS = Counter(
@@ -290,6 +292,8 @@ class VectorStoreRemovals:
         now = self._clock()
         async with self._tx() as repos:
             if not await repos.leftovers.any_due(now):
+                # A copy can lose its last record to a race the finish cannot see; none outlives a sweep.
+                await repos.leftovers.erase_orphaned()
                 return False
         async with self._tx() as repos:
             rows = await repos.leftovers.claim_due(
@@ -301,14 +305,16 @@ class VectorStoreRemovals:
         lead = claims[0]
         tag: str | None = None
         database: ResolvedDatabase | None = None
+        freed: set[uuid.UUID] = set()
         try:
             async with self._tx() as repos:
-                database = await self._database(repos, lead)
+                database, kept_id = await self._database(repos, lead)
+            lead = replace(lead, kept_database_id=kept_id)
         except _GiveUp as given_up:
             async with self._tx() as repos:
-                for claimed in claims:
-                    await self._give_up(repos, claimed, given_up.reason)
-                await repos.leftovers.erase_unused(_kept(claims))
+                for claimed in sorted(claims, key=_by_id):
+                    await self._give_up(repos, claimed, given_up.reason, freed=freed)
+                await repos.leftovers.erase_unused(freed)
             return True
         except _Unusable as unusable:
             tag = unusable.tag
@@ -319,26 +325,32 @@ class VectorStoreRemovals:
             tag = await self._delete(database, claims)
         try:
             async with self._tx() as repos:
-                for claimed in claims:
-                    await self._record(repos, claimed, tag, started=now)
-                if tag is not None:
-                    await self._hold_back_the_rest(repos, lead, claims)
-                await repos.leftovers.erase_unused(_kept(claims))
+                # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
+                for claimed in sorted(claims, key=_by_id):
+                    await self._record(repos, claimed, tag, started=now, freed=freed)
+                if tag in _DATABASE_WIDE:
+                    await self._hold_back_the_rest(repos, lead, claims, freed=freed)
+                await repos.leftovers.erase_unused(freed)
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
             logger.exception("Could not record the outcome of deleting what %s left", lead.what)
         return True
 
-    async def _database(self, repos: VectorStoreRepositories, claimed: _Claimed) -> ResolvedDatabase:
-        """The database the chunks are on, never another: a deployment database that is not the one recorded is
-        tried again later, as an unreachable one is.
+    async def _database(
+        self, repos: VectorStoreRepositories, claimed: _Claimed
+    ) -> tuple[ResolvedDatabase, uuid.UUID | None]:
+        """The database the chunks are on, never another, and the kept copy it came from, if any.
+
+        The copy is the one the record names now: a connection deleted since the claim left one. A deployment
+        database that is not the one recorded is tried again later, as an unreachable one is.
         """
-        if claimed.kept_database_id is not None:
-            kept = await repos.leftovers.kept_database(claimed.kept_database_id)
+        kept_id = await repos.leftovers.kept_database_of(claimed.id)
+        if kept_id is not None:
+            kept = await repos.leftovers.kept_database(kept_id)
             if kept is None:
                 raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
             try:
-                return kept_database(kept)
+                return kept_database(kept), kept_id
             except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 raise _Unusable(_UNCONFIGURED) from None
         if claimed.connection_id is None:
@@ -348,12 +360,12 @@ class VectorStoreRemovals:
                 raise _Unusable(_DATABASE_CHANGED) from None
             if claimed.operator_database not in (database.operator_identity, database.operator_address_identity):
                 raise _Unusable(_DATABASE_CHANGED)
-            return database
+            return database, None
         connection = await repos.connections.in_workspace(claimed.connection_id, claimed.workspace_id)
         if connection is None:
             raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
         try:
-            return tenant_database(connection, use_recorded_capabilities=True)
+            return tenant_database(connection, use_recorded_capabilities=True), None
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
             raise _Unusable(_UNCONFIGURED) from None
 
@@ -393,13 +405,19 @@ class VectorStoreRemovals:
         return None
 
     async def _record(
-        self, repos: VectorStoreRepositories, claimed: _Claimed, tag: str | None, *, started: datetime
+        self,
+        repos: VectorStoreRepositories,
+        claimed: _Claimed,
+        tag: str | None,
+        *,
+        started: datetime,
+        freed: set[uuid.UUID],
     ) -> None:
         now = self._clock()
         if tag is None:
             # A delete that started past the window found every late write already landed.
             if claimed.late_until is None or started >= claimed.late_until or claimed.deleted_once:
-                if await repos.leftovers.finish(claimed.id, claimed.attempt):
+                if await _finish(repos, claimed, freed):
                     REMOVALS.labels(outcome="deleted").inc()
                     logger.info("Deleted what %s left in its vector database", claimed.what)
                 return
@@ -410,7 +428,7 @@ class VectorStoreRemovals:
             )
             return
         if now - claimed.removed_at >= GIVE_UP_AFTER:
-            await self._give_up(repos, claimed, _reason_of(tag), last_error=tag)
+            await self._give_up(repos, claimed, _reason_of(tag), last_error=tag, freed=freed)
             return
         if await repos.leftovers.settle(
             claimed.id, claimed.attempt, {"last_error": tag[:64], "run_after": now + _wait(claimed.failures)}
@@ -424,7 +442,7 @@ class VectorStoreRemovals:
             )
 
     async def _hold_back_the_rest(
-        self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed]
+        self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed], *, freed: set[uuid.UUID]
     ) -> None:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
@@ -444,7 +462,9 @@ class VectorStoreRemovals:
             removed_before=now - GIVE_UP_AFTER,
             excluding=held,
         ):
-            await self._give_up(repos, _Claimed.of(row), _reason_of(row.last_error or ""), last_error=row.last_error)
+            await self._give_up(
+                repos, _Claimed.of(row), _reason_of(row.last_error or ""), last_error=row.last_error, freed=freed
+            )
 
     async def _give_up(
         self,
@@ -453,13 +473,24 @@ class VectorStoreRemovals:
         reason: RemovalGivenUp,
         *,
         last_error: str | None = None,
+        freed: set[uuid.UUID],
     ) -> None:
-        if await repos.leftovers.finish(claimed.id, claimed.attempt):
+        if await _finish(repos, claimed, freed):
             await _record_given_up(repos, claimed, reason, last_error)
 
 
-def _kept(claims: Sequence[_Claimed]) -> set[uuid.UUID]:
-    return {claimed.kept_database_id for claimed in claims if claimed.kept_database_id is not None}
+async def _finish(repos: VectorStoreRepositories, claimed: _Claimed, freed: set[uuid.UUID]) -> bool:
+    """Whether the claim still held the record; the copy it names now, not when claimed, joins ``freed``."""
+    finished = await repos.leftovers.finish(claimed.id, claimed.attempt)
+    if finished is None:
+        return False
+    if finished.kept_database_id is not None:
+        freed.add(finished.kept_database_id)
+    return True
+
+
+def _by_id(claimed: _Claimed) -> uuid.UUID:
+    return claimed.id
 
 
 def _reason_of(tag: str) -> RemovalGivenUp:
