@@ -43,10 +43,14 @@ from gateway.services.tool_format import openai_to_responses_tools
 from gateway.services.tool_usage import is_tool_error
 from gateway.services.tools import (
     MAX_USES_EXCEEDED_ERROR,
+    AdmittedFileSearch,
+    CitedResponsesStream,
     Dialect,
+    FileSearchCitations,
     NativeCall,
     Refusal,
     ToolUseBudget,
+    cite_response,
     is_capped_call,
     native_rendering,
     owning_backend,
@@ -781,6 +785,15 @@ def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:
 _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()
 
 
+def _file_search_citations(pool: ToolBackend) -> FileSearchCitations | None:
+    """The passages the request's file search showed the model, which the answer may cite; ``None`` without it."""
+    owner = owning_backend(pool, AdmittedFileSearch.TOOL_NAME)
+    if not owner.owns_tool(AdmittedFileSearch.TOOL_NAME):
+        return None
+    citations = getattr(owner, "citations", None)
+    return citations if isinstance(citations, FileSearchCitations) else None
+
+
 def _strategy_for(
     budget: ToolUseBudget | None,
     *,
@@ -806,7 +819,7 @@ async def responses_tool_loop(
     """Lock-in matters more here: call_ids and reasoning items in a Responses transcript cannot be
     replayed against another provider.
     """
-    return await run_tool_loop(
+    result = await run_tool_loop(
         strategy=_strategy_for(use_budget, native_tools=native_tools, native_capture=native_capture),
         native_capture=native_capture,
         completion_kwargs=completion_kwargs,
@@ -816,6 +829,9 @@ async def responses_tool_loop(
         round_gate=round_gate,
         use_budget=use_budget,
     )
+    if (citations := _file_search_citations(pool)) is not None:
+        cite_response(result, citations)
+    return result
 
 
 async def responses_tool_loop_stream(
@@ -848,5 +864,11 @@ async def responses_tool_loop_stream(
             native_capture=native_capture,
         )
     ) as inner:
+        citations = _file_search_citations(pool)
+        cited = CitedResponsesStream(citations) if citations is not None else None
         async for event in inner:
-            yield event
+            if cited is None:
+                yield event
+                continue
+            for shown in cited.events(event):
+                yield shown

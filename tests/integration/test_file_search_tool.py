@@ -27,12 +27,16 @@ from any_llm.types.responses import Response
 from fastapi.testclient import TestClient
 from openai.types.responses import (
     ResponseCompletedEvent,
+    ResponseContentPartAddedEvent,
+    ResponseContentPartDoneEvent,
     ResponseFunctionCallArgumentsDoneEvent,
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
     ResponseOutputText,
+    ResponseTextDeltaEvent,
+    ResponseTextDoneEvent,
     ResponseUsage,
 )
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
@@ -1600,3 +1604,112 @@ def test_a_reachable_store_listed_many_times_runs_here(
     assert response.status_code == 200, response.text
     assert [asked for asked, _query, _options in fake.asked] == [store_id]
     assert sent
+
+
+# ---------- Citations ----------
+
+_ANSWER = "Refunds are accepted within 30 days [1]. Keep the receipt [2]."
+_CLEAN_ANSWER = "Refunds are accepted within 30 days. Keep the receipt [2]."
+
+
+def _message(text: str) -> ResponseOutputMessage:
+    return ResponseOutputMessage(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        status="completed",
+        content=[ResponseOutputText(type="output_text", text=text, annotations=[])],
+    )
+
+
+def _streamed_answer(*deltas: str) -> AsyncIterator[Any]:
+    text = "".join(deltas)
+    started = _message("").model_copy(update={"status": "in_progress", "content": []})
+    common: dict[str, Any] = {"item_id": "msg_1", "output_index": 0, "content_index": 0}
+    events: list[Any] = [
+        ResponseOutputItemAddedEvent(
+            type="response.output_item.added", item=started, output_index=0, sequence_number=0
+        ),
+        ResponseContentPartAddedEvent(
+            type="response.content_part.added",
+            part=ResponseOutputText(type="output_text", text="", annotations=[]),
+            sequence_number=0,
+            **common,
+        ),
+        *(
+            ResponseTextDeltaEvent(
+                type="response.output_text.delta", delta=delta, logprobs=[], sequence_number=0, **common
+            )
+            for delta in deltas
+        ),
+        ResponseTextDoneEvent(type="response.output_text.done", text=text, logprobs=[], sequence_number=0, **common),
+        ResponseContentPartDoneEvent(
+            type="response.content_part.done",
+            part=ResponseOutputText(type="output_text", text=text, annotations=[]),
+            sequence_number=0,
+            **common,
+        ),
+        ResponseOutputItemDoneEvent(
+            type="response.output_item.done", item=_message(text), output_index=0, sequence_number=0
+        ),
+        ResponseCompletedEvent(type="response.completed", response=_response([_message(text)]), sequence_number=0),
+    ]
+    return _events(*events)
+
+
+def _answer_part(output: list[dict[str, Any]]) -> dict[str, Any]:
+    message = next(item for item in output if item["type"] == "message")
+    part: dict[str, Any] = message["content"][0]
+    return part
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_answer_cites_the_file_it_used_where_it_used_it(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, stream: bool
+) -> None:
+    rounds = (
+        [
+            _streamed_call({"query": _QUERY}),
+            _streamed_answer("Refunds are accepted within 30 days", " [", "1]. ", "Keep the receipt [2]."),
+        ]
+        if stream
+        else [_response([_call({"query": _QUERY})]), _response([_message(_ANSWER)])]
+    )
+    with _searching(_FakeSearch(hits={store_id: [_hit()]})), _scripted(rounds) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, stream=stream), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert "cite it by writing its number in square brackets" in _outputs(sent)[0]
+    citation = {"type": "file_citation", "file_id": "file-refunds", "filename": "policy.txt", "index": 35}
+    if stream:
+        payloads = _sse_payloads(response.text)
+        deltas = "".join(p["delta"] for p in payloads if p["type"] == "response.output_text.delta")
+        assert deltas == _CLEAN_ANSWER
+        added = [p for p in payloads if p["type"] == "response.output_text.annotation.added"]
+        assert [(p["annotation"], p["annotation_index"], p["item_id"]) for p in added] == [(citation, 0, "msg_1")]
+        (completed,) = [p for p in payloads if p["type"] == "response.completed"]
+        part = _answer_part(completed["response"]["output"])
+        sequences = [p["sequence_number"] for p in payloads]
+        assert sequences == list(range(len(sequences)))
+    else:
+        part = _answer_part(response.json()["output"])
+    # [2] names no passage the model was shown, so it is the answer's own text.
+    assert part["text"] == _CLEAN_ANSWER
+    assert part["annotations"] == [citation]
+
+
+def test_a_passage_a_guardrail_withheld_is_never_cited(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    body = _body(store_id, guardrails=[{"profile": "prompt-injection", "mode": "block", "on": ["tool_results"]}])
+    with (
+        patch("gateway.api.routes._guardrails.run_input_guardrails", new=_flag_the_injection),
+        _searching(_FakeSearch(hits={store_id: [_hit(f"{_SENTENCE} {_INJECTION}")]})),
+        _scripted([_response([_call({"query": _QUERY})]), _response([_message(_ANSWER)])]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    part = _answer_part(response.json()["output"])
+    assert part["text"] == _ANSWER
+    assert part["annotations"] == []

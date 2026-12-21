@@ -386,6 +386,58 @@ async def test_the_items_status_says_whether_every_store_was_searched(
     assert item.status == status
 
 
+@pytest.mark.asyncio
+async def test_passages_become_citable_under_their_numbers_once_the_call_is_announced() -> None:
+    backend = _backend(_Port(hits={"vs_a": [_hit("a1")], "vs_b": [_hit("b1")]}))
+    await backend.call_tool("otari_file_search", {"query": "q"})
+    assert not backend.citations.any()
+
+    RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
+
+    files = backend.citations.files_for([2])
+    assert files is not None and [file.file_id for file in files] == ["b1"]
+    assert backend.citations.files_for([3]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_passages_were_withheld_is_never_citable() -> None:
+    backend = _backend(_Port(hits={"vs_a": [_hit("a1")]}))
+    await backend.call_tool("otari_file_search", {"query": "q"})
+
+    RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}, failed=True), backend)
+
+    assert not backend.citations.any()
+
+
+@pytest.mark.asyncio
+async def test_passages_left_out_at_the_size_limit_are_not_citable() -> None:
+    big = "x" * 3_900
+    backend = _backend(_Port(hits={"vs_a": [_hit(f"a{n}", text=big) for n in range(20)]}), max_num_results=20)
+    text = await backend.call_tool("otari_file_search", {"query": "q"})
+
+    RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
+
+    shown = text.count("end of passage")
+    assert 0 < shown < 20
+    assert backend.citations.files_for([shown]) is not None
+    assert backend.citations.files_for([shown + 1]) is None
+
+
+def test_the_model_is_asked_to_cite_by_number() -> None:
+    backend = _backend(_Port())
+
+    (hint,) = backend.purpose_hints()
+
+    assert "[3]" in hint[1]
+
+
+@pytest.mark.asyncio
+async def test_the_passages_ask_the_model_to_cite_by_number() -> None:
+    text = await _backend(_Port(hits={"vs_a": [_hit("a1")]})).call_tool("otari_file_search", {"query": "q"})
+
+    assert "square brackets" in text.split("\n\n", 1)[0]
+
+
 def test_the_rendering_is_found_for_responses_only() -> None:
     assert native_rendering("otari_file_search", Dialect.RESPONSES) is RENDERING
     assert native_rendering("otari_file_search", Dialect.CHAT) is None
