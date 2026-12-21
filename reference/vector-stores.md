@@ -1001,8 +1001,11 @@ With the Files API off (`files_api_enabled: false`) the tool answers 404, as
 every vector store route does.
 
 **What the model reads.** Each call searches every declared store with the
-model's query and merges their hits by rank, taking one from each store in turn. The model
-reads numbered passages under a notice that the text is untrusted data. Each
+model's query and merges their hits by rank, taking one from each store in turn. A passage
+found in two stores (one file attached to both, chunked the same way) is read once,
+as the first store in turn found it, and counts once toward `max_num_results`. The model
+reads passages labeled with citation markers under a notice that the text is
+untrusted data, and is asked to cite them (see **Citations** below). Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start
 of another; a file name loses any angle brackets and is cut at 200 characters.
@@ -1020,10 +1023,14 @@ full, including those the model did not read, and nothing in the response marks
 which they are.
 
 **Files still being indexed.** Only the chunks [search counts](#which-chunks-count)
-are read: files still `in_progress`, and files that `failed`, are skipped, and
-neither the model nor the client is told. When nothing else matches, the model reads that no passages
-matched the query, and may answer that the files do not cover the question. Wait
-until a file's status is `completed` before asking about it.
+are read: files still `in_progress`, and files that `failed`, are skipped. The
+model reads a note above the passages saying how many such files the searched
+stores hold, as counts without names, so it can say its answer may be
+incomplete. The count covers every such file in the stores that answered,
+whatever the declared filter, and is left out when the call's deadline passes
+before it is taken. The client is not told on the `file_search_call` item: read
+the store's `file_counts`. Wait until a file's status is `completed` before
+asking about it.
 
 When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
@@ -1031,7 +1038,7 @@ call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
 Work already under way when the deadline passes finishes first, so a call can
 run past it by the longest of these waits, plus up to 5 seconds to close the
-store's database connection:
+store's database connection and the time to record the embedding's charge:
 
 - an embedding already sent, which `provider_request_timeout_seconds` bounds.
   It is charged when the provider answers; one the provider fails or that times
@@ -1040,6 +1047,10 @@ store's database connection:
 - readying the store's database before the embedding is sent, which
   `vector_store_search_timeout_sec` bounds. Nothing is then sent or charged,
   and the hold is given back.
+
+These waits are not a hard bound. Holding budget before the embedding is sent
+and recording its charge after the provider answers are writes to Otari's own
+database, with no timeout of their own; they normally take milliseconds.
 
 A store whose deletion starts after the request was admitted, or whose embedding
 model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
@@ -1061,13 +1072,44 @@ model was kept from. A stream announces each call with `response.output_item.add
 `response.file_search_call.in_progress`, `response.file_search_call.searching`,
 `response.file_search_call.completed` (only when the status is `completed`) and
 `response.output_item.done` (the finished item, whatever its status), once the
-search has run. Otari does not add `file_citation` annotations yet: the answer's
-`annotations` list is present and gets none from this tool, and citations placed
-where the answer uses a passage are planned.
+search has run.
+
+**Citations.** Each passage the model reads is labeled with a marker such as
+`【3f2a†3】`: a tag drawn fresh for each request, then the passage's number. The
+model is asked to copy a passage's marker right after a claim it took from that
+passage. Otari takes every marker of this shape out of the answer's text, with
+one space or tab before it when punctuation, a space or the end of the text
+follows (so a marker between two words leaves them apart), and for each one that carries this request's tag and
+names a passage the model was shown, puts a `file_citation` annotation
+(`file_id`, `filename`, `index`) on the `output_text` where the marker stood, as
+OpenAI's file search does: `index` is where the citation goes in the text the
+client receives, counted in characters (Unicode code points). Two markers of one
+file side by side give one annotation. A marker with another tag, such as one
+copied from an earlier answer, or with a number no passage had, is removed
+without an annotation. A marker the model writes malformed, such as one
+missing its closing bracket or with capital letters in its tag, stays in the text
+as written. The shape was chosen so that ordinary text, code,
+Markdown, CJK punctuation and web search's own `[1]` markers never match it, and
+they stay as written. A passage a guardrail withheld from the model is never
+cited. So only the files the answer cites are annotated, and a model that writes
+no markers gets none. Annotations the provider added are kept, their positions
+moved to match the text. A stream holds back the end of a text delta that could
+still become a marker, or a whole marker whose space depends on what follows it
+(at most 14 characters, the space included), until the next delta settles it,
+so no marker reaches the client, and sends each citation as
+`response.output_text.annotation.added` after the delta it lands in. Those
+events go out in the order they are made, so a provider's annotation that comes
+late can follow a citation placed after it; the finished part, item and response
+list every annotation in position order, the same text and annotations, in the
+same order, as an answer that is not streamed. An annotation the provider gives
+only in a finished snapshot is kept there, its positions moved to match.
+Text still held when a content part, the stream, or the request ends or fails is
+sent before that end.
 
 **Billing.** A call embeds the query at most once per embedding model and
 requested dimensions among the stores it searches (a call whose stores are all
-empty embeds nothing), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
+empty embeds nothing, except that a very large store can be found empty only
+after its query is embedded: see [Empty stores and errors](#empty-stores-and-errors)), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The

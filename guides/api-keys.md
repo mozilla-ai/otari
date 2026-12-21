@@ -147,7 +147,7 @@ reach. Then it offers what you may do to it:
 A service key's menu also has **End users…** (see [End users](end-users.md)).
 Where the deployment lets organizations manage workload identity, an owner's,
 an admin's and the operator's menus have **Workload identity…** (see
-[Workload identity](https://docs.otari.ai/self-hosting/operations/workload-identity)).
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md)).
 
 A key declared in a self-hosted deployment's config.yml behaves differently;
 see [What config.yml owns](https://docs.otari.ai/self-hosting/configuration#what-configyml-owns).
@@ -174,7 +174,7 @@ for usage import or other traffic you mean to observe without enforcing.
 
 A backend on Google Cloud, or behind another OpenID Connect issuer, can
 authenticate as a key with its platform identity token instead of the secret.
-See [Workload identity](https://docs.otari.ai/self-hosting/operations/workload-identity).
+See [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ### Who manages which keys
 
@@ -204,7 +204,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.80.0/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.81.0/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -321,7 +321,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.80.0/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.81.0/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page

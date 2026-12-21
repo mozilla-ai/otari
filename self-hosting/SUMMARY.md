@@ -22,7 +22,7 @@
 
 ## Operations
 
-* [Workload identity](workload-identity.md)
+* [Workload identity on a deployment you run](workload-identity.md)
 * [Health checks](health-checks.md)
 * [MCP server catalog](mcp-catalog.md)
 * [Update check](update-check.md)

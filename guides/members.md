@@ -272,8 +272,9 @@ link, the response hands it to the admin on the terms **Delivery** above sets,
 and they can open it as the invitee; what survives is the record that the
 invitation existed.
 
-**Accepting is what admits an invitee.** An owner or admin cannot restore an
-invited membership, because accepting is also what grants the workspaces the
+**Accepting is what admits an invitee.** Sending an invitation creates no
+membership and changes none, so a first invitation leaves nothing for an owner
+or admin to restore, and accepting is also what grants the workspaces the
 invitation offered. A member whose invitation offered no workspace cannot own an
 API key until a manager gives them one from
 [Manage existing members](#manage-existing-members); an owner or admin reaches
@@ -298,12 +299,9 @@ deactivated cannot be restored at all, since a membership grants it nothing. No
 row says so, because that is not a membership's state, so Restore is offered and
 refused when it is pressed.
 
-Inviting a member again does not change that answer. While that new invitation
-is pending the membership counts as invited, so accepting it is the only way in
-and Restore is refused for the same reason it is for any invited member. Once
-the offer is withdrawn, Restore works again for a member an owner or admin
-removed, and a member who has refused an offer since stays refused however many
-more follow.
+Inviting a member again does not change that answer. The invitation leaves the
+membership as it is until they accept, so Restore still works for a member an
+owner or admin removed while a new invitation to them is pending.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,
@@ -330,9 +328,11 @@ so it is deliberately limited.
 - **The workspace named Default workspace is granted** to a new member, at the same role, so they have somewhere to work. If no workspace has that name and the organization has only one workspace, that one is granted. An organization with several workspaces, none of that name, grants none, and an owner or admin assigns one from **Members & roles**.
 - **Joining does not change** the person's active organization.
 - **Public email providers** cannot be claimed.
-- **Other organizations cannot add, invite or reissue an invitation to** an
-  address at a proven domain while its proof is current. Only a deployment
-  operator can.
+- **Other organizations can invite** an address at a proven domain. While the
+  proof is current, Otari sends that address no new invitation email, and a
+  link created for sharing by hand does not open. An email already sent, or
+  already past that check when the proof landed, is not recalled, and its link
+  still opens.
 
 A proof expires after the deployment's set time, since domains change hands.
 Otari does not re-check DNS between verifications, so until then a transferred
