@@ -61,11 +61,14 @@ _ALL_AVAILABLE = {
     "otari_web_fetch": (True, None),
     "otari_web_search": (True, None),
     "otari_code_execution": (True, None),
+    "otari_file_search": (True, None),
 }
+# No workspace switch governs file search.
 _ALL_WORKSPACE_DISABLED = {
     "otari_web_fetch": (False, "workspace_disabled"),
     "otari_web_search": (False, "workspace_disabled"),
     "otari_code_execution": (False, "workspace_disabled"),
+    "otari_file_search": (True, None),
 }
 
 
@@ -306,8 +309,18 @@ def _key(client: TestClient, master_key_header: dict[str, str], **fields: Any) -
     return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
 
 
-_DIRECT_BOTH = {"otari_web_fetch": True, "otari_web_search": True, "otari_code_execution": None}
-_DIRECT_NEITHER = {"otari_web_fetch": False, "otari_web_search": False, "otari_code_execution": None}
+_DIRECT_BOTH = {
+    "otari_web_fetch": True,
+    "otari_web_search": True,
+    "otari_code_execution": None,
+    "otari_file_search": None,
+}
+_DIRECT_NEITHER = {
+    "otari_web_fetch": False,
+    "otari_web_search": False,
+    "otari_code_execution": None,
+    "otari_file_search": None,
+}
 
 
 def test_a_key_holding_the_web_scopes_may_search_and_fetch_directly(
@@ -331,7 +344,7 @@ def test_a_key_with_one_web_scope_may_call_that_tool_alone(
 ) -> None:
     tools = _tools(client, _key(client, master_key_header, scopes=["inference:run", "web:search"]))
 
-    assert _direct(tools) == {"otari_web_fetch": False, "otari_web_search": True, "otari_code_execution": None}
+    assert _direct(tools) == {**_DIRECT_NEITHER, "otari_web_search": True}
 
 
 def test_a_workspace_that_turned_web_access_off_refuses_direct_calls_too(
