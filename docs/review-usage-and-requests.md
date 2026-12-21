@@ -23,6 +23,10 @@ picked beside the window when there is more than one:
   many sessions ran. **See the sessions** opens them, on the workspace Activity
   shows or on all of them.
 
+To set your first organization-wide limit, open **Organization settings** >
+**Spend & budgets** and [create a budget and apply a ceiling](set-a-budget-and-ceiling.md).
+Once a limit is in place, select **Team budget** in the sidebar to change it.
+
 **Where it went** then breaks the window's spend down by **People**,
 **API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
 more than one workspace). Each row shows what it spent, its tokens and its share
