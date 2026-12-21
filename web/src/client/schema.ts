@@ -30,6 +30,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deployment Audit Events
+         * @description Audit events in every organization, and deployment-wide ones, newest first. The deployment
+         *     operator only.
+         */
+        get: operations["audit-list_deployment_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-events/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Deployment Audit Events
+         * @description Every matching audit event on the deployment as CSV, newest first. The deployment operator only.
+         */
+        get: operations["audit-export_deployment_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/blocked-emails": {
         parameters: {
             query?: never;
@@ -3986,6 +4027,48 @@ export interface paths {
          * @description Delete a stored alias from one of the organization's workspaces. Owners and admins only.
          */
         delete: operations["aliases-delete_organization_alias"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Audit Events
+         * @description Who changed which key, budget, guardrail, member, policy or other audited setting in your
+         *     organization, newest first. Organization owners and admins only.
+         */
+        get: operations["audit-list_organization_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/audit-events/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Organization Audit Events
+         * @description Every matching audit event in your organization as CSV, newest first. Organization owners
+         *     and admins only.
+         */
+        get: operations["audit-export_organization_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -11825,6 +11908,100 @@ export interface components {
             user?: string | null;
             /** Voice */
             voice: string;
+        };
+        /** AuditActorPublic */
+        AuditActorPublic: {
+            /**
+             * Email
+             * @description That person's current email address; null once the account is gone.
+             */
+            email: string | null;
+            /**
+             * Key Id
+             * @description The API key that made the change, when one did.
+             */
+            key_id: string | null;
+            /**
+             * Kind
+             * @description How the change was authenticated: 'session' (dashboard sign-in), 'master_key', 'api_key', or 'system' (a worker or the config.yml sync at startup).
+             */
+            kind: string;
+            /**
+             * User Id
+             * @description The person who made the change; null for an API key or 'system'.
+             */
+            user_id: string | null;
+        };
+        /** AuditChangePublic */
+        AuditChangePublic: {
+            /**
+             * New
+             * @description The value after the change; null when deleted.
+             */
+            new: unknown;
+            /**
+             * Old
+             * @description The value before the change; null when created, or '<unloaded>' when it was not loaded.
+             */
+            old: unknown;
+        };
+        /** AuditEventListPublic */
+        AuditEventListPublic: {
+            /** Data */
+            data: components["schemas"]["AuditEventPublic"][];
+            /**
+             * Next Cursor
+             * @description Pass as ``cursor`` for the next, older page; null on the last.
+             */
+            next_cursor: number | null;
+        };
+        /**
+         * AuditEventPublic
+         * @description One change to an audited setting. A secret's value is never shown: it reads ``"<set>"`` or null.
+         */
+        AuditEventPublic: {
+            /**
+             * Action
+             * @description 'create', 'update' or 'delete'.
+             */
+            action: string;
+            actor: components["schemas"]["AuditActorPublic"];
+            /**
+             * Changes
+             * @description Each audited column the change touched.
+             */
+            changes: {
+                [key: string]: components["schemas"]["AuditChangePublic"];
+            };
+            /** Id */
+            id: number;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /**
+             * Organization Id
+             * @description Null for a deployment-wide row.
+             */
+            organization_id: string | null;
+            /**
+             * Resource Id
+             * @description The changed row's primary key; a composite key is joined with commas.
+             */
+            resource_id: string;
+            /**
+             * Resource Type
+             * @description The table the changed row is in, such as 'api_keys' or 'budgets'.
+             */
+            resource_type: string;
+            /**
+             * Trace Id
+             * @description The trace of the request that made the change, when traced.
+             */
+            trace_id: string | null;
+            /** Workspace Id */
+            workspace_id: string | null;
         };
         /**
          * AuthenticatePasskeyRequest
@@ -28812,6 +28989,98 @@ export interface operations {
             };
         };
     };
+    "audit-list_deployment_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this organization. */
+                organization_id?: string | null;
+                /** @description Events per page. */
+                limit?: number;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEventListPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "audit-export_deployment_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this organization. */
+                organization_id?: string | null;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "admin-list_blocked_emails": {
         parameters: {
             query?: {
@@ -35251,6 +35520,94 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "audit-list_organization_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Events per page. */
+                limit?: number;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEventListPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "audit-export_organization_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

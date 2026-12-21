@@ -48,6 +48,7 @@ from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
 from gateway.container import Container, build_container
 from gateway.context_propagation import TraceContextPropagationMiddleware
+from gateway.core.change_audit import ChangeActorMiddleware
 from gateway.core.config import (
     API_KEY_HEADER,
     API_ROOT,
@@ -1532,6 +1533,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
             return ROOT_TUTORIAL_HTML
 
     # Middleware stack is registered in reverse order (last-added runs first)
+    app.add_middleware(ChangeActorMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     if config.accept_incoming_trace_context:
         app.add_middleware(TraceContextPropagationMiddleware)

@@ -31,6 +31,15 @@ class OrganizationRepository(BaseRepository[Organization, OrganizationCreate, Or
         result = await self.db.execute(select(Organization).where(col(Organization.slug) == slug))
         return result.scalars().first()
 
+    async def get_as_stored(self, organization_id: uuid.UUID) -> Organization | None:
+        """Reload the committed row from the database, bypassing the identity map."""
+        result = await self.db.execute(
+            select(Organization)
+            .where(col(Organization.id) == organization_id)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def lock(self, organization_id: uuid.UUID) -> None:
         """PostgreSQL only: FOR UPDATE is a no-op on SQLite, so read-then-write rules like keeping
         one active owner are not serialized there.

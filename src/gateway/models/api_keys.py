@@ -1,11 +1,12 @@
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import JSON, CheckConstraint, DateTime, Enum, ForeignKey, Index, String, Uuid, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, KeyScopeColumn, UtcDateTime
 from gateway.types.key_scope import KeyScopeSet
 
@@ -40,6 +41,26 @@ class DisabledReason(StrEnum):
 
 class APIKey(Base):
     __tablename__ = "api_keys"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "key_name",
+        "user_id",
+        "expires_at",
+        "is_active",
+        "self_service",
+        "disabled_reason",
+        "exclude_from_budget",
+        "reject_user_mismatch",
+        "capture_agent_telemetry",
+        "allowed_models",
+        "allowed_tools",
+        "scopes",
+        "is_service_key",
+        "end_user_budget_id",
+        "end_user_budget_ids",
+        "max_end_users",
+    )
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("key_hash",)
 
     __table_args__ = (
         # One row per config.yml entry, so replicas starting at once conflict here instead of
@@ -162,6 +183,8 @@ class APIKeyFederationRule(Base):
     """
 
     __tablename__ = "api_key_federation_rules"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("api_key", "api_key_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("issuer", "audience", "subject", "email", "member_managed")
     __table_args__ = (
         CheckConstraint("subject IS NOT NULL OR email IS NOT NULL", name="ck_api_key_federation_rules_principal"),
         Index("ix_api_key_federation_rules_issuer_audience", "issuer", "audience"),

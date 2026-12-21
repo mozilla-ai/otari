@@ -5,7 +5,7 @@ access; repositories join explicitly.
 import uuid
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Literal, get_args
+from typing import ClassVar, Literal, get_args
 
 from pydantic import ConfigDict, field_validator
 from sqlalchemy import (
@@ -25,6 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlmodel import Field, SQLModel
 
+from gateway.core.change_audit import AuditScope, ScopeKind
 from gateway.models.base import Base, CreatedAtMixin, PrimaryKeyMixin, UpdatedAtMixin, UtcDateTime, _timestamp_field
 
 ORGANIZATION_MEMBER_ROLES = {"owner", "admin", "member", "viewer"}
@@ -282,6 +283,15 @@ class OrganizationsPublic(SQLModel):
 
 class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     __tablename__ = "organization"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "name",
+        "slug",
+        "sso_required",
+        "private_inference_enabled",
+        "sso_break_glass_user_id",
+        "sso_break_glass_waived",
+    )
     __table_args__ = (UniqueConstraint("slug", name="uq_organization_slug"),)
 
     # Explicit named column: this FK closes a cycle with ``user.active_organization_id``, and
@@ -722,6 +732,8 @@ class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin
     """
 
     __tablename__ = "organization_member"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("user_id", "role", "status", "ended_reason")
     __table_args__ = (
         UniqueConstraint(
             "organization_id",
@@ -823,6 +835,8 @@ class OrganizationDomain(OrganizationDomainBase, PrimaryKeyMixin, CreatedAtMixin
     """
 
     __tablename__ = "organization_domain"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("domain", "default_role", "enabled", "verified_at")
     __table_args__ = (
         Index(
             "uq_organization_domain_verified_domain",
@@ -907,6 +921,14 @@ class WorkspacesPublic(SQLModel):
 
 class Workspace(WorkspaceBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     __tablename__ = "workspace"
+    __audit_scope__: ClassVar[AuditScope] = ("organization_workspace", "organization_id", "id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "name",
+        "description",
+        "trace_content_enabled",
+        "trace_content_tool_output",
+        "request_mcp_servers_allowed",
+    )
     __table_args__ = (
         UniqueConstraint("organization_id", "name", name="uq_workspace_organization_name"),
         # The target of composite foreign keys that tie a row's organization to its workspace's.
@@ -1013,6 +1035,8 @@ class WorkspaceMembersPublic(SQLModel):
 
 class WorkspaceMember(WorkspaceMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     __tablename__ = "workspace_member"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("user_id", "role", "status")
     __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member_workspace_user"),)
 
 

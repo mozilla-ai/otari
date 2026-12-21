@@ -901,8 +901,12 @@ class OrganizationService:
         async with self._require_unit_of_work():
             organization = await self.get_active_organization_for_user(user)
             membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            await self.organizations.lock_settings(organization.id)
+            current = await self.organizations.get_as_stored(organization.id)
+            if current is None:
+                raise OrganizationNotFoundError(organization.id)
             # An explicit None is kept: it returns the organization to the default.
-            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
+            updated = await self.organizations.update_organization(current, {"private_inference_enabled": enabled})
 
         return await self._to_context(
             user=user,
