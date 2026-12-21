@@ -241,6 +241,8 @@ changed after the removal, and its last connection test is not one from before
 the removal (a move or a new key clears it). Such a record may name a database
 the connection no longer reaches, so the upgrade lists it with the forgotten
 stores, reason `database_changed`, with no address, instead of carrying it out.
+The rule can list a removal whose connection did not move after all, such as
+one moved earlier and only tested since; nothing records more than that.
 Find which database holds its collections, then delete by hand what it names: a
 record without `file_id` names whole collections, which you drop; a record with
 `file_id` names one file's chunks, so delete only the points whose `file_id` and
