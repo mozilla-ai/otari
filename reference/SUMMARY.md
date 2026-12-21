@@ -6,6 +6,7 @@
   * [Agent telemetry](api-endpoints/agent-telemetry.md)
   * [Aliases](api-endpoints/aliases.md)
   * [Audio](api-endpoints/audio.md)
+  * [Audit](api-endpoints/audit.md)
   * [Auth](api-endpoints/auth.md)
   * [Batches](api-endpoints/batches.md)
   * [Bootstrap](api-endpoints/bootstrap.md)
