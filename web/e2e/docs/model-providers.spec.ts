@@ -95,7 +95,7 @@ test("add, choose and rotate provider keys", async ({ page }) => {
       .getByRole("link", { name: "Model & provider access" })
       .click()
     // A provider's keys fold under one row until it is opened.
-    await page.getByRole("button", { name: /^openai 2 keys/ }).click()
+    await page.getByRole("button", { name: /^OpenAI 2 keys/ }).click()
     await expect(page.getByText("backup").first()).toBeVisible()
     await docScreenshot(page, "manage-provider-keys-workspace")
 
