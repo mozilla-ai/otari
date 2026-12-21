@@ -126,7 +126,10 @@ function SteppedIn({
               >
                 <GatewayEventRow
                   event={event}
-                  isCompact={events.length > COMPACT_AFTER && event.requests !== undefined}
+                  isCompact={
+                    events.length > COMPACT_AFTER &&
+                    event.requests !== undefined
+                  }
                   onSelect={onSelect}
                 />
                 <div className="mb-2 flex flex-wrap items-center gap-2 pl-2 @md:pl-[7.25rem]">
