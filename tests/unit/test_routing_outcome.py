@@ -33,7 +33,7 @@ def _plan(**changes: Any) -> RoutingPlanRecord:
             {
                 "selector": "fireworks:deepseek-v3",
                 "reason": "ranked",
-                "rates": {"input_per_million": 0.56, "output_per_million": 1.68},
+                "rates": {"input_per_million": 0.56, "output_per_million": 1.68, "cache_write_per_million": 0.0},
             },
         ],
     }
@@ -127,6 +127,7 @@ def test_a_served_fallback_span_carries_the_move_rates_and_first_choice_cost() -
     assert attributes["otari.routing.move"] == "fallback"
     assert attributes["otari.routing.first_choice_cost"] == pytest.approx(0.00322)
     assert attributes["otari.routing.rate.input"] == pytest.approx(0.56)
+    assert attributes["otari.routing.rate.cache_write"] == 0.0
     assert "otari.routing.rate.cache_read" not in attributes
     assert attributes["otari.routing.first_choice.rate.cache_read"] == pytest.approx(0.028)
 
