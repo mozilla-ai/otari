@@ -3,7 +3,6 @@ default is resolved per call, not memoized.
 """
 
 import uuid
-from contextvars import ContextVar
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,26 +10,11 @@ from sqlmodel import col
 
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
-from gateway.repositories.providers import OrganizationProviderFilterRepository, StoredProviderFilter
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_NAME,
     DEFAULT_ORGANIZATION_SLUG,
     DEFAULT_WORKSPACE_NAME,
 )
-
-# A worker's background snapshot may predate an administrator's last save. Bind
-# the committed policy to this admission so parallel requests cannot replace it.
-request_provider_policy: ContextVar[tuple[uuid.UUID, StoredProviderFilter | None] | None] = ContextVar(
-    "request_provider_policy", default=None
-)
-
-
-async def load_request_provider_filter(db: AsyncSession, organization_id: uuid.UUID | None) -> None:
-    request_provider_policy.set(None)
-    if organization_id is not None:
-        current = await OrganizationProviderFilterRepository(db).current(organization_id)
-        request_provider_policy.set((organization_id, current))
-
 
 # A key belongs to one workspace and never moves, so this cannot go stale; a deleted key's entry is
 # inert.
@@ -177,8 +161,7 @@ async def organization_for_key_id(db: AsyncSession, api_key_id: str | None) -> u
 
 
 __all__ = [
-    "load_request_provider_filter",
-    "request_provider_policy",
+    "cached_workspace_organization",
     "default_workspace_id",
     "lookup_default_workspace_id",
     "organization_for_key_id",

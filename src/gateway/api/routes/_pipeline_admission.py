@@ -210,6 +210,7 @@ from gateway.services.providers import (
     ensure_provider_country,
     hosted_credential_for,
     hosted_models_for,
+    load_request_provider_filter,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
@@ -247,7 +248,6 @@ from gateway.services.traces import (
     resolve_session,
 )
 from gateway.services.workspace_scope import (
-    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
 )

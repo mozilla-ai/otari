@@ -104,11 +104,11 @@ from gateway.services.providers import (
     TinfoilRelay,
     TinfoilRelayError,
     ensure_provider_country,
+    load_request_provider_filter,
     serve_on_hosted_provider,
 )
 from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
 from gateway.services.workspace_scope import (
-    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
 )

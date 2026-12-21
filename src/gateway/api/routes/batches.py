@@ -118,11 +118,11 @@ from gateway.services.providers import (
     CountryNotServedError,
     HostedRegionIndex,
     ensure_provider_country,
+    load_request_provider_filter,
     serve_on_hosted_provider,
 )
 from gateway.services.upstream_redaction import stored_error_message
 from gateway.services.workspace_scope import (
-    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
     workspace_for_key_id,

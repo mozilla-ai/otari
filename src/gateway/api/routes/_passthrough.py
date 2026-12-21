@@ -157,12 +157,12 @@ from gateway.services.providers import (
     UnknownHostedUpstreamError,
     ensure_provider_country,
     hosted_implementation,
+    load_request_provider_filter,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL, stored_error_message
 from gateway.services.workspace_scope import (
-    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
 )

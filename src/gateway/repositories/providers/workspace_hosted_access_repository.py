@@ -171,8 +171,11 @@ def _stored_filter(row: OrganizationProviderFilters) -> StoredProviderFilter:
     )
 
 
+type ProviderFilterDatabase = UnitOfWork | AsyncSession
+
+
 class OrganizationProviderFilterRepository(BaseRepository[OrganizationProviderFilters, Never, Never]):
-    def __init__(self, db: UnitOfWork | AsyncSession) -> None:
+    def __init__(self, db: ProviderFilterDatabase) -> None:
         super().__init__(db, OrganizationProviderFilters)
 
     async def get_for(self, organization_id: uuid.UUID) -> OrganizationProviderFilters | None:

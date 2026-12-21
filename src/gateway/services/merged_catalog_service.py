@@ -54,6 +54,7 @@ from gateway.services.provider_kwargs import (
 from gateway.services.providers import (
     filter_names_of,
     hosted_implementation,
+    load_request_provider_filter,
     narrow_hosted_models,
     org_provider_filter,
     org_provider_filter_refusal,
@@ -72,7 +73,6 @@ from gateway.services.tenancy.organization_model_access import (
     resolve_workspace_offered_keys,
 )
 from gateway.services.workspace_scope import (
-    load_request_provider_filter,
     lookup_default_workspace_id,
     organization_for_key_id,
     organization_for_workspace_id,

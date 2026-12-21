@@ -31,6 +31,7 @@ from gateway.ports.model_provider_port import HostedAccessDeniedError, HostedCre
 from gateway.repositories.providers import (
     FILTER_COLUMNS,
     OrganizationProviderFilterRepository,
+    ProviderFilterDatabase,
     StoredProviderFilter,
     WorkspaceHostedAccessRepository,
     WorkspaceProviderPolicyRepository,
@@ -52,7 +53,7 @@ from gateway.services.providers._hosted_name_index import (
 )
 from gateway.services.providers._hosted_vendors import vendor_of
 from gateway.services.tenancy.authorization import WorkspaceAccess, lock_organization_settings, workspace_organizations
-from gateway.services.workspace_scope import cached_workspace_organization, request_provider_policy
+from gateway.services.workspace_scope import cached_workspace_organization
 
 WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS = 30.0
 
@@ -131,10 +132,24 @@ def provider_filters_suspended() -> Iterator[None]:
         _provider_filters_suspended.reset(token)
 
 
+# A worker's background snapshot may predate an administrator's last save. Bind
+# the committed policy to this admission so parallel requests cannot replace it.
+_request_provider_policy: ContextVar[tuple[uuid.UUID, StoredProviderFilter | None] | None] = ContextVar(
+    "_request_provider_policy", default=None
+)
+
+
+async def load_request_provider_filter(db: ProviderFilterDatabase, organization_id: uuid.UUID | None) -> None:
+    _request_provider_policy.set(None)
+    if organization_id is not None:
+        current = await OrganizationProviderFilterRepository(db).current(organization_id)
+        _request_provider_policy.set((organization_id, current))
+
+
 def org_provider_filter(organization_id: uuid.UUID | None) -> StoredProviderFilter | None:
     if organization_id is None or _provider_filters_suspended.get():
         return None
-    bound = request_provider_policy.get()
+    bound = _request_provider_policy.get()
     if bound is not None and bound[0] == organization_id:
         return bound[1]
     return _org_filters.get(organization_id)
@@ -358,7 +373,7 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
 
 
 def reset_workspace_hosted_access_cache() -> None:
-    request_provider_policy.set(None)
+    _request_provider_policy.set(None)
     global _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs, _applied_refresh  # noqa: PLW0603
 
     _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs, _applied_refresh = (
@@ -525,7 +540,7 @@ class WorkspaceHostedAccessService:
             _refuse_overlap(merged["allowed_providers"], merged["blocked_providers"], "provider")
             _refuse_overlap(merged["allowed_vendors"], merged["blocked_vendors"], "model maker")
             filters = await self.filters.put(organization.id, lists=sent)
-        request_provider_policy.set(None)
+        _request_provider_policy.set(None)
         try:
             await self.refresh_cache()
         except Exception:
