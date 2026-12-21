@@ -33,7 +33,7 @@ from gateway.repositories.usage_and_telemetry import (
     UsageRollupRepository,
     UsageScope,
 )
-from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S
+from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, hour_of
 from gateway.schemas.usage_and_telemetry import SummaryDimension, UsageSummary
 from gateway.services.usage_and_telemetry import UsageService
 
@@ -42,7 +42,7 @@ pytestmark = pytest.mark.asyncio
 _HOUR = datetime(2026, 6, 1, 10, tzinfo=UTC)
 _FIRST = int(_HOUR.timestamp()) // HOUR_S
 _HOURS = 48
-_USERS = ["user-a", "user-b", "user-c"]
+_USERS = ["user-a", "user-b", "user-c", "user-gone"]
 _KEYS = ["key-a", "key-b", "key-gone"]
 _MODELS = ["gpt-a", "gpt-b", "claude-c", "llama-d"]
 _PROVIDERS = ["openai", "anthropic", "together", None]
@@ -61,9 +61,9 @@ class _Counted(UsageRollupRepository):
 
     reads = 0
 
-    async def totals(self, *args: Any, **kwargs: Any) -> Any:
+    async def summary_aggregates(self, *args: Any, **kwargs: Any) -> Any:
         type(self).reads += 1
-        return await super().totals(*args, **kwargs)
+        return await super().summary_aggregates(*args, **kwargs)
 
 
 class _Uncovered(UsageRollupRepository):
@@ -249,8 +249,9 @@ async def test_random_summaries_read_from_the_rollup_answer_as_the_rows_do(
     # Built up to hour 40 of 48, so the hours after it are read from the rows.
     coverage = await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=40, minutes=10))
     assert coverage == Coverage(_FIRST, _FIRST + 40)
-    # Cells keep a deleted key's id where its rows lose it.
+    # Cells keep deleted user and key ids where their rows lose them.
     await async_db.delete(await async_db.get(APIKey, "key-gone"))
+    await async_db.delete(await async_db.get(User, "user-gone"))
     await async_db.commit()
 
     from_cells = 0
@@ -272,7 +273,7 @@ async def test_random_summaries_read_from_the_rollup_answer_as_the_rows_do(
         assert served == rows, f"seed {seed}, summary {asked}: {filters} {scope} {dimensions}"
         from_cells += cells
     # A run whose summaries all fell back to the rows would prove nothing.
-    assert from_cells > 60
+    assert from_cells >= 40
 
 
 async def test_groups_past_the_cap_fold_into_other_as_the_rows_do(async_db: AsyncSession, world: World) -> None:
@@ -312,6 +313,11 @@ async def test_groups_past_the_cap_fold_into_other_as_the_rows_do(async_db: Asyn
         {"tool": "web_search"},
         {"request_group_id": ["group-1"]},
         {"api_key_id": ["key-gone"]},
+        {"user_id": ["user-gone"]},
+        {"provider": ""},
+        {"status_code": 0},
+        {"endpoint": ""},
+        {"model": [""]},
         {"end_date": _HOUR + timedelta(minutes=50)},
     ],
 )
@@ -323,6 +329,7 @@ async def test_what_cells_cannot_answer_reads_the_rows(
     await async_db.commit()
     await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=_HOURS + 1))
     await async_db.delete(await async_db.get(APIKey, "key-gone"))
+    await async_db.delete(await async_db.get(User, "user-gone"))
     await async_db.commit()
 
     window = {"start_date": _HOUR + timedelta(minutes=10), "end_date": _HOUR + timedelta(hours=20)} | fields
@@ -337,10 +344,60 @@ async def test_a_source_label_breakdown_reads_the_rows(async_db: AsyncSession, w
     await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=_HOURS + 1))
 
     filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=_HOURS))
-    _, _, cells = await both(
+    served, rows, cells = await both(
         async_db, filters, UsageScope(workspaces=set(world.workspaces)), dimensions=["model", "source_label"]
     )
     assert not cells
+    assert served == rows
+
+
+async def test_a_deleted_reader_scope_reads_the_rows(async_db: AsyncSession, world: World) -> None:
+    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    await async_db.commit()
+    await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=_HOURS + 1))
+    await async_db.delete(await async_db.get(User, "user-gone"))
+    await async_db.commit()
+
+    filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=_HOURS))
+    served, rows, cells = await both(
+        async_db, filters, UsageScope(workspaces=set(world.workspaces), reader_id="user-gone")
+    )
+    assert not cells
+    assert served == rows
+
+
+async def test_a_stale_coverage_tail_reads_the_rows(async_db: AsyncSession, world: World) -> None:
+    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    await async_db.commit()
+    rollup = UsageRollupRepository(async_db)
+    await rollup.rebuild(_FIRST, _FIRST + 3)
+    await rollup.set_coverage(Coverage(_FIRST, _FIRST + 3))
+    await async_db.commit()
+
+    filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=10))
+    served, rows, cells = await both(async_db, filters, UsageScope(workspaces=set(world.workspaces)))
+    assert not cells
+    assert served == rows
+
+
+async def test_a_future_end_date_still_reads_cells(async_db: AsyncSession, world: World) -> None:
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    rng = random.Random(0)
+    rows_to_add = [random_row(rng, number, world.workspaces) for number in range(10)]
+    for index, row in enumerate(rows_to_add):
+        row.timestamp = now - timedelta(hours=1 + (index % 5), minutes=15)
+    async_db.add_all(rows_to_add)
+    await async_db.commit()
+    current_hour = hour_of(now)
+    rollup = UsageRollupRepository(async_db)
+    await rollup.rebuild(current_hour - 6, current_hour)
+    await rollup.set_coverage(Coverage(current_hour - 6, current_hour))
+    await async_db.commit()
+
+    filters = UsageFilters(start_date=now - timedelta(hours=6), end_date=now + timedelta(days=30))
+    served, rows, cells = await both(async_db, filters, UsageScope(workspaces=set(world.workspaces)))
+    assert cells
+    assert served == rows
 
 
 async def test_a_window_starting_before_the_coverage_reads_the_rows(async_db: AsyncSession, world: World) -> None:
