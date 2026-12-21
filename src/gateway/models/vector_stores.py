@@ -358,12 +358,14 @@ class VectorStoreLeftover(Base):
     ``file_id`` and ``generations`` name its chunks (every generation its attachment wrote under, never a later
     attachment's), and ``chunk_ids`` lists their recorded ids for a database that cannot delete by filter. For a
     store, ``file_id`` is None and ``collection_names`` lists the collections to drop. ``connection_id`` and
-    ``operator_database`` say which database, as the store had them.
+    ``operator_database`` say which database, as the store had them, and ``provider`` and ``api_base`` (without
+    secrets) where it was, for the record a removal given up leaves once the connection is gone.
 
     A write a worker sent before the removal can land after the first delete, so a second one follows once
     ``late_writes_until`` has passed; the row goes after it. ``run_after`` is when a worker may take the row next,
-    and is pushed past the attempt while one holds it. No foreign keys: the record outlives the store, the
-    attachment and the connection.
+    and is pushed past the attempt while one holds it. ``attempts`` counts claims and fences what each records;
+    ``failures`` counts the failed tries since the last delete that worked, and sets the wait. No foreign keys:
+    the record outlives the store, the attachment and the connection.
     """
 
     __tablename__ = "vector_store_leftovers"
@@ -379,11 +381,14 @@ class VectorStoreLeftover(Base):
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
+    provider: Mapped[str | None] = mapped_column(String(64), default=None)
+    api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
     collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     generations: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     chunk_ids: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     removed_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     late_writes_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))

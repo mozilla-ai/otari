@@ -378,7 +378,18 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
     workspace_id = workspace.id
     test_db.close()
     config = _alembic_config(postgres_url)
-    added = {"attempts", "run_after", "late_writes_until", "deleted_once", "last_error", "visibility", "created_by"}
+    added = {
+        "attempts",
+        "failures",
+        "run_after",
+        "late_writes_until",
+        "deleted_once",
+        "last_error",
+        "visibility",
+        "created_by",
+        "provider",
+        "api_base",
+    }
     try:
         command.downgrade(config, _BEFORE_RETRY)
         assert added.isdisjoint(c["name"] for c in inspect(engine).get_columns("vector_store_leftovers"))
@@ -392,11 +403,26 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                     ),
                     {"id": store_id, "workspace": workspace_id, "visibility": visibility},
                 )
+            connection_id = uuid.uuid4()
+            connection.execute(
+                text(
+                    "INSERT INTO vector_database_connections (id, workspace_id, provider, api_base) "
+                    "VALUES (:id, :workspace, 'qdrant', 'https://who:secret@1.1.1.1:6333/base')"
+                ),
+                {"id": connection_id, "workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                    "generations, connection_id) VALUES (:id, :workspace, 'vs_tenant', '[]', '[]', :connection)"
+                ),
+                {"id": uuid.uuid4(), "workspace": workspace_id, "connection": connection_id},
+            )
             for store_id in ("vs_shared", "vs_mine", "vs_gone"):
                 connection.execute(
                     text(
                         "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
-                        "generations) VALUES (:id, :workspace, :store, '[]', '[]')"
+                        "generations, operator_database) VALUES (:id, :workspace, :store, '[]', '[]', 'qdrant:abc')"
                     ),
                     {"id": uuid.uuid4(), "workspace": workspace_id, "store": store_id},
                 )
@@ -405,14 +431,20 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
         with engine.connect() as connection:
             rows = connection.execute(
                 text(
-                    "SELECT vector_store_id, visibility, created_by, vector_store_name, attempts, deleted_once "
-                    "FROM vector_store_leftovers"
+                    "SELECT vector_store_id, visibility, created_by, vector_store_name, attempts, deleted_once, "
+                    "provider FROM vector_store_leftovers"
                 )
             ).all()
+        with engine.connect() as connection:
+            tenant = connection.execute(
+                text("SELECT provider, api_base FROM vector_store_leftovers WHERE vector_store_id = 'vs_tenant'")
+            ).one()
+        assert tuple(tenant) == ("qdrant", "https://1.1.1.1:6333/base")
+        rows = [row for row in rows if row[0] != "vs_tenant"]
         assert {row[0]: tuple(row[1:]) for row in rows} == {
-            "vs_shared": ("workspace", "ada", "vs_shared", 0, False),
-            "vs_mine": ("private", "ada", None, 0, False),
-            "vs_gone": ("private", None, None, 0, False),
+            "vs_shared": ("workspace", "ada", "vs_shared", 0, False, "qdrant"),
+            "vs_mine": ("private", "ada", None, 0, False, "qdrant"),
+            "vs_gone": ("private", None, None, 0, False, "qdrant"),
         }
 
         with engine.begin() as connection:
@@ -445,5 +477,8 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_store_leftovers"))
             connection.execute(text("DELETE FROM vector_stores WHERE id IN ('vs_shared', 'vs_mine')"))
+            connection.execute(
+                text("DELETE FROM vector_database_connections WHERE workspace_id = :w"), {"w": workspace_id}
+            )
             connection.execute(text("DELETE FROM users WHERE user_id = 'ada'"))
         command.upgrade(config, "head")

@@ -309,10 +309,12 @@ def test_deletes_answer_at_once_and_a_worker_retries_while_the_database_cannot_b
     assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
     assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 0
 
-    assert run_removals(client, fake_db) == 2
+    # One try finds the database down, and the other removal on it waits as long without trying.
+    assert run_removals(client, fake_db) == 1
     waiting = _leftovers(test_db)
     assert len(waiting) == 2
-    assert all(row.attempts == 1 and row.last_error and not row.deleted_once for row in waiting)
+    assert sorted(row.attempts for row in waiting) == [0, 1]
+    assert all(row.failures == 1 and not row.deleted_once for row in waiting)
     # Not due again before its wait has passed.
     assert run_removals(client, fake_db, later=timedelta(seconds=30)) == 0
 
@@ -816,9 +818,9 @@ def test_a_store_on_the_operator_database_is_only_looked_for_on_that_database(
     # Another server is not the database the collections are on: nothing is sent there, and the removal waits.
     _on_operator_database(client, monkeypatch, "http://qdrant-new.internal:6333", "second-key")
     opened = len(fake_db.state.opened)
-    assert run_removals(client, fake_db) == 2
+    assert run_removals(client, fake_db) == 1
     assert len(fake_db.state.opened) == opened
-    assert {row.last_error for row in _leftovers(test_db)} == {"database_changed"}
+    assert {row.last_error for row in _leftovers(test_db)} == {"database_changed", None}
 
     # A new key for the same server is the same database: the collections go.
     _on_operator_database(client, monkeypatch, "HTTP://Qdrant.Internal:6333/", "second-key")
@@ -1206,7 +1208,7 @@ def test_a_database_that_never_answers_is_ended_by_the_gateways_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_service_module, "OPERATION_SECONDS", 0.2)
-    monkeypatch.setattr(_removals_module, "OPERATION_SECONDS", 0.2)
+    monkeypatch.setattr(_removals_module, "CLEANUP_SECONDS", 0.2)
     _connect(client, master_key_header, workspace_id)
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
@@ -1533,7 +1535,7 @@ def test_a_close_that_stalls_after_the_deadline_is_abandoned_in_time(
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
     _claimed(test_db, file_id)
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    monkeypatch.setattr(_removals_module, "OPERATION_SECONDS", 0.2)
+    monkeypatch.setattr(_removals_module, "CLEANUP_SECONDS", 0.2)
     monkeypatch.setattr(_database_module, "CLOSE_SECONDS", 0.2)
     fake_db.state.discovery_hangs = True
     fake_db.state.close_hangs = True

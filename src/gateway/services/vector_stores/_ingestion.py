@@ -153,6 +153,8 @@ def _start_extraction(
 
 _SWEEP_EVERY = timedelta(minutes=1)
 _SWEEP_BATCH = 10
+# Each takes up to 50 file records of one store.
+_REMOVALS_BATCH = 20
 _SWEEP_SECONDS = 10.0
 
 INGESTED_FILES = Counter(
@@ -627,9 +629,10 @@ class VectorStoreIngestion:
         if self._sweep_after is None or now >= self._sweep_after:
             # A queue that is never empty would otherwise starve the sweep.
             self._sweep_after = now + _SWEEP_EVERY
-            ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
-            for sweep in (self._sweep_kept, self._removals.run_one):
-                for _ in range(_SWEEP_BATCH):
+            # Each its own budget, so neither waits behind the other.
+            for sweep, batch in ((self._sweep_kept, _SWEEP_BATCH), (self._removals.run_one, _REMOVALS_BATCH)):
+                ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
+                for _ in range(batch):
                     if not await sweep():
                         break
                     swept = True

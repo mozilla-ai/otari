@@ -2,16 +2,19 @@
 
 Deleting a store or an attachment now answers at once: the request drops Otari's
 rows and writes a ``vector_store_leftovers`` record, which a worker works through.
-``attempts`` fences a worker's claim, ``run_after`` says when the record is next
+``attempts`` fences a worker's claim, ``failures`` counts failed tries since the
+last delete that worked and sets the wait, ``run_after`` says when the record is next
 due, ``deleted_once`` and ``late_writes_until`` drive the second delete that
 catches a write sent before the removal, and ``last_error`` is the failure's tag.
-``visibility``, ``created_by`` and ``vector_store_name`` are the store's, for the
+``visibility``, ``created_by`` and ``vector_store_name`` are the store's, and
+``provider`` and ``api_base`` (without secrets) where its database is, for the
 record a removal given up leaves.
 
 Records that exist already were left by a delete that succeeded, so each gets
 one more delete and goes. Their store's visibility and creator are copied where
 the store still exists; otherwise they read as private, which shows them to the
-workspace's managers alone.
+workspace's managers alone. The provider and address are copied from the
+connection, or the provider from the deployment database's recorded identity.
 
 ``forgotten_vector_stores`` also lists removals given up: ``reason`` says why,
 and ``file_id`` with ``generations`` names one file's chunks rather than whole
@@ -25,6 +28,7 @@ Create Date: 2026-12-21
 """
 
 from collections.abc import Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 import sqlalchemy as sa
 from alembic import op
@@ -46,6 +50,9 @@ def upgrade() -> None:
         op.execute("BEGIN IMMEDIATE")
     with op.batch_alter_table(_LEFTOVERS) as batch_op:
         batch_op.add_column(sa.Column("attempts", sa.Integer(), server_default="0", nullable=False))
+        batch_op.add_column(sa.Column("failures", sa.Integer(), server_default="0", nullable=False))
+        batch_op.add_column(sa.Column("provider", sa.String(length=64), nullable=True))
+        batch_op.add_column(sa.Column("api_base", sa.String(length=1024), nullable=True))
         batch_op.add_column(
             sa.Column("run_after", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False)
         )
@@ -67,6 +74,31 @@ def upgrade() -> None:
         "WHERE vector_stores.id = vector_store_leftovers.vector_store_id AND vector_stores.visibility = 'workspace') "
         "WHERE EXISTS (SELECT 1 FROM vector_stores WHERE vector_stores.id = vector_store_leftovers.vector_store_id)"
     )
+    bind = op.get_bind()
+    addresses = bind.execute(
+        sa.text(
+            "SELECT vector_store_leftovers.id, vector_database_connections.provider, "
+            "vector_database_connections.api_base FROM vector_store_leftovers "
+            "JOIN vector_database_connections "
+            "ON vector_database_connections.id = vector_store_leftovers.connection_id"
+        )
+    ).all()
+    for leftover_id, provider, api_base in addresses:
+        bind.execute(
+            sa.text("UPDATE vector_store_leftovers SET provider = :provider, api_base = :api_base WHERE id = :id"),
+            {"provider": provider, "api_base": _without_secrets(api_base), "id": leftover_id},
+        )
+    operators = bind.execute(
+        sa.text(
+            "SELECT id, operator_database FROM vector_store_leftovers "
+            "WHERE connection_id IS NULL AND operator_database IS NOT NULL"
+        )
+    ).all()
+    for leftover_id, identity in operators:
+        bind.execute(
+            sa.text("UPDATE vector_store_leftovers SET provider = :provider WHERE id = :id"),
+            {"provider": identity.partition(":")[0], "id": leftover_id},
+        )
     with op.batch_alter_table(_FORGOTTEN) as batch_op:
         batch_op.add_column(sa.Column("file_id", sa.String(length=255), nullable=True))
         batch_op.add_column(sa.Column("generations", sa.JSON(), nullable=True))
@@ -105,6 +137,9 @@ def downgrade() -> None:
     op.drop_index(_CONNECTION, table_name=_LEFTOVERS)
     op.drop_index(_DUE, table_name=_LEFTOVERS)
     with op.batch_alter_table(_LEFTOVERS) as batch_op:
+        batch_op.drop_column("api_base")
+        batch_op.drop_column("provider")
+        batch_op.drop_column("failures")
         batch_op.drop_column("vector_store_name")
         batch_op.drop_column("created_by")
         batch_op.drop_column("visibility")
@@ -113,3 +148,9 @@ def downgrade() -> None:
         batch_op.drop_column("late_writes_until")
         batch_op.drop_column("run_after")
         batch_op.drop_column("attempts")
+
+
+def _without_secrets(api_base: str) -> str:
+    """The address without user info, query or fragment, as the gateway records it."""
+    parts = urlsplit(api_base)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
