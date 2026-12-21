@@ -1,5 +1,3 @@
-"""The provider interface."""
-
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from types import TracebackType
@@ -33,7 +31,6 @@ _IDS: TypeAdapter[list[RecordId]] = TypeAdapter(list[RecordId])
 
 
 def _ids(ids: Sequence[str]) -> list[str]:
-    """The ids, each held to the rules of ``Point.id``, without repeats and in order."""
     if isinstance(ids, str):
         raise ValueError("ids is a list of ids, not one id")
     return list(dict.fromkeys(_IDS.validate_python(list(ids))))
@@ -52,22 +49,10 @@ def _query(query: str) -> str:
 
 
 def _vector(vector: Sequence[float]) -> list[float]:
-    # Validated through Point, so a query vector is held to the same rules as a stored one.
     return Point(id="query", vector=list(vector)).vector
 
 
 class AnyVector(ABC):
-    """A vector database. Build one with ``AnyVector.create``.
-
-    Every provider serves collections, upsert, vector search, fetch, delete by
-    id and count. Keyword search, hybrid search, delete by filter and count by
-    filter are capabilities: the public calls validate their arguments, then
-    check the capability and raise ``CapabilityNotSupportedError`` before
-    sending anything else. The check asks the server once, on a provider built
-    without ``capabilities``. A provider implements the underscored calls,
-    which receive validated arguments.
-    """
-
     METADATA: ClassVar[ProviderMetadata]
 
     def __init__(
@@ -93,31 +78,21 @@ class AnyVector(ABC):
 
     @classmethod
     def create(cls, provider: str, **kwargs: Any) -> "AnyVector":
-        """Build a provider by name.
-
-        Takes ``api_base`` (the database's URL, required; never read from the
-        environment, so a host that hands over a tenant's settings cannot end
-        up on its own database), ``api_key``, ``timeout`` in seconds per
-        request, ``client`` (an ``httpx.AsyncClient`` the caller owns, never
-        closed or reconfigured), and ``capabilities`` (what the host takes the
-        provider to declare, such as what a connection test found, instead of
-        asking the server).
+        """``api_base`` is never read from the environment, so a host handing over a tenant's
+        settings cannot end up on its own database.
         """
         return _registry.create(provider, **kwargs)
 
     @classmethod
     def get_supported_providers(cls) -> list[str]:
-        """Return the names of every provider this package serves."""
         return _registry.get_supported_providers()
 
     @classmethod
     def get_provider_class(cls, provider: str) -> type["AnyVector"]:
-        """Return a provider's class without building it."""
         return _registry.get_provider_class(provider)
 
     @classmethod
     def get_provider_metadata(cls, provider: str) -> ProviderMetadata:
-        """Return a provider's metadata."""
         return _registry.get_provider_metadata(provider)
 
     @property
@@ -133,35 +108,24 @@ class AnyVector(ABC):
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Close the client the provider opened, if it opened one."""
         await self._http.aclose()
 
     def __repr__(self) -> str:
         # The key and the base URL stay out: either can be a secret.
         return f"<{type(self).__name__} provider={self.METADATA.name!r}>"
 
-    # Capabilities.
-
     async def capabilities(self) -> frozenset[Capability]:
-        """What the provider declares: the host's ``capabilities`` if given, else what the server said once asked."""
         if self._declared is None:
             self._declared = await self._discover_capabilities()
         return self._declared
 
     async def probe(self) -> frozenset[Capability]:
-        """Ask the server what it supports now, whatever was cached or given, and keep the answer.
-
-        It is the connection test: it raises ``AuthenticationError`` for a refused
-        key and ``ProviderError`` when the server does not answer.
-        """
         self._declared = await self._discover_capabilities()
         return self._declared
 
     async def _require(self, capability: Capability) -> None:
         if capability not in await self.capabilities():
             raise CapabilityNotSupportedError(self.METADATA.name, capability.value)
-
-    # Collections.
 
     async def create_collection(
         self,
@@ -172,16 +136,6 @@ class AnyVector(ABC):
         keyword_language: str | None = None,
         indexed_keys: Sequence[str] = (),
     ) -> CollectionInfo:
-        """Create a collection, or return it when it exists with this dimension and distance.
-
-        One that exists with another dimension raises ``DimensionMismatchError``,
-        and one with this dimension but another distance raises
-        ``DistanceMismatchError``. ``keyword_language`` (such as ``english``)
-        sets stemming and stop words for keyword search, where the provider
-        supports it; ``None`` leaves words as written. ``indexed_keys`` names
-        string metadata keys the database should index for filtering, where it
-        has such indexes.
-        """
         if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension < 1:
             raise ValueError("dimension must be a whole number of at least 1")
         if dimension > self.METADATA.max_dimension:
@@ -197,71 +151,48 @@ class AnyVector(ABC):
         )
 
     async def ensure_indexes(self, name: str, keys: Sequence[str]) -> None:
-        """Index these string metadata keys for filtering on a collection that exists, those it already indexes aside.
-
-        For a collection created before a key was filtered on: a database may
-        refuse a filter on a key it does not index. Raises ``NotFoundError``
-        when the collection does not exist, and never creates it. Where the
-        database has no such indexes it changes nothing.
-        """
         await self._ensure_indexes(check_collection(name), [check_key(key) for key in keys])
 
     async def describe_collection(self, name: str) -> CollectionInfo:
-        """A collection's dimension, distance and record count. Raises ``NotFoundError`` when it does not exist."""
         return await self._describe_collection(check_collection(name))
 
     async def drop_collection(self, name: str) -> bool:
-        """Delete a collection and every record in it. Returns whether it existed."""
         return await self._drop_collection(check_collection(name))
 
-    # Records.
-
     async def upsert(self, collection: str, points: Sequence[Point]) -> None:
-        """Write records, replacing any with the same id. The write is visible to the next call.
-
-        A large write goes in batches, so a failure part way leaves the earlier
-        batches written, and a timeout can report a failure for a write the
-        database applied. Retrying the whole call is safe: writing the same
-        records again leaves the same result.
+        """A timeout can report failure for a write the database applied; retrying the whole call is
+        safe.
         """
-        # A Point is validated again too: its metadata dict may have been changed since it was built.
         points = [Point.model_validate(point) for point in points]
         if points:
             await self._upsert(check_collection(collection), points)
 
     async def fetch(self, collection: str, ids: Sequence[str]) -> list[Record]:
-        """The records with these ids, in the order asked; an id with no record is left out."""
         ids = _ids(ids)
         if not ids:
             return []
         return await self._fetch(check_collection(collection), ids)
 
     async def delete(self, collection: str, ids: Sequence[str]) -> None:
-        """Delete records by id. An id with no record is not an error."""
         ids = _ids(ids)
         if ids:
             await self._delete(check_collection(collection), ids)
 
     async def delete_where(self, collection: str, filter: Filter) -> None:
-        """Delete every record that matches ``filter``, such as every chunk of one file."""
         name, valid = check_collection(collection), _FILTER.validate_python(filter)
         await self._require(Capability.DELETE_BY_FILTER)
         await self._delete_where(name, valid)
 
     async def count(self, collection: str, filter: Filter | None = None) -> int:
-        """How many records the collection holds, or how many match ``filter``. Exact, not estimated."""
         name = check_collection(collection)
         if filter is not None:
             filter = _FILTER.validate_python(filter)
             await self._require(Capability.COUNT_BY_FILTER)
         return await self._count(name, filter)
 
-    # Search.
-
     async def search(
         self, collection: str, vector: Sequence[float], *, limit: int, filter: Filter | None = None
     ) -> list[Hit]:
-        """The records nearest ``vector``, best first, at most ``limit``; an empty list when none match."""
         valid = None if filter is None else _FILTER.validate_python(filter)
         hits = await self._search(check_collection(collection), _vector(vector), _limit(limit), valid)
         return hits[:limit]
@@ -269,7 +200,6 @@ class AnyVector(ABC):
     async def keyword_search(
         self, collection: str, query: str, *, limit: int, filter: Filter | None = None
     ) -> list[Hit]:
-        """The records whose text best matches ``query`` by keyword (BM25 or the database's own), best first."""
         name, query, limit = check_collection(collection), _query(query), _limit(limit)
         valid = None if filter is None else _FILTER.validate_python(filter)
         await self._require(Capability.KEYWORD_SEARCH)
@@ -285,20 +215,12 @@ class AnyVector(ABC):
         limit: int,
         filter: Filter | None = None,
     ) -> list[Hit]:
-        """Vector and keyword search fused on the server, best first.
-
-        The score is the fusion's (reciprocal rank fusion where the provider
-        uses it), so it orders hits but is not a similarity: do not compare
-        it with a vector search's score or hold it to the same threshold.
-        """
         name, valid_vector = check_collection(collection), _vector(vector)
         query, limit = _query(query), _limit(limit)
         valid = None if filter is None else _FILTER.validate_python(filter)
         await self._require(Capability.HYBRID_SEARCH)
         hits = await self._hybrid_search(name, valid_vector, query, limit, valid)
         return hits[:limit]
-
-    # What a provider implements.
 
     @abstractmethod
     async def _discover_capabilities(self) -> frozenset[Capability]: ...
