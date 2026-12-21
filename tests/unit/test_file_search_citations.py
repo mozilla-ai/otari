@@ -485,6 +485,48 @@ def test_a_providers_annotation_in_both_its_events_and_its_snapshot_is_kept_once
         assert [note.type for note in part.annotations] == ["file_citation", "url_citation"]
 
 
+def test_a_part_whose_text_comes_only_in_its_snapshot_keeps_it_after_an_annotation_event() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = f"Only in the snapshot{_m(1)} see x.com."
+    start = raw.index("x.com")
+    url = AnnotationURLCitation(type="url_citation", url="https://x", title="x", start_index=start, end_index=start + 5)
+
+    sent = _run(stream, [_provider_event(AddedURLCitation(**url.model_dump())), *_stream_tail(raw)[1:]])
+
+    for part in _finished_parts(sent):
+        assert part.text == "Only in the snapshot see x.com."
+        assert [_dumped(note)["type"] for note in part.annotations] == ["file_citation", "url_citation"]
+        url_note = _dumped(part.annotations[1])
+        assert part.text[url_note["start_index"] : url_note["end_index"]] == "x.com"
+
+
+def test_an_annotation_sent_only_as_an_event_takes_its_place_among_the_snapshots() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = "ab cd."
+    first = AnnotationURLCitation(type="url_citation", url="https://a", title="a", start_index=0, end_index=1)
+    second = AnnotationURLCitation(type="url_citation", url="https://b", title="b", start_index=1, end_index=2)
+    events = [_provider_event(AddedURLCitation(**note.model_dump())) for note in (first, second)]
+
+    sent = _run(stream, [_delta(raw), *events, *_stream_tail(raw, annotations=[second])])
+
+    for part in _finished_parts(sent):
+        assert [_dumped(note)["url"] for note in part.annotations] == ["https://a", "https://b"]
+
+
+def test_an_annotation_event_without_an_annotation_adds_nothing() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    empty = _provider_event(
+        AddedURLCitation(type="url_citation", url="https://x", title="x", start_index=0, end_index=1)
+    )
+    empty = empty.model_copy(update={"annotation": None})
+
+    sent = _run(stream, [_delta(f"ab{_m(1)}."), empty, *_stream_tail(f"ab{_m(1)}.")])
+
+    for part in _finished_parts(sent):
+        assert None not in part.annotations
+        assert [_dumped(note)["type"] for note in part.annotations] == ["file_citation"]
+
+
 _LOGPROBS = [Logprob(token="t", logprob=-0.1, top_logprobs=[], bytes=[])]
 
 

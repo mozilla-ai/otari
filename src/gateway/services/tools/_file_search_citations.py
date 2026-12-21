@@ -148,7 +148,10 @@ class _PartCitations:
         holds, and any the provider sent as events alone; a stream may have sent them in another order."""
         provider = list(snapshot)
         known = [_dumped(note) for note in provider]
-        provider += [note for note in self._provider_sent if _dumped(note) not in known]
+        for note in self._provider_sent:
+            if _dumped(note) not in known:
+                place = next((at for at, held in enumerate(provider) if _end(held) > _end(note)), len(provider))
+                provider.insert(place, note)
         moved = [(_with_positions(note, self.clean_position), _end(note)) for note in provider]
         return _in_position_order(self._cited, moved)
 
@@ -382,6 +385,8 @@ class CitedResponsesStream:
         return out
 
     def _provider_annotation(self, event: Any) -> list[Any]:
+        if getattr(event, "annotation", None) is None:
+            return [event]
         part = self._part(event)
         placed = part.provider_annotation(event.annotation)
         return [
@@ -408,7 +413,13 @@ class CitedResponsesStream:
         if getattr(part, "type", None) != "output_text":
             return part
         cited = self._parts.get(key)
-        return _cited_part(part, self._citations) if cited is None else _as_finished(part, cited)
+        if cited is None:
+            return _cited_part(part, self._citations)
+        if not cited.seen and isinstance(text := getattr(part, "text", None), str):
+            # The text came in this snapshot alone; an annotation event may have opened the part first.
+            cited.feed(text)
+            cited.finish()
+        return _as_finished(part, cited)
 
     def _item_done(self, event: Any) -> Any:
         item = self._as_assembled(getattr(event, "item", None))

@@ -17908,7 +17908,7 @@ export interface components {
             accepted_types: string[];
             /**
              * Available
-             * @description Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused. File search is further declared only with an API key holding the `vector-stores:read`, `files:read` and `inference:run` scopes, on the Responses API; this field does not check the key's scopes, so a key without them is refused when it declares the tool.
+             * @description Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused. File search further needs an API key holding the `vector-stores:read`, `files:read` and `inference:run` scopes, on the Responses API, which this field does not check: `otari_file_search` from a key without them is refused, and OpenAI's `file_search` from a key without `vector-stores:read` goes to the provider untouched, as it names none of this workspace's stores for that key.
              */
             available: boolean;
             /**
