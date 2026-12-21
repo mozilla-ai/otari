@@ -388,13 +388,15 @@ async def test_the_items_status_says_whether_every_store_was_searched(
 
 
 @pytest.mark.asyncio
-async def test_passages_become_citable_under_their_numbers_once_the_call_is_announced() -> None:
+async def test_passages_become_citable_under_their_numbers_once_sent_to_the_model() -> None:
     backend = _backend(_Port(hits={"vs_a": [_hit("a1")], "vs_b": [_hit("b1")]}))
     await backend.call_tool("otari_file_search", {"query": "q"})
     tag = backend.citations.tag
     assert backend.citations.file_for(tag, 1) is None
 
     RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
+    assert backend.citations.file_for(tag, 1) is None
+    backend.citations.sent()
 
     cited = backend.citations.file_for(tag, 2)
     assert cited is not None and cited.file_id == "b1"
@@ -407,6 +409,7 @@ async def test_a_call_whose_passages_were_withheld_is_never_citable() -> None:
     await backend.call_tool("otari_file_search", {"query": "q"})
 
     RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}, failed=True), backend)
+    backend.citations.sent()
 
     assert backend.citations.file_for(backend.citations.tag, 1) is None
 
@@ -418,6 +421,7 @@ async def test_passages_left_out_at_the_size_limit_are_not_citable() -> None:
     text = await backend.call_tool("otari_file_search", {"query": "q"})
 
     RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
+    backend.citations.sent()
 
     shown = text.count("end of passage")
     assert 0 < shown < 20

@@ -57,6 +57,7 @@ class FileSearchCitations:
     def __init__(self, tag: str | None = None) -> None:
         self.tag = tag or secrets.token_hex(2)
         self._shown: dict[int, _CitedFile] = {}
+        self._read: dict[int, _CitedFile] = {}
 
     def marker(self, number: int) -> str:
         """The marker the model reads passage ``number`` under and copies to cite it."""
@@ -69,13 +70,17 @@ class FileSearchCitations:
         )
 
     def keep(self, shown: Iterable[tuple[int, FileSearchHit]]) -> None:
-        """Make ``shown`` citable: passages the model read, by their numbers."""
+        """Hold ``shown``, passages a call's result gives the model by their numbers, until it is sent."""
         for number, hit in shown:
             self._shown[number] = _CitedFile(hit.file_id, hit.filename)
 
+    def sent(self) -> None:
+        """Make the passages kept so far citable: the results holding them go to the model's next round."""
+        self._read.update(self._shown)
+
     def file_for(self, tag: str, number: int) -> _CitedFile | None:
-        """The file a marker cites; ``None`` for one of another response or naming no shown passage."""
-        return self._shown.get(number) if tag == self.tag else None
+        """The file a marker cites; ``None`` for one of another response or naming no passage the model read."""
+        return self._read.get(number) if tag == self.tag else None
 
 
 def _held_length(text: str) -> int:

@@ -507,6 +507,7 @@ class _ResponsesToolLoopStrategy:
             tools=self._native_tools,
         )
         transcript.extend(outputs)
+        _sent_to_the_model(pool)
         if acc is not None:
             acc["compactions"].extend(_compaction_items(output))
 
@@ -749,6 +750,7 @@ class _ResponsesToolLoopStrategy:
                 replay_items.append(call)
         transcript.extend(_items_to_dicts(replay_items))
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
+        _sent_to_the_model(pool)
         return
         yield  # pragma: no cover - makes this a no-event async iterator
 
@@ -792,6 +794,12 @@ def _file_search_citations(pool: ToolBackend) -> FileSearchCitations | None:
         return None
     citations = getattr(owner, "citations", None)
     return citations if isinstance(citations, FileSearchCitations) else None
+
+
+def _sent_to_the_model(pool: ToolBackend) -> None:
+    """Passages become citable only once a transcript carrying them goes to the model's next round."""
+    if (citations := _file_search_citations(pool)) is not None:
+        citations.sent()
 
 
 def _strategy_for(

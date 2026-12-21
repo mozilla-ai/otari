@@ -35,6 +35,7 @@ def _citations(*shown: tuple[int, str], tag: str = _TAG) -> FileSearchCitations:
         (number, FileSearchHit(file_id=file_id, filename=f"{file_id}.pdf", score=0.5, text="t"))
         for number, file_id in shown
     )
+    citations.sent()
     return citations
 
 

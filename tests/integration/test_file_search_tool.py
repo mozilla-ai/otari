@@ -1817,3 +1817,72 @@ def test_a_marker_from_an_earlier_request_is_dropped_uncited(
         part = _answer_part(second.json()["output"])
     assert part["text"] == "As before, refunds take 30 days."
     assert part["annotations"] == []
+
+
+def _call_events(call: ResponseFunctionToolCall, output_index: int) -> list[Any]:
+    return [
+        ResponseOutputItemAddedEvent(
+            type="response.output_item.added",
+            item=call.model_copy(update={"arguments": ""}),
+            output_index=output_index,
+            sequence_number=0,
+        ),
+        ResponseFunctionCallArgumentsDoneEvent(
+            type="response.function_call_arguments.done",
+            item_id=call.id or "",
+            output_index=output_index,
+            arguments=call.arguments,
+            sequence_number=0,
+        ),
+        ResponseOutputItemDoneEvent(
+            type="response.output_item.done", item=call, output_index=output_index, sequence_number=0
+        ),
+    ]
+
+
+async def _answer_round(text: str, calls: list[ResponseFunctionToolCall]) -> AsyncIterator[Any]:
+    """A streamed round that writes ``text`` and then makes ``calls``."""
+    async for event in _streamed_answer(text):
+        if event.type != "response.completed":
+            yield event
+    for index, call in enumerate(calls, start=1):
+        for event in _call_events(call, index):
+            yield event
+    yield ResponseCompletedEvent(
+        type="response.completed", response=_response([_message(text), *calls]), sequence_number=0
+    )
+
+
+@pytest.mark.usefixtures("fixed_tag")
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_search_the_model_never_read_is_not_cited(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, stream: bool
+) -> None:
+    own = {"type": "function", "name": "lookup_order", "parameters": {"type": "object", "properties": {}}}
+    body = _body(store_id, stream=stream)
+    body["tools"] += [own]
+    search = _call({"query": _QUERY}).model_copy(update={"id": "fc_0"})
+    lookup = ResponseFunctionToolCall(
+        type="function_call", id="fc_1", call_id="c1", name="lookup_order", arguments="{}"
+    )
+    # The model calls the caller's own function beside file search, and guesses a marker from the hint alone.
+    guess = f"Checking your order 【{_TAG}†1】."
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted(
+            [_answer_round(guess, [search, lookup])] if stream else [_response([_message(guess), search, lookup])]
+        ),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    if stream:
+        (completed,) = [p for p in _sse_payloads(response.text) if p["type"] == "response.completed"]
+        output = completed["response"]["output"]
+        assert not [p for p in _sse_payloads(response.text) if p["type"] == "response.output_text.annotation.added"]
+    else:
+        output = response.json()["output"]
+    part = _answer_part(output)
+    assert part["text"] == "Checking your order."
+    assert part["annotations"] == []
+    assert any(item.get("name") == "lookup_order" for item in output)
