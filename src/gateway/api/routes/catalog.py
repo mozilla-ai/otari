@@ -6,7 +6,6 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from enum import StrEnum
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -37,6 +36,7 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.schemas.catalog import (
     CatalogCapabilities,
+    CatalogCredential,
     CatalogFacets,
     CatalogModelSummary,
     CatalogProviderDetail,
@@ -45,11 +45,8 @@ from gateway.schemas.catalog import (
     CatalogProviderSummary,
     CatalogQuery,
     ModelMetadataOverrideRequest,
-    ProviderFilterOption,
     ProviderFilterPreview,
     ProviderFilterPreviewRequest,
-    ProviderFilterSource,
-    VendorFilterOption,
 )
 from gateway.services.catalog import (
     ModelMetadataOverrideService,
@@ -88,14 +85,12 @@ from gateway.services.pricing_service import (
     pricing_key_forms,
 )
 from gateway.services.providers import (
-    OTHER_VENDOR,
     HostedProviderService,
-    filter_names_of,
     org_provider_filter,
-    provider_filter_admits_provider,
-    provider_filter_admits_vendor,
+    preview_filters,
     provider_filters_suspended,
-    trial_provider_filter,
+    split_by_filters,
+    widest_identity,
     workspace_provider_filter,
 )
 from gateway.services.selector_index_service import (
@@ -121,14 +116,6 @@ operator_router = APIRouter(
 )
 
 CatalogCaller = tuple[APIKey | None, bool] | None
-
-
-class CatalogCredential(StrEnum):
-    """Whose key serves a catalog offering, which also says who may price it."""
-
-    DEPLOYMENT = "deployment"
-    ORGANIZATION = "organization"
-    HOSTED = "hosted"
 
 
 class OfferingSpeedInfo(BaseModel):
@@ -647,7 +634,7 @@ async def list_catalog(
         ]
         hidden: list[ModelIdentity] = []
     else:
-        kept, hidden = _split_by_filters(grouped, unfiltered)
+        kept, hidden = split_by_filters(grouped.offerings, unfiltered.identities.values())
         listed = hidden if query.provider_filters == "hidden" else kept
         models = [
             _summary(
@@ -726,7 +713,7 @@ async def get_catalog_model(
     if shown is None and unfiltered is not None:
         # A filtered catalog may name the model by an id only its remaining offerings give it.
         named = _identity_named(grouped, model_id)
-        shown = _widest(unfiltered, named) if named is not None else None
+        shown = widest_identity(unfiltered.identities.values(), named) if named is not None else None
     if shown is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
     members = [source.offerings[selector] for selector in shown.selectors]
@@ -815,24 +802,6 @@ def _identity_named(grouped: _Grouped, model_id: str) -> ModelIdentity | None:
     return next((identity for identity in grouped.identities.values() if identity.id == model_id), None)
 
 
-def _split_by_filters(grouped: _Grouped, unfiltered: _Grouped) -> tuple[list[ModelIdentity], list[ModelIdentity]]:
-    """The unfiltered catalog's models, split by whether the filters leave any offering of each.
-
-    Matched by offering rather than by id: a model left fewer offerings may group under another
-    name, and is still the same model.
-    """
-    kept: list[ModelIdentity] = []
-    hidden: list[ModelIdentity] = []
-    for identity in unfiltered.identities.values():
-        (kept if any(selector in grouped.offerings for selector in identity.selectors) else hidden).append(identity)
-    return kept, hidden
-
-
-def _widest(unfiltered: _Grouped, identity: ModelIdentity) -> ModelIdentity | None:
-    selectors = set(identity.selectors)
-    return next((wide for wide in unfiltered.identities.values() if selectors & set(wide.selectors)), None)
-
-
 @dataclass
 class _Instance:
     provider_type: str
@@ -918,46 +887,13 @@ async def preview_provider_filters(
         grouped = await group()
     key_names = await org_provider_keys.key_names(organization.id)
     slug_providers = await org_provider_keys.slug_providers(organization.id)
-    trial = trial_provider_filter(
-        allowed_providers=body.allowed_providers,
-        blocked_providers=body.blocked_providers,
-        allowed_vendors=body.allowed_vendors,
-        blocked_vendors=body.blocked_vendors,
-    )
-    providers: dict[str, tuple[str, set[ProviderFilterSource], set[str]]] = {}
-    vendors: dict[str, set[str]] = {}
-    kept = 0
-    for identity in grouped.identities.values():
-        vendor = identity.vendor or OTHER_VENDOR
-        vendors.setdefault(vendor, set()).add(identity.id)
-        admitted = False
-        for selector in identity.selectors:
-            offering = grouped.offerings[selector].wire
-            names, source = _filter_names_of(offering, slug_providers)
-            name = names[0]
-            # A price set for a provider type lists it even where no key answers to it.
-            is_keyless = source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names
-            if not is_keyless:
-                key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
-                display = key_name or _filter_display_name(grouped, name, offering.provider_type)
-                entry = providers.setdefault(name, (display, set(), set()))
-                entry[1].add(source)
-                entry[2].add(identity.id)
-            admitted = admitted or (
-                provider_filter_admits_provider(trial, *names) and provider_filter_admits_vendor(trial, vendor)
-            )
-        kept += admitted
-    return ProviderFilterPreview(
-        total_models=len(grouped.identities),
-        kept_models=kept,
-        providers=[
-            ProviderFilterOption(name=name, display_name=display, sources=sorted(sources), model_count=len(models))
-            for name, (display, sources, models) in sorted(providers.items(), key=lambda item: item[1][0].lower())
-        ],
-        vendors=[
-            VendorFilterOption(name=name, model_count=len(models))
-            for name, models in sorted(vendors.items(), key=lambda item: item[0].lower())
-        ],
+    return preview_filters(
+        body,
+        grouped.identities.values(),
+        key_names,
+        slug_providers,
+        lambda selector: grouped.offerings[selector].wire,
+        lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
     )
 
 
@@ -965,20 +901,6 @@ def _filter_display_name(grouped: _Grouped, name: str, provider_type: str) -> st
     """A hosted provider is often named for the models.dev provider it is, whatever its implementation."""
     known = grouped.catalog.providers.get(models_dev_provider_id(name)) if grouped.catalog else None
     return known.name if known is not None and known.name else _provider_display_name(grouped, name, provider_type)
-
-
-def _filter_names_of(
-    offering: CatalogOffering, slug_providers: dict[str, str]
-) -> tuple[tuple[str, ...], ProviderFilterSource]:
-    """The names a list matches the offering by, the one its option stores first."""
-    if offering.credential is CatalogCredential.ORGANIZATION:
-        return filter_names_of(offering.provider, slug_providers.get(offering.provider)), ProviderFilterSource.OWN_KEY
-    source = (
-        ProviderFilterSource.HOSTED
-        if offering.credential is CatalogCredential.HOSTED
-        else ProviderFilterSource.CONFIGURED
-    )
-    return filter_names_of(offering.provider), source
 
 
 @router.get("/providers", openapi_extra=key_scope(None))

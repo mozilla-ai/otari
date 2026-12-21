@@ -1,3 +1,4 @@
+from gateway.services.providers._catalog_filters import preview_filters, split_by_filters, widest_identity
 from gateway.services.providers._country_gate import (
     CountryNotServedError,
     ensure_hosted_country,
@@ -110,6 +111,9 @@ from gateway.services.providers._workspace_hosted_access import (
 from gateway.types.country_gate import CountryGate
 
 __all__ = [
+    "preview_filters",
+    "split_by_filters",
+    "widest_identity",
     "CountryGate",
     "CountryNotServedError",
     "EnclaveEvidence",

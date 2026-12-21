@@ -303,6 +303,14 @@ class CatalogProviderDetail(CatalogProviderSummary):
     models: list[CatalogProviderModel] = Field(description="The requested page; `model_count` is the total.")
 
 
+class CatalogCredential(StrEnum):
+    """Whose key serves a catalog offering, which also says who may price it."""
+
+    DEPLOYMENT = "deployment"
+    ORGANIZATION = "organization"
+    HOSTED = "hosted"
+
+
 class ProviderFilterPreviewRequest(BaseModel):
     """Filters to try on an organization's catalog without saving them."""
 
