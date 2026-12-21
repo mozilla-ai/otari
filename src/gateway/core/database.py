@@ -64,6 +64,25 @@ _MAPPED_QUERY_PARAMS = frozenset({"sslmode", "sslrootcert", "application_name"})
 _ASYNC_CONNECT_PARAMS = frozenset(signature(asyncpg.connect).parameters)
 _DRIVER_QUERY_PARAMS = _ASYNC_CONNECT_PARAMS | frozenset({"prepared_statement_cache_size"})
 
+# What an asyncpg URL's query may carry that libpq will not take: the asyncpg
+# dialect's own options, and two asyncpg spellings of libpq parameters. psycopg2
+# hands every query key to libpq, which fails the connection outright on one it
+# does not know ("invalid connection option").
+_ASYNC_ONLY_QUERY_PARAMS = frozenset(
+    {
+        "prepared_statement_cache_size",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "command_timeout",
+        "direct_tls",
+        "server_settings",
+        "connection_class",
+        "record_class",
+    }
+)
+_ASYNC_TO_LIBPQ_QUERY_PARAMS = {"ssl": "sslmode", "timeout": "connect_timeout"}
+
 # PostgreSQL 17's direct TLS selects its protocol by ALPN, and asyncpg sets this
 # on the contexts it builds, so one built here does the same.
 _ALPN_PROTOCOLS = ["postgresql"]
@@ -154,14 +173,22 @@ def to_sync_url(database_url: str) -> str:
 
     A bare ``postgresql://`` gains its psycopg2 driver; any other URL that is
     already synchronous, or whose driver has no async counterpart here, is
-    returned unchanged.
+    returned unchanged. An asyncpg URL's query is rewritten for libpq, so an
+    option only asyncpg understands cannot fail the sync connection.
     """
 
     url: URL = make_url(database_url)
     sync_drivername = _ASYNC_TO_SYNC_DRIVER.get(url.drivername)
     if sync_drivername is None:
         return database_url
-    return url.set(drivername=sync_drivername).render_as_string(hide_password=False)
+    query = dict(url.query)
+    if url.drivername == "postgresql+asyncpg":
+        for name in _ASYNC_ONLY_QUERY_PARAMS:
+            query.pop(name, None)
+        for async_name, libpq_name in _ASYNC_TO_LIBPQ_QUERY_PARAMS.items():
+            if async_name in query:
+                query[libpq_name] = query.pop(async_name)
+    return url.set(drivername=sync_drivername, query=query).render_as_string(hide_password=False)
 
 
 def sqlite_database_file(database_url: str) -> Path | None:
