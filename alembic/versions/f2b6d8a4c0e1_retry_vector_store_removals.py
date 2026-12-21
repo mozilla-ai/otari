@@ -16,6 +16,10 @@ the store still exists; otherwise they read as private, which shows them to the
 workspace's managers alone. The provider and address are copied from the
 connection, or the provider from the deployment database's recorded identity.
 
+``vector_store_removal_databases`` keeps, encrypted as the connection held it,
+what reaching a deleted or re-pointed connection's database takes, while records
+naming it in ``kept_database_id`` still wait; the last one to go erases it.
+
 ``forgotten_vector_stores`` also lists removals given up: ``reason`` says why,
 and ``file_id`` with ``generations`` names one file's chunks rather than whole
 collections. A downgrade is refused while such a file record exists, since the
@@ -42,6 +46,8 @@ _LEFTOVERS = "vector_store_leftovers"
 _FORGOTTEN = "forgotten_vector_stores"
 _DUE = "ix_vector_store_leftovers_due"
 _CONNECTION = "ix_vector_store_leftovers_connection"
+_KEPT = "vector_store_removal_databases"
+_KEPT_INDEX = "ix_vector_store_leftovers_kept_database"
 
 
 def upgrade() -> None:
@@ -62,6 +68,20 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("visibility", sa.String(length=16), server_default="private", nullable=False))
         batch_op.add_column(sa.Column("created_by", sa.String(length=255), nullable=True))
         batch_op.add_column(sa.Column("vector_store_name", sa.String(length=512), nullable=True))
+        batch_op.add_column(sa.Column("kept_database_id", sa.Uuid(), nullable=True))
+    op.create_table(
+        _KEPT,
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("workspace_id", sa.Uuid(), nullable=False),
+        sa.Column("connection_id", sa.Uuid(), nullable=False),
+        sa.Column("provider", sa.String(length=64), nullable=False),
+        sa.Column("api_base", sa.String(length=1024), nullable=False),
+        sa.Column("encrypted_api_key", sa.Text(), nullable=True),
+        sa.Column("capabilities", sa.JSON(), nullable=True),
+        sa.Column("kept_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(_KEPT_INDEX, _LEFTOVERS, ["kept_database_id"], unique=False)
     op.create_index(_DUE, _LEFTOVERS, ["run_after"], unique=False)
     op.create_index(_CONNECTION, _LEFTOVERS, ["connection_id"], unique=False)
     op.execute(
@@ -134,9 +154,12 @@ def downgrade() -> None:
         batch_op.drop_column("reason")
         batch_op.drop_column("generations")
         batch_op.drop_column("file_id")
+    op.drop_index(_KEPT_INDEX, table_name=_LEFTOVERS)
+    op.drop_table(_KEPT)
     op.drop_index(_CONNECTION, table_name=_LEFTOVERS)
     op.drop_index(_DUE, table_name=_LEFTOVERS)
     with op.batch_alter_table(_LEFTOVERS) as batch_op:
+        batch_op.drop_column("kept_database_id")
         batch_op.drop_column("api_base")
         batch_op.drop_column("provider")
         batch_op.drop_column("failures")

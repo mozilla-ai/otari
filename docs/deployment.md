@@ -221,6 +221,12 @@ and repeat `DELETE /api/v1/vector_stores/{id}` or
 `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
 reaches.
 
+A deleted vector database connection's address and encrypted key are kept, in
+`vector_store_removal_databases`, while removals of its deleted stores' data
+still wait: up to 24 hours, then erased. Nothing reads them but the removal
+workers, and it is a worker that erases them, so with
+`vector_store_ingestion_enabled` off in every process they stay until one runs.
+
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the

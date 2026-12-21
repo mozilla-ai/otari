@@ -240,6 +240,7 @@ from gateway.api.deps.vector_stores import (
     get_vector_database_opener,
     get_vector_store_search,
     get_vector_store_service,
+    kept_database_secrets,
     vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
@@ -1007,6 +1008,7 @@ async def get_account_deletion_service(
             guardrails,
             identities.connections,
             vector_database_secrets(uow),
+            kept_database_secrets(uow),
         ),
         created=created_vector_stores(uow),
     )

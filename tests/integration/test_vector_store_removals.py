@@ -25,7 +25,13 @@ from gateway.core.config import API_ROOT
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.models.api_keys import APIKey
 from gateway.models.files import FileObject
-from gateway.models.vector_stores import ForgottenVectorStore, VectorStoreFile, VectorStoreJob, VectorStoreLeftover
+from gateway.models.vector_stores import (
+    ForgottenVectorStore,
+    VectorStoreFile,
+    VectorStoreJob,
+    VectorStoreLeftover,
+    VectorStoreRemovalDatabase,
+)
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
@@ -131,36 +137,119 @@ def test_a_removal_failing_for_a_day_is_given_up_and_listed_with_the_forgotten_s
     assert "qdrant-fake-secret" not in listed.text
 
 
-@pytest.mark.parametrize("change", ["deleted", "moved"])
-def test_a_removal_waiting_on_a_connection_that_is_deleted_or_moved_is_given_up_at_once(
+def _kept(test_db: Session) -> list[VectorStoreRemovalDatabase]:
+    test_db.expire_all()
+    return list(test_db.execute(select(VectorStoreRemovalDatabase)).scalars())
+
+
+def _connection_url(workspace_id: str) -> str:
+    return f"{API_ROOT}/workspaces/{workspace_id}/vector-database"
+
+
+def test_a_deleted_connection_is_gone_at_once_and_kept_only_for_its_removals(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
     workspace_id: str,
     fake_db: FakeDatabases,
     test_db: Session,
-    change: str,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    collection = f"otari_{store_id}_v1"
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    removed = client.delete(_connection_url(workspace_id), headers=master_key_header)
+    assert removed.status_code in (200, 204), removed.text
+
+    # Gone from the API at once, and a new connection can be made straight away.
+    assert client.get(_connection_url(workspace_id), headers=master_key_header).status_code == 404
+    assert client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header).status_code == 404
+    _connect(client, master_key_header, workspace_id, "https://8.8.8.8:6333")
+    (kept,) = _kept(test_db)
+    assert kept.api_base == "https://1.1.1.1:6333"
+    assert kept.encrypted_api_key is not None
+    assert "qdrant-fake-secret" not in kept.encrypted_api_key
+    assert {row.kept_database_id for row in _leftovers(test_db)} == {kept.id}
+
+    opened = len(fake_db.state.opened)
+    run_removals_to_the_end(client, fake_db)
+    used = fake_db.state.opened[opened:]
+    assert used
+    assert {(database.api_base, database.api_key) for database in used} == {
+        ("https://1.1.1.1:6333", "qdrant-fake-secret-1234")
+    }
+    assert collection not in fake_db.state.collections
+    assert _leftovers(test_db) == []
+    assert _given_up(test_db) == []
+    assert _kept(test_db) == []
+
+
+def test_a_re_pointed_connection_s_removals_go_to_the_database_it_left(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
 ) -> None:
     _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
     store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
-    fake_db.state.unreachable = True
     assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
-    assert run_removals(client, fake_db) == 1
+    _connect(client, master_key_header, workspace_id, "https://8.8.8.8:6333")
 
-    if change == "deleted":
-        removed = client.delete(f"{API_ROOT}/workspaces/{workspace_id}/vector-database", headers=master_key_header)
-        assert removed.status_code in (200, 204), removed.text
-    else:
-        fake_db.state.unreachable = False
-        _connect(client, master_key_header, workspace_id, "https://8.8.8.8:6333")
+    opened = len(fake_db.state.opened)
+    run_removals_to_the_end(client, fake_db)
+    assert {database.api_base for database in fake_db.state.opened[opened:]} == {"https://1.1.1.1:6333"}
+    assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    assert _kept(test_db) == []
+    connection = client.get(_connection_url(workspace_id), headers=master_key_header).json()
+    assert connection["api_base"] == "https://8.8.8.8:6333"
+
+
+def test_kept_credentials_survive_restarts_and_go_when_the_last_removal_is_given_up(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    fake_db.state.unreachable = True
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    assert client.delete(_connection_url(workspace_id), headers=master_key_header).status_code in (200, 204)
+
+    # Each pass is a new worker, as after a restart: the kept record is still there for the next.
+    for later in (timedelta(0), timedelta(minutes=2), timedelta(hours=3)):
+        run_removals(client, fake_db, later=later)
+        assert len(_kept(test_db)) == 1
+    run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
 
     assert _leftovers(test_db) == []
-    (record,) = _given_up(test_db)
-    assert (record.vector_store_id, record.file_id) == (store_id, None)
-    assert record.reason == f"connection_{'removed' if change == 'deleted' else 'moved'}"
-    assert record.api_base == "https://1.1.1.1:6333"
-    # Nothing is retried against whatever the connection now points at.
-    assert run_removals(client, fake_db, later=timedelta(hours=2)) == 0
+    assert {(record.file_id, record.reason) for record in _given_up(test_db)} == {
+        (file_id, "unreachable"),
+        (None, "unreachable"),
+    }
+    assert _kept(test_db) == []
+
+
+def test_a_connection_deleted_with_no_removal_waiting_keeps_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    run_removals_to_the_end(client, fake_db)
+    assert client.delete(_connection_url(workspace_id), headers=master_key_header).status_code in (200, 204)
+    assert _kept(test_db) == []
 
 
 def test_deleting_a_file_through_the_files_api_removes_it_from_its_stores_and_its_chunks(
@@ -297,42 +386,76 @@ def test_the_attachments_of_more_files_than_one_statement_can_name_are_all_found
     assert portal.call(found) == [(store_id, file_id)]
 
 
-def test_a_workspace_deleted_with_removals_waiting_lists_them_for_the_operator_with_the_server(
+def _leaving_workspace(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str]
+) -> tuple[str, dict[str, str], str]:
+    workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Leaving"}, headers=master_key_header).json()
+    _connect(client, master_key_header, workspace["id"], "https://1.1.1.1:6333/base")
+    body = {"key_name": "leaving", "workspace_id": workspace["id"], "scopes": ALL_KEY_SCOPES}
+    minted = client.post(f"{API_ROOT}/keys", json=body, headers=master_key_header)
+    assert minted.status_code == 200, minted.text
+    return workspace["id"], {next(iter(api_key_header)): f"Bearer {minted.json()['key']}"}, minted.json()["id"]
+
+
+def _delete_workspace(
+    client: TestClient, master_key_header: dict[str, str], test_db: Session, workspace_id: str, key_id: str
+) -> None:
+    # What else the workspace held goes first: only the vector stores are this test's.
+    test_db.execute(delete(FileObject).where(FileObject.workspace_id == uuid.UUID(workspace_id)))
+    test_db.execute(delete(APIKey).where(APIKey.id == key_id))
+    test_db.commit()
+    deleted = client.delete(f"{API_ROOT}/workspaces/{workspace_id}", headers=master_key_header)
+    assert deleted.status_code == 200, deleted.text
+
+
+def test_a_deleted_workspace_s_removals_are_carried_out_on_its_kept_database(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
     test_db: Session,
 ) -> None:
-    workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Leaving"}, headers=master_key_header).json()
-    _connect(client, master_key_header, workspace["id"], "https://1.1.1.1:6333/base")
-    body = {"key_name": "leaving", "workspace_id": workspace["id"], "scopes": ALL_KEY_SCOPES}
-    minted = client.post(f"{API_ROOT}/keys", json=body, headers=master_key_header)
-    assert minted.status_code == 200, minted.text
-    headers = {next(iter(api_key_header)): f"Bearer {minted.json()['key']}"}
+    workspace_id, headers, key_id = _leaving_workspace(client, master_key_header, api_key_header)
+    store_id, file_id, _ = _attached_file(client, headers, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=headers).status_code == 200
+    assert client.delete(f"{_STORES}/{store_id}", headers=headers).status_code == 200
+    _delete_workspace(client, master_key_header, test_db, workspace_id, key_id)
+    assert len(_kept(test_db)) == 1
+
+    run_removals_to_the_end(client, fake_db)
+    assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    assert _leftovers(test_db) == []
+    assert _given_up(test_db) == []
+    assert _kept(test_db) == []
+
+
+def test_a_deleted_workspace_s_removals_given_up_are_listed_for_the_operator_with_the_server(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    workspace_id, headers, key_id = _leaving_workspace(client, master_key_header, api_key_header)
     store_id, file_id, _ = _attached_file(client, headers, test_db, fake_db)
     fake_db.state.unreachable = True
     assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=headers).status_code == 200
     assert client.delete(f"{_STORES}/{store_id}", headers=headers).status_code == 200
     assert {(row.provider, row.api_base) for row in _leftovers(test_db)} == {("qdrant", "https://1.1.1.1:6333/base")}
+    _delete_workspace(client, master_key_header, test_db, workspace_id, key_id)
 
-    # What else the workspace held goes first: only the vector stores are this test's.
-    test_db.execute(delete(FileObject).where(FileObject.workspace_id == uuid.UUID(workspace["id"])))
-    test_db.execute(delete(APIKey).where(APIKey.id == minted.json()["id"]))
-    test_db.commit()
-    deleted = client.delete(f"{API_ROOT}/workspaces/{workspace['id']}", headers=master_key_header)
-    assert deleted.status_code == 200, deleted.text
     run_removals(client, fake_db)
-
+    run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
     assert _leftovers(test_db) == []
+    assert _kept(test_db) == []
     listed = client.get(
-        f"{API_ROOT}/forgotten-vector-stores", params={"workspace_id": workspace["id"]}, headers=master_key_header
+        f"{API_ROOT}/forgotten-vector-stores", params={"workspace_id": workspace_id}, headers=master_key_header
     )
     assert listed.status_code == 200, listed.text
     records = listed.json()["data"]
     assert {(record["file_id"], record["reason"]) for record in records} == {
-        (file_id, "connection_removed"),
-        (None, "connection_removed"),
+        (file_id, "unreachable"),
+        (None, "unreachable"),
     }
     assert {(record["provider"], record["api_base"]) for record in records} == {("qdrant", "https://1.1.1.1:6333/base")}
 

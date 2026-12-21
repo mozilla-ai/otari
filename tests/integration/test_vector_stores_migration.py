@@ -389,10 +389,12 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
         "created_by",
         "provider",
         "api_base",
+        "kept_database_id",
     }
     try:
         command.downgrade(config, _BEFORE_RETRY)
         assert added.isdisjoint(c["name"] for c in inspect(engine).get_columns("vector_store_leftovers"))
+        assert "vector_store_removal_databases" not in inspect(engine).get_table_names()
         with engine.begin() as connection:
             for store_id, visibility in (("vs_shared", "workspace"), ("vs_mine", "private")):
                 connection.execute(

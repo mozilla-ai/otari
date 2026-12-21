@@ -20,6 +20,7 @@ from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
 from gateway.services.files import FileBackends, FileRemovalListener, FileService, LiveFiles
 from gateway.services.tools import VectorStoreFileSearch
 from gateway.services.vector_stores import (
@@ -55,6 +56,10 @@ async def _optional_files(
 
 def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
     return VectorStoreRepositories.on(uow).connections
+
+
+def kept_database_secrets(uow: UnitOfWork) -> VectorStoreLeftoverRepository:
+    return VectorStoreRepositories.on(uow).leftovers
 
 
 def file_removal_listener(uow: UnitOfWork, config: GatewayConfig) -> FileRemovalListener:

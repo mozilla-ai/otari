@@ -46,7 +46,7 @@ curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-databa
 | `GET /api/v1/workspaces/{workspace_id}/vector-database` | Read the connection. Any member of the workspace may. The key is never returned, only `last4`. |
 | `PUT /api/v1/workspaces/{workspace_id}/vector-database` | Create or replace the connection. |
 | `PATCH /api/v1/workspaces/{workspace_id}/vector-database` | Change the fields sent. |
-| `DELETE /api/v1/workspaces/{workspace_id}/vector-database` | Remove it. Refused (409) while a vector store uses it. |
+| `DELETE /api/v1/workspaces/{workspace_id}/vector-database` | Remove it. Refused (409) while a vector store uses it. See [after a connection is deleted](#after-a-connection-is-deleted-or-moved). |
 | `POST /api/v1/workspaces/{workspace_id}/vector-database/test` | Ask the database what it can do and record the answer in `last_probe`. |
 
 Rules the connection follows:
@@ -66,6 +66,21 @@ Rules the connection follows:
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
+
+#### After a connection is deleted or moved
+
+Deleting a connection, or the workspace that holds it, answers at once, and the
+connection is gone from every read, list and test straight away; a new one can
+be made at once. If data of deleted stores is still waiting to be removed from
+the database (see [Deleting](#deleting)), Otari keeps the old address and key
+for up to 24 hours to remove it, then erases them. The key stays encrypted as
+it was, nothing in the API or the dashboard can read or use it, and it is erased
+as soon as the last of those removals is done or given up. With nothing
+waiting, the delete erases everything at once.
+
+Pointing a connection at another `api_base` works the same way: removals
+already waiting go to the database it left, with its old key, and nothing is
+deleted on the new one.
 
 ### The deployment's database
 
@@ -455,8 +470,7 @@ stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
 | --- | --- |
 | `unreachable` | Your database could not be reached or refused the delete for a day, or its key could not be decrypted. |
 | `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above). |
-| `connection_removed` | The workspace's connection, or the workspace with it, was deleted while the removal waited. It is given up at once. |
-| `connection_moved` | The workspace's connection was pointed at another address while the removal waited. It is given up at once, so nothing is deleted on the new server. |
+| `connection_removed` | The connection was gone and nothing of it was kept, as when it was deleted outside Otari. |
 
 The workers that do this are the ingestion workers below, so a process with
 `vector_store_ingestion_enabled` off never runs a removal. With it off in every
@@ -479,8 +493,7 @@ records outlive it in the operator's list (`GET /api/v1/forgotten-vector-stores`
 ### Forgetting a store whose database is gone
 
 If a workspace's own database is gone for good, deleting a store still answers
-at once, and its removal is given up after a day, or at once when the
-connection is deleted. Forgetting does the same without the wait, and leaves a
+at once, and its removal is given up after a day. Forgetting does the same without the wait, and leaves a
 record naming who forgot it. A workspace owner or admin can forget the store,
 private or shared, from a
 dashboard session or, [within its reach](#what-the-master-key-reaches), with the

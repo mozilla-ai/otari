@@ -47,8 +47,8 @@ class VectorStoreFileStatus(StrEnum):
 class RemovalGivenUp(StrEnum):
     """Why a removal from a vector database was given up and listed with the forgotten stores."""
 
+    # The connection was gone with nothing kept of it, as for a removal written before it was kept.
     CONNECTION_REMOVED = "connection_removed"
-    CONNECTION_MOVED = "connection_moved"
     # The deployment's database is not configured, or is another one now.
     DATABASE_CHANGED = "database_changed"
     UNREACHABLE = "unreachable"
@@ -365,7 +365,8 @@ class VectorStoreLeftover(Base):
     ``late_writes_until`` has passed; the row goes after it. ``run_after`` is when a worker may take the row next,
     and is pushed past the attempt while one holds it. ``attempts`` counts claims and fences what each records;
     ``failures`` counts the failed tries since the last delete that worked, and sets the wait. No foreign keys:
-    the record outlives the store, the attachment and the connection.
+    the record outlives the store, the attachment and the connection. ``kept_database_id`` names the
+    :class:`VectorStoreRemovalDatabase` to reach once the connection was deleted or re-pointed.
     """
 
     __tablename__ = "vector_store_leftovers"
@@ -373,6 +374,7 @@ class VectorStoreLeftover(Base):
         Index("ix_vector_store_leftovers_removed", "removed_at"),
         Index("ix_vector_store_leftovers_due", "run_after"),
         Index("ix_vector_store_leftovers_connection", "connection_id"),
+        Index("ix_vector_store_leftovers_kept_database", "kept_database_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -399,3 +401,25 @@ class VectorStoreLeftover(Base):
     )
     created_by: Mapped[str | None] = mapped_column(String(255), default=None)
     vector_store_name: Mapped[str | None] = mapped_column(String(512), default=None)
+    kept_database_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+
+
+class VectorStoreRemovalDatabase(Base):
+    """A deleted or re-pointed connection's database as it was, kept only for the removals still waiting on it.
+
+    Nothing but the removal workers reads it: it is not a connection, so no API path lists, tests or attaches to
+    it. The key stays encrypted as the connection held it. The worker that finishes or gives up the last removal
+    naming it deletes it in that transaction, within a day of the removal at most. No foreign keys: it outlives
+    the connection and the workspace.
+    """
+
+    __tablename__ = "vector_store_removal_databases"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    connection_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
+    capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    kept_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

@@ -15,6 +15,7 @@ from gateway.services.vector_stores._ingestion import (
     IngestionRetryableError,
     VectorStoreIngestion,
 )
+from gateway.services.vector_stores._membership import VectorStoreMembershipListener
 from gateway.services.vector_stores._removals import VectorStoreFileRemovals, VectorStoreRemovals
 from gateway.services.vector_stores._search import (
     EmbeddedQuery,
@@ -58,6 +59,7 @@ __all__ = [
     "StoreSearchResult",
     "VectorDatabaseOpener",
     "VectorStoreIngestion",
+    "VectorStoreMembershipListener",
     "VectorStoreFileRemovals",
     "VectorStoreRemovals",
     "VectorStoreSearch",

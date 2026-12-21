@@ -38,6 +38,7 @@ from gateway.services.vector_stores._database import (
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_tag,
+    kept_database,
     opened,
     operator_database,
     tenant_database,
@@ -203,6 +204,7 @@ class _Claimed:
     deleted_once: bool
     connection_id: uuid.UUID | None
     operator_database: str | None
+    kept_database_id: uuid.UUID | None
     provider: str | None
     api_base: str | None
     visibility: str
@@ -226,6 +228,7 @@ class _Claimed:
             deleted_once=row.deleted_once,
             connection_id=row.connection_id,
             operator_database=row.operator_database,
+            kept_database_id=row.kept_database_id,
             provider=row.provider,
             api_base=row.api_base,
             visibility=row.visibility,
@@ -305,6 +308,7 @@ class VectorStoreRemovals:
             async with self._tx() as repos:
                 for claimed in claims:
                     await self._give_up(repos, claimed, given_up.reason)
+                await repos.leftovers.erase_unused(_kept(claims))
             return True
         except _Unusable as unusable:
             tag = unusable.tag
@@ -319,6 +323,7 @@ class VectorStoreRemovals:
                     await self._record(repos, claimed, tag, started=now)
                 if tag is not None:
                     await self._hold_back_the_rest(repos, lead, claims)
+                await repos.leftovers.erase_unused(_kept(claims))
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
             logger.exception("Could not record the outcome of deleting what %s left", lead.what)
@@ -328,6 +333,14 @@ class VectorStoreRemovals:
         """The database the chunks are on, never another: a deployment database that is not the one recorded is
         tried again later, as an unreachable one is.
         """
+        if claimed.kept_database_id is not None:
+            kept = await repos.leftovers.kept_database(claimed.kept_database_id)
+            if kept is None:
+                raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
+            try:
+                return kept_database(kept)
+            except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
+                raise _Unusable(_UNCONFIGURED) from None
         if claimed.connection_id is None:
             try:
                 database = operator_database(self._config)
@@ -419,6 +432,7 @@ class VectorStoreRemovals:
         await repos.leftovers.hold_back(
             connection_id=lead.connection_id,
             operator_database=lead.operator_database,
+            kept_database_id=lead.kept_database_id,
             excluding=held,
             until=now + _wait(lead.failures),
             failures=lead.failures,
@@ -426,6 +440,7 @@ class VectorStoreRemovals:
         for row in await repos.leftovers.overdue_on(
             connection_id=lead.connection_id,
             operator_database=lead.operator_database,
+            kept_database_id=lead.kept_database_id,
             removed_before=now - GIVE_UP_AFTER,
             excluding=held,
         ):
@@ -443,6 +458,10 @@ class VectorStoreRemovals:
             await _record_given_up(repos, claimed, reason, last_error)
 
 
+def _kept(claims: Sequence[_Claimed]) -> set[uuid.UUID]:
+    return {claimed.kept_database_id for claimed in claims if claimed.kept_database_id is not None}
+
+
 def _reason_of(tag: str) -> RemovalGivenUp:
     return RemovalGivenUp.DATABASE_CHANGED if tag == _DATABASE_CHANGED else RemovalGivenUp.UNREACHABLE
 
@@ -451,15 +470,10 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-async def give_up_on_connection(
-    repos: VectorStoreRepositories, connection: VectorDatabaseConnection, reason: RemovalGivenUp
-) -> None:
-    """Give up every removal still waiting on this connection, which is about to be deleted or moved."""
-    rows: Sequence[VectorStoreLeftover] = await repos.leftovers.on_connection(connection.id)
-    for row in rows:
-        claimed = _Claimed.of(row)
-        await repos.leftovers.remove(row)
-        await _record_given_up(repos, claimed, reason, row.last_error)
+async def keep_for_removals(repos: VectorStoreRepositories, connection: VectorDatabaseConnection) -> None:
+    """Keep the connection's database, as it is now, for the removals still waiting on it there: it is about to be
+    deleted or moved."""
+    await repos.leftovers.keep_database(connection)
 
 
 async def _record_given_up(
@@ -500,7 +514,7 @@ __all__ = [
     "GIVE_UP_AFTER",
     "VectorStoreFileRemovals",
     "VectorStoreRemovals",
-    "give_up_on_connection",
+    "keep_for_removals",
     "late_writes_window",
     "stage_file_removal",
     "stage_store_removal",

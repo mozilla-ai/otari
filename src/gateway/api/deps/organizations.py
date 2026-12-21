@@ -29,6 +29,7 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
+from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.api_keys import ApiKeyMembershipListener
 from gateway.services.budgets import BudgetMembershipListener
 from gateway.services.identity import EmailBlocklist
@@ -55,6 +56,7 @@ from gateway.services.tenancy.workspace_activation_service import WorkspaceActiv
 from gateway.services.tenancy.workspace_service import WorkspaceService
 from gateway.services.tools import McpGrantMembershipListener
 from gateway.services.traces import TraceMembershipListener
+from gateway.services.vector_stores import VectorStoreMembershipListener
 
 
 def get_user_access(uow: UnitOfWorkDep) -> UserAccess:
@@ -66,6 +68,7 @@ def get_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
         BudgetMembershipListener(BudgetRepositories.on(uow)),
         ApiKeyMembershipListener(ApiKeyRepositories.on(uow)),
         TraceMembershipListener(TracesRepositories.on(uow)),
+        VectorStoreMembershipListener(VectorStoreRepositories.on(uow)),
         McpGrantMembershipListener(
             uow,
             OrganizationReach(

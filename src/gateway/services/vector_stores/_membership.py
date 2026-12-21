@@ -1,0 +1,35 @@
+import uuid
+from collections.abc import Sequence
+
+from gateway.models.tenancy import OrganizationMember, WorkspaceMember
+from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.services.vector_stores._removals import keep_for_removals
+
+
+class VectorStoreMembershipListener:
+    """A workspace's connection goes with it by cascade, so what its waiting removals need is kept first."""
+
+    def __init__(self, repositories: VectorStoreRepositories) -> None:
+        self._repos = repositories
+
+    async def member_joined(self, member: WorkspaceMember) -> None: ...
+
+    async def member_removed(self, member: WorkspaceMember) -> None: ...
+
+    async def member_role_changed(self, member: WorkspaceMember) -> None: ...
+
+    async def organization_member_changed(
+        self, membership: OrganizationMember, workspace_ids: Sequence[uuid.UUID]
+    ) -> None: ...
+
+    async def workspace_deleted(self, workspace_id: uuid.UUID, member_ids: Sequence[uuid.UUID]) -> None:
+        # A store still there refuses the delete. One being deleted now is waited for, so its removal is seen.
+        if await self._repos.stores.lock_in_workspace(workspace_id):
+            return
+        connection = await self._repos.connections.for_workspace_locked(workspace_id)
+        if connection is not None:
+            await keep_for_removals(self._repos, connection)
+
+    async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None: ...
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None: ...

@@ -49,7 +49,6 @@ from gateway.exceptions.vector_stores_exceptions import (
 from gateway.log_config import logger
 from gateway.models.tenancy import User, Workspace
 from gateway.models.vector_stores import (
-    RemovalGivenUp,
     VectorDatabaseConnection,
     VectorStore,
     VectorStoreFile,
@@ -113,7 +112,7 @@ from gateway.services.vector_stores._database import (
     without_secrets,
 )
 from gateway.services.vector_stores._removals import (
-    give_up_on_connection,
+    keep_for_removals,
     late_writes_window,
     stage_file_removal,
     stage_store_removal,
@@ -417,7 +416,7 @@ class VectorStoreService:
             in_use = await self._repos.stores.count_on_connection(row.id)
             if in_use:
                 raise ConnectionInUseError(in_use)
-            await give_up_on_connection(self._repos, row, RemovalGivenUp.CONNECTION_REMOVED)
+            await keep_for_removals(self._repos, row)
             await self._repos.connections.remove(row)
 
     async def test_connection(self, *, user: User, workspace_id: uuid.UUID) -> VectorDatabaseConnectionPublic:
@@ -881,10 +880,10 @@ class VectorStoreService:
             raise VectorDatabaseSettingRefusedError("api_base", "could not be resolved in time") from None
 
     async def _refuse_move_in_use(self, row: VectorDatabaseConnection) -> None:
-        """A removal still waiting on the connection is given up: its chunks are on the database it leaves."""
+        """A removal still waiting on the connection keeps the database it leaves, where its chunks are."""
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
-        await give_up_on_connection(self._repos, row, RemovalGivenUp.CONNECTION_MOVED)
+        await keep_for_removals(self._repos, row)
 
     async def _store(
         self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
