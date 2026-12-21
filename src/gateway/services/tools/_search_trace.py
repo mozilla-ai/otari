@@ -146,15 +146,15 @@ def _same_page_key(url: str) -> tuple[str, str]:
     """What two addresses of one page share: the host with the path in its own letter case, and the query string.
 
     The scheme, a leading ``www.``, a default port, a trailing slash and the fragment are left out,
-    and a non-ASCII host or path equals its encoded form. An IPv6 host keeps its brackets, which tell
-    it from its port. An address that cannot be parsed is its own key.
+    and a non-ASCII host or path equals its encoded form. An IPv6 host is in its shortest spelling
+    and keeps its brackets, which tell it from its port. An address that cannot be parsed is its own key.
     """
     try:
         parts = urlsplit(url)
         host, port = (parts.hostname or "").removeprefix("www."), parts.port
     except ValueError:
         return url, ""
-    if not host.isascii():
+    if not host.isascii() or ":" in host:
         with suppress(ValueError):
             host = canonicalize_host(host).value
     if ":" in host:
