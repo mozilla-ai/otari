@@ -8,6 +8,7 @@ reaches the model as a tag, never as its text.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
@@ -30,6 +31,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     VectorStoreNotFoundError,
     VectorStoreSearchRefusedError,
 )
+from gateway.log_config import logger
 from gateway.schemas.vector_stores import SearchFilter, ShownAttributes, ShownText
 from gateway.services.tools._file_search_seam import FileSearchHit, FileSearchResult
 
@@ -214,12 +216,17 @@ class VectorStoreFileSearch:
         self._deadline = deadline
 
     async def run(self, store_ids: Sequence[str], query: str, options: SearchOptions) -> list[FileSearchResult]:
-        """One result per store, in order; a store the deadline did not reach fails with ``timeout``."""
+        """One result per store, in order; a store the deadline did not reach fails with ``timeout``.
+
+        Each store that answered carries how many of its files could not be searched, when the deadline leaves
+        time to count them.
+        """
         results: list[FileSearchResult] = []
         try:
             async with asyncio.timeout(self._deadline):
                 for store_id in store_ids:
                     results.append(await self._one(store_id, query, options))  # noqa: PERF401 - in turn, under the deadline
+                results = await self._with_unsearched(results)
         except TimeoutError:
             searched = {result.store_id for result in results}
             results += [
@@ -228,6 +235,23 @@ class VectorStoreFileSearch:
                 if store_id not in searched
             ]
         return results
+
+    async def _with_unsearched(self, results: list[FileSearchResult]) -> list[FileSearchResult]:
+        answered = [result.store_id for result in results if result.failure_tag is None]
+        if not answered:
+            return results
+        try:
+            counts = await self._search.unsearched_files(self._caller, answered)
+        except Exception as exc:  # noqa: BLE001 - the counts are a hint; the passages found stand without them
+            logger.warning("Counting a file search's unsearched files failed: %s", type(exc).__name__)
+            return results
+        counted: list[FileSearchResult] = []
+        for result in results:
+            files = counts.get(result.store_id) if result.failure_tag is None else None
+            counted.append(
+                result if files is None else replace(result, files_indexing=files.indexing, files_failed=files.failed)
+            )
+        return counted
 
     async def _one(self, store_id: str, query: str, options: SearchOptions) -> FileSearchResult:
         try:

@@ -52,12 +52,15 @@ class FileSearchResult:
     """One store's hits, best first, or the tag of why that store could not be searched.
 
     ``incomplete`` says the store may hold more matches than it answered with, as the search route's page says.
+    ``files_indexing`` and ``files_failed`` count the store's files whose text a search cannot find yet or at all.
     """
 
     hits: Sequence[FileSearchHit]
     store_id: str = ""
     failure_tag: str | None = None
     incomplete: bool = False
+    files_indexing: int = 0
+    files_failed: int = 0
 
 
 class FileSearchFailedError(Exception):

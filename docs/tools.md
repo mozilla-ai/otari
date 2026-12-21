@@ -10,7 +10,9 @@ A fourth, `otari_file_search`, searches the vector stores the calling key
 reaches during a Responses request. OpenAI's `file_search` runs as this tool
 when it names only stores the key reaches, and goes to the provider when it names none of them: see
 [The file search tool](vector-stores.md#the-file-search-tool). `GET /api/v1/tools`
-does not list it, so its absence there does not mean it is unavailable.
+lists it with both types it accepts; it is `not_configured` when the Files API
+is off (`files_api_enabled: false`). Its `available` does not cover the key's
+scopes or which stores it reaches, and a master key cannot use it.
 
 Code execution needs a sandbox: a `sandbox_url` for the default `protocol`
 provider, or a hosted `sandbox_provider` such as `e2b`, which needs none. Search
@@ -50,8 +52,9 @@ caller. That is a separate question from `available`, which is about declaring
 the tool in a model request. A direct call also needs the API key to hold the
 `web:search` or `web:fetch` [scope](api-keys.md#scopes), and the key's tool list
 to allow the tool the call runs on. Pricing and budgets still apply to the call
-itself, so an admitted call can still be refused for those. Code execution has no direct endpoint here,
-so its `direct_available` is `null`.
+itself, so an admitted call can still be refused for those. Code execution and file search have no direct
+endpoint here, so their `direct_available` is `null`; file search's own search is
+[`POST /api/v1/vector_stores/{id}/search`](vector-stores.md#search).
 
 ## Who runs a tool
 
