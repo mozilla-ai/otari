@@ -45,13 +45,13 @@ describe("TeamBudget", () => {
     vi.restoreAllMocks()
   })
 
-  it("links to the organization spend limit editor in Guardrails", async () => {
+  it("links to the organization spend limit editor in Spend & budgets", async () => {
     await renderBudget([
       organizationSpendCeiling({ max_budget: 100, current_spend: 25, ...OPEN }),
     ])
     expect(
       await screen.findByRole("link", { name: /Team budget/ }),
-    ).toHaveAttribute("href", "/organization/guardrails")
+    ).toHaveAttribute("href", "/budgets")
   })
 
   it("shows a $0 team budget as used up rather than hiding it", async () => {

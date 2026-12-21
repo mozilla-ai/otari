@@ -9,7 +9,7 @@ export function TeamBudget({ onNavigate }: { onNavigate?: () => void }) {
   if (!team) return null
   return (
     <Link
-      to="/organization/guardrails"
+      to="/budgets"
       onClick={onNavigate}
       // `-mb` is the rail's own gap, which this reaches across to meet the rule
       // below it.
