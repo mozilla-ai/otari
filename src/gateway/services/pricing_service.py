@@ -789,7 +789,7 @@ class RequestPrices:
         for provider, model, deployment_paid in candidates:
             resolved = self._resolved.get((provider, model, deployment_paid))
             pricing = resolved.pricing if resolved is not None else None
-            if pricing is None or pricing.unit != "token" or pricing.pricing_tiers:
+            if pricing is None or (pricing.unit or "token") != "token" or pricing.pricing_tiers:
                 rates[f"{provider}:{model}"] = None
                 continue
             input_rate = to_decimal(getattr(pricing, "input_price_per_million", None))

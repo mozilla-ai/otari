@@ -97,14 +97,21 @@ export function errorPrompt(
   message: string | null,
   context?: AgentContext,
 ) {
-  const failure = classifyFailure(facts, !!message)
+  const failure = classifyFailure(
+    facts.answer
+      ? { ...facts, answer: { ...facts.answer, cost: null } }
+      : facts,
+    !!message,
+  )
   const advice = adviceFor(failure, facts, message ?? "")
   const operatorStep = operatorSteps[failure.kind]
-  const intro = operatorStep
-    ? `${failure.title}. Stop and tell me about this Otari error. Do not retry the request.`
-    : facts.isCancelled
-      ? "My agent disconnected from Otari. Help me find out why."
-      : "A request my agent sent through Otari failed. Change the agent's request so it doesn't happen again."
+  const intro = facts.incompleteRetry
+    ? "An attempt failed and the retry outcome is unknown. Help me verify the result before retrying."
+    : operatorStep
+      ? `${failure.title}. Stop and tell me about this Otari error. Do not retry the request.`
+      : facts.isCancelled
+        ? "My agent disconnected from Otari. Help me find out why."
+        : "A request my agent sent through Otari failed. Change the agent's request so it doesn't happen again."
   const status = facts.statusCode ? ` with HTTP ${facts.statusCode}` : ""
   const action =
     failure.kind === "rejected"
@@ -122,14 +129,15 @@ export function errorPrompt(
     facts.answer && (operatorStep || failure.isCatalogued)
       ? ` Otari fell back to ${providerName(facts.answer.provider)}, which answered, so this request still got a reply.`
       : ""
-  const next =
-    operatorStep ??
-    advice.next ??
-    (facts.isCancelled
-      ? "Check the client timeout and cancellation settings."
-      : failure.kind === "context_too_long"
-        ? "Shorten the conversation or choose a model with a larger context window."
-        : "Check the request and its settings before trying again.")
+  const next = facts.incompleteRetry
+    ? "Check whether a later attempt answered before sending the request again."
+    : (operatorStep ??
+      advice.next ??
+      (facts.isCancelled
+        ? "Check the client timeout and cancellation settings."
+        : failure.kind === "context_too_long"
+          ? "Shorten the conversation or choose a model with a larger context window."
+          : "Check the request and its settings before trying again."))
   return [
     intro,
     `What happened\n${happened}${recovery}`,

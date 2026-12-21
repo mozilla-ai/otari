@@ -189,50 +189,25 @@ function ActivityPageContent({
       : best,
   )
 
-  // Snapshot the window so a rolling preset does not recompute "now" every render
-  // (which would churn the query key). Re-anchored when the range selection changes,
-  // and by re-picking the active preset (see `pickPreset`).
-  //
-  // Both re-anchor effects skip their first run. The `useState` initializers have
-  // already snapshotted the window, so re-anchoring on mount only moves `start` by
-  // the milliseconds since, which changes `filters`, which trips the page reset
-  // below: a bookmarked or shared `?page=3` URL would silently open on page 1.
-  const selectionKey = `${range}|${startParam}|${endParam}`
-  // One clock reading shared by both initial windows. Taken separately they differ
-  // by the milliseconds between the two lines, and since `extentWin` is read second
-  // its rolling start is the later one, which made the strict `<` in
-  // `winOutsideExtent` true on an ordinary load: the page then framed the window
-  // rather than the preset, so no preset was highlighted and a 24h extent bucketed
-  // by day instead of by hour. Whether that happened came down to machine load.
+  // Keep the URL target and its window in the same render. A delayed window
+  // otherwise looks like a second filter change and closes a linked request.
+  const selectionKey = JSON.stringify([range, startParam, endParam])
+  const [selection, setSelection] = useState({ selectionKey, range })
   const [mountClock] = useState(Date.now)
   const [win, setWin] = useState(() =>
     resolveWindow(range, startParam, endParam, mountClock),
   )
-  // The preset extent (ignoring any brushed bounds) that the timeline histogram
-  // spans. Snapshotted like `win`, re-anchored when the preset changes: a brushed
-  // sub-window must leave the extent alone, or zooming in would drag the frame
-  // (and refetch the histogram) along with it.
   const [extentWin, setExtentWin] = useState(() =>
     resolveExtentWindow(range, mountClock),
   )
-  // Both re-anchors share one effect so they also share one clock reading. As two
-  // effects they ran in declaration order on a range change, leaving the list
-  // window a millisecond behind the extent containing it, which is the same drift
-  // described above. The guards are per-window and unchanged: `win` re-anchors for
-  // any selection change, `extentWin` only when the preset itself moves.
-  const prevSelectionKey = useRef(selectionKey)
-  const prevRange = useRef(range)
-  useEffect(() => {
+  if (selection.selectionKey !== selectionKey) {
     const clock = Date.now()
-    if (prevSelectionKey.current !== selectionKey) {
-      prevSelectionKey.current = selectionKey
-      setWin(resolveWindow(range, startParam, endParam, clock))
-    }
-    if (prevRange.current !== range) {
-      prevRange.current = range
+    setSelection({ selectionKey, range })
+    setWin(resolveWindow(range, startParam, endParam, clock))
+    // Brushing changes the list but keeps the histogram's preset extent.
+    if (selection.range !== range)
       setExtentWin(resolveExtentWindow(range, clock))
-    }
-  }, [selectionKey, range, startParam, endParam])
+  }
 
   // An unrecognized `range` resolves to the default window (see `resolveWindow`),
   // so the URL has to be corrected to say what the page is actually showing. The

@@ -1,8 +1,9 @@
 import { screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import { entry, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
+import { ActivityPage } from "./ActivityPage"
 import { RoutingMoveBanner } from "./RoutingMoveBanner"
 
 afterEach(() => {
@@ -35,6 +36,7 @@ const failed = entry({
   model: "deepseek-v3.2",
   status: "absorbed",
   status_code: 503,
+  error_message: "DeepSeek unavailable",
   attempt_position: 1,
   latency_ms: 30_000,
   cost: null,
@@ -42,6 +44,20 @@ const failed = entry({
 })
 
 describe("RoutingMoveBanner", () => {
+  it("keeps the failed attempt open when its time window changes", async () => {
+    const user = userEvent.setup()
+    mockApi({ rows: [served, failed], groupRows: [failed, served] })
+    renderPage(<ActivityPage />, "/requests?request=b")
+    await user.click(
+      await screen.findByRole("link", { name: "See DeepSeek's attempt" }),
+    )
+    await flushRouter()
+    expect(await screen.findByText("DeepSeek unavailable")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("link", { name: "See DeepSeek's attempt" }),
+    ).toBeNull()
+  })
+
   it("says what failed and links to that attempt's row", async () => {
     mockApi({ groupRows: [failed, served] })
     renderPage(<RoutingMoveBanner entry={served} />)

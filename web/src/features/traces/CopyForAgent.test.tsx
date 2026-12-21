@@ -56,6 +56,14 @@ describe("Agent prompts", () => {
     )
     expect(prompt).not.toMatch(/private|\$|0\.009|0\.001/)
   })
+  it("omits the answering price after a context error", () => {
+    const text = errorPrompt(
+      { ...facts, errorCode: "context_length_exceeded" },
+      null,
+    )
+    expect(text).toContain("Fireworks AI answered instead.")
+    expect(text).not.toMatch(/[$]|0[.]009/)
+  })
   it.each([401, 402, 403, 412])(
     "stops an automatic retry for HTTP %i",
     (statusCode) => {

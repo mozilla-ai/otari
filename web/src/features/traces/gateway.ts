@@ -183,6 +183,7 @@ function guardrailEvent(
 }
 
 export type LaterCalls = {
+  terminalFailure: boolean
   // The first later call of the request that answered.
   answer: TraceSpan | undefined
   // The first later call of the request, whatever its outcome.
@@ -204,7 +205,12 @@ export function laterCalls(
   spans: readonly TraceSpan[],
 ): LaterCalls {
   if (!span.request_id)
-    return { answer: undefined, next: undefined, last: false }
+    return {
+      answer: undefined,
+      next: undefined,
+      last: false,
+      terminalFailure: false,
+    }
   const own = spans.indexOf(span)
   const later = spans
     .map((other, index) => ({ other, index }))
@@ -224,6 +230,9 @@ export function laterCalls(
     )
     .map(({ other }) => other)
   return {
+    terminalFailure: later.some(
+      (other) => other.outcome === "error" && !other.recovered,
+    ),
     answer: later.find((other) => other.outcome === "ok"),
     next: later[0],
     // A recovered next call is not the request's end, even when the call routing
@@ -241,8 +250,12 @@ export function failureFactsOf(
 ): FailureFacts | undefined {
   if (span.kind !== "llm" || span.origin !== "gateway") return undefined
   if (span.outcome !== "error" && span.outcome !== "cancelled") return undefined
-  const answer = span.recovered ? laterCalls(span, spans).answer : undefined
+  const later = span.recovered ? laterCalls(span, spans) : undefined
+  const answer = later?.answer
   return {
+    ...(later && !answer && !later.terminalFailure
+      ? { incompleteRetry: true }
+      : {}),
     statusCode: statusOf(span.error_class),
     errorCode: span.error_code ?? null,
     errorReason: span.error_reason ?? null,
@@ -383,19 +396,13 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
   }
 
   // A failure nothing recovered, once per kind: refused for want of funds,
-  // rejected, cut by the client. One that ended a fallback is said above.
+  // rejected, cut by the client. A fallback describes the earlier attempt.
   const unrecovered = new Map<
     string,
     { spans: TraceSpan[]; failure: Failure }
   >()
   for (const span of calls) {
     if (span.recovered) continue
-    if (
-      span.outcome !== "cancelled" &&
-      span.request_id &&
-      fellBack.has(span.request_id)
-    )
-      continue
     const facts = failureFactsOf(span, calls)
     if (!facts) continue
     const failure = classifyFailure(facts, true)

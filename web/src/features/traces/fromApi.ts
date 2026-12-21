@@ -113,8 +113,8 @@ function spanLevel(
   if (span.outcome === "blocked") return "WARNING"
   if (span.outcome !== "error") return "DEFAULT"
   if (!span.recovered) return "ERROR"
-  const { answer, next } = laterCalls(span, siblings)
-  return next?.outcome === "error" && !answer ? "ERROR" : "WARNING"
+  const { answer, terminalFailure } = laterCalls(span, siblings)
+  return terminalFailure && !answer ? "ERROR" : "WARNING"
 }
 
 function returnedError(span: TraceSpan): boolean {
@@ -164,9 +164,9 @@ function spanStatus(
   }
   const error = failureLabel(span.error_class)
   if (!span.recovered) return error
-  const { answer, next } = laterCalls(span, siblings)
+  const { answer, terminalFailure } = laterCalls(span, siblings)
   if (answer) return `${error}, recovered by a fallback`
-  return next?.outcome === "error"
+  return terminalFailure
     ? `${error}, the fallback also failed`
     : `${error}, routing tried the next candidate`
 }
@@ -599,7 +599,8 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
     }
     for (const [id, chip] of turnChips) {
       const turn = rows.get(id)
-      if (turn) turn.chip = chip
+      if (turn && (turn.level !== "ERROR" || chip.tone === "danger"))
+        turn.chip = chip
     }
   }
 

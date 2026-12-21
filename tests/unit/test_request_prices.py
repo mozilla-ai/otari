@@ -117,7 +117,7 @@ async def test_rate_snapshots_use_the_payer_and_only_flat_token_prices(monkeypat
         return SimpleNamespace(
             pricing=ModelPricing(
                 model_key=f"{provider}:{model}",
-                unit="request" if model == "flat" else "token",
+                **({"unit": "request"} if model == "flat" else {}),
                 pricing_tiers=[{"from": 200000}] if model == "tiered" else [],
                 input_price_per_million=Decimal(2 if deployment_paid else 1),
                 output_price_per_million=Decimal(3),

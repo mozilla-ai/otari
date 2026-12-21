@@ -234,6 +234,34 @@ describe("toTrace", () => {
       return trace.observations.find((o) => o.id === id)
     }
 
+    it("leaves a missing successor unresolved", () => {
+      const row = read([failedAttempt("a", 1, true)], "a")
+      expect(row?.chip).toEqual({ label: "Retry", tone: "warning" })
+      expect(row?.failure?.incompleteRetry).toBe(true)
+    })
+
+    it("does not hide a failed turn behind an answered fallback", () => {
+      const base = traceDetail()
+      const trace = toTrace(
+        traceSummary(),
+        traceDetail({
+          turns: [
+            { ...base.turns[0], state: "failed", step_ids: ["req-1"] },
+            { ...base.turns[0], index: 1, step_ids: ["req-2"] },
+          ],
+          spans: [
+            traceSpan({ span_id: "req-1" }),
+            failedAttempt("a", 1, true),
+            attempt("b", 2),
+            traceSpan({ span_id: "req-2" }),
+          ],
+        }),
+      )
+      const turn = trace.observations.find((row) => row.id === "turn-0")
+      expect(turn?.level).toBe("ERROR")
+      expect(turn?.chip).toBeUndefined()
+    })
+
     it("is a warning, recovered by a fallback, when a later call answered", () => {
       const recovered = read(
         [failedAttempt("a", 1, true), attempt("b", 2)],

@@ -267,6 +267,23 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
     })
   })
 
+  it("keeps the final classified failure after a retry", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          failed("b", 2, "status_401", "m", false),
+        ],
+      }),
+    )
+    expect(
+      events.filter(
+        (event) => event.spanId === "b" && event.word === "Key rejected",
+      ),
+    ).toHaveLength(1)
+  })
+
   it("says the fallback failed too when two candidates all failed", () => {
     const events = fallbacks([
       failed("a", 1, "status_400", "gpt-5"),
