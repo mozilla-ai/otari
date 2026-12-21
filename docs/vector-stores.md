@@ -1001,7 +1001,9 @@ With the Files API off (`files_api_enabled: false`) the tool answers 404, as
 every vector store route does.
 
 **What the model reads.** Each call searches every declared store with the
-model's query and merges their hits by rank, taking one from each store in turn. The model
+model's query and merges their hits by rank, taking one from each store in turn. A passage
+found in two stores (one file attached to both, chunked the same way) is read once,
+with its better score, and counts once toward `max_num_results`. The model
 reads numbered passages under a notice that the text is untrusted data. Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start

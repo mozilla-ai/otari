@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -186,6 +186,38 @@ async def test_stores_are_merged_by_rank_and_cut_to_the_declared_count() -> None
     assert "b2" not in text
     last = backend.take_last_call()
     assert last is not None and [hit.file_id for hit in last.hits] == ["a1", "b1", "a2"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_found_in_two_stores_is_shown_once_with_its_better_score() -> None:
+    shared_low = FileSearchHit(file_id="f1", filename="f1.txt", score=0.2, text="same", chunk_index=3)
+    shared_high = FileSearchHit(file_id="f1", filename="f1.txt", score=0.7, text="same", chunk_index=3)
+    other_chunk = FileSearchHit(file_id="f1", filename="f1.txt", score=0.1, text="next", chunk_index=4)
+    port = _Port(hits={"vs_a": [shared_low, other_chunk], "vs_b": [shared_high, _hit("b2")]})
+    backend = _backend(port, max_num_results=3)
+
+    text = await backend.call_tool("otari_file_search", {"query": "q"})
+
+    last = backend.take_last_call()
+    assert last is not None
+    assert [(hit.file_id, hit.chunk_index, hit.score) for hit in last.hits] == [
+        ("f1", 3, 0.7),
+        ("f1", 4, 0.1),
+        ("b2", 0, 0.5),
+    ]
+    assert text.count("chunk 3") == 1
+
+
+@pytest.mark.asyncio
+async def test_chunks_of_one_index_with_different_text_are_both_shown() -> None:
+    first = FileSearchHit(file_id="f1", filename="f1.txt", score=0.5, text="chunked one way", chunk_index=3)
+    port = _Port(hits={"vs_a": [first], "vs_b": [replace(first, text="chunked another way")]})
+    backend = _backend(port)
+
+    await backend.call_tool("otari_file_search", {"query": "q"})
+
+    last = backend.take_last_call()
+    assert last is not None and [hit.text for hit in last.hits] == ["chunked one way", "chunked another way"]
 
 
 @pytest.mark.asyncio
