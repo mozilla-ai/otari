@@ -111,6 +111,7 @@ def test_markers_in_a_row_cite_each_file_once() -> None:
         "See [1] and [2] from the web results.",
         "参见【1】和【3】。",
         "Use `【1】` or a link [1](https://example.com).",
+        "Malformed 【ab12†١】 and 【AB12†1】 and 【ab12†1 stay.",
     ],
 )
 def test_ordinary_text_with_brackets_and_numbers_is_left_alone(text: str) -> None:
@@ -153,7 +154,14 @@ def test_a_marker_counts_after_any_character_and_indexes_count_characters(text: 
 
 
 def test_only_one_space_before_a_marker_goes_with_it() -> None:
-    part = _cited(f"a  {_m(1)}b", _citations((1, "file-a")))
+    part = _cited(f"a  {_m(1)}.", _citations((1, "file-a")))
+
+    assert part.text == "a ."
+    assert _notes(part) == [("file_citation", "file-a", 2)]
+
+
+def test_a_marker_between_two_words_keeps_them_apart() -> None:
+    part = _cited(f"a {_m(1)}b", _citations((1, "file-a")))
 
     assert part.text == "a b"
     assert _notes(part) == [("file_citation", "file-a", 2)]
@@ -401,6 +409,27 @@ def test_a_providers_annotation_waits_while_a_marker_is_held() -> None:
     assert text[notes[1]["start_index"] : notes[1]["end_index"]] == "x.com"
 
 
+def _provider_event(annotation: Any) -> ResponseOutputTextAnnotationAddedEvent:
+    return ResponseOutputTextAnnotationAddedEvent(
+        type="response.output_text.annotation.added",
+        item_id="msg_1",
+        output_index=1,
+        content_index=0,
+        annotation_index=0,
+        annotation=annotation,
+        sequence_number=0,
+    )
+
+
+def test_a_providers_annotation_between_two_markers_of_one_file_does_not_cite_it_twice() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a"), (2, "file-a")))
+    url = AddedURLCitation(type="url_citation", url="https://x", title="x", start_index=0, end_index=4)
+
+    sent = _run(stream, [_delta(f"Both{_m(1)}"), _provider_event(url), _delta(f"{_m(2)}.")])
+
+    assert [_dumped(event.annotation)["type"] for event in _added(sent)] == ["url_citation", "file_citation"]
+
+
 # ---------- Streamed and whole agree ----------
 
 _ATOMS = [
@@ -431,20 +460,42 @@ _ATOMS = [
 ]
 
 
-def _whole(text: str, citations: FileSearchCitations) -> tuple[str, list[tuple[str, int]]]:
-    part = _cited(text, citations)
-    return part.text, [(note.file_id, note.index) for note in part.annotations]  # type: ignore[union-attr]
+_Note = tuple[str, str, int, int]
 
 
-def _streamed(text: str, citations: FileSearchCitations, rng: random.Random) -> tuple[str, list[tuple[str, int]]]:
-    cuts = sorted(rng.sample(range(1, len(text)), rng.randint(0, len(text) - 1))) if len(text) > 1 else []
+def _key_of(note: Any) -> _Note:
+    dumped = _dumped(note)
+    if dumped["type"] == "file_citation":
+        return ("file_citation", dumped["file_id"], dumped["index"], dumped["index"])
+    return (dumped["type"], dumped["url"], dumped["start_index"], dumped["end_index"])
+
+
+def _url(start: int, end: int, number: int) -> AnnotationURLCitation:
+    return AnnotationURLCitation(
+        type="url_citation", url=f"https://x/{number}", title="x", start_index=start, end_index=end
+    )
+
+
+def _whole(text: str, citations: FileSearchCitations, urls: list[AnnotationURLCitation]) -> tuple[str, list[_Note]]:
+    part = _cited(text, citations, annotations=list(urls))
+    return part.text, [_key_of(note) for note in part.annotations]
+
+
+def _streamed(
+    text: str, citations: FileSearchCitations, cuts: list[int], urls: list[AnnotationURLCitation]
+) -> tuple[str, list[_Note]]:
     pieces = [text[start:end] for start, end in zip([0, *cuts], [*cuts, len(text)], strict=True)]
+    # A provider sends an annotation once the text it covers has streamed.
+    events: list[Any] = []
+    for end, piece in zip([*cuts, len(text)], pieces, strict=True):
+        events.append(_delta(piece))
+        events += [_provider_event(AddedURLCitation(**url.model_dump())) for url in urls if url.end_index == end]
     stream = CitedResponsesStream(citations)
-    sent = _run(stream, [_delta(piece) for piece in pieces] + _stream_tail(text))
+    sent = _run(stream, events + _stream_tail(text))
     final = next(event for event in sent if event.type == "response.completed").response.output[0].content[0]
-    added = [(_dumped(event.annotation)["file_id"], _dumped(event.annotation)["index"]) for event in _added(sent)]
+    added = [_key_of(event.annotation) for event in _added(sent)]
     assert _texts(sent) == final.text
-    assert added == [(note.file_id, note.index) for note in final.annotations]
+    assert added == [_key_of(note) for note in final.annotations]
     assert [event.annotation_index for event in _added(sent)] == list(range(len(added)))
     return final.text, added
 
@@ -452,6 +503,9 @@ def _streamed(text: str, citations: FileSearchCitations, rng: random.Random) -> 
 def test_a_streamed_answer_matches_the_whole_one_however_it_is_split() -> None:
     rng = random.Random(4225)
     citations = _citations((1, "file-a"), (2, "file-b"), (3, "file-a"))
-    for _ in range(1500):
-        text = "".join(rng.choice(_ATOMS) for _ in range(rng.randint(0, 14)))
-        assert _streamed(text, citations, rng) == _whole(text, citations), text
+    for _ in range(3000):
+        text = "".join(rng.choice(_ATOMS) for _ in range(rng.randint(1, 14)))
+        cuts = sorted(rng.sample(range(1, len(text)), rng.randint(0, len(text) - 1))) if len(text) > 1 else []
+        ends = sorted(rng.choices([*cuts, len(text)], k=rng.randint(0, 3)))
+        urls = [_url(rng.randint(0, end), end, number) for number, end in enumerate(ends)]
+        assert _streamed(text, citations, cuts, urls) == _whole(text, citations, urls), (text, cuts, urls)

@@ -1078,20 +1078,24 @@ search has run.
 `【3f2a†3】`: a tag drawn fresh for each request, then the passage's number. The
 model is asked to copy a passage's marker right after a claim it took from that
 passage. Otari takes every marker of this shape out of the answer's text, with
-one space or tab before it, and for each one that carries this request's tag and
+one space or tab before it when punctuation, a space or the end of the text
+follows (so a marker between two words leaves them apart), and for each one that carries this request's tag and
 names a passage the model was shown, puts a `file_citation` annotation
 (`file_id`, `filename`, `index`) on the `output_text` where the marker stood, as
 OpenAI's file search does: `index` is where the citation goes in the text the
 client receives, counted in characters (Unicode code points). Two markers of one
 file side by side give one annotation. A marker with another tag, such as one
 copied from an earlier answer, or with a number no passage had, is removed
-without an annotation. The shape was chosen so that ordinary text, code,
+without an annotation. A marker the model writes malformed, such as one
+missing its closing bracket or with capital letters in its tag, stays in the text
+as written. The shape was chosen so that ordinary text, code,
 Markdown, CJK punctuation and web search's own `[1]` markers never match it, and
 they stay as written. A passage a guardrail withheld from the model is never
 cited. So only the files the answer cites are annotated, and a model that writes
 no markers gets none. Annotations the provider added are kept, their positions
 moved to match the text. A stream holds back the end of a text delta that could
-still become a marker (at most 14 characters, a space included) until the next delta settles it,
+still become a marker, or a whole marker whose space depends on what follows it
+(at most 14 characters, the space included), until the next delta settles it,
 so no marker reaches the client, and sends each citation as
 `response.output_text.annotation.added` after the delta it lands in; a streamed
 answer ends with the same text and annotations as one that is not streamed.

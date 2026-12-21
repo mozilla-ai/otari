@@ -5,7 +5,8 @@ right after what it took from the passage. The marker, after OpenAI's own ``【4
 full-width bracket pair around the request's own tag, a dagger and the passage's number: no prose,
 code, Markdown or CJK text writes it by accident, unlike ``[n]`` (web search's own) or ``【n】``.
 
-Every marker is taken out of the text, with one space or tab right before it. A marker of this
+Every marker is taken out of the text, with one space or tab right before it when punctuation,
+whitespace or the end follows, so a marker between two words leaves them apart. A marker of this
 request naming a shown passage becomes a ``file_citation`` annotation at the place it stood, as
 OpenAI's file search returns them; one from an earlier response (another tag) or naming no shown
 passage is dropped without one. A model that writes no marker gets no annotation. An ``index``
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -33,9 +35,10 @@ if TYPE_CHECKING:
 
 _OPENER = "【"
 # Starts with a literal, so a search over any text is linear.
-_MARKER = re.compile(r"【([0-9a-f]{4})†(\d{1,6})】")
-# The start of a marker that streamed text can end in, which waits for the next delta.
-_MARKER_START = re.compile(r"【(?:[0-9a-f]{0,3}|[0-9a-f]{4}(?:†\d{0,6})?)")
+_MARKER = re.compile(r"【([0-9a-f]{4})†([0-9]{1,6})】")
+# What streamed text can end in that waits for the next delta: the start of a marker, or a whole one,
+# whose space goes with it only if what follows allows.
+_MARKER_START = re.compile(r"【(?:[0-9a-f]{0,3}|[0-9a-f]{4}(?:†(?:[0-9]{0,6}|[0-9]{1,6}】))?)")
 _MARKER_MAX_CHARS = 13
 _SPACES = " \t"
 _POSITION_FIELDS = ("index", "start_index", "end_index")
@@ -96,14 +99,17 @@ class _PartCitations:
         self._raw_settled = 0
         # Where markers were taken out, in positions of the text as the model wrote it.
         self._removed: list[tuple[int, int]] = []
-        # A provider's annotations that came while text was held, placed once it settles.
+        # A provider's annotations that came before the text they cover settled, placed once it has.
         self._waiting: list[Any] = []
+        self._last_cited: AnnotationFileCitation | None = None
+        # Where each of our citations' markers began in the text as the model wrote it, in order.
+        self.cited_at: list[int] = []
         self.text = ""
         self.annotations: list[Any] = []
 
     @property
     def holding(self) -> bool:
-        return bool(self._pending)
+        return bool(self._pending or self._waiting)
 
     @property
     def seen(self) -> bool:
@@ -114,62 +120,84 @@ class _PartCitations:
         pending = self._pending + delta
         held = _held_length(pending)
         self._pending = pending[len(pending) - held :]
-        return self._settle(pending[: len(pending) - held])
+        return self._settle(pending[: len(pending) - held], self._pending, ended=False)
 
     def finish(self) -> tuple[str, list[Any]]:
         """Whatever was held back, settled: the text has ended."""
         pending, self._pending = self._pending, ""
-        return self._settle(pending)
+        return self._settle(pending, "", ended=True)
 
     def provider_annotation(self, annotation: Any) -> list[Any]:
-        """``annotation`` with its positions moved past the markers taken out; later while text is held."""
-        if self._pending:
-            self._waiting.append(annotation)
-            return []
-        moved = _with_positions(annotation, self.clean_position)
-        self.annotations.append(moved)
-        return [moved]
+        """``annotation`` with its positions moved past the markers taken out, once the text it covers settles."""
+        self._waiting.append(annotation)
+        placed = self._released([], everything=False)
+        self.annotations.extend(placed)
+        return placed
 
     def clean_position(self, raw: int) -> int:
         """Where position ``raw`` of the text as the model wrote it is in the text the client receives."""
         return raw - sum(min(raw, end) - start for start, end in self._removed if start < raw)
 
-    def _settle(self, raw: str) -> tuple[str, list[Any]]:
+    def _settle(self, raw: str, after: str, *, ended: bool) -> tuple[str, list[Any]]:
+        """``raw`` with its markers taken out, and its citations; ``after`` is the text known to follow."""
         pieces: list[str] = []
-        made: list[Any] = []
+        made: list[tuple[AnnotationFileCitation, int]] = []
         clean = len(self.text)
         position = 0
         for match in _MARKER.finditer(raw):
             start = match.start()
-            if start > position and raw[start - 1] in _SPACES:
+            following = raw[match.end() : match.end() + 1] or after[:1]
+            if start > position and raw[start - 1] in _SPACES and _ends_clause(following):
                 start -= 1
             pieces.append(raw[position:start])
             clean += start - position
             cited = self._citations.file_for(match.group(1), int(match.group(2)))
-            last = made[-1] if made else (self.annotations[-1] if self.annotations else None)
-            if cited is not None and not _repeats(last, cited, clean):
-                made.append(
-                    AnnotationFileCitation(
-                        type="file_citation", file_id=cited.file_id, filename=cited.filename, index=clean
-                    )
+            if cited is not None and not self._repeats(cited, clean):
+                note = AnnotationFileCitation(
+                    type="file_citation", file_id=cited.file_id, filename=cited.filename, index=clean
                 )
+                made.append((note, self._raw_settled + match.start()))
+                self._last_cited = note
             self._removed.append((self._raw_settled + start, self._raw_settled + match.end()))
             position = match.end()
         pieces.append(raw[position:])
         text = "".join(pieces)
         self._raw_settled += len(raw)
         self.text += text
-        self.annotations.extend(made)
-        if not self._pending and self._waiting:
-            waiting, self._waiting = self._waiting, []
-            for annotation in waiting:
-                made.extend(self.provider_annotation(annotation))
-        return text, made
+        self.cited_at.extend(raw for _note, raw in made)
+        placed = self._released(made, everything=ended)
+        self.annotations.extend(placed)
+        return text, placed
+
+    def _released(self, made: list[tuple[AnnotationFileCitation, int]], *, everything: bool) -> list[Any]:
+        """``made`` with the provider's waiting annotations whose text has settled, in a stream's order."""
+        ready: list[tuple[Any, int]] = []
+        while self._waiting and (everything or _end(self._waiting[0]) <= self._raw_settled):
+            waiting = self._waiting.pop(0)
+            ready.append((_with_positions(waiting, self.clean_position), _end(waiting)))
+        return _in_stream_order(made, ready)
+
+    def _repeats(self, cited: _CitedFile, index: int) -> bool:
+        """Whether the last citation is of ``cited``'s file at ``index`` already, as two passages of one file are."""
+        last = self._last_cited
+        return last is not None and last.file_id == cited.file_id and last.index == index
 
 
-def _repeats(last: Any, cited: _CitedFile, index: int) -> bool:
-    """Whether the last annotation cites ``cited``'s file at ``index`` already, as two passages of one file do."""
-    return isinstance(last, AnnotationFileCitation) and last.file_id == cited.file_id and last.index == index
+def _ends_clause(following: str) -> bool:
+    """Whether a marker followed by ``following`` (empty at the end) takes the space before it."""
+    return not following or following.isspace() or unicodedata.category(following).startswith("P")
+
+
+def _in_stream_order(ours: list[tuple[Any, int]], providers: list[tuple[Any, int]]) -> list[Any]:
+    """Annotations in the order a stream sends them, each paired with where it falls in the text as the
+    model wrote it: one of ours where its marker starts, a provider's where the text it covers ends."""
+    placed: list[Any] = []
+    left = list(ours)
+    for note, end in providers:
+        while left and left[0][1] < end:
+            placed.append(left.pop(0)[0])
+        placed.append(note)
+    return [*placed, *(note for note, _raw in left)]
 
 
 def _with_positions(annotation: Any, moved: Callable[[int], int]) -> Any:
@@ -202,15 +230,10 @@ def _cited_part(part: Any, citations: FileSearchCitations) -> Any:
     cited.finish()
     if cited.text == text:
         return part
-    ours = list(cited.annotations)
-    annotations: list[Any] = []
-    # In a stream's order: each of ours once the text before it is sent, a provider's after the text it covers.
-    for note in getattr(part, "annotations", None) or []:
-        moved = _with_positions(note, cited.clean_position)
-        while ours and ours[0].index <= _end(moved):
-            annotations.append(ours.pop(0))
-        annotations.append(moved)
-    annotations.extend(ours)
+    providers = [
+        (_with_positions(note, cited.clean_position), _end(note)) for note in getattr(part, "annotations", None) or []
+    ]
+    annotations = _in_stream_order(list(zip(cited.annotations, cited.cited_at, strict=True)), providers)
     return part.model_copy(update={"text": cited.text, "annotations": annotations})
 
 
