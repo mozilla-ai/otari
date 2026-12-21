@@ -1037,7 +1037,7 @@ call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
 Work already under way when the deadline passes finishes first, so a call can
 run past it by the longest of these waits, plus up to 5 seconds to close the
-store's database connection:
+store's database connection and the time to record the embedding's charge:
 
 - an embedding already sent, which `provider_request_timeout_seconds` bounds.
   It is charged when the provider answers; one the provider fails or that times
@@ -1046,6 +1046,10 @@ store's database connection:
 - readying the store's database before the embedding is sent, which
   `vector_store_search_timeout_sec` bounds. Nothing is then sent or charged,
   and the hold is given back.
+
+These waits are not a hard bound. Holding budget before the embedding is sent
+and recording its charge after the provider answers are writes to Otari's own
+database, with no timeout of their own; they normally take milliseconds.
 
 A store whose deletion starts after the request was admitted, or whose embedding
 model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
@@ -1073,7 +1077,8 @@ where the answer uses a passage are planned.
 
 **Billing.** A call embeds the query at most once per embedding model and
 requested dimensions among the stores it searches (a call whose stores are all
-empty embeds nothing), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
+empty embeds nothing, except that a very large store can be found empty only
+after its query is embedded: see [Empty stores and errors](#empty-stores-and-errors)), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The
