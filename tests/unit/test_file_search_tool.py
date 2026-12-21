@@ -129,6 +129,8 @@ class _Port:
     failing: dict[str, str] = field(default_factory=dict)
     asked: list[tuple[str, str]] = field(default_factory=list)
     incomplete: frozenset[str] = frozenset()
+    # Per store: how many files are still indexing and how many failed.
+    unsearched: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     async def admit(self, store_ids: Any, options: FileSearchOptions) -> None:
         return None
@@ -141,10 +143,19 @@ class _Port:
         if self.error is not None:
             raise self.error
         return [
-            FileSearchResult(hits=[], store_id=store_id, failure_tag=self.failing[store_id])
+            FileSearchResult(
+                hits=[],
+                store_id=store_id,
+                failure_tag=self.failing[store_id],
+                files_indexing=self.unsearched.get(store_id, (0, 0))[0],
+            )
             if store_id in self.failing
             else FileSearchResult(
-                hits=self.hits.get(store_id, []), store_id=store_id, incomplete=store_id in self.incomplete
+                hits=self.hits.get(store_id, []),
+                store_id=store_id,
+                incomplete=store_id in self.incomplete,
+                files_indexing=self.unsearched.get(store_id, (0, 0))[0],
+                files_failed=self.unsearched.get(store_id, (0, 0))[1],
             )
             for store_id in store_ids
         ]
@@ -183,7 +194,7 @@ async def test_stores_are_merged_by_rank_and_cut_to_the_declared_count() -> None
     assert [text.index(f"file_id: {file_id}") for file_id in ("a1", "b1", "a2")] == sorted(
         text.index(f"file_id: {file_id}") for file_id in ("a1", "b1", "a2")
     )
-    assert "b2" not in text
+    assert "file_id: b2" not in text
     last = backend.take_last_call()
     assert last is not None and [hit.file_id for hit in last.hits] == ["a1", "b1", "a2"]
 
@@ -392,6 +403,51 @@ async def test_a_store_that_fails_leaves_the_others_results_with_a_note() -> Non
     assert "file_id: a1" in text
     last = backend.take_last_call()
     assert last is not None and last.failure_tag is None and [hit.file_id for hit in last.hits] == ["a1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unsearched", "note"),
+    [
+        ({"vs_a": (1, 0)}, "[note] 1 file in the searched vector stores is still being indexed"),
+        ({"vs_a": (2, 0), "vs_b": (1, 0)}, "[note] 3 files in the searched vector stores are still being indexed"),
+        ({"vs_b": (0, 1)}, "[note] 1 file in the searched vector stores failed to index"),
+        (
+            {"vs_a": (1, 1), "vs_b": (0, 2)},
+            "[note] 1 file in the searched vector stores is still being indexed and 3 failed to index",
+        ),
+    ],
+)
+async def test_the_model_is_told_how_many_files_could_not_be_searched(
+    unsearched: dict[str, tuple[int, int]], note: str
+) -> None:
+    backend = _backend(_Port(hits={"vs_a": [_hit("a1")]}, unsearched=unsearched))
+
+    text = await backend.call_tool("otari_file_search", {"query": "q"})
+
+    assert text.startswith(note)
+    assert "the answer may miss what they hold" in text.split("\n", 1)[0]
+    assert "file_id: a1" in text
+
+
+@pytest.mark.asyncio
+async def test_files_not_yet_searchable_are_named_even_when_nothing_matched() -> None:
+    backend = _backend(_Port(unsearched={"vs_a": (1, 0)}))
+
+    text = await backend.call_tool("otari_file_search", {"query": "q"})
+
+    assert text.startswith("[note] 1 file in the searched vector stores is still being indexed")
+    assert text.endswith("No passages in the searched files matched the query.")
+
+
+@pytest.mark.asyncio
+async def test_no_note_when_every_file_is_searchable_and_a_failed_stores_files_are_not_counted() -> None:
+    port = _Port(hits={"vs_a": [_hit("a1")]}, failing={"vs_b": "timeout"}, unsearched={"vs_b": (4, 0)})
+    backend = _backend(port)
+
+    text = await backend.call_tool("otari_file_search", {"query": "q"})
+
+    assert "indexed" not in text and "failed to index" not in text
 
 
 @pytest.mark.asyncio

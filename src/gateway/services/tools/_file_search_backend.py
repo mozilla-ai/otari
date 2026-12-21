@@ -213,14 +213,18 @@ class FileSearchBackend:
             return self._failed(
                 query, failed[0] if failed else INTERNAL_ERROR_TAG, f"[tool error] file search failed ({tags})"
             )
+        answered = [result for result in results if result.failure_tag is None]
         hits = _merged(served, options.max_num_results)
-        short = any(result.incomplete for result in results if result.failure_tag is None)
+        short = any(result.incomplete for result in answered)
         self._last = FileSearchCall(query=query, hits=tuple(hits), partial=bool(failed) or short)
         note = (
             f"[note] {len(failed)} of {len(results)} vector stores could not be searched ({tags}); "
             "the passages below come from the others.\n\n"
             if failed
             else ""
+        )
+        note += _unsearched_note(
+            sum(result.files_indexing for result in answered), sum(result.files_failed for result in answered)
         )
         text, shown = _passages_text(
             hits,
@@ -254,6 +258,21 @@ def _merged(per_store: list[list[FileSearchHit]], limit: int) -> list[FileSearch
         elif hit.score > merged[place].score:
             merged[place] = hit
     return merged[:limit]
+
+
+def _unsearched_note(indexing: int, failed: int) -> str:
+    """What the model is told of files the stores it searched hold but could not search: counts, never names."""
+    if not indexing and not failed:
+        return ""
+    first = indexing or failed
+    text = f"{first} {'file' if first == 1 else 'files'} in the searched vector stores "
+    if indexing:
+        text += f"{'is' if indexing == 1 else 'are'} still being indexed"
+        if failed:
+            text += f" and {failed} failed to index"
+    else:
+        text += "failed to index"
+    return f"[note] {text}; their text was not searched, so the answer may miss what they hold.\n\n"
 
 
 def _passages_text(hits: list[FileSearchHit], *, first: int, nonce: str, lead: str, max_bytes: int) -> tuple[str, int]:

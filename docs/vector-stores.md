@@ -1022,10 +1022,14 @@ full, including those the model did not read, and nothing in the response marks
 which they are.
 
 **Files still being indexed.** Only the chunks [search counts](#which-chunks-count)
-are read: files still `in_progress`, and files that `failed`, are skipped, and
-neither the model nor the client is told. When nothing else matches, the model reads that no passages
-matched the query, and may answer that the files do not cover the question. Wait
-until a file's status is `completed` before asking about it.
+are read: files still `in_progress`, and files that `failed`, are skipped. The
+model reads a note above the passages saying how many such files the searched
+stores hold, as counts without names, so it can say its answer may be
+incomplete. The count covers every such file in the stores that answered,
+whatever the declared filter, and is left out when the call's deadline passes
+before it is taken. The client is not told on the `file_search_call` item: read
+the store's `file_counts`. Wait until a file's status is `completed` before
+asking about it.
 
 When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
