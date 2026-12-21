@@ -130,6 +130,10 @@ async def resolve_workspace_id(db: AsyncSession, api_key: APIKey | None) -> uuid
     return await default_workspace_id(db)
 
 
+def cached_workspace_organization(workspace_id: uuid.UUID) -> uuid.UUID | None:
+    return _workspace_organization.get(workspace_id)
+
+
 async def organization_for_workspace_id(db: AsyncSession, workspace_id: uuid.UUID) -> uuid.UUID | None:
     """Memoized because a workspace's organization is immutable here; None, not an exception, so a
     missing workspace still prices against the deployment row.

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from gateway.core.settings.inference import data_locations
 from gateway.models.pricing import PriceSource
+from gateway.schemas.providers import MAX_FILTER_NAMES, filter_names
 from gateway.types.model_type import ModelType
 from gateway.types.price_unit import PriceUnit
 
@@ -300,3 +301,49 @@ class CatalogProviderDetail(CatalogProviderSummary):
     """One provider instance and a page of the models it offers the caller, sorted by name."""
 
     models: list[CatalogProviderModel] = Field(description="The requested page; `model_count` is the total.")
+
+
+class ProviderFilterPreviewRequest(BaseModel):
+    """Filters to try on an organization's catalog without saving them."""
+
+    allowed_providers: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    blocked_providers: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    allowed_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    blocked_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+
+    @field_validator("allowed_providers", "blocked_providers", "allowed_vendors", "blocked_vendors")
+    @classmethod
+    def _names(cls, value: list[str] | None) -> list[str] | None:
+        return filter_names(value)
+
+
+class ProviderFilterSource(StrEnum):
+    HOSTED = "hosted"
+    OWN_KEY = "own_key"
+    CONFIGURED = "configured"
+
+
+class ProviderFilterOption(BaseModel):
+    name: str = Field(
+        description=(
+            "What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type "
+            "also matches it, so a list may hold one key or every key of a type."
+        )
+    )
+    display_name: str
+    sources: list[ProviderFilterSource] = Field(description="Who pays for it here, sorted.")
+    model_count: int = Field(description="Catalog models it offers this organization, before any filter.")
+
+
+class VendorFilterOption(BaseModel):
+    name: str = Field(description="The maker as the catalog names it, which is what a maker list stores.")
+    model_count: int
+
+
+class ProviderFilterPreview(BaseModel):
+    """What the organization could call with the filters sent, and every provider and maker they can name."""
+
+    total_models: int = Field(description="Catalog models the organization reaches before any provider filter.")
+    kept_models: int = Field(description="Of those, the ones at least one offering the filters admit serves.")
+    providers: list[ProviderFilterOption]
+    vendors: list[VendorFilterOption]

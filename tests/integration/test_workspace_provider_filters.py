@@ -6,6 +6,7 @@ all seven. The provider call is stubbed and nothing leaves the process.
 
 import uuid
 from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -171,6 +172,19 @@ def test_a_provider_on_both_lists_is_refused_and_nothing_is_saved(
     assert _stored_filters(client, master_key_header)["blocked_providers"] == []
 
 
+def test_concurrent_opposite_edits_cannot_save_overlapping_filters(
+    client: TestClient, ready: tuple[str, dict[str, str]], master_key_header: dict[str, str]
+) -> None:
+    _ = ready
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        allow = pool.submit(_filters, client, master_key_header, allowed_providers=["alpha"])
+        block = pool.submit(_filters, client, master_key_header, blocked_providers=["alpha"])
+        assert sorted([allow.result().status_code, block.result().status_code]) == [200, 400]
+
+    stored = _stored_filters(client, master_key_header)
+    assert bool(stored["allowed_providers"]) != bool(stored["blocked_providers"])
+
+
 def test_a_blocked_provider_is_never_chosen_and_the_cap_counts_only_allowed_ones(
     client: TestClient, ready: tuple[str, dict[str, str]], master_key_header: dict[str, str]
 ) -> None:
@@ -200,6 +214,7 @@ def test_the_filter_applies_to_every_workspace_in_the_organization(
     client: TestClient, ready: tuple[str, dict[str, str]], master_key_header: dict[str, str]
 ) -> None:
     _, key = ready
+    assert _filters(client, master_key_header, allowed_providers=["golf"]).status_code == 200
     other = client.post(f"{API_ROOT}/workspaces", json={"name": "Other"}, headers=master_key_header)
     assert other.status_code == 201, other.text
     minted = client.post(
@@ -209,7 +224,6 @@ def test_the_filter_applies_to_every_workspace_in_the_organization(
     )
     assert minted.status_code == 200, minted.text
     other_key = {API_KEY_HEADER: f"Bearer {minted.json()['key']}"}
-    assert _filters(client, master_key_header, allowed_providers=["golf"]).status_code == 200
 
     for headers in (key, other_key):
         response, provider = _chat(client, headers)
