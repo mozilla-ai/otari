@@ -33,7 +33,18 @@ initContainers:
   - name: wait-for-migrations
     image: mzdotai/otari:<tag>
     command: ["otari", "migrate", "--check", "--timeout", "60"]
+    env:
+      - name: OTARI_DATABASE_URL
+        valueFrom:
+          secretKeyRef:
+            name: otari-database
+            key: url
 ```
+
+An init container inherits neither the application container's environment nor
+its config mounts, so give it the same database the Job migrates (the `env`
+above, or the mounted config file with `--config`). With nothing set, the image
+falls back to its bundled SQLite database and the check never passes.
 
 `otari migrate --check` exits 0 once the database is at the revision the image
 ships, and 1 otherwise. `--timeout` bounds the wait in seconds
