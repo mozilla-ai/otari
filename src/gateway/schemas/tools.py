@@ -879,6 +879,107 @@ class OtariToolCall(pydantic.BaseModel):
     error: OtariToolCallError | None = pydantic.Field(default=None, description="Why a failed call failed, when known.")
 
 
+class OtariSearchTraceResult(pydantic.BaseModel):
+    """One page a search returned: where it is, never its text."""
+
+    position: int = pydantic.Field(description="The result's place, from 1, in the list this search returned.")
+    url: str
+    title: str | None = pydantic.Field(description="The page's title, as the search gave it.")
+    published_date: str | None = pydantic.Field(description="The page's date, as an absolute ISO 8601 date or time.")
+    published_date_text: str | None = pydantic.Field(
+        description="The page's date in the provider's own words, when it is not an absolute date."
+    )
+    cited: bool | None = pydantic.Field(description="Whether a citation of this answer points to this result.")
+
+
+class OtariSearchTraceSearch(pydantic.BaseModel):
+    """One web search made for an answer."""
+
+    id: str | None = pydantic.Field(description="The call's ID, as the answer reports the call.")
+    run_by: str = pydantic.Field(description="Who ran the search: otari, or the provider's name.")
+    called_from: Literal["model", "code"] | None = pydantic.Field(
+        description="model when the model asked for the search itself, code when code the model wrote did."
+    )
+    status: Literal["completed", "failed"]
+    error_code: str | None = pydantic.Field(description="Why a failed search failed, such as timeout or call_limit.")
+    queries: list[str] | None = pydantic.Field(description="The text sent to the search engine.")
+    results: list[OtariSearchTraceResult] | None = pydantic.Field(
+        description="What the search returned, in its order; empty when it returned nothing or failed."
+    )
+
+
+class OtariSearchTracePage(pydantic.BaseModel):
+    """One page opened for an answer: never its text."""
+
+    id: str | None = pydantic.Field(description="The call's ID, as the answer reports the call.")
+    run_by: str = pydantic.Field(description="Who opened the page: otari, or the provider's name.")
+    called_from: Literal["model", "code"] | None = pydantic.Field(
+        description="model when the model asked for the page itself, code when code the model wrote did."
+    )
+    status: Literal["completed", "failed"]
+    error_code: str | None = pydantic.Field(description="Why the page could not be read, such as timeout.")
+    url: str | None = pydantic.Field(
+        description="The URL the model asked to open. A fetch otari ran gives it without its query string and fragment."
+    )
+    title: str | None = pydantic.Field(description="The opened page's title.")
+    retrieved_at: str | None = pydantic.Field(description="When the page was read, as an ISO 8601 time.")
+    truncated: bool | None = pydantic.Field(description="Whether the model was given only part of the page's text.")
+    text_chars: int | None = pydantic.Field(
+        description="How many Unicode characters of the page's text the model was given."
+    )
+
+
+class OtariSearchTraceSpan(pydantic.BaseModel):
+    """A stretch of the answer's text, counted in Unicode characters from 0."""
+
+    start_index: int
+    end_index: int = pydantic.Field(description="The place right after the stretch's last character.")
+
+
+class OtariSearchTraceResultRef(pydantic.BaseModel):
+    """Which result of which search has a cited URL."""
+
+    search_index: int = pydantic.Field(description="The search's place, from 0, in searches.")
+    position: int = pydantic.Field(description="The result's position in that search.")
+
+
+class OtariSearchTraceCitation(pydantic.BaseModel):
+    """One place where the answer cites a page."""
+
+    url: str = pydantic.Field(
+        description="The address of the cited page, as the provider gives it or as the model wrote it."
+    )
+    title: str | None = pydantic.Field(description="The cited page's title.")
+    claim_span: OtariSearchTraceSpan | None = pydantic.Field(
+        description="The stretch of the answer the cited page supports."
+    )
+    marker_span: OtariSearchTraceSpan | None = pydantic.Field(
+        description="The stretch of the answer that holds the link the model wrote to the cited page."
+    )
+    quote: str | None = pydantic.Field(description="Text taken from the cited page.")
+    result: OtariSearchTraceResultRef | None = pydantic.Field(
+        description="The first result that has the cited URL, when a search returned it."
+    )
+    page_index: int | None = pydantic.Field(
+        description=(
+            "The place, from 0, in pages of the page with the cited URL that was read. The URL is the one "
+            "the model asked for or the one the page was served from. Null when no such page was read."
+        )
+    )
+
+
+class OtariSearchTrace(pydantic.BaseModel):
+    """The web searches behind an answer, the pages opened for it and its citations, as a response
+    reports them in ``otari_search_trace``.
+
+    Every field is always there. Null means the answer cannot tell; an empty list means there was none.
+    """
+
+    searches: list[OtariSearchTraceSearch] | None
+    pages: list[OtariSearchTracePage] | None
+    citations: list[OtariSearchTraceCitation] | None
+
+
 class SandboxCredentialPublic(pydantic.BaseModel):
     """Where the key a hosted sandbox provider leases with comes from. Never the key itself."""
 
