@@ -54,7 +54,7 @@ deployment.
   key's spend from its create and edit forms, and the Budget column shows each
   key's spend against its limit. Where the deployment enables it, a key's actions
   menu offers **Workload identity…**; see
-  [Rules on a member's own key](https://docs.otari.ai/self-hosting/operations/workload-identity#rules-on-a-members-own-key).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 - **Activity, Traces and Routing** show an operator their active organization
   only. What Activity shows each role is in
   [Activity](review-usage-and-requests.md#activity).

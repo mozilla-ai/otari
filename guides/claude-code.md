@@ -58,7 +58,7 @@ These steps do the same without the CLI.
 - `ANTHROPIC_API_KEY` works in place of `ANTHROPIC_AUTH_TOKEN`.
 - A workload on Google Cloud, or behind another OpenID Connect issuer, can use
   Claude Code's workload identity instead of a key; see
-  [Claude Code and the Anthropic SDKs](https://docs.otari.ai/self-hosting/operations/workload-identity#claude-code-and-the-anthropic-sdks).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ## Tag Claude Code traffic
 
@@ -240,7 +240,7 @@ In a Claude Code session:
 The install asks for the gateway URL and an API key. The key goes to Claude
 Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
-[README](https://github.com/mozilla-ai/otari/blob/e5e6277ab36b1903832cc28cb90630dd80f6a43b/plugins/otari-router/README.md) has the options and how to update.
+[README](https://github.com/mozilla-ai/otari/blob/2ac290fd414bcf7322af1348ca5ce2b1b5e3882d/plugins/otari-router/README.md) has the options and how to update.
 
 Each spawn sent to Otari then leaves a dim line in the transcript naming the
 model Otari chose and why. If Otari does not answer, the subagent starts on the
