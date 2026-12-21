@@ -334,6 +334,120 @@ A client may keep the entries on the assistant message it sends back: Otari
 removes `otari_tool_calls` from every assistant message before calling the
 provider.
 
+### The search trace on Chat Completions
+
+A chat completion whose request declared a web search or fetch tool that Otari
+runs also carries `otari_search_trace`, at the top level of the response beside
+`choices`. It puts in one place the searches Otari ran for the answer with
+their results, the pages it opened, and the places where the answer cites them.
+It never holds page text. Nothing in `otari_tool_calls` changes.
+
+```json
+{
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "Python 3.14 is out ([python.org](https://www.python.org/downloads/))."}, "finish_reason": "stop"}],
+  "otari_search_trace": {
+    "searches": [
+      {
+        "id": "otari_ws_5f0c…",
+        "run_by": "otari",
+        "called_from": "model",
+        "status": "completed",
+        "error_code": null,
+        "queries": ["latest python release"],
+        "results": [
+          {"position": 1, "url": "https://www.python.org/downloads/", "title": "Download Python", "published_date": "2026-10-07", "published_date_text": null, "cited": true}
+        ]
+      }
+    ],
+    "pages": [],
+    "citations": [
+      {
+        "url": "https://www.python.org/downloads/",
+        "title": "Download Python",
+        "claim_span": null,
+        "marker_span": {"start_index": 20, "end_index": 67},
+        "quote": null,
+        "result": {"search_index": 0, "position": 1},
+        "page_index": null
+      }
+    ]
+  }
+}
+```
+
+Every field is always there. `null` means the answer cannot tell, and an empty
+list means there was none: a request that declared a search tool the model never
+called has three empty lists.
+
+| Field | Value |
+|---|---|
+| `searches[].id` | The search's ID, the same as its `otari_tool_calls` entry. |
+| `searches[].run_by` | Who ran the search: `otari`. |
+| `searches[].called_from` | `model`: the model asked for the search itself. |
+| `searches[].status` | `completed` or `failed`. |
+| `searches[].error_code` | Why a failed search failed: the `tag` of its `otari_tool_calls` entry, such as `timeout` or `call_limit`. |
+| `searches[].queries` | The text sent to the search engine. |
+| `searches[].results` | What the search returned, in its order; empty when it found nothing or failed. |
+| `results[].position` | The result's place in that list, from 1. |
+| `results[].url`, `results[].title` | The page and its title, as the search gave them. |
+| `results[].published_date` | The page's date, as an ISO 8601 date or time. |
+| `results[].published_date_text` | The page's date in the provider's own words, when it is not an absolute date. |
+| `results[].cited` | Whether a citation points to this result. |
+| `pages[].id` | The fetch's ID, the same as its `otari_tool_calls` entry. |
+| `pages[].run_by`, `pages[].called_from` | As for a search. |
+| `pages[].status`, `pages[].error_code` | As for a search. |
+| `pages[].url` | The URL the model asked to open, without its query string and fragment. |
+| `pages[].title` | The page's title, when the fetch tool gives one. |
+| `pages[].retrieved_at` | When the page was read. |
+| `pages[].truncated` | Whether the model was given only part of the page's text: the download, the text extraction or the 50 KiB result limit cut it. |
+| `pages[].text_chars` | How many characters of the page's text the model was given. |
+| `citations[].url` | The cited page's address, as the model wrote it. |
+| `citations[].title` | The cited page's title, from the result or the opened page. |
+| `citations[].marker_span` | Where the link stands in the answer: `start_index`, and `end_index` right after its last character. |
+| `citations[].claim_span`, `citations[].quote` | The text of the answer a page supports, and text taken from the page. `null` for a search or fetch Otari runs. |
+| `citations[].result` | The first result with the cited address: the `search_index` of its search in `searches`, from 0, and its `position`. `null` when no search returned it. |
+| `citations[].page_index` | The place in `pages`, from 0, of the page with the cited address that was read. `null` when no such page was read. |
+
+Otari does not ask the model to cite, and it does not change the answer. A
+citation is a link the model wrote on its own, as a Markdown link or a bare URL,
+to a page a search returned or to a page that was read. An answer with no such
+link has an empty `citations` list, so a caller who wants citations asks for
+links in its own system prompt. A link to a page whose fetch failed is not a
+citation. A bare URL ends at whitespace, at a bracket or quote that closes
+around it, or where text in another script follows it with no space; the
+punctuation after it is left out unless the address itself ends with it.
+
+Two addresses are the same page when their host, path and query string match:
+`https://www.youtube.com/watch?v=AAA` and `https://www.youtube.com/watch?v=ZZZ`
+are two pages. A link with no query string also cites an address that only adds
+one, since a model often leaves it out: `https://www.python.org/downloads/`
+cites the result `https://www.python.org/downloads?pubDate=20251007`. The
+scheme, a leading `www.`, a default port, a trailing slash and the fragment do
+not count, and a non-ASCII host or path is the same as its encoded form. The
+path keeps its letter case, and an escaped slash in it (`%2F`) is not a path
+separator. A page that was read answers to the address the model asked for, with
+its query string, and to the address it was served from after a redirect.
+
+Positions count Unicode characters of the answer's text: the first choice's
+`message.content`, or in a stream the `delta.content` pieces of the first choice
+joined in the order they arrived.
+
+A stream sends the trace once, in a chunk of its own right before the chunk that
+carries the `finish_reason`. Like the `otari_tool_calls` chunks, it has one choice
+whose `delta` is empty.
+
+The trace is left out when the request has no search or fetch tool that Otari
+runs. It is also left out when the request gives the provider a tool of its own
+(any tool that is not a `function` or `custom` tool, or `web_search_options`),
+since the provider may search or read pages that Otari does not see. Otari
+detects nothing else: a model that searches by itself, or through another field
+a provider instance forwards, gets a trace too, and that trace holds only the
+searches Otari ran.
+
+A client may keep the trace on the assistant message it sends back: Otari
+removes `otari_search_trace` from every assistant message before calling the
+provider.
+
 ### Provider-specific fields
 
 A field a provider adds to a chat completion's message beyond the OpenAI schema

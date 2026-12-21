@@ -397,6 +397,11 @@ and exit status, an MCP call with its server, tool and the text it returned, and
 a failure with what may be shown about it. See [Gateway tool calls on Chat
 Completions](api-reference.md#gateway-tool-calls-on-chat-completions). Calls for
 tools the client must execute are preserved.
+A chat completion that declared a search or fetch tool Otari runs also carries
+`otari_search_trace`: the searches with their results, the pages that were
+opened, with whether each was cut and how much of it the model was given, and
+the places where the answer links to them. See [The search trace on Chat
+Completions](api-reference.md#the-search-trace-on-chat-completions).
 A call to one of Otari's tools that the model was still writing when it ran out
 of output tokens is neither run nor returned. The response ends with the provider's
 stop reason, such as `length` or `max_tokens`, and holds no call the client cannot run.

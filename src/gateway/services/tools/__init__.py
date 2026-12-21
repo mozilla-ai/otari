@@ -1,7 +1,7 @@
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._candidate_tools import CandidateTools, ProviderToolDeclaration, decide_candidate_tools
-from gateway.services.tools._chat_tool_calls import OTARI_TOOL_CALLS_FIELD, mcp_entry, without_otari_tool_calls
+from gateway.services.tools._chat_tool_calls import OTARI_TOOL_CALLS_FIELD, mcp_entry, without_otari_reports
 from gateway.services.tools._code_execution_admission import (
     CONTAINER_GONE_DETAIL_TEMPLATE,
     AdmittedCodeExecution,
@@ -442,7 +442,7 @@ __all__ = [
     "DirectSearchResult",
     "SearchQuery",
     "WebToolFailure",
-    "without_otari_tool_calls",
+    "without_otari_reports",
     "build_web_provider_client",
     "filter_hits_by_domain",
     "owning_backend",

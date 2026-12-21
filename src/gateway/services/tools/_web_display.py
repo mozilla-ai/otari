@@ -47,6 +47,13 @@ def take_last_hits(pool: object) -> list[SearchHit] | None:
     return take() if take is not None else None
 
 
+def keep_last_read(pool: object, key: str) -> None:
+    """What the pool's last fetch gave the model is held under ``key``; a pool that reads no pages holds nothing."""
+    keep = getattr(pool, "keep_last_read", None)
+    if keep is not None:
+        keep(key)
+
+
 def fetched_url(value: str) -> CanonicalWebURL | None:
     """Not held to the request's length limit again: percent-encoding can lengthen its canonical
     form past that limit.

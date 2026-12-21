@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from gateway.schemas.tools import OtariToolCallError
 from gateway.services.tools._chat_tool_calls import chat_entry, ran_error, refusal_error
-from gateway.services.tools._web_display import fetch_display_url
+from gateway.services.tools._web_display import fetch_display_url, keep_last_read
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -30,7 +30,9 @@ class ChatWebFetchRendering:
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
         error = ran_error(call, pool)
         if not call.failed:
-            return [_entry(call, "completed")]
+            entry = _entry(call, "completed")
+            keep_last_read(pool, entry["id"])
+            return [entry]
         return [_entry(call, "failed", error=error)]
 
     def refused(self, call: NativeCall, reason: Refusal) -> list[Any]:
