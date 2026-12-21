@@ -22,9 +22,11 @@ from gateway.models.tools import ResolvedWebSearchConfig
 from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME, code_execution_tool_definition
 from gateway.services.tools import (
     BUILTIN_TOOLS,
+    AdmittedFileSearch,
     Tool,
     code_execution_declaration_forms,
     fetch_resolves,
+    file_search_tool_definition,
     search_resolves,
     unfunded_tools,
     web_fetch_tool_definition,
@@ -166,6 +168,7 @@ def _managed_tools(
     web_search = web_search_tool_definition()["function"]
     web_fetch = web_fetch_tool_definition()["function"]
     code_execution = code_execution_tool_definition(languages)["function"]
+    file_search = file_search_tool_definition()["function"]
     code_tool = next((candidate for candidate in BUILTIN_TOOLS if candidate.name == CODE_EXECUTION_TOOL_NAME), None)
     sandbox_configured = bool(code_tool is not None and code_tool.configured(config))
     deployment_searches = web_search_configured(config)
@@ -209,6 +212,15 @@ def _managed_tools(
             input_schema=code_execution["parameters"],
             example={"type": Tool.CODE_EXECUTION},
         ),
+        ManagedTool(
+            id=AdmittedFileSearch.TOOL_NAME,
+            description=file_search["description"],
+            available=config.files_api_enabled,
+            reason=None if config.files_api_enabled else "not_configured",
+            accepted_types=[AdmittedFileSearch.TOOL_NAME, "file_search"],
+            input_schema=file_search["parameters"],
+            example={"type": AdmittedFileSearch.TOOL_NAME, "vector_store_ids": ["vs_..."]},
+        ),
     ]
 
 
@@ -226,11 +238,11 @@ async def list_tools(
 
     Called with an API key, a tool its workspace does not allow is listed as
     unavailable, and so is a tool that runs on the deployment's account while
-    the key's organization has no funds. Every other `tools[]` entry, including
+    the key's organization has no funds. File search runs on the Responses API
+    only, for an API key, and claims OpenAI's `file_search` only when it names
+    vector stores the key reaches. Every other `tools[]` entry, including
     provider-native keywords not listed here, is forwarded to the upstream
-    provider untouched, except file search (`otari_file_search`, and OpenAI's
-    `file_search` naming the caller's vector stores), which the Responses API
-    runs here without listing it. Web search and web fetch also say whether their direct
+    provider untouched. Web search and web fetch also say whether their direct
     endpoints would run a call from this caller.
     """
     api_key, _ = auth
