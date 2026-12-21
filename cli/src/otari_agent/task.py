@@ -42,14 +42,13 @@ _MIN_USD = Decimal("0.01")
 
 def _checkout() -> TaskContext:
     """The repository and branch checked out in the working directory."""
-    here = Path.cwd().resolve()
-    for directory in (here, *here.parents):
-        if (directory / ".git").exists():
-            context = task_context.read_context(directory)
-            if context is None:
-                raise SetupError("No branch is checked out here, so there is no task to budget.")
-            return context
-    raise SetupError("This directory is not in a Git repository. A task is one Git branch.")
+    root = task_context.repository_root(Path.cwd().resolve())
+    if root is None:
+        raise SetupError("This directory is not in a Git repository. A task is one Git branch.")
+    context = task_context.read_context(root)
+    if context is None:
+        raise SetupError("No branch is checked out here, so there is no task to budget.")
+    return context
 
 
 def _connection() -> tuple[str, str]:

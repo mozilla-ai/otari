@@ -673,7 +673,6 @@ export type BulkInviteOrganizationMembersRequest = Defaulted<
 export type BulkInvitations = Schemas["BulkInvitationsPublic"]
 export type OrganizationInvitation = Schemas["OrganizationInvitationPublic"]
 export type OrganizationInvitations = Schemas["OrganizationInvitationsPublic"]
-export type InvitationResend = Schemas["InvitationResendPublic"]
 export type ResendRefusal = Schemas["ResendRefusal"]
 
 // The invitee's side. The token is the whole of what each call takes.

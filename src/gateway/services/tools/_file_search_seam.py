@@ -17,6 +17,10 @@ if TYPE_CHECKING:
     from gateway.models.api_keys import APIKey
 
 
+DEFAULT_MAX_NUM_RESULTS = 10
+DEFAULT_RANKER = "auto"
+
+
 @dataclass(frozen=True)
 class FileSearchOptions:
     """How to search, in the terms of OpenAI's ``file_search`` tool: always the request's, never the model's.
@@ -25,10 +29,10 @@ class FileSearchOptions:
     comparison or an ``and``/``or`` of them), checked for shape only.
     """
 
-    max_num_results: int = 10
+    max_num_results: int = DEFAULT_MAX_NUM_RESULTS
     filters: Mapping[str, Any] | None = None
     score_threshold: float = 0.0
-    ranker: str = "auto"
+    ranker: str = DEFAULT_RANKER
 
 
 @dataclass(frozen=True)
