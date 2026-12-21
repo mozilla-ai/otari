@@ -7,7 +7,7 @@ from typing import Any, Never
 from sqlalchemy import ColumnElement, Select, case, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -110,8 +110,14 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         """Per trace and routing move: how many requests made it, and what they cost over the first choice."""
         if not keys:
             return []
-        move = TraceSpan.attributes["otari.routing.move"].as_string()
-        first_choice_cost = TraceSpan.attributes["otari.routing.first_choice_cost"].as_float()
+        move = func.coalesce(
+            TraceSpan.routing_attributes["otari.routing.move"].as_string(),
+            TraceSpan.attributes["otari.routing.move"].as_string(),
+        )
+        first_choice_cost = func.coalesce(
+            TraceSpan.routing_attributes["otari.routing.first_choice_cost"].as_float(),
+            TraceSpan.attributes["otari.routing.first_choice_cost"].as_float(),
+        )
         extra = func.sum(
             case(
                 (
@@ -135,12 +141,22 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
     async def errors_of(
         self, keys: Collection[TraceKey]
     ) -> list[tuple[uuid.UUID, str, str, str | None, str | None, str | None, bool, int]]:
-        """Steps are left out: a failed step's failure is the span inside it that failed. A failure another
-        attempt recovered is its own group."""
         if not keys:
             return []
-        recovered = func.coalesce(TraceSpan.recovered, False)
-        result = await self.db.execute(
+        other = aliased(TraceSpan)
+        same_trace = (other.workspace_id == TraceSpan.workspace_id) & (other.trace_id == TraceSpan.trace_id)
+        same_request = other.request_id == TraceSpan.request_id
+        answered = exists().where(same_trace, same_request, other.kind == "llm", other.outcome == "ok")
+        child_failed = exists().where(
+            same_trace,
+            (same_request | (other.parent_span_id == TraceSpan.span_id)),
+            other.kind != "step",
+            other.outcome == "error",
+            other.recovered.is_not(True),
+        )
+        # A retry proves recovery only when an answer was recorded for that request.
+        continued = (TraceSpan.kind == "llm") & TraceSpan.recovered.is_(True)
+        failures = (
             select(
                 TraceSpan.workspace_id,
                 TraceSpan.trace_id,
@@ -148,24 +164,30 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 TraceSpan.error_class,
                 TraceSpan.error_code,
                 TraceSpan.error_reason,
-                recovered,
-                func.count(),
+                (continued & answered).label("recovered"),
+                case(
+                    (TraceSpan.kind == "llm", func.coalesce(TraceSpan.request_id, TraceSpan.span_id)),
+                    else_=TraceSpan.span_id,
+                ).label("identity"),
             )
             .where(
                 tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
                 TraceSpan.outcome == "error",
-                TraceSpan.kind != "step",
+                (TraceSpan.kind != "step") | ~child_failed,
+                ~continued | answered,
             )
-            .group_by(
-                TraceSpan.workspace_id,
-                TraceSpan.trace_id,
-                TraceSpan.kind,
-                TraceSpan.error_class,
-                TraceSpan.error_code,
-                TraceSpan.error_reason,
-                recovered,
-            )
+            .subquery()
         )
+        groups = [
+            failures.c.workspace_id,
+            failures.c.trace_id,
+            failures.c.kind,
+            failures.c.error_class,
+            failures.c.error_code,
+            failures.c.error_reason,
+            failures.c.recovered,
+        ]
+        result = await self.db.execute(select(*groups, func.count(failures.c.identity.distinct())).group_by(*groups))
         return [(row[0], row[1], row[2], row[3], row[4], row[5], bool(row[6]), int(row[7])) for row in result.all()]
 
     async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:

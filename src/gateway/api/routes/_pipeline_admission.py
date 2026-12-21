@@ -96,6 +96,7 @@ from gateway.core.error_codes import (
     body_fields_of,
     error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.run_to_completion import run_to_completion
 from gateway.core.unit_of_work import UnitOfWork
@@ -295,6 +296,7 @@ async def refuse_stored_state_on_hosted_credential(
         detail=str(refusal.detail),
         status_code=refusal.status_code,
         error_code=error_code_of(refusal.headers),
+        error_reason=error_reason_of(refusal.headers),
     )
     raise refusal
 
@@ -1019,6 +1021,7 @@ async def _serve_from_hosted_credential(
         detail = exc.refusal_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
         await release_reservation(ctx)
         await log_gateway_rejection(
+            error_code=exc.error_code,
             db=ctx.db,
             log_writer=ctx.log_writer,
             api_key_id=ctx.api_key_id,
@@ -1163,9 +1166,9 @@ _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, a
 def _with_rates(plan: CompiledPlan, prices: RequestPrices) -> CompiledPlan:
     """Rates move, so the ones a request was routed at are kept on its plan."""
     ranking = plan.ranking or PlanRanking(first_choice=plan.head.selector, same_model=False)
-    instance, _, model = ranking.first_choice.partition(":")
-    candidates = dict.fromkeys([(a.instance, a.model) for a in plan.attempts] + [(instance, model)])
-    return replace(plan, ranking=replace(ranking, rates=prices.known_rates(list(candidates))))
+    candidates = [(a.instance, a.model, a.deployment_paid) for a in plan.attempts]
+    known = prices.known_rates(candidates)
+    return replace(plan, ranking=replace(ranking, rates=known))
 
 
 async def _first_priced_later_candidate(
@@ -2139,6 +2142,7 @@ async def resolve_request_context(
     except CountryNotServedError as exc:
         detail = exc.refusal_detail(model)
         await log_gateway_rejection(
+            error_code=exc.error_code,
             db=db,
             log_writer=log_writer,
             api_key_id=api_key_id,
@@ -2163,6 +2167,7 @@ async def resolve_request_context(
             # Only a blocked user is logged: usage_logs.user_id is a foreign key, so an unknown user cannot be.
             if exc.status_code == status.HTTP_403_FORBIDDEN:
                 await log_gateway_rejection(
+                    error_code=error_code_of(exc.headers) or USER_BLOCKED,
                     db=db,
                     log_writer=log_writer,
                     api_key_id=api_key_id,
@@ -2408,6 +2413,7 @@ async def resolve_request_context(
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=refusal.detail,
+            error_code=refusal.code,
             status_code=refusal.status_code,
             started_at=started_at,
             request_id=request_id,
@@ -2541,6 +2547,7 @@ async def resolve_request_context(
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             detail = exc.refusal_detail(model)
             await log_gateway_rejection(
+                error_code=exc.error_code,
                 db=db,
                 log_writer=log_writer,
                 api_key_id=api_key_id,

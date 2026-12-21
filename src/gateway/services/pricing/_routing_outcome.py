@@ -17,6 +17,7 @@ def routing_outcome(log: UsageLog, plan: RoutingPlanRecord | None) -> RoutingOut
     first_choice_cost = (
         calculate_token_cost(
             SimpleNamespace(
+                model_key=plan.first_choice,
                 input_price_per_million=Decimal(str(rates.input_per_million)),
                 output_price_per_million=Decimal(str(rates.output_per_million)),
                 cache_read_price_per_million=_rate(rates.cache_read_per_million),
@@ -27,10 +28,14 @@ def routing_outcome(log: UsageLog, plan: RoutingPlanRecord | None) -> RoutingOut
             cache_tokens_included=bool(log.cache_tokens_in_prompt),
             cache_read_tokens=log.cache_read_tokens or 0,
             cache_write_tokens=log.cache_write_tokens or 0,
+            cache_write_1h_tokens=log.cache_write_1h_tokens or 0,
         )
         if plan.same_model and rates is not None
         else None
     )
+    # Compare whole request totals with the same tool charges on both sides.
+    if first_choice_cost is not None and log.tool_cost is not None:
+        first_choice_cost += log.tool_cost
     cost = log.cost if isinstance(log.cost, Decimal) else None
     if first_choice_cost is not None and cost is not None and cost <= first_choice_cost:
         return RoutingOutcome(first_choice_cost=first_choice_cost)

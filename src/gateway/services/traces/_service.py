@@ -689,7 +689,7 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
         errors=len(errors),
         # A tool's error goes back to the model, which usually carries on; a failed MCP connection
         # is not a tool's and does fail the session.
-        failing_errors=sum(1 for span in errors if span.kind != "tool"),
+        failing_errors=len(counted_errors([span for span in spans if span.kind != "tool"])),
         input_tokens=sum(span.input_tokens or 0 for span in calls),
         output_tokens=sum(span.output_tokens or 0 for span in calls),
         cost=sum((span.cost_snapshot or Decimal(0) for span in llm), Decimal(0)),
@@ -699,6 +699,20 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
 
 
 def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) -> dict[str, Any]:
+    # Older readers reject unfamiliar outcomes and attribute keys during a rolling upgrade.
+    extra = {
+        key: value
+        for key, value in span.attributes.items()
+        if key.startswith(
+            (
+                "otari.routing.first_choice",
+                "otari.routing.rate.",
+                "otari.routing.move",
+                "otari.routing.reason",
+                "otari.stream.cut_by",
+            )
+        )
+    }
     return {
         "workspace_id": trace.workspace_id,
         "trace_id": trace.trace_id,
@@ -711,7 +725,8 @@ def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) ->
         "start_time": span.start_time,
         "end_time": span.end_time,
         "duration_ms": span.duration_ms,
-        "outcome": span.outcome,
+        "outcome": "unknown" if span.outcome == "cancelled" else span.outcome,
+        "cancelled": span.outcome == "cancelled",
         "recovered": span.recovered,
         "error_class": span.error_class,
         "error_code": span.error_code,
@@ -731,7 +746,8 @@ def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) ->
         "request_id": span.request_id,
         "otel_trace_id": span.otel_trace_id,
         "otel_span_id": span.otel_span_id,
-        "attributes": dict(span.attributes) or None,
+        "attributes": {k: v for k, v in span.attributes.items() if k not in extra} or None,
+        "routing_attributes": extra or None,
         "content_sealed": sealed.get(span.span_id),
     }
 
@@ -748,7 +764,7 @@ def _span_record(row: TraceSpan) -> SpanRecord:
         kind=row.kind,
         origin=row.origin,
         name=row.name,
-        outcome=row.outcome,
+        outcome="cancelled" if row.cancelled else row.outcome,
         parent_span_id=row.parent_span_id,
         operation=row.operation,
         start_time=row.start_time,
@@ -773,7 +789,7 @@ def _span_record(row: TraceSpan) -> SpanRecord:
         request_id=row.request_id,
         otel_trace_id=row.otel_trace_id,
         otel_span_id=row.otel_span_id,
-        attributes=row.attributes or {},
+        attributes={**(row.attributes or {}), **(row.routing_attributes or {})},
     )
 
 

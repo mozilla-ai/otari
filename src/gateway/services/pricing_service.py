@@ -781,14 +781,17 @@ class RequestPrices:
             costs[f"{provider}:{model}"] = estimate(resolved.pricing) if priced and resolved is not None else None
         return costs
 
-    def known_rates(self, candidates: Sequence[tuple[str, str]]) -> dict[str, OfferingRates | None]:
+    def known_rates(self, candidates: Sequence[tuple[str, str, bool]]) -> dict[str, OfferingRates | None]:
         """The token rates each candidate is listed at, by ``instance:model``, from what this request already
         looked up, so it costs no query; ``None`` where none was, or no completion meter is priced.
         """
         rates: dict[str, OfferingRates | None] = {}
-        for provider, model in candidates:
-            resolved = self._resolved.get((provider, model, False)) or self._resolved.get((provider, model, True))
-            pricing = resolved.pricing if resolved is not None and has_completion_meter(resolved.pricing) else None
+        for provider, model, deployment_paid in candidates:
+            resolved = self._resolved.get((provider, model, deployment_paid))
+            pricing = resolved.pricing if resolved is not None else None
+            if pricing is None or pricing.unit != "token" or pricing.pricing_tiers:
+                rates[f"{provider}:{model}"] = None
+                continue
             input_rate = to_decimal(getattr(pricing, "input_price_per_million", None))
             output_rate = to_decimal(getattr(pricing, "output_price_per_million", None))
             rates[f"{provider}:{model}"] = (

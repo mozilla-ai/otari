@@ -127,7 +127,7 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.routing.first_choice": str,
     "otari.routing.reason": str,
     "otari.routing.move": str,
-    # The served tokens at the first choice's rates, USD, for one model only.
+    # USD at the first choice's rates with tool charges held fixed.
     "otari.routing.first_choice_cost": float,
     # USD per million tokens this offering and the first choice were listed at when the request was routed.
     **{f"otari.routing.rate.{meter}": float for meter in ("input", "output", "cache_read", "cache_write")},

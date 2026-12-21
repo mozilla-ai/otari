@@ -274,7 +274,7 @@ class RoutingOutcome:
 
     ``move`` is set only when leaving the first choice cost more, or when nobody can say it did not: across
     models, or with either side unpriced. ``first_choice_cost`` is the served tokens at the first choice's
-    rates, for one model only.
+    rates plus the same tool charges, for one model only.
     """
 
     move: RoutingMove | None = None
@@ -417,7 +417,7 @@ class UsageEntry(BaseModel):
     # On a served row: how leaving the first choice is shown, set only when it cost more or nobody can tell;
     # see ``RoutingOutcome``.
     routing_move: RoutingMove | None = None
-    # The served tokens at the first choice's rates, one model only; null otherwise.
+    # Reprice only the model tokens. Tool charges stay fixed.
     first_choice_cost: float | None = None
     # The verified enclave a private request was relayed to; null on every other row.
     enclave_attestation: EnclaveAttestationRecord | None = None

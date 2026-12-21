@@ -63,6 +63,7 @@ from gateway.core.error_codes import (
     body_fields_of,
     error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.error_details import ProviderDetail
 from gateway.core.metered_pricing import BillableUsage, billable_usage, price_billable_usage
@@ -456,7 +457,13 @@ async def run_passthrough(
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
     async def _log_rejection(
-        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+        detail: str,
+        *,
+        row_model: str,
+        row_provider: str | None,
+        status_code: int,
+        error_code: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
         await log_gateway_rejection(
             db=db,
@@ -472,6 +479,7 @@ async def run_passthrough(
             started_at=started_at,
             request_id=request_id,
             error_code=error_code,
+            error_reason=error_reason,
         )
 
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
@@ -516,6 +524,7 @@ async def run_passthrough(
             row_provider=resolved.instance,
             status_code=status_code,
             error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return RefusalException(status_code, detail, headers=headers or None)
 
@@ -1666,7 +1675,13 @@ async def run_decision(
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
     async def log_rejection(
-        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+        detail: str,
+        *,
+        row_model: str,
+        row_provider: str | None,
+        status_code: int,
+        error_code: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
         await log_gateway_rejection(
             db=db,
@@ -1682,6 +1697,7 @@ async def run_decision(
             started_at=started_at,
             request_id=request_id,
             error_code=error_code,
+            error_reason=error_reason,
         )
 
     try:
@@ -1797,6 +1813,7 @@ async def run_decision(
                 row_provider=provider_name,
                 status_code=402,
                 error_code=INSUFFICIENT_FUNDS,
+                error_reason=exc.reason,
             )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
@@ -1824,6 +1841,7 @@ async def run_decision(
                 row_provider=provider_name,
                 status_code=402,
                 error_code=INSUFFICIENT_FUNDS,
+                error_reason=exc.reason,
             )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,

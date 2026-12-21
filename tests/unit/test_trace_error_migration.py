@@ -21,6 +21,12 @@ def test_trace_refusal_fields_round_trip_without_removing_usage_error_codes(tmp_
         fields = {"error_code", "error_reason"}
         assert fields <= columns("usage_logs")
         assert fields <= columns("trace_spans")
+        extra = {"routing_attributes", "cancelled"}
+        command.upgrade(config, "e83ab24cd617")
+        assert extra <= columns("trace_spans")
+        command.downgrade(config, "-1")
+        assert extra.isdisjoint(columns("trace_spans"))
+        assert fields <= columns("trace_spans")
         command.downgrade(config, "-1")
         assert fields & columns("usage_logs") == {"error_code"}
         assert fields.isdisjoint(columns("trace_spans"))

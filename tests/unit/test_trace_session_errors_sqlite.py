@@ -98,7 +98,13 @@ async def test_a_session_names_its_failures_by_kind_each_request_counted_once_re
                 "s1",
                 *_request("r1", _call("c1", "r1", **funds)),
                 *_request("r2", _call("c2", "r2", **funds)),
-                *_request("r3", _call("c3", "r3", error_class="status_429", recovered=True), step_outcome="ok"),
+                *_request(
+                    "r3",
+                    _call("c3", "r3", error_class="status_429", recovered=True),
+                    _call("c3b", "r3", error_class="status_429", recovered=True),
+                    _call("c3c", "r3", outcome="ok"),
+                    step_outcome="ok",
+                ),
                 *_request("r4", _call("c4", "r4", outcome="cancelled", error_class="client_disconnected")),
             ),
         )
@@ -115,6 +121,7 @@ async def test_a_session_names_its_failures_by_kind_each_request_counted_once_re
             error_reason="wallet_empty",
             count=2,
         ),
+        SessionErrors(kind="step", error_class="status_402", error_code=None, error_reason=None, count=1),
         SessionErrors(
             kind="llm", error_class="status_429", error_code=None, error_reason=None, count=1, recovered=True
         ),
@@ -156,3 +163,52 @@ async def test_partial_pricing_counts_both_fallbacks_but_only_the_known_differen
     assert summary.fallback_count == 2
     assert summary.unpriced_count == 1
     assert summary.routing_extra_cost == Decimal("0.25")
+
+
+async def test_an_exhausted_retry_is_not_a_recovery(store: TraceService) -> None:
+    await store.write(
+        (
+            _session(
+                "failed",
+                *_request(
+                    "r",
+                    _call("one", "r", error_class="status_429", recovered=True),
+                    _call("two", "r", error_class="status_503"),
+                ),
+            ),
+        )
+    )
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+    assert [(item.error_class, item.recovered) for item in page.errors[(_WORKSPACE, "failed")]] == [
+        ("status_503", False)
+    ]
+
+
+async def test_legacy_readers_see_only_compatible_fields_while_new_readers_restore_them() -> None:
+    from gateway.models.traces import TraceSpan
+    from gateway.services.traces._service import _span_record, _span_values
+
+    span = _call(
+        "c",
+        "r",
+        outcome="cancelled",
+        attributes={
+            "otari.routing.policy": "default",
+            "otari.routing.first_choice": "p:m",
+            "otari.stream.cut_by": "client",
+        },
+    )
+    row = TraceSpan(**_span_values(_session("s", span), span, {}))
+    assert row.outcome == "unknown"
+    assert row.attributes == {"otari.routing.policy": "default"}
+    restored = _span_record(row)
+    assert restored.outcome == "cancelled"
+    assert restored.attributes == span.attributes
+
+
+async def test_a_failed_tool_cannot_hide_a_failed_request_step() -> None:
+    from gateway.services.traces._service import _growth
+
+    spans = _request("r", _call("c", "r", kind="tool", name="MCP"))
+    assert _growth((_WORKSPACE, "s"), list(spans), _T0).failing_errors == 1
+    assert _growth((_WORKSPACE, "s"), [spans[1]], _T0).failing_errors == 0

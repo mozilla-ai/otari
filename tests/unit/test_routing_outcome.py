@@ -182,3 +182,26 @@ def test_a_row_its_first_choice_served_carries_no_plan() -> None:
         "attempts": [{"selector": "openai:gpt-5"}, {"selector": "anthropic:claude-sonnet-4-5"}],
         "dropped": [],
     }
+
+
+def test_fixed_tool_charges_do_not_create_a_routing_premium() -> None:
+    outcome = routing_outcome(_row(tool_cost=Decimal("0.01"), cost=Decimal("0.01322")), _plan())
+    assert outcome.move is None
+    assert outcome.first_choice_cost == Decimal("0.01322")
+
+
+def test_first_choice_uses_claude_one_hour_cache_writes() -> None:
+    plan = _plan(
+        first_choice="anthropic:claude-sonnet",
+        first_choice_rates={"input_per_million": 0.1, "output_per_million": 1.0, "cache_write_per_million": 0.125},
+    )
+    row = _row(
+        prompt_tokens=0,
+        completion_tokens=0,
+        cache_write_tokens=4000,
+        cache_write_1h_tokens=4000,
+        cost=Decimal("0.0008"),
+    )
+    outcome = routing_outcome(row, plan)
+    assert outcome.first_choice_cost == Decimal("0.0008")
+    assert outcome.move is None
