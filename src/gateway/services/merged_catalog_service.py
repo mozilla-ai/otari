@@ -51,7 +51,15 @@ from gateway.services.provider_kwargs import (
     normalize_pricing_key,
     split_selector,
 )
-from gateway.services.providers import narrow_hosted_models, workspace_requires_zero_data_retention
+from gateway.services.providers import (
+    filter_names_of,
+    hosted_implementation,
+    narrow_hosted_models,
+    org_provider_filter,
+    org_provider_filter_refusal,
+    workspace_provider_filter,
+    workspace_requires_zero_data_retention,
+)
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_model_access import (
     hosted_allowlist_entries,
@@ -853,28 +861,65 @@ async def build_merged_catalog(
         merged = {mid: obj for mid, obj in merged.items() if _permitted(mid)}
 
     # Workspace narrowing reaches an alias or policy only through its target, so each is judged by
-    # the gate dispatch applies.
+    # the gate dispatch applies. An organization's own filter applies without a workspace selected.
     narrowing_workspace = caller_workspace_id if session_identity is None else workspace_id
-    if narrowing_workspace is not None and provider is None:
+    organization_id = scope.organization_id
+    org_filter = org_provider_filter(organization_id)
+    slug_providers: dict[str, str] = {}
+    if org_filter is not None and narrowing_workspace is None and organization_id is not None:
+        slug_providers = await OrgProviderKeyService(db).slug_providers(organization_id)
+
+    def org_filter_admits(target: str) -> bool:
+        split = split_selector(target)
+        if split is None:
+            return True
+        instance, model = split
+        slug_provider = slug_providers.get(instance)
+        return (
+            org_provider_filter_refusal(
+                organization_id,
+                names=filter_names_of(instance, slug_provider),
+                implementation=hosted_implementation(instance)
+                or slug_provider
+                or config.provider_instance_type(instance),
+                model=model,
+            )
+            is None
+        )
+
+    if provider is None and (narrowing_workspace is not None or org_filter is not None):
         named = {alias: [aliases[alias]] for alias in aliases if alias in merged}
         named.update({name: list(spec.static_selectors()) for name, spec in dynamic_policies.items() if name in merged})
+
+        def target_admitted(target: str) -> bool:
+            normalized = normalize_pricing_key(config, target)
+            if narrowing_workspace is not None:
+                return workspace_serves_target(config, narrowing_workspace, normalized)
+            return org_filter_admits(normalized)
+
         merged = {
             mid: obj
             for mid, obj in merged.items()
-            if mid not in named
-            or any(
-                workspace_serves_target(config, narrowing_workspace, normalize_pricing_key(config, target))
-                for target in named[mid]
-            )
+            if mid not in named or any(target_admitted(target) for target in named[mid])
         }
-    # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed.
-    if narrowing_workspace is not None and workspace_requires_zero_data_retention(narrowing_workspace):
+    # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed;
+    # nor is a model on a provider, or by a maker, the organization's filters exclude.
+    if narrowing_workspace is not None and (
+        workspace_requires_zero_data_retention(narrowing_workspace)
+        or workspace_provider_filter(narrowing_workspace) is not None
+    ):
         merged = {
             mid: obj
             for mid, obj in merged.items()
             if mid in aliases
             or mid in dynamic_policies
             or workspace_serves_target(config, narrowing_workspace, normalize_pricing_key(config, mid))
+        }
+    elif narrowing_workspace is None and org_filter is not None:
+        merged = {
+            mid: obj
+            for mid, obj in merged.items()
+            if mid in aliases or mid in dynamic_policies or org_filter_admits(normalize_pricing_key(config, mid))
         }
 
     for obj in merged.values():

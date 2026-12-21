@@ -332,7 +332,7 @@ describe("WorkspaceDetailPage", () => {
     mockApi()
     renderPage(`/workspaces/${WORKSPACE}?tab=providers`)
 
-    expect(await screen.findByText("gemini")).toBeInTheDocument()
+    expect(await screen.findByText("Google Gemini")).toBeInTheDocument()
     for (const name of ["Members", "Web search", "Code execution"]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }

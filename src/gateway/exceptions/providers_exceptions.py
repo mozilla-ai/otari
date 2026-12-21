@@ -374,6 +374,9 @@ class WorkspaceHostedProviderNotFoundError(TenancyNotFoundError):
 class WorkspaceHostedModelsInvalidError(TenancyValidationError): ...
 
 
+class WorkspaceProviderFilterInvalidError(TenancyValidationError): ...
+
+
 __all__ = [
     "HostedCatalogEmptyError",
     "HostedModelAlreadyOfferedError",
@@ -419,6 +422,7 @@ __all__ = [
     "ProviderEndpointOwnerNotFoundError",
     "ProviderEndpointsDisabledError",
     "WorkspaceHostedModelsInvalidError",
+    "WorkspaceProviderFilterInvalidError",
     "WorkspaceHostedProviderNotFoundError",
     "WorkspaceProviderKeyOverrideConflictError",
 ]

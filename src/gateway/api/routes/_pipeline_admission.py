@@ -86,6 +86,7 @@ from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     INSUFFICIENT_FUNDS,
     PRICING_REQUIRED,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     USER_BLOCKED,
     USER_MISMATCH,
@@ -171,6 +172,7 @@ from gateway.services.model_access import (
     model_not_allowed_detail,
     organization_key_refusal,
     owned_endpoint_refusal,
+    provider_filtered_detail,
     resolve_request_allowlist,
     unresolved_model_refusal,
 )
@@ -202,6 +204,7 @@ from gateway.services.providers import (
     HostedRegionIndex,
     TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
+    WorkspaceProviderFilteredError,
     dispatch_on_hosted_credential,
     ensure_hosted_country,
     ensure_provider_country,
@@ -820,9 +823,7 @@ def _hosted_candidate(
             if ctx.plan is not None and ctx.plan.automatic is not None:
                 ctx.plan.automatic.refuse(attempt)
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
-            raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=model_not_allowed_detail(selector))
-            ) from exc
+            raise CandidateCannotServe(_hosted_denial(exc, selector, through_alias=False)) from exc
         except CountryNotServedError as exc:
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
             raise CandidateCannotServe(country_not_supported(exc, selector)) from exc
@@ -922,6 +923,13 @@ def _hosted_candidate(
     return _credential
 
 
+def _hosted_denial(exc: HostedAccessDeniedError, selector: str, *, through_alias: bool) -> HTTPException:
+    if isinstance(exc, WorkspaceProviderFilteredError):
+        detail = provider_filtered_detail(selector, exc.refusal, through_alias=through_alias)
+        return HTTPException(status.HTTP_403_FORBIDDEN, detail=detail, headers=error_headers(PROVIDER_FILTERED))
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=model_not_allowed_detail(selector))
+
+
 async def _serve_from_hosted_credential(
     ctx: RequestContext,
     resolved: ResolvedProvider,
@@ -968,7 +976,10 @@ async def _serve_from_hosted_credential(
         )
         # An alias is named as the caller wrote it, since keeping its target out of what a caller
         # sees is the point of one.
-        denied_detail = model_not_allowed_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
+        denial = _hosted_denial(
+            exc, resolved.alias or f"{resolved.instance}:{resolved.model}", through_alias=resolved.alias is not None
+        )
+        denied_detail = str(denial.detail)
         await release_reservation(ctx)
         await log_gateway_rejection(
             db=ctx.db,
@@ -985,7 +996,9 @@ async def _serve_from_hosted_credential(
             request_id=ctx.request_id,
             tags=ctx.tags,
         )
-        raise adapter.error(403, denied_detail, ErrorKind.PERMISSION) from exc
+        raise adapter.error(
+            403, denied_detail, ErrorKind.PERMISSION, headers=dict(denial.headers) if denial.headers else None
+        ) from exc
     except Exception as exc:
         # A timeout or database error in the hosted credential lookup is uncaught above and would
         # leave the reservation on users.reserved until reset.

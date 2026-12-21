@@ -134,6 +134,13 @@ class CatalogQuery(BaseModel):
             "Ignored for an API key, which already names its workspace."
         ),
     )
+    provider_filters: Literal["apply", "hidden"] = Field(
+        default="apply",
+        description=(
+            "With `workspace_id`, `hidden` lists instead only the models the workspace's provider and model maker "
+            "filters hide: those no provider it allows serves. Their prices are every provider's."
+        ),
+    )
     skip: int = Field(default=0, ge=0, description="Number of matching models to skip.")
     limit: int = Field(default=100, ge=1, le=1000, description="Maximum number of models to return.")
     provider: list[str] = Field(default_factory=list, max_length=100, description="Match any named provider instance.")

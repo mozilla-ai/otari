@@ -5,11 +5,17 @@ import uuid
 import pytest
 
 from gateway.core.config import GatewayConfig
+from gateway.repositories.providers import StoredProviderFilter
 from gateway.services.model_access import organization_key_refusal
 from gateway.services.providers import WorkspaceHostedAccessDeniedError, narrow_hosted_models
 from gateway.services.providers import _hosted_name_index as hosted_name_index
 from gateway.services.providers import _workspace_hosted_access as access
-from gateway.services.providers._workspace_hosted_access import WorkspaceHostedRule, ensure_workspace_may_use_hosted
+from gateway.services.providers._workspace_hosted_access import (
+    WorkspaceHostedRule,
+    ensure_workspace_may_use_hosted,
+    org_provider_filter,
+    workspace_provider_filter,
+)
 
 WORKSPACE = uuid.uuid4()
 OTHER = uuid.uuid4()
@@ -89,3 +95,20 @@ def test_requiring_zero_data_retention_refuses_a_configured_instance_and_an_unde
     with pytest.raises(WorkspaceHostedAccessDeniedError):
         ensure_workspace_may_use_hosted(WORKSPACE, "openai", "gpt-4o")
     assert narrow_hosted_models({"gemini": None, "openai": None}, WORKSPACE) == {"gemini": None}
+
+
+def test_a_workspace_resolves_its_organizations_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"alpha"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+
+    assert org_provider_filter(organization) == stored
+    assert workspace_provider_filter(WORKSPACE) == stored
+    assert workspace_provider_filter(OTHER) is None
+    assert org_provider_filter(None) is None

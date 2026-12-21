@@ -528,14 +528,17 @@ export function useWorkspaceProviderPolicy(workspaceId: string | null) {
       ),
     enabled: workspaceId !== null,
     staleTime: 60_000,
+    // Another tab can save the policy; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
   })
 }
 
 /**
  * Set what the workspace requires of every provider serving it: zero data
- * retention, and the data locations a hosted provider must declare. Either
- * left out keeps what is stored, so one control never writes the other's
- * value back. For the list, null accepts any location and an empty list none.
+ * retention, and the data locations a hosted provider must declare. Anything
+ * left out keeps what is stored, so one control never writes another's value
+ * back. For the location list, null accepts any location and an empty list
+ * none.
  */
 export function useSetWorkspaceProviderPolicy() {
   const queryClient = useQueryClient()

@@ -9,11 +9,17 @@ from typing import TYPE_CHECKING
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import IP_CONSENT_REQUIRED, MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
+from gateway.core.error_codes import (
+    IP_CONSENT_REQUIRED,
+    MODEL_NOT_ALLOWED,
+    MODEL_NOT_FOUND,
+    MODEL_NOT_SERVING,
+    PROVIDER_FILTERED,
+)
 from gateway.log_config import logger
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.routing import MAX_CANDIDATES, PolicySpec, WhenClause
-from gateway.services.model_access import is_model_allowed, organization_key_refusal
+from gateway.services.model_access import is_model_allowed, organization_key_refusal, provider_filtered_detail
 from gateway.services.provider_kwargs import resolve_catalog_fallback, resolve_provider_selector
 from gateway.services.providers import CountryGate, CountryNotServedError, ensure_provider_country
 from gateway.types.attempt import Attempt
@@ -39,8 +45,11 @@ class NoEligibleCandidatesError(Exception):
         self.dropped = dropped
         unresolvable_only = bool(dropped) and all(item.reason == "unresolvable" for item in dropped)
         consent_would_open = any(item.reason == IP_CONSENT_REQUIRED for item in dropped)
+        filtered_only = bool(dropped) and all(item.reason == PROVIDER_FILTERED for item in dropped)
         self.status_code = 502 if unresolvable_only else 403
-        self.error_code: str | None = IP_CONSENT_REQUIRED if consent_would_open else None
+        self.error_code: str | None = (
+            IP_CONSENT_REQUIRED if consent_would_open else PROVIDER_FILTERED if filtered_only else None
+        )
         cause = (
             "None of its candidates resolve to a configured provider"
             if unresolvable_only
@@ -50,6 +59,12 @@ class NoEligibleCandidatesError(Exception):
             self.caller_detail = (
                 f"Routing policy '{policy_name}' needs your agreement that this deployment stores your IP "
                 "address. You can agree on your account page."
+            )
+        elif filtered_only:
+            # One rule named only where every candidate fell to it; otherwise none is.
+            rules = {item.provider_filter for item in dropped}
+            self.caller_detail = provider_filtered_detail(
+                policy_name, rules.pop() if len(rules) == 1 else None, through_alias=True
             )
         else:
             self.caller_detail = (
@@ -71,10 +86,11 @@ def _country_fragment(exc: CountryNotServedError) -> str:
 class DroppedCandidate:
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``ip_consent_required``,
-    ``duplicate``, ``over_cap``, ``cooling``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``provider_filtered``, ``country_not_supported``,
+    ``ip_consent_required``, ``duplicate``, ``over_cap``, ``cooling``."""
     detail: str
     """Human-readable, for an operator."""
+    provider_filter: ProviderFilterRefusal | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +132,7 @@ _ORG_REFUSAL_FRAGMENTS: dict[str, str] = {
 
 
 if TYPE_CHECKING:
+    from gateway.services.providers import ProviderFilterRefusal
     from gateway.services.routing._automatic import AutomaticSelection
 
 
@@ -395,6 +412,16 @@ def _resolve_candidates(
             selector=selector,
             through_alias=resolved.alias is not None,
         )
+        if refusal is not None and refusal.code == PROVIDER_FILTERED:
+            dropped.append(
+                DroppedCandidate(
+                    selector,
+                    PROVIDER_FILTERED,
+                    "is excluded by this organization's provider filters",
+                    provider_filter=refusal.provider_filter,
+                )
+            )
+            continue
         if refusal is not None:
             dropped.append(DroppedCandidate(selector, "not_allowed", _ORG_REFUSAL_FRAGMENTS[refusal.code]))
             continue

@@ -8,6 +8,8 @@ import type {
   DiscoverableModelsResponse,
   ModelListResponse,
   ModelMetadataOverride,
+  ProviderFilterPreview,
+  ProviderFilterPreviewRequest,
 } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import {
@@ -82,6 +84,39 @@ export function useCatalogSearch(
   })
 }
 
+/** One read of what `request`'s filter lists would keep, outside a query. */
+export function readProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  signal?: AbortSignal,
+): Promise<ProviderFilterPreview> {
+  return apiFetch<ProviderFilterPreview>("/catalog/provider-filters/preview", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal,
+  })
+}
+
+/**
+ * What `request`'s filter lists would keep of the organization's catalog, read
+ * with its saved filters lifted, so the answer also lists every provider and
+ * maker a list can name. Send all four lists: an omitted one counts as unset,
+ * not as the stored one. The previous answer stands in while a new draft is
+ * counted.
+ */
+export function useProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  enabled = true,
+) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [CATALOG, "provider-filters-preview", request],
+    queryFn: ({ signal }) => readProviderFilterPreview(request, signal),
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
+    enabled,
+  })
+}
+
 /**
  * One model, as the caller may use it. `workspaceId` narrows its offerings to
  * what a request billed to that workspace may call; empty is the caller's whole
@@ -115,6 +150,10 @@ export function useCatalogModel(
       )
     },
     staleTime: 60_000,
+    // Another tab can change the workspace's filters, which this read carries,
+    // and the app turns focus refetches off. The speed read is too slow to
+    // repeat on every return to the tab.
+    refetchOnWindowFocus: includeSpeed ? false : "always",
     enabled: modelId !== undefined && enabled,
   })
 }

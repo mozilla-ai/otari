@@ -150,6 +150,10 @@ export const ORGANIZATION_GUARDRAIL_DEFINITIONS =
 // reason the two above have one: this is read by one page, and a credential
 // edit has no business refetching the organization context every page reads.
 export const ORGANIZATION_PROVIDER_KEYS = "organization-provider-keys"
+// The provider and model maker lists that apply across the organization. Its
+// own root so a save invalidates the catalog and the lists without touching
+// the organization context every page reads.
+export const ORGANIZATION_PROVIDER_FILTERS = "organization-provider-filters"
 // The organization's own search and fetch keys, for the same reason: one page
 // reads them. A write also moves each workspace's view of them, which sits
 // under WORKSPACES, so the hooks invalidate that view by name.

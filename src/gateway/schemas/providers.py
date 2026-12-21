@@ -1554,6 +1554,26 @@ class WorkspaceHostedProvidersPublic(SQLModel):
     data: list[WorkspaceHostedProviderPublic]
 
 
+MAX_FILTER_NAMES = 300
+MAX_FILTER_NAME_LENGTH = 128
+
+
+def filter_names(value: list[str] | None) -> list[str] | None:
+    """Trimmed, lowercased and deduplicated in order; an empty list is the same as null."""
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    for raw in value:
+        name = raw.strip().lower()
+        if not name:
+            continue
+        if len(name) > MAX_FILTER_NAME_LENGTH:
+            raise ValueError(f"A name is at most {MAX_FILTER_NAME_LENGTH} characters")
+        if name not in cleaned:
+            cleaned.append(name)
+    return cleaned or None
+
+
 class WorkspaceProviderPolicyRequest(SQLModel):
     """What one workspace requires of every provider serving it."""
 
@@ -1585,6 +1605,57 @@ class WorkspaceProviderPolicyRequest(SQLModel):
 class WorkspaceProviderPolicyPublic(SQLModel):
     require_zero_data_retention: bool
     allowed_data_locations: list[str] | None = None
+
+
+class OrganizationProviderFiltersRequest(SQLModel):
+    """What one organization allows and blocks for every workspace in it."""
+
+    allowed_providers: list[str] | None = Field(
+        default=None,
+        max_length=MAX_FILTER_NAMES,
+        description=(
+            "Only these providers serve the organization, whichever source pays: a hosted provider by its name, "
+            "with a region folded to its provider, and an organization key by its provider type. A provider added "
+            "later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the "
+            "stored list."
+        ),
+    )
+    blocked_providers: list[str] | None = Field(
+        default=None,
+        max_length=MAX_FILTER_NAMES,
+        description=(
+            "These providers never serve the organization, including through the organization's own keys. Null or "
+            "empty blocks none; omitting the field keeps the stored list. A name may not be on both lists."
+        ),
+    )
+    allowed_vendors: list[str] | None = Field(
+        default=None,
+        max_length=MAX_FILTER_NAMES,
+        description=(
+            "Only models these makers built serve the organization, on any provider: the catalog's `vendor`. Null "
+            "or empty allows every maker; omitting the field keeps the stored list."
+        ),
+    )
+    blocked_vendors: list[str] | None = Field(
+        default=None,
+        max_length=MAX_FILTER_NAMES,
+        description=(
+            "Models these makers built never serve the organization, on any provider. Null or empty blocks none; "
+            "omitting the field keeps the stored list."
+        ),
+    )
+
+    @field_validator("allowed_providers", "blocked_providers", "allowed_vendors", "blocked_vendors")
+    @classmethod
+    def _filter_names(cls, value: list[str] | None) -> list[str] | None:
+        return filter_names(value)
+
+
+class OrganizationProviderFiltersPublic(SQLModel):
+    allowed_providers: list[str] | None = Field(default=None, description="Null allows every provider.")
+    blocked_providers: list[str] = Field(default_factory=list)
+    allowed_vendors: list[str] | None = Field(default=None, description="Null allows every model maker.")
+    blocked_vendors: list[str] = Field(default_factory=list)
 
 
 __all__ = [
@@ -1625,6 +1696,8 @@ __all__ = [
     "OrgProviderKeyUpdateRequest",
     "OrgProviderKeysPublic",
     "OrgProviderKeysReencryptPublic",
+    "OrganizationProviderFiltersPublic",
+    "OrganizationProviderFiltersRequest",
     "OrgProviderModelsRefreshPublic",
     "ProviderEndpointCreateRequest",
     "ProviderEndpointPublic",

@@ -64,6 +64,8 @@ OPEN_TO_EVERY_KEY = {
     ("GET", f"{API_ROOT}/catalog/models/{{model_id:path}}"),
     ("GET", f"{API_ROOT}/catalog/providers"),
     ("GET", f"{API_ROOT}/catalog/providers/{{name}}"),
+    # A read sent as POST for its body; it answers a signed-in session only.
+    ("POST", f"{API_ROOT}/catalog/provider-filters/preview"),
     ("GET", f"{API_ROOT}/code/environments"),
     ("GET", f"{API_ROOT}/models"),
     ("GET", f"{API_ROOT}/models/{{model_id:path}}"),

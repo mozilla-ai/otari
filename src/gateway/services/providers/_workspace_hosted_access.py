@@ -4,21 +4,38 @@ inheritance.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from gateway.core.settings.inference import data_location_admitted
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.exceptions.providers_exceptions import (
     WorkspaceHostedModelsInvalidError,
     WorkspaceHostedProviderNotFoundError,
+    WorkspaceProviderFilterInvalidError,
 )
 from gateway.log_config import logger
-from gateway.models.providers import WorkspaceHostedProviderAccess
+from gateway.models.providers import (
+    OrganizationProviderFilters,
+    WorkspaceHostedProviderAccess,
+    WorkspaceProviderPolicy,
+)
 from gateway.models.tenancy import User
 from gateway.ports.model_provider_port import HostedAccessDeniedError, HostedCredential, HostedModels
-from gateway.repositories.providers import WorkspaceHostedAccessRepository, WorkspaceProviderPolicyRepository
+from gateway.repositories.providers import (
+    FILTER_COLUMNS,
+    OrganizationProviderFilterRepository,
+    StoredProviderFilter,
+    WorkspaceHostedAccessRepository,
+    WorkspaceProviderPolicyRepository,
+)
+from gateway.repositories.tenancy import WorkspaceRepository
 from gateway.schemas.providers import (
+    OrganizationProviderFiltersPublic,
+    OrganizationProviderFiltersRequest,
     WorkspaceHostedProviderAccessRequest,
     WorkspaceHostedProviderPublic,
     WorkspaceHostedProvidersPublic,
@@ -27,9 +44,11 @@ from gateway.schemas.providers import (
 )
 from gateway.services.providers._hosted_name_index import (
     hosted_data_locations,
+    hosted_implementation,
     hosted_region_parent,
     hosted_zero_data_retention,
 )
+from gateway.services.providers._hosted_vendors import vendor_of
 from gateway.services.tenancy.authorization import WorkspaceAccess
 
 WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS = 30.0
@@ -44,9 +63,35 @@ class WorkspaceHostedRule:
 class WorkspaceHostedAccessDeniedError(HostedAccessDeniedError): ...
 
 
+FilterKind = Literal["provider", "vendor"]
+FilterSide = Literal["allowed", "blocked"]
+
+
+@dataclass(frozen=True)
+class ProviderFilterRefusal:
+    """Which list refused a call: ``blocked`` for a name on it, ``allowed`` for one missing from it.
+
+    ``name`` is the provider name the list matched, or the maker as the catalog names it.
+    """
+
+    kind: FilterKind
+    side: FilterSide
+    name: str
+
+
+class WorkspaceProviderFilteredError(WorkspaceHostedAccessDeniedError):
+    def __init__(self, message: str, workspace_id: uuid.UUID | None, *, refusal: ProviderFilterRefusal) -> None:
+        super().__init__(message, workspace_id)
+        self.refusal = refusal
+
+
 _rules: dict[uuid.UUID, dict[str, WorkspaceHostedRule]] = {}
 _zero_retention_workspaces: frozenset[uuid.UUID] = frozenset()
 _allowed_locations: dict[uuid.UUID, frozenset[str]] = {}
+_org_filters: dict[uuid.UUID, StoredProviderFilter] = {}
+_workspace_orgs: dict[uuid.UUID, uuid.UUID] = {}
+# Set only by a listing that shows a workspace what its filters hide; nothing is served under it.
+_provider_filters_suspended: ContextVar[bool] = ContextVar("provider_filters_suspended", default=False)
 _refresh_count = 0
 _applied_refresh = 0
 
@@ -74,6 +119,116 @@ def narrow_to_workspace_locations(
     return replace(kept[0], alternates=tuple(kept[1:]))
 
 
+@contextmanager
+def provider_filters_suspended() -> Iterator[None]:
+    token = _provider_filters_suspended.set(True)
+    try:
+        yield
+    finally:
+        _provider_filters_suspended.reset(token)
+
+
+def org_provider_filter(organization_id: uuid.UUID | None) -> StoredProviderFilter | None:
+    if organization_id is None or _provider_filters_suspended.get():
+        return None
+    return _org_filters.get(organization_id)
+
+
+def workspace_provider_filter(workspace_id: uuid.UUID | None) -> StoredProviderFilter | None:
+    if workspace_id is None or _provider_filters_suspended.get():
+        return None
+    organization_id = _workspace_orgs.get(workspace_id)
+    if organization_id is None:
+        return None
+    return _org_filters.get(organization_id)
+
+
+def filter_provider_name(name: str) -> str:
+    """The name a filter list matches: a region-pinned hosted name is ruled by its provider's."""
+    return (hosted_region_parent(name) or name).lower()
+
+
+def trial_provider_filter(
+    *,
+    allowed_providers: Iterable[str] | None,
+    blocked_providers: Iterable[str] | None,
+    allowed_vendors: Iterable[str] | None,
+    blocked_vendors: Iterable[str] | None,
+) -> StoredProviderFilter:
+    """Lists not saved yet, matched as saved ones would be."""
+    allowed = frozenset(filter_provider_name(name) for name in allowed_providers or ())
+    vendors = frozenset(name.lower() for name in allowed_vendors or ())
+    return StoredProviderFilter(
+        allowed_providers=allowed or None,
+        blocked_providers=frozenset(filter_provider_name(name) for name in blocked_providers or ()),
+        allowed_vendors=vendors or None,
+        blocked_vendors=frozenset(name.lower() for name in blocked_vendors or ()),
+    )
+
+
+def filter_names_of(instance: str, key_provider: str | None = None) -> tuple[str, ...]:
+    """The names a list matches an offering by: an organization key named by a slug answers to
+    the slug and to its provider type, so a list can hold one key or every key of a type.
+    """
+    if key_provider is None:
+        return (filter_provider_name(instance),)
+    return tuple(dict.fromkeys((instance.lower(), key_provider.lower())))
+
+
+def _provider_refusal(stored: StoredProviderFilter, names: tuple[str, ...]) -> ProviderFilterRefusal | None:
+    if blocked := next((name for name in names if name in stored.blocked_providers), None):
+        return ProviderFilterRefusal("provider", "blocked", blocked)
+    if stored.allowed_providers is not None and not any(name in stored.allowed_providers for name in names):
+        return ProviderFilterRefusal("provider", "allowed", names[0])
+    return None
+
+
+def provider_filter_admits_provider(stored: StoredProviderFilter, *names: str) -> bool:
+    """``names`` are already folded, as :func:`filter_names_of` gives them."""
+    return _provider_refusal(stored, names) is None
+
+
+def provider_filter_admits_vendor(stored: StoredProviderFilter, vendor: str) -> bool:
+    name = vendor.lower()
+    if name in stored.blocked_vendors:
+        return False
+    return stored.allowed_vendors is None or name in stored.allowed_vendors
+
+
+def _stored_filter_refusal(
+    stored: StoredProviderFilter, *, names: tuple[str, ...], implementation: str, model: str | None
+) -> ProviderFilterRefusal | None:
+    # A maker rule refuses the model on every provider, so it is the one named where both apply.
+    if model is not None and (stored.allowed_vendors is not None or stored.blocked_vendors):
+        vendor = vendor_of(implementation, model)
+        if vendor.lower() in stored.blocked_vendors:
+            return ProviderFilterRefusal("vendor", "blocked", vendor)
+        if not provider_filter_admits_vendor(stored, vendor):
+            return ProviderFilterRefusal("vendor", "allowed", vendor)
+    return _provider_refusal(stored, names)
+
+
+def provider_filter_refusal(
+    workspace_id: uuid.UUID | None, *, names: tuple[str, ...], implementation: str, model: str | None
+) -> ProviderFilterRefusal | None:
+    """``names`` come from :func:`filter_names_of`; ``model`` is None for a call that names none,
+    which only the provider lists can refuse.
+    """
+    stored = workspace_provider_filter(workspace_id)
+    if stored is None:
+        return None
+    return _stored_filter_refusal(stored, names=names, implementation=implementation, model=model)
+
+
+def org_provider_filter_refusal(
+    organization_id: uuid.UUID | None, *, names: tuple[str, ...], implementation: str, model: str | None
+) -> ProviderFilterRefusal | None:
+    stored = org_provider_filter(organization_id)
+    if stored is None:
+        return None
+    return _stored_filter_refusal(stored, names=names, implementation=implementation, model=model)
+
+
 def cached_workspace_hosted_rule(workspace_id: uuid.UUID, provider: str) -> WorkspaceHostedRule | None:
     return _rules.get(workspace_id, {}).get(provider)
 
@@ -86,6 +241,18 @@ def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: st
         return
     # A name pinning a region is ruled by its provider's row.
     provider = hosted_region_parent(provider) or provider
+    filtered = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(provider),
+        implementation=hosted_implementation(provider) or provider,
+        model=model,
+    )
+    if filtered is not None:
+        raise WorkspaceProviderFilteredError(
+            f"Hosted provider '{provider}' is excluded by this organization's {filtered.kind} filters",
+            workspace_id,
+            refusal=filtered,
+        )
     if workspace_requires_zero_data_retention(workspace_id) and not hosted_zero_data_retention(provider):
         raise WorkspaceHostedAccessDeniedError(
             f"Hosted provider '{provider}' is not declared zero data retention, which this workspace requires",
@@ -123,6 +290,13 @@ def narrow_hosted_models(hosted: HostedModels, workspace_id: uuid.UUID | None) -
             for provider, roster in hosted.items()
             if any(data_location_admitted(location, allowed) for location in hosted_data_locations(provider))
         }
+    # A maker list is judged per model where the model is known, since a roster may be null (any).
+    if (stored := workspace_provider_filter(workspace_id)) is not None:
+        hosted = {
+            provider: roster
+            for provider, roster in hosted.items()
+            if provider_filter_admits_provider(stored, *filter_names_of(provider))
+        }
     rules = _rules.get(workspace_id)
     if not rules:
         return hosted
@@ -148,31 +322,43 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
     """Numbered before the read, so a refresh whose read began earlier never replaces what a later
     one applied.
     """
-    global _rules, _zero_retention_workspaces, _allowed_locations, _refresh_count, _applied_refresh  # noqa: PLW0603
+    global _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs  # noqa: PLW0603
+    global _refresh_count, _applied_refresh  # noqa: PLW0603
 
     _refresh_count += 1
     number = _refresh_count
     async with uow:
         rows = await WorkspaceHostedAccessRepository(uow).list_all()
-        # One read, so both requirements of a workspace come from the same version of its row.
-        zero_retention, allowed_locations = await WorkspaceProviderPolicyRepository(uow).requirements()
+        # One read, so every requirement of a workspace comes from the same version of its row.
+        requirements = await WorkspaceProviderPolicyRepository(uow).requirements()
+        org_filters = await OrganizationProviderFilterRepository(uow).all_filters()
+        workspace_orgs = await WorkspaceRepository(uow).list_workspace_organizations()
     if number < _applied_refresh:
         return
     rules: dict[uuid.UUID, dict[str, WorkspaceHostedRule]] = {}
     for row in rows:
         rules.setdefault(row.workspace_id, {})[row.provider] = _rule_of(row)
-    _rules, _zero_retention_workspaces, _allowed_locations, _applied_refresh = (
+    _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs, _applied_refresh = (
         rules,
-        zero_retention,
-        allowed_locations,
+        requirements.zero_retention,
+        requirements.locations,
+        org_filters,
+        workspace_orgs,
         number,
     )
 
 
 def reset_workspace_hosted_access_cache() -> None:
-    global _rules, _zero_retention_workspaces, _allowed_locations, _applied_refresh  # noqa: PLW0603
+    global _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs, _applied_refresh  # noqa: PLW0603
 
-    _rules, _zero_retention_workspaces, _allowed_locations, _applied_refresh = {}, frozenset(), {}, 0
+    _rules, _zero_retention_workspaces, _allowed_locations, _org_filters, _workspace_orgs, _applied_refresh = (
+        {},
+        frozenset(),
+        {},
+        {},
+        {},
+        0,
+    )
 
 
 async def _refresh_on_a_session_of_its_own() -> None:
@@ -223,6 +409,7 @@ class WorkspaceHostedAccessService:
         *,
         rules: WorkspaceHostedAccessRepository,
         policies: WorkspaceProviderPolicyRepository,
+        filters: OrganizationProviderFilterRepository,
         access: WorkspaceAccess,
         hosted_models: Callable[[uuid.UUID | None], Awaitable[HostedModels]],
         byo_providers: Callable[[uuid.UUID], Awaitable[frozenset[str]]],
@@ -231,6 +418,7 @@ class WorkspaceHostedAccessService:
         self.uow = uow
         self.rules = rules
         self.policies = policies
+        self.filters = filters
         self.access = access
         self.hosted_models = hosted_models
         self.byo_providers = byo_providers
@@ -283,10 +471,7 @@ class WorkspaceHostedAccessService:
         workspace = await self.access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         async with self.uow:
             policy = await self.policies.get_for(workspace.id)
-        return WorkspaceProviderPolicyPublic(
-            require_zero_data_retention=policy is not None and policy.require_zero_data_retention,
-            allowed_data_locations=policy.allowed_data_locations if policy is not None else None,
-        )
+        return _policy_public(policy)
 
     async def set_policy(
         self, *, user: User, workspace_id: uuid.UUID, request: WorkspaceProviderPolicyRequest
@@ -301,10 +486,33 @@ class WorkspaceHostedAccessService:
                 set_locations="allowed_data_locations" in request.model_fields_set,
             )
         await self.refresh_cache()
-        return WorkspaceProviderPolicyPublic(
-            require_zero_data_retention=policy.require_zero_data_retention,
-            allowed_data_locations=policy.allowed_data_locations,
-        )
+        return _policy_public(policy)
+
+    async def get_provider_filters(self, *, user: User) -> OrganizationProviderFiltersPublic:
+        organization = await self.access.require_organization_management_access(user=user)
+        async with self.uow:
+            stored = await self.filters.get_for(organization.id)
+        return _provider_filters_public(stored)
+
+    async def set_provider_filters(
+        self, *, user: User, request: OrganizationProviderFiltersRequest
+    ) -> OrganizationProviderFiltersPublic:
+        organization = await self.access.require_organization_management_access(user=user)
+        sent = {
+            column: _folded(getattr(request, column)) if column.endswith("_providers") else getattr(request, column)
+            for column in FILTER_COLUMNS
+            if column in request.model_fields_set
+        }
+        async with self.uow:
+            stored = await self.filters.get_for(organization.id)
+            merged = {
+                column: sent[column] if column in sent else getattr(stored, column, None) for column in FILTER_COLUMNS
+            }
+            _refuse_overlap(merged["allowed_providers"], merged["blocked_providers"], "provider")
+            _refuse_overlap(merged["allowed_vendors"], merged["blocked_vendors"], "model maker")
+            filters = await self.filters.put(organization.id, lists=sent)
+        await self.refresh_cache()
+        return _provider_filters_public(filters)
 
     async def reset_access(
         self, *, user: User, workspace_id: uuid.UUID, provider: str
@@ -316,6 +524,41 @@ class WorkspaceHostedAccessService:
             provider=provider,
             request=WorkspaceHostedProviderAccessRequest(enabled=True, models=None),
         )
+
+
+def _folded(names: list[str] | None) -> list[str] | None:
+    """Lists hold providers, so a region-pinned hosted name is stored as its provider."""
+    if names is None:
+        return None
+    return list(dict.fromkeys(filter_provider_name(name) for name in names))
+
+
+def _refuse_overlap(allowed: list[str] | None, blocked: list[str] | None, noun: str) -> None:
+    both = sorted(set(allowed or ()) & set(blocked or ()))
+    if both:
+        raise WorkspaceProviderFilterInvalidError(
+            f"A {noun} can't be both allowed and blocked: {', '.join(both)}. Remove it from one list."
+        )
+
+
+def _policy_public(policy: WorkspaceProviderPolicy | None) -> WorkspaceProviderPolicyPublic:
+    if policy is None:
+        return WorkspaceProviderPolicyPublic(require_zero_data_retention=False)
+    return WorkspaceProviderPolicyPublic(
+        require_zero_data_retention=policy.require_zero_data_retention,
+        allowed_data_locations=policy.allowed_data_locations,
+    )
+
+
+def _provider_filters_public(filters: OrganizationProviderFilters | None) -> OrganizationProviderFiltersPublic:
+    if filters is None:
+        return OrganizationProviderFiltersPublic()
+    return OrganizationProviderFiltersPublic(
+        allowed_providers=filters.allowed_providers or None,
+        blocked_providers=filters.blocked_providers or [],
+        allowed_vendors=filters.allowed_vendors or None,
+        blocked_vendors=filters.blocked_vendors or [],
+    )
 
 
 def _sorted(models: Iterable[str] | None) -> list[str] | None:

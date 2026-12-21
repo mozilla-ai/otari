@@ -296,6 +296,34 @@ class WorkspaceProviderPolicy(Base):
     )
 
 
+class OrganizationProviderFilters(Base):
+    """Provider names (a region folded to its provider) and model makers as the catalog names them.
+    An empty list is stored as SQL NULL: null allows every name, or blocks none.
+    """
+
+    __tablename__ = "organization_provider_filters"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    # Recorded on the request's span when they change (core/change_audit.py).
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "allowed_providers",
+        "blocked_providers",
+        "allowed_vendors",
+        "blocked_vendors",
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True
+    )
+    allowed_providers: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    blocked_providers: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    allowed_vendors: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    blocked_vendors: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None, onupdate=lambda: datetime.now(UTC)
+    )
+
+
 PLATFORM_CONNECT_ROW_ID = 1
 
 PlatformConnectState = Literal["pending", "connected", "expired", "denied"]

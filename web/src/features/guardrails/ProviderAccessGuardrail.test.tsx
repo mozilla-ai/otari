@@ -1,0 +1,775 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import type { ProviderFilterOption, ProviderFilterPreview } from "@/client"
+import { ProviderAccessGuardrail } from "@/features/guardrails/ProviderAccessGuardrail"
+import { foldName } from "@/features/workspaces/access/providerFilters"
+
+const PROVIDERS: ProviderFilterOption[] = [
+  {
+    name: "bedrock",
+    display_name: "Amazon Bedrock",
+    sources: ["hosted"],
+    model_count: 20,
+  },
+  {
+    name: "deepinfra",
+    display_name: "Deep Infra",
+    sources: ["hosted"],
+    model_count: 140,
+  },
+  {
+    name: "mistral",
+    display_name: "Mistral",
+    sources: ["hosted"],
+    model_count: 35,
+  },
+  {
+    name: "openai",
+    display_name: "OpenAI",
+    sources: ["own_key"],
+    model_count: 10,
+  },
+]
+
+interface Lists {
+  allowed_providers: string[] | null
+  blocked_providers: string[]
+  allowed_vendors: string[] | null
+  blocked_vendors: string[]
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  })
+}
+
+/** Each provider's models counted as its own, so a draft's count is a sum. */
+function previewOf(
+  body: Partial<Record<keyof Lists, string[] | null>>,
+  providers: ProviderFilterOption[],
+): ProviderFilterPreview {
+  const allowed = body.allowed_providers?.map(foldName) ?? null
+  const blocked = (body.blocked_providers ?? []).map(foldName)
+  const kept = providers
+    .filter(
+      (option) =>
+        !blocked.includes(option.name) &&
+        (allowed === null || allowed.includes(option.name)),
+    )
+    .reduce((sum, option) => sum + option.model_count, 0)
+  return {
+    total_models: providers.reduce(
+      (sum, option) => sum + option.model_count,
+      0,
+    ),
+    kept_models: kept,
+    providers,
+    vendors: [
+      { name: "Meta", model_count: 40 },
+      { name: "Z.ai", model_count: 12 },
+    ],
+  }
+}
+
+function mockApi(
+  opts: {
+    lists?: Partial<Lists>
+    providers?: ProviderFilterOption[]
+    writeRefusal?: { status: number; detail: string }
+    policyRefusal?: boolean
+    /** The filter preview fails, for drafts naming this provider. */
+    previewRefusalFor?: string
+  } = {},
+) {
+  let policy: Lists = {
+    allowed_providers: null,
+    blocked_providers: [],
+    allowed_vendors: null,
+    blocked_vendors: [],
+    ...opts.lists,
+  }
+  const writes: unknown[] = []
+  let policyRefusal = opts.policyRefusal ?? false
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input)
+    const method = (init?.method ?? "GET").toUpperCase()
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    if (url.includes("/catalog/provider-filters/preview")) {
+      if (
+        opts.previewRefusalFor &&
+        JSON.stringify(body).includes(opts.previewRefusalFor)
+      ) {
+        return jsonResponse({ detail: "Unavailable" }, 503)
+      }
+      return jsonResponse(previewOf(body, opts.providers ?? PROVIDERS))
+    }
+    if (url.includes("/organizations/me/provider-filters")) {
+      if (method === "PUT") {
+        writes.push(body)
+        if (opts.writeRefusal) {
+          return jsonResponse(
+            { detail: opts.writeRefusal.detail },
+            opts.writeRefusal.status,
+          )
+        }
+        const next = body as Partial<Record<keyof Lists, string[] | null>>
+        policy = {
+          allowed_providers:
+            "allowed_providers" in next
+              ? (next.allowed_providers ?? null)
+              : policy.allowed_providers,
+          blocked_providers:
+            "blocked_providers" in next
+              ? (next.blocked_providers ?? [])
+              : policy.blocked_providers,
+          allowed_vendors:
+            "allowed_vendors" in next
+              ? (next.allowed_vendors ?? null)
+              : policy.allowed_vendors,
+          blocked_vendors:
+            "blocked_vendors" in next
+              ? (next.blocked_vendors ?? [])
+              : policy.blocked_vendors,
+        }
+        return jsonResponse(policy)
+      }
+      if (policyRefusal) {
+        return jsonResponse({ detail: "Unavailable" }, 503)
+      }
+      return jsonResponse(policy)
+    }
+    return jsonResponse({})
+  })
+  return {
+    writes,
+    healPolicy: () => {
+      policyRefusal = false
+    },
+  }
+}
+
+function renderGuardrail({
+  canManage = true,
+  organizationName = "Acme",
+}: {
+  canManage?: boolean
+  organizationName?: string
+} = {}) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <QueryClientProvider client={client}>
+      <ProviderAccessGuardrail
+        organizationName={organizationName}
+        canManage={canManage}
+      />
+    </QueryClientProvider>,
+  )
+}
+
+async function switchMode(
+  user: ReturnType<typeof userEvent.setup>,
+  label: "Allow all except…" | "Only allow…",
+) {
+  await user.click(screen.getByRole("button", { name: /Restriction mode/ }))
+  await user.click(await screen.findByRole("option", { name: label }))
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe("ProviderAccessGuardrail: the section", () => {
+  it("shows the section title, subtitle, and blocked lists by default", async () => {
+    mockApi({ lists: { blocked_providers: ["bedrock"] } })
+    renderGuardrail()
+
+    expect(
+      screen.getByRole("heading", { name: "Model & provider access" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Control which model providers and model makers your organization can use.",
+      ),
+    ).toBeInTheDocument()
+    const blocked = await screen.findByRole("list", {
+      name: "Blocked Providers",
+    })
+    expect(
+      await within(blocked).findByText("Amazon Bedrock"),
+    ).toBeInTheDocument()
+    expect(screen.getByText("Blocked Model Makers")).toBeInTheDocument()
+    expect(screen.queryByText("Allowed Providers")).not.toBeInTheDocument()
+    expect(screen.queryByText("Allowed Model Makers")).not.toBeInTheDocument()
+  })
+
+  it("starts on only allow when an allowed list is stored", async () => {
+    mockApi({ lists: { allowed_providers: ["mistral"] } })
+    renderGuardrail()
+
+    const allowed = await screen.findByRole("list", {
+      name: "Allowed Providers",
+    })
+    expect(await within(allowed).findByText("Mistral AI")).toBeInTheDocument()
+    expect(screen.getByText("Allowed Model Makers")).toBeInTheDocument()
+    expect(screen.queryByText("Blocked Providers")).not.toBeInTheDocument()
+    expect(screen.queryByText("Blocked Model Makers")).not.toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /Restriction mode/ }),
+    ).toHaveTextContent("Only allow…")
+  })
+
+  it("removes a chip by saving the active list and clearing the opposite side", async () => {
+    const api = mockApi({
+      lists: { blocked_providers: ["bedrock", "openai"] },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Amazon Bedrock" }),
+    )
+
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: null,
+          allowed_vendors: null,
+          blocked_providers: ["openai"],
+          blocked_vendors: [],
+        },
+      ]),
+    )
+  })
+
+  it("clears the old side when switching mode with items", async () => {
+    const api = mockApi({ lists: { blocked_providers: ["bedrock"] } })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("list", { name: "Blocked Providers" })
+    await switchMode(user, "Only allow…")
+
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: null,
+          allowed_vendors: null,
+          blocked_providers: null,
+          blocked_vendors: null,
+        },
+      ]),
+    )
+    expect(
+      await screen.findByRole("button", { name: "Add allowed providers" }),
+    ).toBeEnabled()
+  })
+
+  it("switches mode without saving when the old side is empty", async () => {
+    const api = mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("button", { name: "Add blocked providers" })
+    await switchMode(user, "Only allow…")
+
+    expect(
+      await screen.findByRole("button", { name: "Add allowed providers" }),
+    ).toBeEnabled()
+    expect(api.writes).toEqual([])
+  })
+
+  it("asks before a removal that would keep no model, and saves only once confirmed", async () => {
+    const api = mockApi({
+      lists: { allowed_providers: ["bedrock", "openai"] },
+      providers: [{ ...PROVIDERS[0], model_count: 0 }, ...PROVIDERS.slice(1)],
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove OpenAI" }),
+    )
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Refuse every model?",
+    })
+    expect(api.writes).toEqual([])
+
+    await user.click(
+      within(confirm).getByRole("button", {
+        name: "Save and refuse every model",
+      }),
+    )
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: ["bedrock"],
+          allowed_vendors: null,
+          blocked_providers: null,
+          blocked_vendors: null,
+        },
+      ]),
+    )
+  })
+
+  it("removes an allowed chip without asking when models remain", async () => {
+    const api = mockApi({
+      lists: { allowed_providers: ["bedrock", "openai"] },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove OpenAI" }),
+    )
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: ["bedrock"],
+          allowed_vendors: null,
+          blocked_providers: null,
+          blocked_vendors: null,
+        },
+      ]),
+    )
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  })
+
+  it("folds a list past eight names behind +N more", async () => {
+    const names = Array.from({ length: 11 }, (_, index) => `provider${index}`)
+    mockApi({ lists: { blocked_providers: names } })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    const list = await screen.findByRole("list", { name: "Blocked Providers" })
+    expect(
+      within(list).getAllByRole("button", { name: /^Remove/ }),
+    ).toHaveLength(8)
+    await user.click(within(list).getByRole("button", { name: "+3 more" }))
+    expect(
+      within(list).getAllByRole("button", { name: /^Remove/ }),
+    ).toHaveLength(11)
+  })
+
+  it("cuts a long name and keeps it whole in its title and remove", async () => {
+    const long = "hugging-face-inference-endpoints-aws-us-east-1"
+    mockApi({ lists: { blocked_providers: [long] } })
+    renderGuardrail()
+
+    const remove = await screen.findByRole("button", {
+      name: `Remove ${long}`,
+    })
+    expect(screen.getByTitle(long).textContent?.endsWith("…")).toBe(true)
+    expect(remove).toBeInTheDocument()
+  })
+
+  it("holds every control for a reader who cannot manage the organization", async () => {
+    mockApi({ lists: { blocked_providers: ["bedrock"] } })
+    renderGuardrail({ canManage: false })
+
+    expect(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole("button", { name: /Restriction mode/ }),
+    ).toBeDisabled()
+    expect(
+      screen.queryByRole("button", { name: "Remove Amazon Bedrock" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("says the filters could not be read, holds Add, and retries", async () => {
+    const api = mockApi({ policyRefusal: true })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    expect(
+      await screen.findByText(
+        /Couldn't load this organization's provider access\. Requests still follow the saved filters\./,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Add blocked providers" }),
+    ).toBeDisabled()
+    expect(screen.queryByText("None")).not.toBeInTheDocument()
+
+    api.healPolicy()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Add blocked providers" }),
+      ).toBeEnabled(),
+    )
+  })
+})
+
+describe("ProviderAccessGuardrail: the dialog", () => {
+  it("lists providers by who pays, counts the draft, and saves it with the opposite side cleared", async () => {
+    const api = mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText("Hosted")).toBeInTheDocument()
+    expect(within(dialog).getByText("Your keys")).toBeInTheDocument()
+    expect(within(dialog).getByText("140 models")).toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "Mistral AI" }),
+    )
+    expect(
+      await within(dialog).findByText(
+        "Acme keeps 170 of 205 models. Requests for the other 35 will be refused.",
+      ),
+    ).toBeInTheDocument()
+
+    const save = await within(dialog).findByRole("button", {
+      name: "Save 1 provider",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: null,
+          allowed_vendors: null,
+          blocked_providers: ["mistral"],
+          blocked_vendors: [],
+        },
+      ]),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    )
+  })
+
+  it("lets a previously blocked provider be allowed once the mode switches, clearing the block", async () => {
+    const api = mockApi({ lists: { blocked_providers: ["bedrock"] } })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("list", { name: "Blocked Providers" })
+    await switchMode(user, "Only allow…")
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add allowed providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const bedrock = await within(dialog).findByRole("checkbox", {
+      name: "Amazon Bedrock",
+    })
+    expect(bedrock).toBeEnabled()
+    await user.click(bedrock)
+    const save = await within(dialog).findByRole("button", {
+      name: "Save 1 provider",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.writes.at(-1)).toEqual({
+        allowed_providers: ["bedrock"],
+        allowed_vendors: null,
+        blocked_providers: null,
+        blocked_vendors: null,
+      }),
+    )
+  })
+
+  it("asks before saving filters that keep no model", async () => {
+    const api = mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    for (const name of [
+      "Amazon Bedrock",
+      "DeepInfra",
+      "Mistral AI",
+      "OpenAI",
+    ]) {
+      await user.click(await within(dialog).findByRole("checkbox", { name }))
+    }
+    expect(
+      await within(dialog).findByText(
+        "Acme keeps 0 of 205 models. Every request will be refused.",
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Requests for the other/)).not.toBeInTheDocument()
+
+    const save = await within(dialog).findByRole("button", {
+      name: "Save and refuse every model",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    const confirm = await screen.findByRole("alertdialog")
+    expect(api.writes).toEqual([])
+    await user.click(
+      within(confirm).getByRole("button", {
+        name: "Save and refuse every model",
+      }),
+    )
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: null,
+          allowed_vendors: null,
+          blocked_providers: ["bedrock", "deepinfra", "mistral", "openai"],
+          blocked_vendors: [],
+        },
+      ]),
+    )
+  })
+
+  it("keeps the selection and says why when the save is refused", async () => {
+    mockApi({
+      writeRefusal: {
+        status: 400,
+        detail: "mistral is on both the allowed and the blocked list",
+      },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      await within(dialog).findByRole("checkbox", { name: "Mistral AI" }),
+    )
+    const save = await within(dialog).findByRole("button", {
+      name: "Save 1 provider",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    expect(
+      await within(dialog).findByText(
+        "mistral is on both the allowed and the blocked list",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole("checkbox", { name: "Mistral AI" }),
+    ).toBeChecked()
+  })
+
+  it("lists each own key on its own and warns which keys an allow list turns off", async () => {
+    mockApi({
+      lists: { allowed_providers: ["mistral"] },
+      providers: [
+        ...PROVIDERS.filter((option) => option.name !== "openai"),
+        {
+          name: "openai-team",
+          display_name: "OpenAI · Team",
+          sources: ["own_key"],
+          model_count: 3,
+        },
+        {
+          name: "openai-research",
+          display_name: "OpenAI · Research",
+          sources: ["own_key"],
+          model_count: 2,
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add allowed providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "Amazon Bedrock" }),
+    )
+    expect(
+      await within(dialog).findByText(
+        /This turns off your keys OpenAI · Team and OpenAI · Research\./,
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "OpenAI · Team" }),
+    )
+    expect(
+      await within(dialog).findByText(
+        /This turns off your key OpenAI · Research\./,
+      ),
+    ).toBeInTheDocument()
+
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "Search providers" }),
+      "research",
+    )
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1)
+    expect(
+      within(dialog).getByRole("checkbox", { name: "OpenAI · Research" }),
+    ).toBeInTheDocument()
+  })
+
+  it("finds a provider however its name is spaced", async () => {
+    mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByRole("checkbox", { name: "Mistral AI" })
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "Search providers" }),
+      "Deep Infra",
+    )
+
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1)
+    expect(
+      within(dialog).getByRole("checkbox", { name: "DeepInfra" }),
+    ).toBeInTheDocument()
+    expect(within(dialog).queryByText(/This turns off/)).toBeNull()
+  })
+
+  it("says nothing matches a search, and how to get the provider", async () => {
+    mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByRole("checkbox", { name: "Mistral AI" })
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "Search providers" }),
+      "xai",
+    )
+    expect(
+      await within(dialog).findByText('No provider matches "xai".'),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(/To use xAI, add a key/),
+    ).toBeInTheDocument()
+  })
+
+  it("offers nothing to save where there is nothing to choose", async () => {
+    mockApi({ providers: [] })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(
+      await within(dialog).findByText(
+        "No providers to choose yet. Add a key under Providers.",
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole("button", { name: /^Save/ }),
+    ).not.toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled()
+  })
+
+  it("shows a count and Clear instead of a wall of chips past eight", async () => {
+    const many: ProviderFilterOption[] = Array.from(
+      { length: 10 },
+      (_, index) => ({
+        name: `p${index}`,
+        display_name: `Provider ${index}`,
+        sources: ["hosted"],
+        model_count: 1,
+      }),
+    )
+    mockApi({
+      providers: many,
+      lists: { allowed_providers: many.map((option) => option.name) },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add allowed providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(await within(dialog).findByText("10 selected")).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Clear" }))
+    expect(within(dialog).queryByText("10 selected")).not.toBeInTheDocument()
+  })
+
+  it("names model makers from the catalog and saves the maker list", async () => {
+    const api = mockApi({ lists: { blocked_vendors: ["meta"] } })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    const blocked = await screen.findByRole("list", {
+      name: "Blocked Model Makers",
+    })
+    expect(await within(blocked).findByText("Meta")).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole("button", { name: "Add blocked model makers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      await within(dialog).findByRole("checkbox", { name: "Z.ai" }),
+    )
+    const save = await within(dialog).findByRole("button", {
+      name: "Save 2 model makers",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          allowed_providers: null,
+          allowed_vendors: null,
+          blocked_providers: [],
+          blocked_vendors: ["meta", "z.ai"],
+        },
+      ]),
+    )
+  })
+
+  it("holds Save while the draft cannot be counted", async () => {
+    const api = mockApi({ previewRefusalFor: "deepinfra" })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      await within(dialog).findByRole("checkbox", { name: "DeepInfra" }),
+    )
+
+    expect(
+      await within(dialog).findByText(
+        /Couldn't count the models these filters keep/,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole("button", { name: "Save 1 provider" }),
+    ).toBeDisabled()
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeEnabled()
+    expect(api.writes).toEqual([])
+  })
+})

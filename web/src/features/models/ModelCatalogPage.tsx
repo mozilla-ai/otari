@@ -16,6 +16,7 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Checkbox } from "@/design-system/forms/Checkbox"
 import { INPUT_CLASS } from "@/design-system/forms/inputClass"
@@ -55,8 +56,25 @@ import {
   SOURCE_OPTIONS,
   vendorOptions,
 } from "@/features/models/catalog"
+import { FILTERED_INK } from "@/features/models/filterNotes"
 import { publicCatalogHref } from "@/features/models/publicCatalog"
-import { useCatalog } from "@/shared/api/models"
+import { canManage } from "@/features/organization/roles"
+import {
+  clippedList,
+  countOf,
+  filterOptions,
+  filterPayload,
+  filtersSummary,
+  hasFilters,
+  labelOf,
+  restrictionMode,
+  storedFilters,
+} from "@/features/workspaces/access/providerFilters"
+import { useCatalog, useProviderFilterPreview } from "@/shared/api/models"
+import {
+  useOrganizationContext,
+  useOrganizationProviderFilters,
+} from "@/shared/api/organizations"
 import {
   anyMakerMark,
   anyProviderMark,
@@ -69,6 +87,7 @@ import {
   formatNumber,
   formatReleaseDate,
 } from "@/shared/helpers/format"
+import { providerDisplayName } from "@/shared/helpers/providers"
 import type { DashboardSearch } from "@/shared/helpers/search"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -307,7 +326,7 @@ function FilterRail({
           </Checkbox>
         ))}
       </FilterGroup>
-      <FilterGroup label="Vendors" count={filters.vendors.length}>
+      <FilterGroup label="Model makers" count={filters.vendors.length}>
         {vendors.map((option) => (
           <Checkbox
             key={option.value || "unknown"}
@@ -461,12 +480,15 @@ function ModelCard({
   publicView,
   openState,
   pickedLocations,
+  isMuted = false,
 }: {
   model: CatalogModelSummary
   publicView: boolean
   openState?: HistoryState
   /** The data locations the list is narrowed to, which lead the card's own. */
   pickedLocations: readonly string[]
+  /** The workspace's filters leave no provider to call the model on. */
+  isMuted?: boolean
 }) {
   const hostedIn = hostedInLabel(model.data_locations, pickedLocations)
   const title = model.vendor ? `${model.vendor}: ${model.name}` : model.name
@@ -520,8 +542,7 @@ function ModelCard({
       </p>
     </>
   )
-  const cardClass =
-    "group flex flex-col gap-2 border border-border bg-surface p-4 transition-colors duration-150 ease-out hover:bg-surface-alt motion-reduce:transition-none"
+  const cardClass = `group flex flex-col gap-2 border border-border bg-surface p-4 transition-colors duration-150 ease-out hover:bg-surface-alt motion-reduce:transition-none ${isMuted ? FILTERED_INK : ""}`
   return (
     <article>
       {publicView ? (
@@ -548,8 +569,13 @@ function ModelCard({
   )
 }
 
+/** How many providers a filtered row's caption names before "+N more". */
+const CAPTION_PROVIDERS = 2
+
 const tableColumns = (
   pickedLocations: readonly string[],
+  /** Name each row's providers rather than count them, while filters narrow them. */
+  namesProviders: boolean,
 ): DataTableColumn<CatalogModelSummary>[] => [
   {
     id: "name",
@@ -572,9 +598,12 @@ const tableColumns = (
             <span>
               {row.vendor ?? "Unknown vendor"} ·{" "}
               {row.type ? `${MODEL_TYPE_LABELS[row.type]} · ` : ""}
-              {row.provider_count === 1
-                ? "1 provider"
-                : `${row.provider_count} providers`}
+              {namesProviders && row.providers.length > 0
+                ? clippedList(
+                    row.providers.map(providerDisplayName),
+                    CAPTION_PROVIDERS,
+                  )
+                : countOf(row.provider_count, "provider")}
               {hasZeroDataRetention(row) ? " · Zero data retention" : ""}
               {hostedIn ? ` · ${hostedIn}` : ""}
             </span>
@@ -640,6 +669,7 @@ function isCatalogView(value: string | null): value is CatalogView {
 // Hoisted beside the columns: DataTable caches its rendered rows on these two,
 // and an inline arrow would rebuild every row on each render.
 const rowKey = (row: CatalogModelSummary) => row.id
+const mutedRow = () => FILTERED_INK
 
 const VIEW_STORAGE_KEY = "otari.dashboard.modelsView"
 
@@ -700,6 +730,8 @@ export function ModelCatalogView({
   // lists applied, rather than everything the organization reaches. Held until
   // the selection is known, so the page never shows the wider list first.
   const workspace = useSelectedWorkspace()
+  const workspaceId = publicView ? undefined : workspace.selected?.workspace_id
+  const showHidden = list.showHidden && workspaceId !== undefined
   const catalog = useCatalog(
     {
       ...catalogRequest(
@@ -710,18 +742,45 @@ export function ModelCatalogView({
         pageSize,
       ),
       workspace_id: workspace.selected?.workspace_id,
+      ...(showHidden ? { provider_filters: "hidden" as const } : {}),
     },
     workspace.isSettled,
   )
+  const organization = useOrganizationContext(!publicView)
+  const orgFilters = useOrganizationProviderFilters(
+    !publicView && canManage(organization.data),
+  )
+  const providerFilters = storedFilters(orgFilters.data)
+  const hiddenCount = catalog.data?.hidden_by_provider_filters ?? 0
+  const isFiltered = hasFilters(providerFilters) || hiddenCount > 0
+  // The catalog leaves out what the filters hide, so the names come from the
+  // preview the filter dialog reads, which lists every provider and maker.
+  const filterNames = useProviderFilterPreview(
+    filterPayload(restrictionMode(providerFilters), providerFilters),
+    workspaceId !== undefined && isFiltered,
+  ).data
+  const vendorLabel = (name: string) =>
+    filterNames?.vendors.find(
+      (option) => option.name.toLowerCase() === name.toLowerCase(),
+    )?.name ?? name
+  const providerLabel = (name: string) =>
+    labelOf(filterOptions(filterNames, "providers", []), "providers", name)
   // DataTable caches each rendered row on its columns, and a URL re-parse
   // hands over a new array of the same picks, so the columns are keyed on the
   // picks' values.
   const pickedKey = filters.dataLocations.join(",")
   const columns = useMemo(
-    () => tableColumns(pickedKey === "" ? [] : pickedKey.split(",")),
-    [pickedKey],
+    () =>
+      tableColumns(pickedKey === "" ? [] : pickedKey.split(","), isFiltered),
+    [pickedKey, isFiltered],
   )
   const pageRows = catalog.data?.models ?? []
+  // Whether the rows on show are the hidden ones. A list held over while the
+  // next one loads keeps the look of the request it answered.
+  const isSettled = catalog.data !== undefined && !catalog.isPlaceholderData
+  const [settledHidden, setSettledHidden] = useState(showHidden)
+  if (isSettled && settledHidden !== showHidden) setSettledHidden(showHidden)
+  const rowsHidden = isSettled ? showHidden : settledHidden
   const count = catalog.data?.count ?? 0
   const facets = catalog.data?.facets ?? undefined
   const totalCount = facets?.total_count ?? count
@@ -790,6 +849,24 @@ export function ModelCatalogView({
       </header>
 
       <ErrorBanner error={catalog.error} />
+      {workspaceId !== undefined && isFiltered ? (
+        <InfoBanner>
+          {hasFilters(providerFilters)
+            ? filtersSummary(
+                providerFilters,
+                hiddenCount,
+                vendorLabel,
+                providerLabel,
+              )
+            : `Your organization's provider filters hide ${countOf(hiddenCount, "model")}.`}{" "}
+          <Link
+            to="/organization/guardrails"
+            className="text-link underline hover:text-link-hover"
+          >
+            Change filters
+          </Link>
+        </InfoBanner>
+      ) : null}
 
       <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-8">
         <aside
@@ -883,6 +960,7 @@ export function ModelCatalogView({
                 sortDescriptor={sortDescriptor}
                 onSortChange={onSortChange}
                 onRowAction={onOpen}
+                rowClassName={rowsHidden ? mutedRow : undefined}
                 emptyContent={
                   <EmptyMessage>
                     {!hasModels
@@ -907,11 +985,28 @@ export function ModelCatalogView({
                     publicView={publicView}
                     openState={openState}
                     pickedLocations={filters.dataLocations}
+                    isMuted={rowsHidden}
                   />
                 </li>
               ))}
             </ul>
           )}
+          {workspaceId !== undefined && (hiddenCount > 0 || showHidden) ? (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-border py-3 text-sm text-muted">
+              <p role="status">
+                {showHidden
+                  ? `Showing the ${countOf(hiddenCount, "model")} no provider your organization allows serves. Their prices are every provider's.`
+                  : `${countOf(hiddenCount, "model")} ${hiddenCount === 1 ? "has" : "have"} no provider your organization allows.`}
+              </p>
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => update({ showHidden: !showHidden, page: 0 })}
+              >
+                {showHidden ? "Show allowed" : "Show hidden"}
+              </Button>
+            </div>
+          ) : null}
           <TablePagination
             page={page}
             pageSize={pageSize}

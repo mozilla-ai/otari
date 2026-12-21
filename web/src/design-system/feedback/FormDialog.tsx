@@ -83,6 +83,11 @@ export interface FormDialogProps {
   /** For a result screen: the footer's one action acknowledges, so no Cancel. */
   hideCancel?: boolean
   /**
+   * For a form with nothing to choose from yet: Cancel is the only way out, and
+   * a Save that could only save an empty draft is not offered at all.
+   */
+  hideSubmit?: boolean
+  /**
    * Where focus goes if the frame's own restore has nowhere to land.
    *
    * react-aria returns focus to the control that opened the dialog, which is
@@ -147,6 +152,7 @@ export function FormDialog({
   isDirty = false,
   isDismissable = true,
   hideCancel = false,
+  hideSubmit = false,
   returnFocusRef,
   isSubmitDisabled = false,
   footerStart,
@@ -283,7 +289,8 @@ export function FormDialog({
                 // control is not even on screen; `isSubmitDisabled` renders it
                 // disabled, which stops a click and a plain Enter but is not
                 // consulted by `requestSubmit`.
-                if (!isHeld && !isGuarding && !isSubmitDisabled) onSubmit()
+                if (!isHeld && !isGuarding && !isSubmitDisabled && !hideSubmit)
+                  onSubmit()
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return
@@ -297,7 +304,7 @@ export function FormDialog({
                 // Gated here as well as in `onSubmit`, where every path funnels,
                 // because `requestSubmit` validates before it submits and would
                 // focus an invalid field to answer a gesture that is refused.
-                if (!isHeld && !isGuarding && !isSubmitDisabled)
+                if (!isHeld && !isGuarding && !isSubmitDisabled && !hideSubmit)
                   event.currentTarget.requestSubmit()
               }}
               aria-busy={isPending}
@@ -380,30 +387,32 @@ export function FormDialog({
                           `aria-busy` rather than the button's: react-aria
                           filters unrecognized ARIA off a Button, so an
                           `aria-busy` here reaches no DOM node at all. */}
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        isDisabled={isSubmitDisabled || isCloseBlocked}
-                        className={`relative ${isPending ? "pointer-events-none" : ""}`}
-                      >
-                        <span className={isPending ? "opacity-0" : undefined}>
-                          {submitLabel}
-                        </span>
-                        {isPending ? (
-                          <span className="absolute inset-0 flex items-center justify-center">
-                            {/* `current`, not the default `accent`: the accent
+                      {hideSubmit ? null : (
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          isDisabled={isSubmitDisabled || isCloseBlocked}
+                          className={`relative ${isPending ? "pointer-events-none" : ""}`}
+                        >
+                          <span className={isPending ? "opacity-0" : undefined}>
+                            {submitLabel}
+                          </span>
+                          {isPending ? (
+                            <span className="absolute inset-0 flex items-center justify-center">
+                              {/* `current`, not the default `accent`: the accent
                                 is this button's own fill, so the default paints
                                 teal on teal. `current` inherits the button's
                                 ink, which is what makes it white here and would
                                 make it right on any other ground. */}
-                            <Spinner
-                              size="sm"
-                              color="current"
-                              aria-hidden="true"
-                            />
-                          </span>
-                        ) : null}
-                      </Button>
+                              <Spinner
+                                size="sm"
+                                color="current"
+                                aria-hidden="true"
+                              />
+                            </span>
+                          ) : null}
+                        </Button>
+                      )}
                     </div>
                   </>
                 )}

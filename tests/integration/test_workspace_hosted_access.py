@@ -26,7 +26,11 @@ from gateway.exceptions.providers_exceptions import (
 )
 from gateway.models.tenancy import Organization, User, Workspace
 from gateway.ports.model_provider_port import HostedModels
-from gateway.repositories.providers import WorkspaceHostedAccessRepository, WorkspaceProviderPolicyRepository
+from gateway.repositories.providers import (
+    OrganizationProviderFilterRepository,
+    WorkspaceHostedAccessRepository,
+    WorkspaceProviderPolicyRepository,
+)
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -267,6 +271,7 @@ def _service(
         uow,
         rules=WorkspaceHostedAccessRepository(uow),
         policies=WorkspaceProviderPolicyRepository(uow),
+        filters=OrganizationProviderFilterRepository(uow),
         access=WorkspaceAccess(db, OrganizationService(db, membership_listener=None)),
         hosted_models=hosted_models,
         byo_providers=byo_providers,

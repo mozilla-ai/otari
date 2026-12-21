@@ -714,6 +714,19 @@ export type SetWorkspaceHostedProviderRequest =
 export type WorkspaceProviderPolicy = Schemas["WorkspaceProviderPolicyPublic"]
 export type SetWorkspaceProviderPolicyRequest =
   Schemas["WorkspaceProviderPolicyRequest"]
+// The provider and model maker lists that apply across the organization.
+export type OrganizationProviderFiltersPublic =
+  Schemas["OrganizationProviderFiltersPublic"]
+export type OrganizationProviderFiltersRequest =
+  Schemas["OrganizationProviderFiltersRequest"]
+// What unsaved provider and model maker filters would keep, and every name a
+// filter list can hold, counted with the saved filters lifted.
+export type ProviderFilterPreview = Schemas["ProviderFilterPreview"]
+export type ProviderFilterPreviewRequest =
+  Schemas["ProviderFilterPreviewRequest"]
+export type ProviderFilterOption = Schemas["ProviderFilterOption"]
+export type ProviderFilterSource = Schemas["ProviderFilterSource"]
+export type VendorFilterOption = Schemas["VendorFilterOption"]
 
 // The first-request setup guide's state, and the API key it issues. The wire
 // names carry the platform's "activation" vocabulary (see

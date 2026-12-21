@@ -124,6 +124,11 @@ class WorkspaceAccess:
             self._db, user=user, workspace_id=workspace_id, organizations=self._organizations
         )
 
+    async def require_organization_management_access(self, *, user: User) -> Organization:
+        organization = await self._organizations.get_active_organization_for_user(user)
+        await self._organizations.require_active_organization_management_access(user=user, organization=organization)
+        return organization
+
     async def readable_usage(self, *, user: User, workspace_id: uuid.UUID | None) -> UsageScope:
         visible = await resolve_visible_workspace_scope(self._db, user=user, organizations=self._organizations)
         organization_id = visible.organization.id

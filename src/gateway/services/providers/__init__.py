@@ -39,6 +39,7 @@ from gateway.services.providers._hosted_sources import (
     HostedSources,
     refuse_unsafe_configured_endpoints,
 )
+from gateway.services.providers._hosted_vendors import OTHER_VENDOR
 from gateway.services.providers._missing_credential import (
     missing_provider_credential,
     unpriced_model_refusal,
@@ -84,14 +85,26 @@ from gateway.services.providers._tinfoil_relay import (
     TinfoilUsage,
 )
 from gateway.services.providers._workspace_hosted_access import (
+    ProviderFilterRefusal,
     WorkspaceHostedAccessDeniedError,
     WorkspaceHostedAccessService,
+    WorkspaceProviderFilteredError,
+    filter_names_of,
+    filter_provider_name,
     load_workspace_hosted_access_at_startup,
     narrow_hosted_models,
+    org_provider_filter,
+    org_provider_filter_refusal,
+    provider_filter_admits_provider,
+    provider_filter_admits_vendor,
+    provider_filter_refusal,
+    provider_filters_suspended,
     refresh_workspace_hosted_access_cache,
     reset_workspace_hosted_access_cache,
     run_workspace_hosted_access_refresher,
+    trial_provider_filter,
     workspace_may_use_hosted,
+    workspace_provider_filter,
     workspace_requires_zero_data_retention,
 )
 from gateway.types.country_gate import CountryGate
@@ -150,6 +163,8 @@ __all__ = [
     "load_workspace_hosted_access_at_startup",
     "missing_provider_credential",
     "narrow_hosted_models",
+    "org_provider_filter",
+    "org_provider_filter_refusal",
     "new_platform_connect_rate_limiter",
     "normalize_api_base",
     "organization_to_serve",
@@ -171,4 +186,15 @@ __all__ = [
     "unpriced_model_refusal",
     "workspace_may_use_hosted",
     "workspace_requires_zero_data_retention",
+    "WorkspaceProviderFilteredError",
+    "filter_names_of",
+    "filter_provider_name",
+    "provider_filter_admits_provider",
+    "provider_filter_admits_vendor",
+    "ProviderFilterRefusal",
+    "provider_filter_refusal",
+    "provider_filters_suspended",
+    "workspace_provider_filter",
+    "trial_provider_filter",
+    "OTHER_VENDOR",
 ]
