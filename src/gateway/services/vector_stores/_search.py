@@ -509,10 +509,13 @@ class VectorStoreSearch:
         return result
 
     async def unsearched_files(self, caller: StoreCaller, store_ids: Collection[str]) -> dict[str, UnsearchedFiles]:
-        """For each of ``store_ids`` the caller reaches, how many of its files a search cannot find yet or at all."""
+        """For each of ``store_ids`` the caller reaches and is not deleting, how many of its files a search
+        cannot find yet or at all."""
         async with self._uow:
             reached = await self._repos.stores.reachable_among(store_ids, caller.audience)
-            tallies = await self._repos.files.tallies(list(reached))
+            tallies = await self._repos.files.tallies(
+                [store_id for store_id, removing in reached.items() if not removing]
+            )
         return {
             store_id: UnsearchedFiles(
                 indexing=tally.by_status.get(VectorStoreFileStatus.IN_PROGRESS, 0),
