@@ -203,6 +203,24 @@ deleted from a vector database. Anything that was there stays with nothing in
 Otari pointing at it, so check the collections the records name first, or keep
 a copy of the table.
 
+### Upgrading to retried vector store removals
+
+Before this version a delete that could not reach the vector database answered
+502 and left the store or file marked as being deleted. Such a store or file
+still answers 409 to a change of visibility and to attaching the file again,
+until its delete is made once more, which now answers at once and leaves the
+rest to the workers. Find any left after the upgrade with:
+
+```sql
+SELECT workspace_id, id FROM vector_stores WHERE removing_at IS NOT NULL;
+SELECT vector_store_id, file_id FROM vector_store_files WHERE removing_at IS NOT NULL;
+```
+
+and repeat `DELETE /api/v1/vector_stores/{id}` or
+`DELETE /api/v1/vector_stores/{id}/files/{file_id}` for each, or the managers'
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
+reaches.
+
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the

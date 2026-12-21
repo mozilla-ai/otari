@@ -1,5 +1,5 @@
-"""Calls to a tenant's database run outside Unit of Work blocks, and a delete reaches that database
-before Otari's rows go.
+"""Calls to a tenant's database run outside Unit of Work blocks. A delete drops Otari's rows at once and leaves
+what it wrote in that database to the removal workers.
 """
 
 import asyncio
@@ -119,8 +119,6 @@ from gateway.services.vector_stores._removals import (
     stage_store_removal,
 )
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
-
-# The metadata key every chunk carries, which a file's deletion filters on.
 
 _NO_PROBE: dict[str, Any] = {
     "last_probe_at": None,

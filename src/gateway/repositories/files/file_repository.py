@@ -6,11 +6,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Never, cast
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, false, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.elements import ColumnElement
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.files import FileObject
 from gateway.repositories.base_repository import BaseRepository
@@ -154,9 +155,14 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         await self.db.flush()
 
     async def lock_owned(self, user_ids: Collection[str]) -> list[str]:
-        """Lock the files these users own, deleted ones included, in id order; their ids."""
+        """Lock the files these users own, deleted ones included, in id order; their ids.
+
+        SQLite has no row locks, so there a write that matches no row takes the engine's one write lock first.
+        """
         if not user_ids:
             return []
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(FileObject).where(false()))
         result = await self.db.execute(
             select(FileObject.id)
             .where(FileObject.user_id.in_(list(user_ids)))

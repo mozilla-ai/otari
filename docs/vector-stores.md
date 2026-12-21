@@ -419,11 +419,18 @@ by a worker, from a record the request leaves:
 A file no worker had started on, and a store that never got a collection, leave
 nothing to delete.
 
+A file attached at the very moment it is deleted from the Files API can stay
+attached until the Files API's sweep takes the deleted file (within
+`files_sweep_interval_sec`), which then removes it like any other. Search does
+not return it meanwhile, since the file is no longer served.
+
 The worker deletes a file's chunks by filtering on the file's id and its
 recorded generations where the database can, and by the recorded chunk ids
 where it cannot, and drops a store's collections. A collection or chunk already
 gone counts as deleted. It never touches a generation it did not record, so a
 file attached again, which writes under a new generation, keeps its new chunks.
+Files removed from one store are deleted together, up to 50 in one call. Each
+call has 20 seconds, plus up to 5 to close the connection.
 
 **Every removal is deleted twice.** A write can still land after the first
 delete: one an ingestion worker had already sent, or one that passed its last
@@ -435,26 +442,39 @@ already starts after that time is the only one.
 
 **A delete that fails is retried.** The record is kept in the gateway's
 database, so a restart loses nothing. The worker tries again after 1 minute,
-then 4, 16, and every hour after that. A removal still failing a day after it
-was made is given up and listed with the [forgotten
+then 4, 16, and every hour after that; the waits start from 1 minute again once
+a delete works. A failure also holds back every other removal waiting on the
+same database for as long, without trying them, so a database that is down
+costs one try per wait, whatever the number of removals on it. Once it answers
+again, those removals go when their wait ends, at most an hour later. A failure
+of a kind Otari does not expect is retried and given up the same way. A removal
+still failing a day after it was made is given up and listed with the [forgotten
 stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
 
 | `reason` | What happened |
 | --- | --- |
 | `unreachable` | Your database could not be reached or refused the delete for a day, or its key could not be decrypted. |
 | `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above). |
-| `connection_removed` | The workspace's connection was deleted while the removal waited. It is given up at once. |
+| `connection_removed` | The workspace's connection, or the workspace with it, was deleted while the removal waited. It is given up at once. |
 | `connection_moved` | The workspace's connection was pointed at another address while the removal waited. It is given up at once, so nothing is deleted on the new server. |
 
 The workers that do this are the ingestion workers below, so a process with
 `vector_store_ingestion_enabled` off never runs a removal. With it off in every
-process, removals wait in the gateway's database until one is turned on. Each
-worker looks for due removals between files, about once a minute, working
-through at most 10 at a time.
+process, removals wait in the gateway's database until one is turned on. A
+worker with no file to ingest works through due removals without pause. One
+busy ingesting looks for them between files, about once a minute, and spends
+at most 10 seconds on them (20 calls, each of up to 50 files of one store),
+apart from the 10 seconds it spends on kept chunks. So with the default 2
+workers a process deletes at least the files of 2 stores a minute however busy
+it is, and up to 2,000 files a minute when they share stores.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up
-(`given_up`). Each failed try and each removal given up also logs a warning.
+(`given_up`). Each failed try and each removal given up also logs a warning,
+once per wait rather than once per pass. A record given up names the database's
+provider and address as they were when the removal was made, so it still says
+where the chunks are once the connection or the workspace is gone. A workspace's
+records outlive it in the operator's list (`GET /api/v1/forgotten-vector-stores`).
 
 ### Forgetting a store whose database is gone
 
