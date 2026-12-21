@@ -1278,8 +1278,7 @@ def _routing_plan_record(
     plan: CompiledPlan | None, attempt: Attempt | None = None, prices: RequestPrices | None = None
 ) -> dict[str, Any] | None:
     """The reasons are not reconstructable from the policy afterward: they depend on the caller's
-    allow-list, its country and what its providers resolve to. The ranking is kept only on a row its first
-    choice did not serve, so an ordinary row carries no plan.
+    allow-list, its country and what its providers resolve to.
     """
     if plan is None:
         return None
