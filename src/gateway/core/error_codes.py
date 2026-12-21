@@ -18,6 +18,9 @@ ERROR_STATUS_HEADER = "Otari-Error-Status"
 ERROR_TAG_HEADER = "Otari-Error-Tag"
 ERROR_RETRYABLE_HEADER = "Otari-Error-Retryable"
 BILLING_URL_HEADER = "Otari-Billing-Url"
+# Why a refusal under one code happened, where the code alone has more than one cause: an
+# ``insufficient_funds`` refusal names the billing adapter's reason, such as an empty wallet or a used-up plan.
+ERROR_REASON_HEADER = "Otari-Error-Reason"
 
 BUDGET_EXCEEDED = "budget_exceeded"
 GUARDRAIL_VIOLATION = "guardrail_violation"
@@ -100,10 +103,13 @@ def error_headers(
     rule: str | None = None,
     retry_after: int | None = None,
     billing_url: str | None = None,
+    reason: str | None = None,
 ) -> dict[str, str]:
     headers = {ERROR_CODE_HEADER: code}
     if billing_url is not None:
         headers[BILLING_URL_HEADER] = billing_url
+    if reason is not None:
+        headers[ERROR_REASON_HEADER] = reason
     if budget_scope is not None:
         headers[BUDGET_SCOPE_HEADER] = budget_scope
     if retry_after is not None:
@@ -115,6 +121,10 @@ def error_headers(
 
 def error_code_of(headers: Mapping[str, str] | None) -> str | None:
     return (headers or {}).get(ERROR_CODE_HEADER)
+
+
+def error_reason_of(headers: Mapping[str, str] | None) -> str | None:
+    return (headers or {}).get(ERROR_REASON_HEADER)
 
 
 class RefusalException(HTTPException):

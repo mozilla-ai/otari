@@ -379,6 +379,16 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Every attempt keeps the name the caller sent, the policy, beside what it ran.
     assert served[0]["requested_model"] == "fast"
     assert absorbed[0]["requested_model"] == "fast"
+    # The serving row names the policy's first target, and another model's tokens are never priced at it.
+    plan = served[0]["routing_plan"]
+    assert plan["first_choice"] == "openai:gpt-5-mini"
+    assert plan["same_model"] is False
+    assert [item["selector"] for item in plan["attempts"]] == ["openai:gpt-5-mini", "anthropic:claude-haiku-4-5"]
+    # Neither model has a price on file here, so no rate is recorded rather than a zero.
+    assert [item.get("rates") for item in plan["attempts"]] == [None, None]
+    assert served[0]["routing_move"] == "fallback"
+    assert served[0]["first_choice_cost"] is None
+    assert absorbed[0]["routing_plan"] is None
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["unstreamed", "streamed"])

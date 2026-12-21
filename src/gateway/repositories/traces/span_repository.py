@@ -1,9 +1,10 @@
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, exists, func, select, tuple_, update
+from sqlalchemy import ColumnElement, Select, case, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import InstrumentedAttribute
@@ -84,19 +85,88 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         )
         return result.scalars().all()
 
-    async def private_traces(self, keys: Collection[tuple[uuid.UUID, str]]) -> set[tuple[uuid.UUID, str]]:
+    async def session_flags(self, keys: Collection[TraceKey]) -> dict[TraceKey, tuple[bool, int]]:
         if not keys:
-            return set()
+            return {}
+        private = TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True)
+        unpriced = (TraceSpan.origin == "gateway") & (TraceSpan.outcome == "ok") & TraceSpan.cost_snapshot.is_(None)
         result = await self.db.execute(
-            select(TraceSpan.workspace_id, TraceSpan.trace_id)
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                func.max(case((private, 1), else_=0)),
+                func.count().filter(unpriced),
+            )
             .where(
                 tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(list(keys)),
                 TraceSpan.kind == "llm",
-                TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True),
+                private | unpriced,
             )
-            .distinct()
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id)
         )
-        return {(row.workspace_id, row.trace_id) for row in result}
+        return {(row[0], row[1]): (bool(row[2]), int(row[3])) for row in result}
+
+    async def routing_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, Decimal]]:
+        """Per trace and routing move: how many requests made it, and what they cost over the first choice."""
+        if not keys:
+            return []
+        move = TraceSpan.attributes["otari.routing.move"].as_string()
+        first_choice_cost = TraceSpan.attributes["otari.routing.first_choice_cost"].as_float()
+        extra = func.sum(
+            case(
+                (
+                    first_choice_cost.is_not(None) & TraceSpan.cost_snapshot.is_not(None),
+                    TraceSpan.cost_snapshot - first_choice_cost,
+                ),
+                else_=0,
+            )
+        )
+        result = await self.db.execute(
+            select(TraceSpan.workspace_id, TraceSpan.trace_id, move, func.count(), extra)
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.kind == "llm",
+                move.is_not(None),
+            )
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id, move)
+        )
+        return [(row[0], row[1], str(row[2]), int(row[3]), Decimal(str(row[4] or 0))) for row in result.all()]
+
+    async def errors_of(
+        self, keys: Collection[TraceKey]
+    ) -> list[tuple[uuid.UUID, str, str, str | None, str | None, str | None, bool, int]]:
+        """Steps are left out: a failed step's failure is the span inside it that failed. A failure another
+        attempt recovered is its own group."""
+        if not keys:
+            return []
+        recovered = func.coalesce(TraceSpan.recovered, False)
+        result = await self.db.execute(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.kind,
+                TraceSpan.error_class,
+                TraceSpan.error_code,
+                TraceSpan.error_reason,
+                recovered,
+                func.count(),
+            )
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.outcome == "error",
+                TraceSpan.kind != "step",
+            )
+            .group_by(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.kind,
+                TraceSpan.error_class,
+                TraceSpan.error_code,
+                TraceSpan.error_reason,
+                recovered,
+            )
+        )
+        return [(row[0], row[1], row[2], row[3], row[4], row[5], bool(row[6]), int(row[7])) for row in result.all()]
 
     async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:
         if not keys:

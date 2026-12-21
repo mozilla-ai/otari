@@ -22,12 +22,15 @@ way out.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from gateway.core.metered_pricing import COST_QUANTUM
+from gateway.core.metered_pricing import COST_QUANTUM, calculate_token_cost
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
 from gateway.models.money import as_float
@@ -212,12 +215,46 @@ class DroppedCandidateRecord(BaseModel):
     detail: str
 
 
+class OfferingRatesRecord(BaseModel):
+    """An offering's list rates in USD per million tokens when the request was routed."""
+
+    input_per_million: float
+    output_per_million: float
+    cache_read_per_million: float | None = None
+    cache_write_per_million: float | None = None
+
+
+class PlanAttemptRecord(BaseModel):
+    """One attempt of the plan, in the order the plan walked them."""
+
+    selector: str = Field(description="The offering, as `instance:model`.")
+    reason: str | None = Field(
+        default=None,
+        description="Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `cooling`, `refused`, "
+        "`unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
+    )
+    rates: OfferingRatesRecord | None = Field(default=None, description="Null where no price is on file.")
+
+
 class RoutingPlanRecord(BaseModel):
     """Why a request's plan looked the way it did, as its row recorded it.
 
-    Written only when there is something to say, so a routed request whose plan
-    dropped nothing and whose router did not decline carries null instead.
+    Written only when there is something to say: candidates dropped, a router's decline, or a ranked
+    plan's first choice. A plain policy plan that dropped nothing carries null instead.
     """
+
+    first_choice: str | None = Field(
+        default=None,
+        description="The offering the request would have gone to before health or a session pin reordered "
+        "the plan, as `instance:model`: the catalog's own first offering, or a policy's first target.",
+    )
+    first_choice_rates: OfferingRatesRecord | None = None
+    same_model: bool = Field(
+        default=False,
+        description="Every offering serves the same model, so served tokens can be priced at the first choice's rates.",
+    )
+    pinned: bool = Field(default=False, description="The session's pin put the head ahead of the first choice.")
+    attempts: list[PlanAttemptRecord] = Field(default_factory=list)
 
     declined: str | None = Field(
         default=None,
@@ -227,6 +264,57 @@ class RoutingPlanRecord(BaseModel):
         default_factory=list,
         description="The candidates that never became attempts, each with the reason it was left out.",
     )
+
+
+RoutingMove = Literal["fallback", "pinned", "routed"]
+
+
+@dataclass(frozen=True)
+class RoutingOutcome:
+    """How a served request relates to its first choice.
+
+    ``move`` is set only when leaving the first choice cost more, or when nobody can say it did not: across
+    models, or with either side unpriced. ``first_choice_cost`` is the served tokens at the first choice's
+    rates, for one model only.
+    """
+
+    move: RoutingMove | None = None
+    first_choice_cost: Decimal | None = None
+
+
+def routing_outcome(log: UsageLog, plan: RoutingPlanRecord | None) -> RoutingOutcome:
+    if plan is None or plan.first_choice is None or log.status != "success":
+        return RoutingOutcome()
+    if f"{log.provider}:{log.model}" == plan.first_choice:
+        return RoutingOutcome()
+    rates = plan.first_choice_rates
+    first_choice_cost = (
+        calculate_token_cost(
+            SimpleNamespace(
+                input_price_per_million=Decimal(str(rates.input_per_million)),
+                output_price_per_million=Decimal(str(rates.output_per_million)),
+                cache_read_price_per_million=_rate(rates.cache_read_per_million),
+                cache_write_price_per_million=_rate(rates.cache_write_per_million),
+            ),
+            input_tokens=log.prompt_tokens or 0,
+            output_tokens=log.completion_tokens or 0,
+            cache_tokens_included=bool(log.cache_tokens_in_prompt),
+            cache_read_tokens=log.cache_read_tokens or 0,
+            cache_write_tokens=log.cache_write_tokens or 0,
+        )
+        if plan.same_model and rates is not None
+        else None
+    )
+    cost = log.cost if isinstance(log.cost, Decimal) else None
+    if first_choice_cost is not None and cost is not None and cost <= first_choice_cost:
+        return RoutingOutcome(first_choice_cost=first_choice_cost)
+    position = log.attempt_position or 1
+    move: RoutingMove = "fallback" if position > 1 else "pinned" if plan.pinned else "routed"
+    return RoutingOutcome(move=move, first_choice_cost=first_choice_cost)
+
+
+def _rate(value: float | None) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
 
 
 def read_routing_plan(stored: dict[str, Any] | None) -> RoutingPlanRecord | None:
@@ -359,13 +447,22 @@ class UsageEntry(BaseModel):
     attempt_position: int | None = None
     attempt_count: int | None = None
     request_group_id: str | None = None
-    # Why the plan looked the way it did. Null on an unrouted row, and on a routed
-    # one whose plan dropped nothing, which is the common case.
+    # Why the plan looked the way it did. Null on an unrouted row, and on a policy-routed
+    # one whose plan dropped nothing.
     routing_plan: RoutingPlanRecord | None = None
+    # On a served row: how leaving the first choice is shown, set only when it cost more or nobody can tell;
+    # see ``RoutingOutcome``.
+    routing_move: RoutingMove | None = None
+    # The served tokens at the first choice's rates, one model only; null otherwise.
+    first_choice_cost: float | None = None
     # The verified enclave a private request was relayed to; null on every other row.
     enclave_attestation: EnclaveAttestationRecord | None = None
     # Who ended a stream before it completed, "provider" or "client"; null for any other row.
     stream_cut_by: StreamCutBy | None = None
+    # The ``Otari-Error-Code`` the request failed with, and the ``Otari-Error-Reason`` narrowing it;
+    # null where none was recorded.
+    error_code: str | None = None
+    error_reason: str | None = None
 
     @classmethod
     def from_model(
@@ -375,6 +472,8 @@ class UsageEntry(BaseModel):
         user_alias: str | None = None,
         api_key_name: str | None = None,
     ) -> "UsageEntry":
+        plan = read_routing_plan(log.routing_plan)
+        outcome = routing_outcome(log, plan)
         return cls(
             id=log.id,
             user_id=log.user_id,
@@ -419,9 +518,13 @@ class UsageEntry(BaseModel):
             attempt_position=log.attempt_position,
             attempt_count=log.attempt_count,
             request_group_id=log.request_group_id,
-            routing_plan=read_routing_plan(log.routing_plan),
+            routing_plan=plan,
+            routing_move=outcome.move,
+            first_choice_cost=as_float(outcome.first_choice_cost),
             enclave_attestation=read_enclave_attestation(log.enclave_attestation),
             stream_cut_by=log.stream_cut_by,
+            error_code=log.error_code,
+            error_reason=log.error_reason,
         )
 
 

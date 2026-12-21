@@ -1,14 +1,17 @@
+import { useState } from "react"
+
 import { Skeleton } from "@/design-system/feedback/Skeleton"
-import { Chip } from "@/design-system/indicators/Chip"
 import { SpendMeter } from "@/design-system/metrics/SpendMeter"
 import { useApiKeyCeiling } from "@/shared/api/budgets"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import { formatPct, formatUsd } from "@/shared/helpers/format"
 
 import { CostByTool } from "./CostByTool"
-import { formatRelativeTime } from "./format"
+import { GatewayEventRow } from "./GatewayEventRow"
+import type { GatewayEvent } from "./gateway"
 import { SessionAtAGlance } from "./SessionAtAGlance"
 import type { Trace } from "./types"
+import { useRouteLink } from "./useRouteLink"
 
 type Gateway = NonNullable<Trace["gateway"]>
 
@@ -59,25 +62,88 @@ function Spend({
   )
 }
 
+// Past this many events each row shrinks to a sentence and a link, and the
+// rates move to each request's own detail.
+const COMPACT_AFTER = 2
+const SHOWN = 5
+
+function SteppedIn({
+  events,
+  onSelect,
+}: {
+  events: GatewayEvent[]
+  onSelect: (spanId: string) => void
+}) {
+  const [isAllShown, setAllShown] = useState(false)
+  const openBilling = useRouteLink("/organization/billing")
+  const shown = isAllShown ? events : events.slice(0, SHOWN)
+  return (
+    <section className="flex flex-col gap-1.5">
+      <h3 className="text-overline">
+        Where the gateway stepped in
+        {events.length > 1 ? ` · ${events.length}` : ""}
+      </h3>
+      {events.length === 0 ? (
+        <p className="flex min-h-10 items-center border-y border-border px-2 text-caption text-subtle">
+          Nothing in this session: no refusals, failures, fallbacks or guardrail
+          flags.
+        </p>
+      ) : (
+        <ul className="@container flex flex-col border-t border-border">
+          {shown.map((event) => (
+            <li
+              key={`${event.spanId}-${event.word}`}
+              className="flex flex-col border-b border-border"
+            >
+              <GatewayEventRow
+                event={event}
+                isCompact={events.length > COMPACT_AFTER}
+                onSelect={onSelect}
+              />
+              {event.action?.to === "billing" && openBilling ? (
+                <button
+                  type="button"
+                  onClick={openBilling}
+                  className="mb-2 ml-[10.25rem] @max-md:ml-2 min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
+                >
+                  {event.action.label}
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {events.length > SHOWN && !isAllShown ? (
+        <button
+          type="button"
+          onClick={() => setAllShown(true)}
+          className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
+        >
+          Show all {events.length}
+        </button>
+      ) : null}
+    </section>
+  )
+}
+
 // Where the gateway stepped in, each row opening the span it is about. This is
 // what the panel shows before a span is picked: the API stores no request or
 // response content, so there is no trace-level input or output to show instead.
 export function GatewayPanel({
   gateway,
-  startedAt,
   onSelect,
 }: {
   gateway: Gateway
   startedAt: string
   onSelect: (spanId: string) => void
 }) {
-  const start = Date.parse(startedAt)
   return (
     <>
       <SessionAtAGlance
         stats={gateway.stats}
         cost={gateway.cost}
         context={gateway.context}
+        servedBy={gateway.servedBy}
       />
       <Spend
         cost={gateway.cost}
@@ -91,44 +157,7 @@ export function GatewayPanel({
           onSelect={onSelect}
         />
       ) : null}
-      <section className="flex flex-col gap-1.5">
-        <h3 className="text-overline">Where the gateway stepped in</h3>
-        {gateway.events.length === 0 ? (
-          <p className="text-caption text-subtle">
-            No guardrail flags, fallbacks or model switches in this session.
-          </p>
-        ) : (
-          <ul className="flex flex-col border-t border-border">
-            {gateway.events.map((event) => (
-              <li
-                key={`${event.spanId}-${event.word}`}
-                className="border-b border-border"
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelect(event.spanId)}
-                  className="flex w-full items-start gap-3 px-2 py-2 text-left outline-none hover:bg-surface-alt focus-visible:otari-focus-ring"
-                >
-                  <span className="flex w-24 shrink-0 pt-0.5">
-                    <Chip tone={event.tone}>{event.word}</Chip>
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="break-words text-body">{event.title}</span>
-                    <span className="text-caption">{event.detail}</span>
-                  </span>
-                  {event.at ? (
-                    <span className="shrink-0 pt-0.5 text-mono-caption text-subtle">
-                      {formatRelativeTime(
-                        Math.max(0, Date.parse(event.at) - start),
-                      )}
-                    </span>
-                  ) : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <SteppedIn events={gateway.events} onSelect={onSelect} />
     </>
   )
 }

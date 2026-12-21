@@ -576,7 +576,7 @@ async def run_passthrough(
                 served,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 exc.public_message,
-                **error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                **exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -918,7 +918,7 @@ async def run_passthrough(
                 resolved,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 exc.public_message,
-                **error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                **exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -1801,7 +1801,7 @@ async def run_decision(
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
     elif organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
@@ -1828,7 +1828,7 @@ async def run_decision(
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(

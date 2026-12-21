@@ -1,0 +1,141 @@
+"""What the session list says a session failed with, and how often, each failed request counted once."""
+
+import uuid
+from collections.abc import AsyncIterator, Collection
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
+
+import gateway.models  # noqa: F401  (registers every table on the metadata)
+from gateway.api.deps import NoSessionOwners
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.repositories.traces import TracesRepositories
+from gateway.services.traces import SpanContent, TraceService
+from gateway.types.traces import ModelLabel, SessionErrors, SpanRecord, TraceFilter, TraceScope, TraceWrite
+
+pytestmark = pytest.mark.asyncio
+
+_T0 = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+_WORKSPACE = uuid.uuid4()
+
+
+def _no_window(provider: str | None, model: str, organization_id: uuid.UUID | None) -> int | None:
+    return None
+
+
+def _no_names(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {}
+
+
+@pytest_asyncio.fixture
+async def store() -> AsyncIterator[TraceService]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            uow = UnitOfWork(session)
+            yield TraceService(
+                uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window, _no_names
+            )
+    finally:
+        await engine.dispose()
+
+
+def _request(request_id: str, *calls: SpanRecord, step_outcome: str = "error") -> tuple[SpanRecord, ...]:
+    step = SpanRecord(
+        span_id=request_id,
+        kind="step",
+        origin="gateway",
+        name="request",
+        outcome=step_outcome,
+        error_class="status_402" if step_outcome == "error" else None,
+        start_time=_T0,
+        end_time=_T0 + timedelta(seconds=1),
+        request_id=request_id,
+    )
+    return (step, *calls)
+
+
+def _call(span_id: str, request_id: str, **fields: object) -> SpanRecord:
+    values: dict[str, object] = {
+        "span_id": span_id,
+        "kind": "llm",
+        "origin": "gateway",
+        "name": "chat",
+        "outcome": "error",
+        "parent_span_id": request_id,
+        "start_time": _T0,
+        "end_time": _T0 + timedelta(seconds=1),
+        "request_id": request_id,
+    }
+    return SpanRecord(**(values | fields))  # type: ignore[arg-type]
+
+
+def _session(trace_id: str, *spans: SpanRecord) -> TraceWrite:
+    return TraceWrite(
+        workspace_id=_WORKSPACE,
+        trace_id=trace_id,
+        user_id=None,
+        api_key_id=None,
+        session_source="harness",
+        harness="claude-code",
+        spans=spans,
+    )
+
+
+async def test_a_session_names_its_failures_by_kind_each_request_counted_once_recovered_ones_last(
+    store: TraceService,
+) -> None:
+    funds = {"error_class": "status_402", "error_code": "insufficient_funds", "error_reason": "wallet_empty"}
+    await store.write(
+        (
+            _session(
+                "s1",
+                *_request("r1", _call("c1", "r1", **funds)),
+                *_request("r2", _call("c2", "r2", **funds)),
+                *_request("r3", _call("c3", "r3", error_class="status_429", recovered=True), step_outcome="ok"),
+                *_request("r4", _call("c4", "r4", outcome="cancelled", error_class="client_disconnected")),
+            ),
+        )
+    )
+
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+
+    [summary] = page.items
+    assert page.errors[(_WORKSPACE, "s1")] == (
+        SessionErrors(
+            kind="llm",
+            error_class="status_402",
+            error_code="insufficient_funds",
+            error_reason="wallet_empty",
+            count=2,
+        ),
+        SessionErrors(
+            kind="llm", error_class="status_429", error_code=None, error_reason=None, count=1, recovered=True
+        ),
+    )
+    # r1 and r2 fail once each; r4's cancelled call leaves its failed step to count.
+    assert summary.error_count == 3
+
+
+async def test_a_session_that_failed_nowhere_names_no_failures(store: TraceService) -> None:
+    await store.write((_session("ok", *_request("r1", _call("c1", "r1", outcome="ok"), step_outcome="ok")),))
+
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+
+    assert page.errors == {}
+
+
+async def test_a_tool_error_follows_a_failure_that_fails_the_session(store: TraceService) -> None:
+    tools = tuple(_call(f"t{n}", "r1", kind="tool", name="Bash", error_class="tool_error") for n in range(3))
+    await store.write(
+        (_session("s1", *_request("r1", *tools, _call("c1", "r1", error_class="status_400", error_code="x"))),)
+    )
+
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+
+    assert [(group.kind, group.count) for group in page.errors[(_WORKSPACE, "s1")]] == [("llm", 1), ("tool", 3)]

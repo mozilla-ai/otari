@@ -19276,6 +19276,47 @@
         "title": "OIDCConnectionRequest",
         "type": "object"
       },
+      "OfferingRatesRecord": {
+        "description": "An offering's list rates in USD per million tokens when the request was routed.",
+        "properties": {
+          "cache_read_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Per Million"
+          },
+          "cache_write_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Per Million"
+          },
+          "input_per_million": {
+            "title": "Input Per Million",
+            "type": "number"
+          },
+          "output_per_million": {
+            "title": "Output Per Million",
+            "type": "number"
+          }
+        },
+        "required": [
+          "input_per_million",
+          "output_per_million"
+        ],
+        "title": "OfferingRatesRecord",
+        "type": "object"
+      },
       "OfferingSpeedInfo": {
         "description": "How fast one offering answered the viewer's organization over the last 7 days.\n\nRead from the organization's own requests, so it describes that traffic rather\nthan the provider in general: an offering that served the long prompts looks\nslower. Only a request a routing plan's first candidate served counts, and\nonly one that ran no gateway tool.",
         "properties": {
@@ -23294,6 +23335,44 @@
         "title": "PinnedTrafficPublic",
         "type": "object"
       },
+      "PlanAttemptRecord": {
+        "description": "One attempt of the plan, in the order the plan walked them.",
+        "properties": {
+          "rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfferingRatesRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null where no price is on file."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
+            "title": "Reason"
+          },
+          "selector": {
+            "description": "The offering, as `instance:model`.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "title": "PlanAttemptRecord",
+        "type": "object"
+      },
       "PlatformBreakGlassCreate": {
         "description": "Why the deployment's operator is opening a session's content, and what asked for it.",
         "properties": {
@@ -27307,8 +27386,15 @@
         "type": "object"
       },
       "RoutingPlanRecord": {
-        "description": "Why a request's plan looked the way it did, as its row recorded it.\n\nWritten only when there is something to say, so a routed request whose plan\ndropped nothing and whose router did not decline carries null instead.",
+        "description": "Why a request's plan looked the way it did, as its row recorded it.\n\nWritten only when there is something to say: candidates dropped, a router's decline, or a ranked\nplan's first choice. A plain policy plan that dropped nothing carries null instead.",
         "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAttemptRecord"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
           "declined": {
             "anyOf": [
               {
@@ -27328,6 +27414,40 @@
             },
             "title": "Dropped",
             "type": "array"
+          },
+          "first_choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The offering the request would have gone to before health or a session pin reordered the plan, as `instance:model`: the catalog's own first offering, or a policy's first target.",
+            "title": "First Choice"
+          },
+          "first_choice_rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfferingRatesRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pinned": {
+            "default": false,
+            "description": "The session's pin put the head ahead of the first choice.",
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "same_model": {
+            "default": false,
+            "description": "Every offering serves the same model, so served tokens can be priced at the first choice's rates.",
+            "title": "Same Model",
+            "type": "boolean"
           }
         },
         "title": "RoutingPlanRecord",
@@ -28742,6 +28862,71 @@
         "title": "SendTestMailResponse",
         "type": "object"
       },
+      "SessionErrorsPublic": {
+        "description": "The failures of one kind a session holds, those another attempt recovered in groups of their own.",
+        "properties": {
+          "count": {
+            "description": "How many failures of this kind, each request counted once.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `Otari-Error-Code` the failures carried, where recorded.",
+            "title": "Error Code"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `Otari-Error-Reason` narrowing `error_code`, where recorded.",
+            "title": "Error Reason"
+          },
+          "kind": {
+            "description": "The kind of span that failed, such as `llm`, `guardrail` or `tool`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "recovered": {
+            "description": "Whether another attempt answered the requests these failures were part of.",
+            "title": "Recovered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "error_class",
+          "error_code",
+          "error_reason",
+          "count",
+          "recovered"
+        ],
+        "title": "SessionErrorsPublic",
+        "type": "object"
+      },
       "SessionModelPublic": {
         "description": "One model a session's requests named.",
         "properties": {
@@ -29221,6 +29406,30 @@
             ],
             "title": "Error Class"
           },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``Otari-Error-Code`` a gateway LLM call failed with, where one was recorded.",
+            "title": "Error Code"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``Otari-Error-Reason`` that narrows ``error_code``, such as why funds were insufficient.",
+            "title": "Error Reason"
+          },
           "input_tokens": {
             "anyOf": [
               {
@@ -29300,11 +29509,13 @@
             "title": "Otel Trace Id"
           },
           "outcome": {
+            "description": "``cancelled`` is a request the client stopped waiting for; it is not counted as an error.",
             "enum": [
               "ok",
               "error",
               "unknown",
-              "blocked"
+              "blocked",
+              "cancelled"
             ],
             "title": "Outcome",
             "type": "string"
@@ -31146,6 +31357,20 @@
             "title": "Error Count",
             "type": "integer"
           },
+          "errors": {
+            "description": "The session's failures by kind, at most twelve: those that fail the session first, then those another attempt recovered, each the most frequent first. A failed request counts once, by the span inside it that failed.",
+            "items": {
+              "$ref": "#/components/schemas/SessionErrorsPublic"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "fallback_count": {
+            "default": 0,
+            "description": "Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+            "title": "Fallback Count",
+            "type": "integer"
+          },
           "harness": {
             "anyOf": [
               {
@@ -31190,11 +31415,29 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "pinned_count": {
+            "default": 0,
+            "description": "Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.",
+            "title": "Pinned Count",
+            "type": "integer"
+          },
           "private": {
             "default": false,
             "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
             "title": "Private",
             "type": "boolean"
+          },
+          "routed_count": {
+            "default": 0,
+            "description": "Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.",
+            "title": "Routed Count",
+            "type": "integer"
+          },
+          "routing_extra_cost": {
+            "default": 0.0,
+            "description": "USD those requests cost over the first choice's rates for the same model, where both are priced.",
+            "title": "Routing Extra Cost",
+            "type": "number"
           },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
@@ -31224,6 +31467,12 @@
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
+          },
+          "unpriced_count": {
+            "default": 0,
+            "description": "Served gateway model requests omitted from cost for lack of a price.",
+            "title": "Unpriced Count",
+            "type": "integer"
           },
           "user_id": {
             "anyOf": [
@@ -31369,6 +31618,12 @@
             "title": "Error Count",
             "type": "integer"
           },
+          "fallback_count": {
+            "default": 0,
+            "description": "Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+            "title": "Fallback Count",
+            "type": "integer"
+          },
           "harness": {
             "anyOf": [
               {
@@ -31405,11 +31660,29 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "pinned_count": {
+            "default": 0,
+            "description": "Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.",
+            "title": "Pinned Count",
+            "type": "integer"
+          },
           "private": {
             "default": false,
             "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
             "title": "Private",
             "type": "boolean"
+          },
+          "routed_count": {
+            "default": 0,
+            "description": "Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.",
+            "title": "Routed Count",
+            "type": "integer"
+          },
+          "routing_extra_cost": {
+            "default": 0.0,
+            "description": "USD those requests cost over the first choice's rates for the same model, where both are priced.",
+            "title": "Routing Extra Cost",
+            "type": "number"
           },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
@@ -31439,6 +31712,12 @@
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
+          },
+          "unpriced_count": {
+            "default": 0,
+            "description": "Served gateway model requests omitted from cost for lack of a price.",
+            "title": "Unpriced Count",
+            "type": "integer"
           },
           "user_id": {
             "anyOf": [
@@ -33548,6 +33827,17 @@
             "title": "Endpoint",
             "type": "string"
           },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
           "error_message": {
             "anyOf": [
               {
@@ -33558,6 +33848,28 @@
               }
             ],
             "title": "Error Message"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Reason"
+          },
+          "first_choice_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Choice Cost"
           },
           "id": {
             "title": "Id",
@@ -33693,6 +34005,22 @@
               }
             ],
             "title": "Requested Model"
+          },
+          "routing_move": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "pinned",
+                  "routed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Move"
           },
           "routing_plan": {
             "anyOf": [

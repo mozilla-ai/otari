@@ -3,8 +3,8 @@ import { FiChevronRight } from "react-icons/fi"
 
 import { Dot } from "@/design-system/indicators/Dot"
 import {
+  formatMoney,
   formatNumber,
-  formatSpend,
   formatTokensCompact,
 } from "@/shared/helpers/format"
 
@@ -18,6 +18,8 @@ import {
 } from "./contextMap"
 import { formatDuration, formatShare, plural } from "./format"
 import type { GuardrailVerdict } from "./gateway"
+import type { ServedBy as ServedBySummary } from "./routing"
+import { ServedBy } from "./ServedBy"
 import {
   costParts,
   type Part,
@@ -447,7 +449,15 @@ function Time({ stats, time }: { stats: SessionStats; time: TimeBreakdown }) {
   )
 }
 
-function Cost({ stats, total }: { stats: SessionStats; total: number }) {
+function Cost({
+  stats,
+  total,
+  served,
+}: {
+  stats: SessionStats
+  total: number
+  served?: ServedBySummary | null
+}) {
   const { by, parts } = costParts(stats)
   // Priced at any rate: a request priced at $0 was priced, not missing a price.
   const isPriced =
@@ -466,12 +476,14 @@ function Cost({ stats, total }: { stats: SessionStats; total: number }) {
         // only ever split what of it was priced.
         total={
           isPriced
-            ? formatSpend(total > 0 ? total : sum(parts.map((p) => p.value)))
+            ? formatMoney(total > 0 ? total : sum(parts.map((p) => p.value)))
             : "No price"
         }
         isMissing={!isPriced}
         counts={[
-          plural(stats.requests, "request"),
+          served?.unpriced
+            ? `${plural(served.tally.served - served.unpriced, "priced request")} · ${formatNumber(served.unpriced)} unpriced`
+            : plural(stats.requests, "request"),
           stats.privateRequests > 0
             ? `${formatNumber(stats.privateRequests)} in a TEE`
             : null,
@@ -486,7 +498,7 @@ function Cost({ stats, total }: { stats: SessionStats; total: number }) {
               <Cell
                 swatch={swatchOf(part, rank)}
                 name={<Name label={part.label} />}
-                value={formatSpend(part.value)}
+                value={formatMoney(part.value)}
               />
             </li>
           ))}
@@ -519,7 +531,7 @@ function CostNotes({
           ? "These requests were priced whole, so there is no split into cache, output and fresh input."
           : null,
         by === "meter" && cacheSaved != null && cacheSaved > 0
-          ? `Reading the cache saved about ${formatSpend(cacheSaved)} over sending the same tokens fresh.`
+          ? `Reading the cache saved about ${formatMoney(cacheSaved)} over sending the same tokens fresh.`
           : null,
         by === "meter" && pricedRequests < requests
           ? `Split from the ${plural(pricedRequests, "request")} priced by the token, of ${formatNumber(requests)}.`
@@ -540,7 +552,7 @@ function judgeNote(judges: SessionStats["judges"], isSplit: boolean): string {
     judges.priced < judges.calls
       ? `, from the ${plural(judges.priced, "request")} priced`
       : ""
-  return `${called}, for ${formatSpend(judges.cost)}${left}${some}.`
+  return `${called}, for ${formatMoney(judges.cost)}${left}${some}.`
 }
 
 function Gates({ gates }: { gates: SessionStats["gates"] }) {
@@ -586,7 +598,10 @@ export function SessionAtAGlance({
   stats,
   cost,
   context,
+  servedBy,
 }: {
+  /** Who answered the session's requests; null with none answered. */
+  servedBy?: ServedBySummary | null
   stats: SessionStats
   /** The session's total as recorded; the parts split what of it was priced. */
   cost: number
@@ -598,7 +613,8 @@ export function SessionAtAGlance({
       <h3 className="text-overline">At a glance</h3>
       <div className="flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
-        <Cost stats={stats} total={cost} />
+        <Cost stats={stats} total={cost} served={servedBy} />
+        {servedBy ? <ServedBy served={servedBy} /> : null}
         {context ? <Context requests={context} /> : null}
         <Gates gates={stats.gates} />
       </div>

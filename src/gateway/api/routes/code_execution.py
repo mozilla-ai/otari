@@ -35,7 +35,7 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.database import release_session
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, error_headers
+from gateway.core.error_codes import PRICING_REQUIRED, error_headers
 from gateway.core.metered_pricing import quantize_cost
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
@@ -317,7 +317,7 @@ async def execute_code(
         raise await refused_after_reservation(
             unfunded_tool_detail([Tool.CODE_EXECUTION], exc.public_message, declared=False),
             status.HTTP_402_PAYMENT_REQUIRED,
-            error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            exc.refusal_headers(),
         ) from exc
     except Exception as exc:
         logger.error(

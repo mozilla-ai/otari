@@ -2723,7 +2723,11 @@ body {
 .otari-activity-table .table__column[data-key="output_tokens"] {
   width: 5.5rem;
 }
-.otari-activity-table .table__column[data-key="cost"],
+/* Cost also holds "+$0.0090", what a request that left its first choice paid
+   over that choice's rates, beside "$0.0167". */
+.otari-activity-table .table__column[data-key="cost"] {
+  width: 9rem;
+}
 .otari-activity-table .table__column[data-key="latency"] {
   width: 5.75rem;
 }
@@ -2811,9 +2815,11 @@ body {
   width: 17.75rem;
   min-width: 17.75rem;
 }
+/* Before Levels, so a desk shows the total and what leaving the first choice
+   added without scrolling sideways. */
 .otari-sessions-table .table__column[data-key="cost"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: 9rem;
+  min-width: 9rem;
 }
 .otari-sessions-table .table__column[data-key="tags"] {
   width: 6rem;

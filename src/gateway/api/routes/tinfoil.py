@@ -50,7 +50,6 @@ from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
-    INSUFFICIENT_FUNDS,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PRIVATE_INFERENCE_NOT_ALLOWED,
@@ -425,7 +424,7 @@ async def tinfoil_relay(
                 exc.public_message,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 provider=resolved.instance,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(

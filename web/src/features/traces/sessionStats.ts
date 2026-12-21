@@ -348,7 +348,15 @@ export function sessionStats(
       activeMs,
       Date.parse(summary.last_activity_at) - Date.parse(summary.started_at),
     ),
-    requests: calls.length,
+    // A request the gateway moved to another provider is one request, however
+    // many attempts it took.
+    requests: new Set(
+      calls.map((span) =>
+        span.origin === "gateway" && span.request_id
+          ? `request:${span.request_id}`
+          : span.span_id,
+      ),
+    ).size,
     toolCalls: tools.length,
     inSubagents: tools.filter(inSubagent).length,
     tools: [...tallies]

@@ -121,6 +121,8 @@ class TraceSpan(Base):
     outcome: Mapped[str] = mapped_column(String)
     recovered: Mapped[bool] = mapped_column(default=False, server_default=false())
     error_class: Mapped[str | None] = mapped_column(String)
+    error_code: Mapped[str | None] = mapped_column(String)
+    error_reason: Mapped[str | None] = mapped_column(String)
     opens_turn: Mapped[bool] = mapped_column(default=False, server_default=false())
     model: Mapped[str | None] = mapped_column(String)
     provider: Mapped[str | None] = mapped_column(String)

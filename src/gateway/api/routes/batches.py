@@ -47,7 +47,6 @@ from gateway.api.routes._pipeline import (
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, release_session
 from gateway.core.error_codes import (
-    INSUFFICIENT_FUNDS,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     USER_MISMATCH,
@@ -510,7 +509,7 @@ async def create_batch(
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -547,7 +546,7 @@ async def create_batch(
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(

@@ -214,6 +214,7 @@ from gateway.services.routing import (
     BudgetState,
     CompiledPlan,
     NoEligibleCandidatesError,
+    PlanRanking,
     RoutingSignal,
     compile_catalog_plan,
     compile_policy,
@@ -451,8 +452,9 @@ async def _admit_or_refuse(
             detail=detail,
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             error_code=INSUFFICIENT_FUNDS,
+            error_reason=exc.reason,
         )
-        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        headers = exc.refusal_headers()
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from refusal
     except Exception as exc:
         # A funding check reads a database or a service, and nothing above this catches what it
@@ -590,8 +592,9 @@ async def _take_sponsorship_claim(
             detail=detail,
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             error_code=INSUFFICIENT_FUNDS,
+            error_reason=exc.reason,
         )
-        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        headers = exc.refusal_headers()
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
     except _ClaimUnavailableError as exc:
         raise await _funding_unavailable(ctx, served, adapter=adapter) from exc
@@ -681,6 +684,7 @@ async def _record_refusal(
     detail: str,
     status_code: int,
     error_code: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -699,6 +703,7 @@ async def _record_refusal(
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
         error_code=error_code,
+        error_reason=error_reason,
     )
 
 
@@ -776,7 +781,7 @@ def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
         HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=exc.public_message,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            headers=exc.refusal_headers(),
         )
     )
 
@@ -1153,6 +1158,14 @@ async def _bill_vision_side_call(
 
 
 _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, asyncio.CancelledError)
+
+
+def _with_rates(plan: CompiledPlan, prices: RequestPrices) -> CompiledPlan:
+    """Rates move, so the ones a request was routed at are kept on its plan."""
+    ranking = plan.ranking or PlanRanking(first_choice=plan.head.selector, same_model=False)
+    instance, _, model = ranking.first_choice.partition(":")
+    candidates = dict.fromkeys([(a.instance, a.model) for a in plan.attempts] + [(instance, model)])
+    return replace(plan, ranking=replace(ranking, rates=prices.known_rates(list(candidates))))
 
 
 async def _first_priced_later_candidate(
@@ -1994,6 +2007,8 @@ async def resolve_request_context(
         )
         if plan.automatic is not None:
             on_request_finished(raw_request, plan.automatic.close)
+    if plan is not None and (plan.ranking is not None or len(plan.attempts) > 1):
+        plan = _with_rates(plan, prices)
     if plan is not None:
         head = plan.head
         gate_instance, gate_impl, gate_model = head.instance, head.provider, head.model

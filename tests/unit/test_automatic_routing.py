@@ -937,3 +937,44 @@ def test_the_opening_anchors_a_conversation_last() -> None:
     assert _session_anchor("m", None, opening) not in {"", _session_anchor("m", None, RoutingSignal(opening="other"))}
     keyed = RoutingSignal(prompt_cache_key="run-1", opening="digest")
     assert _session_anchor("m", None, keyed) == _session_anchor("m", None, RoutingSignal(prompt_cache_key="run-1"))
+
+
+def test_a_ranked_plan_records_the_catalog_first_choice(router: AutomaticRouter) -> None:
+    ranked = _rank(router, region="eu")
+    assert ranked.head.instance == "eu"
+    assert ranked.ranking is not None
+    assert ranked.ranking.first_choice == "us:model"
+    assert ranked.ranking.same_model
+    assert not ranked.ranking.pinned
+    assert ranked.ranking.reasons == {"eu:model": "ranked", "us:model": "first_choice"}
+
+
+def test_a_session_pin_ahead_of_the_first_choice_is_recorded(router: AutomaticRouter) -> None:
+    first = _rank(router)
+    assert first.automatic is not None
+    first.automatic.start(first.attempts[1]).finish(success=True)
+    pinned = _rank(router)
+    assert pinned.head.instance == "eu"
+    assert pinned.ranking is not None
+    assert pinned.ranking.pinned
+    assert pinned.ranking.reasons == {"eu:model": "pinned", "us:model": "behind_pin"}
+
+
+def test_a_session_on_the_first_choice_is_not_pinned(router: AutomaticRouter) -> None:
+    first = _rank(router)
+    assert first.automatic is not None
+    first.automatic.start(first.attempts[0]).finish(success=True)
+    again = _rank(router)
+    assert again.ranking is not None
+    assert not again.ranking.pinned
+    assert again.ranking.reasons["us:model"] == "first_choice"
+
+
+def test_a_cooling_first_choice_says_why_the_next_one_leads(router: AutomaticRouter) -> None:
+    first = _rank(router)
+    assert first.automatic is not None
+    first.automatic.start(first.head).finish(unhealthy=True)
+    ranked = _rank(router, anchor="")
+    assert ranked.head.instance == "eu"
+    assert ranked.ranking is not None
+    assert ranked.ranking.reasons == {"eu:model": "ranked", "us:model": "cooling"}
