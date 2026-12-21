@@ -25,6 +25,7 @@ from gateway.schemas.tools import FetchRequest, FetchResponse
 from gateway.services.tools._web_access import workspace_domain_policy
 from gateway.services.tools._web_fetch import FetchFailure, fetch_page, refused_url, retrieval_client
 from gateway.services.tools._web_fetch._builtin import DOMAIN_POLICY_TAG, URL_INVALID_TAG
+from gateway.services.tools._web_names import WEB_FETCH_TOOL_NAME
 from gateway.services.tools._web_search._direct import direct_unpriced_detail
 from gateway.services.tools._web_search._resolve import ResolvedFetch, resolve_fetch, served_fetch_instances
 from gateway.services.tools._web_tool_failure import (
@@ -47,6 +48,11 @@ class DirectFetch:
     max_chars: int | None
     policy: DomainPolicy
     include_raw: bool
+
+    @property
+    def served_as(self) -> str:
+        """The tool name a served fetch's response and usage row carry."""
+        return WEB_FETCH_TOOL_NAME if self.resolved.on_credential else self.instance.name
 
 
 @dataclass(frozen=True)
@@ -137,7 +143,7 @@ async def run_direct_fetch(
         raise _failed(resolved, fetched)
     return DirectFetchResult(
         response=FetchResponse(
-            fetch_tool=fetch.instance.name,
+            fetch_tool=fetch.served_as,
             url=fetch.url,
             final_url=fetched.final_url,
             title=fetched.title,

@@ -1,5 +1,3 @@
-"""OpenAI-compatible moderations endpoint."""
-
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -9,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import BudgetServiceDep, get_config, get_db, get_log_writer, verify_api_key_or_master_key
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.core.config import GatewayConfig
@@ -26,7 +25,6 @@ UNSUPPORTED_MODERATION_SUBSTRING = "does not support moderation"
 
 router = APIRouter(tags=["moderations"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/moderations"
 
 
@@ -41,7 +39,6 @@ class ModerationRequest(BaseModel):
 
 
 def _map_unsupported_moderation(e: Exception) -> HTTPException | None:
-    """Surface any-llm's "provider does not support moderation" as a 400."""
     if isinstance(e, NotImplementedError) and UNSUPPORTED_MODERATION_SUBSTRING in str(e):
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -51,6 +48,7 @@ def _map_unsupported_moderation(e: Exception) -> HTTPException | None:
 
 
 @router.post("/moderations", response_model=ModerationResponse, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_moderation(
     raw_request: Request,
     response: Response,
@@ -70,9 +68,8 @@ async def create_moderation(
     - API key without user field: Use the shared "default" user
     """
 
-    # Moderations is exempt from require_pricing: most providers run it free,
-    # and a free rate settles it at $0. A per-request rate bills one request; a
-    # token rate prices nothing, because a moderation reports no tokens.
+    # Moderations is exempt from require_pricing: a free rate settles at $0, a per-request rate
+    # bills one request, a token rate prices nothing.
     def estimate(pricing: ModelPricing | None) -> Decimal:
         return count_estimate(pricing, meter="requests", count=1)
 

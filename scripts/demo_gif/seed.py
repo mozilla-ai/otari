@@ -1,24 +1,3 @@
-"""Seed a realistic-looking gateway for the README dashboard GIF.
-
-Populates an organization with members (each linked to the gateway user their
-keys and budget attach to), budgets, named API keys, model pricing, and ~26k
-usage_logs over ~60 days, part of them routed through the policies declared in
-otari.yml, so Overview / Usage / Activity / Members / Budgets all render with
-live-looking data.
-
-Values come from a seeded RNG and timestamps are anchored to the current wall
-clock, so the demo always looks fresh whenever the GIF is regenerated. A run's
-shape (growth, mix, budget utilization) is reproducible; its exact figures are
-not, because how many of today's rows fall in the future, and so every draw after
-them, depends on the time of day the seed runs.
-
-Usage:
-    uv run otari migrate --config scripts/demo_gif/otari.yml
-    OTARI_SECRET_KEY=<fernet> uv run python scripts/demo_gif/seed.py sqlite:///./scripts/demo_gif/demo.db
-
-See scripts/demo_gif/record.sh for the full pipeline.
-"""
-
 import math
 import random
 import sys
@@ -40,23 +19,17 @@ from gateway.models.users import User
 from gateway.services.tenancy.provisioning_service import DEFAULT_WORKSPACE_NAME
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "sqlite:///./scripts/demo_gif/demo.db"
-rng = random.Random(4242)  # deterministic values across runs
+rng = random.Random(4242)
 
 NOW = datetime.now(UTC)
 MONTH = 30 * 24 * 3600
 DAYS = 60
-# The newest minutes of traffic are the hand-written RECENT rows, not random ones.
 RECENT_WINDOW_MIN = 10
 
 ORGANIZATION_NAME = "Acme AI"
 
-# The providers themselves are declared in scripts/demo_gif/otari.yml (config
-# providers with a `models:` list, so the gateway reports them healthy without a
-# live upstream). model_key here is `<provider instance>:<model>` and MUST match
-# the instances/models declared there. Ids are real models.dev ids, so the
-# Models page shows their vendor, modalities, and context length.
-#
-# model_key -> (input $/M, output $/M, base latency ms)
+# ``model_key`` is ``<provider instance>:<model>`` and must match the instances and models declared
+# in scripts/demo_gif/otari.yml.
 MODELS = {
     "openai:gpt-6.1-sol": (2.00, 10.00, 900),
     "openai:gpt-6-luna": (0.10, 0.50, 380),
@@ -74,8 +47,7 @@ MODELS = {
     "xai:grok-4.7": (2.00, 6.00, 820),
 }
 
-# Mirrors the `routing:` block in otari.yml: the model a policy starts on (with
-# weights for a weighted router) and what it falls back to.
+# Mirrors the ``routing:`` block in scripts/demo_gif/otari.yml.
 POLICIES = {
     "smart": ({"openai:gpt-6.1-sol": 60, "anthropic:claude-sonnet-5-5": 40}, "google:gemini-3.8-flash"),
     "thrifty": ({"openai:gpt-6-luna": 1}, "groq:openai/gpt-oss-120b"),
@@ -83,9 +55,6 @@ POLICIES = {
     "fast": ({"groq:openai/gpt-oss-120b": 1}, "google:gemini-3.5-flash-lite"),
 }
 
-# budget name -> target utilization. The dollar limit is derived from actual
-# seeded spend so the utilization bars land near these targets regardless of
-# the RNG draw.
 BUDGETS = {
     "Engineering": 0.58,
     "Research": 0.71,
@@ -93,7 +62,6 @@ BUDGETS = {
     "Interns": 0.88,
 }
 
-# email -> (full name, organization role, budget name)
 MEMBERS = {
     "alice@acme.ai": ("Alice Nguyen", "admin", "Engineering"),
     "bob@acme.ai": ("Bob Martins", "member", "Engineering"),
@@ -105,7 +73,6 @@ MEMBERS = {
     "frank@acme.ai": ("Frank Li", "member", "Interns"),
 }
 
-# key name -> (owner email, traffic weight, policy or None, models used directly)
 KEYS = {
     "prod-api": ("alice@acme.ai", 9, "smart", ["openai:gpt-6.1-sol", "anthropic:claude-sonnet-5-5"]),
     "support-bot": ("erin@acme.ai", 7, "thrifty", ["openai:gpt-6-luna", "deepseek:deepseek-v4-flash"]),
@@ -128,14 +95,8 @@ db = Session()
 
 
 def default_tenancy() -> tuple[Organization, Workspace]:
-    """The default organization (renamed for the demo) and its default workspace.
-
-    The workspace keeps its default name: the gateway finds its default
-    workspace by that name at boot, so renaming it would leave this data in a
-    workspace the operator never opens. ``api_keys``, ``usage_logs`` and the
-    membership rows carry a NOT NULL workspace or organization id, and the ORM
-    sends an explicit NULL for a column it was given no value for, so the
-    migration's ``server_default`` does not cover a writer like this one.
+    """The workspace keeps its default name: the gateway finds its default workspace by that name at
+    boot.
     """
     organization = db.query(Organization).filter(col(Organization.slug) == "default").one()
     organization.name = ORGANIZATION_NAME
@@ -153,18 +114,11 @@ def default_tenancy() -> tuple[Organization, Workspace]:
 
 ORGANIZATION, WORKSPACE = default_tenancy()
 
-# --- Budgets -----------------------------------------------------------------
-# Created with a placeholder limit; the real max_budget is derived from seeded
-# spend once the usage rows exist, at the end of this file.
 budgets: dict[str, Budget] = {}
 for name in BUDGETS:
     budgets[name] = Budget(budget_id=str(uuid.uuid4()), name=name, max_budget=0.0, budget_duration_sec=MONTH)
     db.add(budgets[name])
 
-# --- Members -----------------------------------------------------------------
-# Each member is an identity in the organization and its workspace, plus the
-# gateway ``users`` row keyed by that identity's id, which is what keys, budgets,
-# and usage attach to (the Members page joins the two on it).
 gateway_user_id: dict[str, str] = {}
 gateway_users: dict[str, User] = {}
 budget_started: dict[str, datetime] = {}
@@ -181,7 +135,7 @@ for email, (full_name, role, budget_name) in MEMBERS.items():
     gateway_users[uid] = User(
         user_id=uid,
         alias=full_name,
-        spend=0.0,  # set from generated usage below
+        spend=0.0,
         reserved=0.0,
         blocked=False,
         budget_id=budgets[budget_name].budget_id,
@@ -190,7 +144,6 @@ for email, (full_name, role, budget_name) in MEMBERS.items():
     )
     db.add(gateway_users[uid])
 
-# --- API keys ----------------------------------------------------------------
 api_keys: dict[str, APIKey] = {}
 for kname, (owner, *_rest) in KEYS.items():
     api_keys[kname] = APIKey(
@@ -205,8 +158,6 @@ for kname, (owner, *_rest) in KEYS.items():
     )
     db.add(api_keys[kname])
 
-# --- Pricing -----------------------------------------------------------------
-# (model_key, effective_at) is the composite PK; anchor effective_at in the past.
 pricing_effective = NOW - timedelta(days=DAYS + 15)
 for model_key, (in_price, out_price, _lat) in MODELS.items():
     db.add(
@@ -220,7 +171,6 @@ for model_key, (in_price, out_price, _lat) in MODELS.items():
 
 db.flush()
 
-# --- Usage logs --------------------------------------------------------------
 key_names = list(KEYS)
 key_weights = [KEYS[k][1] for k in key_names]
 period_spend: dict[str, float] = dict.fromkeys(gateway_user_id.values(), 0.0)
@@ -235,7 +185,7 @@ def add_row(
     owner = gateway_user_id[KEYS[kname][0]]
     provider, model = model_key.split(":", 1)
     in_price, out_price, base_latency = MODELS[model_key]
-    prompt = int(rng.lognormvariate(10.4, 0.8))  # median ~33k tokens (agentic contexts)
+    prompt = int(rng.lognormvariate(10.4, 0.8))
     completion = int(rng.lognormvariate(7.5, 0.7)) if ok else 0
     cache_read = int(prompt * rng.uniform(0.3, 0.8)) if ok and rng.random() < 0.35 else 0
     cost = round(prompt / 1e6 * in_price + completion / 1e6 * out_price, 6) if ok else None
@@ -272,15 +222,12 @@ def add_row(
 
 
 def hour_weight(hour: int) -> float:
-    """Diurnal traffic: a working-day hump peaking mid-afternoon UTC."""
     return 0.35 + math.exp(-(((hour - 15) / 4.5) ** 2))
 
 
 hour_weights = [hour_weight(h) for h in range(24)]
 for day in range(DAYS, -1, -1):
     start = (NOW - timedelta(days=day)).replace(hour=0, minute=0, second=0, microsecond=0)
-    # Steady adoption: volume roughly doubles over the window, with quieter
-    # weekends and a little day-to-day noise.
     growth = 1 + 1.2 * (DAYS - day) / DAYS
     weekend = 0.55 if start.weekday() >= 5 else 1.0
     count = int(300 * growth * weekend * rng.uniform(0.85, 1.15))
@@ -306,7 +253,6 @@ for day in range(DAYS, -1, -1):
         reason = "router:weighted" if len(starts) > 1 else "default"
         group = str(uuid.uuid4())
         if rng.random() < 0.015:
-            # The first provider failed and the policy's fallback served it.
             common: dict[str, str | int] = {"policy_name": policy, "request_group_id": group, "attempt_count": 2}
             add_row(
                 ts=ts,
@@ -342,11 +288,7 @@ for day in range(DAYS, -1, -1):
                 request_group_id=group,
             )
 
-# The newest rows are written out rather than drawn, so the top of Activity
-# (which the tour opens) shows each policy at work, and one request a fallback
-# rescued.
 RECENT = [
-    # (minutes ago, key, model_key, policy, selection reason)
     (0.4, "prod-api", "openai:gpt-6.1-sol", "smart", "router:weighted"),
     (0.9, "coding-agent", "anthropic:claude-opus-5-5", "coding", "default"),
     (1.6, "support-bot", "openai:gpt-6-luna", "thrifty", "default"),
@@ -370,7 +312,6 @@ for minutes, kname, model_key, recent_policy, recent_reason in RECENT:
             "request_group_id": str(uuid.uuid4()),
         }
     add_row(ts=ts, kname=kname, model_key=model_key, ok=True, status_code=200, **routing)
-# OpenAI answered 503 and the policy's fallback served the request.
 rescued: dict[str, str | int] = {"policy_name": "smart", "request_group_id": str(uuid.uuid4()), "attempt_count": 2}
 rescued_at = NOW - timedelta(minutes=1.2)
 add_row(
@@ -397,15 +338,10 @@ add_row(
 for kname, ts in last_used.items():
     api_keys[kname].last_used_at = ts
 
-# Reflect each member's current-period spend on their row so the Members and
-# Budgets pages show spend-vs-budget utilization consistent with the usage rows.
 for uid, spent in period_spend.items():
     gateway_users[uid].spend = to_usd(round(spent, 2))
 
 
-# Derive each budget's dollar limit from the highest member's spend and the
-# budget's target utilization, rounded up to a tidy figure. Keeps every member
-# under budget with a varied, healthy set of utilization bars.
 def _nice_ceiling(value: float) -> float:
     if value <= 0:
         return 25.0

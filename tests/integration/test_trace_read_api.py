@@ -212,6 +212,69 @@ def test_a_member_reads_their_own_sessions_and_an_admin_the_whole_organization(
     assert _listed(client, world["outsider"]) == ["s-theirs"]
 
 
+def test_sessions_are_counted_per_user_inside_the_callers_scope(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    def by_user(cookie: str, **params: str) -> dict[str, int]:
+        response = _as(client, cookie, "GET", "/organizations/me/traces/count/by-user", params=params)
+        assert response.status_code == 200, response.text
+        return {item["user_id"]: item["count"] for item in response.json()["items"]}
+
+    # A session that names no one is counted for no one.
+    assert by_user(world["admin"]) == {}
+    _give_s_one_to(db_session_factory, "m@a.test")
+    _give_trace_to(db_session_factory, "s-two", "a@a.test")
+    _give_trace_to(db_session_factory, "s-theirs", "o@b.test")
+    member = str(_user_id(db_session_factory, "m@a.test"))
+    admin = str(_user_id(db_session_factory, "a@a.test"))
+
+    assert by_user(world["member"]) == {member: 1}
+    assert by_user(world["admin"]) == {member: 1, admin: 1}
+    assert by_user(world["outsider"]) == {str(_user_id(db_session_factory, "o@b.test")): 1}
+    two = str(_workspace_id(db_session_factory, "Two"))
+    assert by_user(world["admin"], workspace_id=two) == {admin: 1}
+    assert by_user(world["admin"], start=(_T0 + timedelta(hours=1)).isoformat()) == {}
+
+    operator = _operator_get(client, world, "/traces/count/by-user")
+    assert operator.status_code == 200, operator.text
+    assert {item["user_id"]: item["count"] for item in operator.json()["items"]} == {member: 1, admin: 1}
+
+    # A workspace's manager counts its members' sessions, and nothing from a workspace they only belong to.
+    with db_session_factory() as session:
+        one = _workspace_id(db_session_factory, "One")
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        manager = _identity(session, email="ws-admin@a.test", organization_id=alpha, role="member")
+        user = session.scalars(select(User).where(col(User.email) == "ws-admin@a.test")).one()
+        session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role="admin", status="active"))
+        session.commit()
+    assert by_user(manager) == {member: 1}
+
+
+def test_an_organization_admin_added_to_no_workspace_is_counted_for_its_managers(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _give_s_one_to(db_session_factory, "a@a.test")
+    admin = str(_user_id(db_session_factory, "a@a.test"))
+    one = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        manager = _identity(session, email="ws-admin@a.test", organization_id=alpha, role="member")
+        user = session.scalars(select(User).where(col(User.email) == "ws-admin@a.test")).one()
+        session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role="admin", status="active"))
+        session.commit()
+
+    def by_user(cookie: str) -> dict[str, int]:
+        params = {"workspace_id": str(one)}
+        response = _as(client, cookie, "GET", "/organizations/me/traces/count/by-user", params=params)
+        assert response.status_code == 200, response.text
+        return {item["user_id"]: item["count"] for item in response.json()["items"]}
+
+    assert by_user(world["admin"]) == {admin: 1}
+    assert by_user(manager) == {admin: 1}
+    # A plain member counts only their own.
+    assert by_user(world["member"]) == {}
+
+
 def test_in_a_workspace_only_its_managers_read_every_members_sessions(
     client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
@@ -548,6 +611,7 @@ def test_a_workspace_filter_narrows_the_scope_and_never_widens_it(
         ("tokens", ["s-short", "s-costly", "s-long"]),
         ("cost", ["s-costly", "s-short", "s-long"]),
         ("errors", ["s-long", "s-short", "s-costly"]),
+        ("spans", ["s-costly", "s-long", "s-short"]),
     ],
 )
 def test_the_list_sorts_by_the_column_asked_for_across_pages(
@@ -559,10 +623,10 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
 ) -> None:
     with db_session_factory() as session:
         workspace = session.scalars(select(Workspace).where(col(Workspace.name) == "One")).one()
-        for trace_id, started, last, tokens, cost, errors in (
-            ("s-short", 60, 61, (900, 100), "0.05", 1),
-            ("s-long", 0, 50, (10, 10), "0.01", 3),
-            ("s-costly", 10, 40, (300, 200), "0.90", 0),
+        for trace_id, started, last, tokens, cost, errors, spans in (
+            ("s-short", 60, 61, (900, 100), "0.05", 1, 2),
+            ("s-long", 0, 50, (10, 10), "0.01", 3, 5),
+            ("s-costly", 10, 40, (300, 200), "0.90", 0, 9),
         ):
             session.add(
                 Trace(
@@ -575,7 +639,7 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
                     output_tokens=tokens[1],
                     cost_snapshot=Decimal(cost),
                     error_count=errors,
-                    span_count=1,
+                    span_count=spans,
                 )
             )
         session.commit()
@@ -599,7 +663,7 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
     assert listed("asc") == descending[::-1]
 
 
-@pytest.mark.parametrize("sort", ["latency", "tokens", "cost", "errors"])
+@pytest.mark.parametrize("sort", ["latency", "tokens", "cost", "errors", "spans"])
 def test_sessions_that_tie_on_the_sort_page_once_each(
     client: TestClient,
     world: dict[str, str],
@@ -784,9 +848,13 @@ def _seal_tool_call(db_session_factory: Callable[[], Session], command: str = "p
 
 
 def _give_s_one_to(db_session_factory: Callable[[], Session], email: str) -> None:
+    _give_trace_to(db_session_factory, "s-one", email)
+
+
+def _give_trace_to(db_session_factory: Callable[[], Session], trace_id: str, email: str) -> None:
     with db_session_factory() as session:
         owner = session.scalars(select(User).where(col(User.email) == email)).one()
-        trace = session.scalars(select(Trace).where(col(Trace.trace_id) == "s-one")).one()
+        trace = session.scalars(select(Trace).where(col(Trace.trace_id) == trace_id)).one()
         session.add(BillingUser(user_id=str(owner.id)))
         session.flush()
         trace.user_id = str(owner.id)

@@ -386,6 +386,23 @@ describe("ActivityPage", () => {
     )
   })
 
+  it("reads the sources outside a drill-down, which narrows the timeline's", async () => {
+    const { calls } = mockApi({ rows: [entry()] })
+    renderPage(<ActivityPage />, "/activity?source_label=sess-1")
+    await screen.findByText("gpt-4o")
+
+    const own = calls
+      .map((c) => c.url)
+      .filter(
+        (url) =>
+          url.includes("/usage/summary?") &&
+          url.includes("dimensions=source") &&
+          !url.includes("dimensions=tool"),
+      )
+    expect(own.length).toBeGreaterThan(0)
+    expect(own.every((url) => !url.includes("source_label="))).toBe(true)
+  })
+
   it("keeps a drill-down source listed even when the window holds none of its rows", async () => {
     // The select must show the filter that is actually applied, or the operator
     // sees a chip they cannot find in the picker.
@@ -1648,6 +1665,7 @@ describe("ActivityPage user naming", () => {
           user_alias: "Alice Example",
         }),
       ],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 
@@ -1670,6 +1688,11 @@ describe("ActivityPage user naming", () => {
           attribution_user_id: "81e24d08-7d1e-4287-a074-54aa57d9debc",
           full_name: "Alice Example",
         }),
+        organizationMember({
+          organization_member_id: "22222222-2222-2222-2222-222222222223",
+          user_id: "44444444-4444-4444-4444-444444444444",
+          attribution_user_id: "44444444-4444-4444-4444-444444444444",
+        }),
       ],
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
@@ -1683,6 +1706,7 @@ describe("ActivityPage user naming", () => {
     // twice or replace it with a shortened form.
     mockApi({
       rows: [entry({ user_id: "ci-bot", user_alias: "ci-bot" })],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 

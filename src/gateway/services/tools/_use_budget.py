@@ -28,9 +28,12 @@ class ToolUseBudget:
         *,
         call_cap: WebToolCallCap | None = None,
         call_capped: frozenset[str] = frozenset(),
+        own_caps: Mapping[str, WebToolCallCap] | None = None,
     ) -> None:
         self._remaining = dict(max_uses)
         self._call_cap = call_cap
+        # Tools with an allowance apart from the one Search and Fetch share (file search).
+        self._own_caps = dict(own_caps or {})
         # The request's own Search and Fetch, which ``call_cap`` bounds; an MCP tool of
         # the same name, possible when the request runs only the other one, is not.
         self._call_capped = call_capped
@@ -46,6 +49,8 @@ class ToolUseBudget:
 
     def used_up(self, name: str) -> bool:
         if self.exhausted(name):
+            return True
+        if (own := self._own_caps.get(name)) is not None and own.reached:
             return True
         return name in self._call_capped and self._call_cap is not None and self._call_cap.reached
 

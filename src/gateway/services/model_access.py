@@ -1,24 +1,5 @@
-"""Per-key model access control: allow-lists governing catalog and inference.
-
-An allow-list is one of:
-- ``None``  -> unrestricted (the key may use any model). Backward compatible: every
-  key predating this feature has ``None``.
-- ``[]``    -> deny all (the key may use no model). Deliberately distinct from
-  ``None`` -- callers MUST branch on ``is None``, never on truthiness, or a
-  locked-down key silently gets full access.
-- a non-empty list of canonical ``instance:model`` entries, with two wildcard forms:
-  ``instance:*`` (every model of that instance) and ``instance:prefix*`` (a single
-  trailing glob).
-
-The matcher (:func:`is_model_allowed`) is the one place membership is decided; both
-the inference gates and the catalog filter feed it the *same* canonical
-``instance:model`` key so visibility and execution can never disagree.
-
-A search or fetch tool has a list of its own, ``allowed_tools``, of tool names
-(:func:`effective_tool_allowlist`), so no model wildcard can grant one.
-
-A workspace's stored MCP servers carry access rules of their own (:class:`McpAccess`):
-what everyone may call, and grants for single keys and users.
+"""None is unrestricted and [] denies all; callers must branch on is None, never truthiness, or a
+locked-down key gets full access.
 """
 
 import difflib
@@ -61,14 +42,7 @@ from gateway.services.tenancy.org_provider_key_service import (
 
 
 def effective_allowlist(api_key: APIKey | None, user: User | None = None) -> list[str] | None:
-    """Resolve the allow-list that governs a request. ``None`` = unrestricted.
-
-    The key's own list wins when set; otherwise the user default (``User``'s own
-    allow-list) is inherited; otherwise unrestricted. A key with ``None`` of its
-    own therefore inherits its user's default rather than being unrestricted.
-    ``user`` is read defensively via ``getattr`` so a user-like object without the
-    column (e.g. a test stub) still works.
-    """
+    """A key with None inherits its user's default rather than being unrestricted."""
     key_list: list[str] | None = api_key.allowed_models if api_key is not None else None
     if key_list is not None:
         return key_list
@@ -80,12 +54,6 @@ def effective_allowlist(api_key: APIKey | None, user: User | None = None) -> lis
 
 
 async def resolve_request_allowlist(db: AsyncSession, api_key: APIKey | None) -> list[str] | None:
-    """The effective allow-list for a request, loading the user default if needed.
-
-    Master-key callers (``api_key is None``) are unrestricted. A key with its own
-    list uses it directly, no user lookup. Only a key that inherits (its own list
-    is ``None``) costs one scalar query for its user's default.
-    """
     if api_key is None or api_key.allowed_models is not None:
         return effective_allowlist(api_key)
     if api_key.user_id is None:
@@ -97,13 +65,8 @@ async def resolve_request_allowlist(db: AsyncSession, api_key: APIKey | None) ->
 
 
 def _covers(parent: list[str], entry: str) -> bool:
-    """Whether a concrete parent allow-list permits everything ``entry`` could match.
-
-    For a concrete ``entry`` (no wildcard) this is plain membership. For a wildcard
-    ``entry`` (``inst:*`` or ``inst:pre*``) the parent must hold an entry at least as
-    broad: ``inst:*`` covers anything on that instance, and ``inst:pp*`` covers
-    ``inst:cc*`` only when ``cc`` extends ``pp`` (a concrete parent never covers a
-    wildcard child).
+    """A concrete parent never covers a wildcard child; inst:pp* covers inst:cc* only when cc
+    extends pp.
     """
     inst, _, model = entry.partition(":")
     if not model.endswith("*"):
@@ -120,8 +83,8 @@ def _covers(parent: list[str], entry: str) -> bool:
     return False
 
 
-# A key inherits its user's lists and may narrow them, never broaden them, so a
-# key list that grants more than its user's is refused on write.
+# A key inherits its user's lists and may only narrow them, so a broader key list is refused on
+# write.
 KEY_MODELS_EXCEED_USER_DETAIL = (
     "This key's allowed_models exceeds its user's default; a key can only narrow "
     "the user's model access, not broaden it."
@@ -132,13 +95,8 @@ KEY_TOOLS_EXCEED_USER_DETAIL = (
 
 
 def is_allowlist_subset(child: list[str] | None, parent: list[str] | None, *, tool_keys: Container[str]) -> bool:
-    """Whether ``child`` grants no more than ``parent`` (a key vs its user default).
-
-    ``child is None`` means the key inherits the parent, so it can never broaden ->
-    always a subset. ``parent is None`` is unrestricted, so any child fits. Otherwise
-    every child entry must be covered by the parent; an empty child grants nothing.
-    An entry naming a search tool the deprecated way, one of ``tool_keys``, is
-    covered only by the same entry, since no wildcard grants a tool.
+    """A search tool named the deprecated way (one of tool_keys) is covered only by the same entry,
+    since no wildcard grants a tool.
     """
     if child is None or parent is None:
         return True
@@ -146,10 +104,8 @@ def is_allowlist_subset(child: list[str] | None, parent: list[str] | None, *, to
 
 
 def intersect_allowlists(first: list[str] | None, second: list[str] | None) -> list[str] | None:
-    """One allow-list permitting exactly the keys both permit.
-
-    Two entries that match a common key are nested, one covering the other, so
-    keeping each entry the other list covers loses nothing either allows.
+    """Two entries matching a common key are nested, so keeping each entry the other list covers
+    loses nothing.
     """
     if first is None:
         return second
@@ -161,7 +117,6 @@ def intersect_allowlists(first: list[str] | None, second: list[str] | None) -> l
 
 
 def _entry_matches(entry: str, canonical_key: str) -> bool:
-    """Whether one allow-list entry matches a canonical ``instance:model`` key."""
     entry_instance, _, entry_model = entry.partition(":")
     key_instance, _, key_model = canonical_key.partition(":")
     if not entry_instance or not key_instance:
@@ -176,11 +131,8 @@ def _entry_matches(entry: str, canonical_key: str) -> bool:
 
 
 def is_model_allowed(allowlist: list[str] | None, canonical_key: str) -> bool:
-    """Whether ``canonical_key`` (an ``instance:model`` string) is permitted.
-
-    ``None`` allow-list -> always allowed (unrestricted). An empty list -> never
-    allowed (deny all): ``any(...)`` over ``[]`` is ``False``. The ``is None``
-    check is load-bearing -- do not collapse it into a truthiness test.
+    """The is None check is load-bearing: any() over [] is False, so do not collapse it into a
+    truthiness test.
     """
     if allowlist is None:
         return True
@@ -188,10 +140,8 @@ def is_model_allowed(allowlist: list[str] | None, canonical_key: str) -> bool:
 
 
 def legacy_tool_grants(config: GatewayConfig, allowed_models: list[str] | None) -> list[str] | None:
-    """The search tools a model list grants by naming ``<provider>:<tool>``, the deprecated way.
-
-    ``None`` stays unrestricted. Only an entry naming a configured tool's key
-    whole counts, never a wildcard, which grants models alone.
+    """Only an entry naming a configured tool's key whole counts, never a wildcard, which grants
+    models alone.
     """
     if allowed_models is None:
         return None
@@ -208,14 +158,8 @@ def effective_tool_allowlist(
     user_tools: list[str] | None,
     user_models: list[str] | None,
 ) -> list[str] | None:
-    """The search and fetch tools a key may use, by name. ``None`` = every one.
-
-    The key's own ``allowed_tools`` wins, then its user's. With neither set, the
-    search tools its model list grants the deprecated way, which grants no fetch
-    tool, so a key restricted to models stays refused every tool until one is
-    granted, and never one its user's model list does not grant too: a user's
-    wildcard can admit a key's exact entry at write time, and the wildcard
-    grants no tool.
+    """With no tool list, only search tools the model list grants the deprecated way count, never
+    fetch tools; a user's wildcard grants no tool.
     """
     if key_tools is not None:
         return key_tools
@@ -231,7 +175,6 @@ def effective_tool_allowlist(
 def tools_within_user(
     config: GatewayConfig, tools: list[str] | None, *, user_tools: list[str] | None, user_models: list[str] | None
 ) -> bool:
-    """Whether a key's ``allowed_tools`` fits its user's: the user's own list, else what its model list grants."""
     user_allowed = effective_tool_allowlist(
         config, key_tools=None, key_models=None, user_tools=user_tools, user_models=user_models
     )
@@ -239,26 +182,21 @@ def tools_within_user(
 
 
 def is_tool_allowed(allowlist: list[str] | None, tool: str) -> bool:
-    """Whether a search or fetch tool, by name, is permitted. ``None`` = every tool, ``[]`` = none."""
     if allowlist is None:
         return True
     return ALL_SEARCH_TOOLS in allowlist or tool in allowlist
 
 
 def is_tool_allowlist_subset(child: list[str] | None, parent: list[str] | None) -> bool:
-    """Whether a key's ``allowed_tools`` grants no more than its user's; ``*`` is covered only by ``*``."""
+    """A * entry is covered only by *."""
     if child is None or parent is None:
         return True
     return ALL_SEARCH_TOOLS in parent or all(entry != ALL_SEARCH_TOOLS and entry in parent for entry in child)
 
 
 def validate_allowed_tools(config: GatewayConfig, entries: list[str] | None) -> list[str] | None:
-    """Validate a write of ``allowed_tools``. ``None`` and ``[]`` pass through as-is.
-
-    An entry is a search or fetch tool's name, configured or stored,
-    ``builtin_fetch`` included, the legacy search backend's, which a
-    deployment with no search tool serves under it, or ``*``. Raises ``ValueError`` (a 400 at the
-    caller) on any other; duplicates are collapsed.
+    """Entries include builtin_fetch and the legacy search backend's name, which a deployment with
+    no search tool serves under it.
     """
     if entries is None:
         return None
@@ -294,9 +232,8 @@ list, the ones the server marked read-only when its tools were first listed. A l
 
 
 def is_mcp_tool_allowed(patterns: Sequence[str], tool: str) -> bool:
-    """Whether a tool name matches one of a rule's tool patterns: ``*``, ``prefix*`` or an exact name.
-
-    ``@read`` matches nothing here; :func:`expand_mcp_tool_patterns` swaps it for the server's read tools first.
+    """@read matches nothing here; expand_mcp_tool_patterns swaps it for the server's read tools
+    first.
     """
     return any(
         pattern != MCP_READ_PRESET and (pattern == tool or (pattern.endswith("*") and tool.startswith(pattern[:-1])))
@@ -305,7 +242,6 @@ def is_mcp_tool_allowed(patterns: Sequence[str], tool: str) -> bool:
 
 
 def expand_mcp_tool_patterns(patterns: Sequence[str], read_tools: Sequence[str]) -> list[str]:
-    """A rule's tool patterns on one server, with ``@read`` replaced by that server's read tools."""
     if MCP_READ_PRESET not in patterns:
         return list(patterns)
     expanded = [pattern for pattern in patterns if pattern != MCP_READ_PRESET]
@@ -313,7 +249,6 @@ def expand_mcp_tool_patterns(patterns: Sequence[str], read_tools: Sequence[str])
 
 
 def _both(pattern: str, other: str) -> str | None:
-    """The one pattern matching exactly the tools both match, or ``None`` where no tool matches both."""
     if pattern.endswith("*") and other.endswith("*"):
         if other.startswith(pattern[:-1]):
             return other
@@ -326,21 +261,16 @@ def _both(pattern: str, other: str) -> str | None:
 
 
 def clip_mcp_tool_patterns(patterns: Sequence[str], limit: Sequence[str]) -> list[str]:
-    """The tool patterns matching exactly the tools that match both lists, ``@read`` already expanded in each.
-
-    Exact because a pattern is ``*``, ``prefix*`` or a name, and two of those match a common set that one
-    pattern names, or nothing. An empty answer matches no tool.
+    """Exact because two of the *, prefix* or name patterns match a common set that one pattern
+    names, or nothing.
     """
     clipped = (_both(pattern, other) for pattern in patterns for other in limit)
     return list(dict.fromkeys(pattern for pattern in clipped if pattern is not None))
 
 
 def mcp_read_tools(labeled: Sequence[str] | None, hinted: Sequence[object] | None) -> list[str]:
-    """A server's read tools: a manager's labels once they set them, else the tools the server marked read-only.
-
-    ``labeled`` is the stored labels, ``None`` until a manager edits them. Until then the answer is
-    ``hinted``, the read-only hints of the server's first tool listing, kept from then on, and names
-    only whole tool names.
+    """Until a manager edits the labels, read tools are the hints from the server's first tool
+    listing, kept from then on.
     """
     if labeled is not None:
         return list(labeled)
@@ -355,11 +285,6 @@ def mcp_read_tools(labeled: Sequence[str] | None, hinted: Sequence[object] | Non
 
 
 def validate_mcp_tool_patterns(patterns: object) -> list[str]:
-    """Validate an MCP access rule's tool patterns; ``[]`` denies. Raises ``ValueError`` (a 400 or 422 at the caller).
-
-    A pattern is a tool name, ``*`` for every tool, a name prefix ending in ``*``, or ``@read`` for the
-    server's read tools. Duplicates collapse.
-    """
     if not isinstance(patterns, list):
         raise ValueError("tools must be a list of tool names or patterns, [] to deny")
     if len(patterns) > MAX_MCP_TOOL_PATTERNS:
@@ -381,10 +306,7 @@ def validate_mcp_tool_patterns(patterns: object) -> list[str]:
 
 
 def validate_mcp_read_tools(names: object) -> list[str]:
-    """Validate a server's read tools: exact tool names, since ``@read`` must not widen past what was labeled.
-
-    Raises ``ValueError`` (a 422 at the caller). Duplicates collapse.
-    """
+    """Exact tool names only, since @read must not widen past what was labeled."""
     if not isinstance(names, list):
         raise ValueError("read_tools must be a list of tool names")
     if len(names) > MAX_MCP_TOOL_PATTERNS:
@@ -404,14 +326,8 @@ def validate_mcp_read_tools(names: object) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class McpAccess:
-    """What one caller may reach among its workspace's stored MCP servers.
-
-    ``key_grants`` and ``user_grants`` are the tool patterns the caller's key and its owner hold on
-    each server, by server id. A key's grant decides over its owner's, and either over the server's
-    ``everyone_tools``. ``unrestricted`` is the master key, which no rule binds. ``user_id`` is the user
-    the caller acts as on a per-user server, whose own connection its calls carry: a key's owner, or a
-    session's user. A caller with none, which includes a key of the shared ``default`` user, cannot
-    use such a server.
+    """A key's grant decides over its owner's, and either over everyone_tools; a caller with no
+    user_id cannot use a per-user server.
     """
 
     unrestricted: bool = False
@@ -421,7 +337,6 @@ class McpAccess:
     request_servers_allowed: bool = True
 
     def decide(self, server_id: uuid.UUID, everyone_tools: Sequence[str]) -> tuple[McpAccessSource, list[str]]:
-        """Which rule decides this caller's access to a stored server, and the tool patterns it grants, unexpanded."""
         if self.unrestricted:
             return "everyone", ["*"]
         if server_id in self.key_grants:
@@ -431,12 +346,10 @@ class McpAccess:
         return "everyone", list(everyone_tools)
 
     def patterns_for(self, server_id: uuid.UUID, everyone_tools: Sequence[str], read_tools: Sequence[str]) -> list[str]:
-        """The tool patterns this caller holds on a server, ``@read`` expanded; empty means it cannot reach it."""
         return expand_mcp_tool_patterns(self.decide(server_id, everyone_tools)[1], read_tools)
 
     @property
     def may_declare_servers(self) -> bool:
-        """Whether the caller may name MCP servers by URL in the request itself."""
         return self.unrestricted or self.request_servers_allowed
 
 
@@ -447,11 +360,8 @@ async def resolve_request_mcp_access(
     *,
     session_user_id: str | None = None,
 ) -> McpAccess:
-    """The MCP access of a request's caller, and its workspace's request-server switch.
-
-    A key holds its own grants and its owner's. A dashboard session (the Playground) has no key, so it holds its
-    user's grants, as one of their keys with no rule of its own would. Only the master key, which has neither, is
-    unrestricted.
+    """A dashboard session has no key, so it holds its user's grants; only the master key, which has
+    neither, is unrestricted.
     """
     if api_key is None and session_user_id is None:
         return McpAccess(unrestricted=True)
@@ -470,8 +380,8 @@ async def resolve_request_mcp_access(
     for grant in grants:
         (key_grants if grant.api_key_id is not None else user_grants)[grant.server_id] = tuple(grant.tools)
     return McpAccess(
-        # The shared ``default`` user stands for "no owner": every key created without one belongs
-        # to it, so a connection of its own would be one account behind all of them.
+        # The shared default user means no owner: every key created without one belongs to it, so a
+        # connection of its own would span all of them.
         user_id=user_id if user_id != DEFAULT_USER_ID else None,
         key_grants=key_grants,
         user_grants=user_grants,
@@ -480,10 +390,8 @@ async def resolve_request_mcp_access(
 
 
 async def revoke_user_mcp_grants(db: AsyncSession, user_id: str) -> None:
-    """Stage the removal of a deleted user's MCP grants, which a soft delete leaves behind otherwise.
-
-    Their connections and pending sign-ins are the tools service's to end
-    (``McpConnectionService.end_for_deleted_user``).
+    """A soft delete leaves a deleted user's grants behind; their connections and pending sign-ins
+    end in McpConnectionService.end_for_deleted_user.
     """
     await WorkspaceMcpServerGrantRepository(db).remove_for_user(user_id)
 
@@ -491,11 +399,6 @@ async def revoke_user_mcp_grants(db: AsyncSession, user_id: str) -> None:
 def tool_not_allowed_detail(
     tool: str, legacy_key: str, legacy_models: Sequence[list[str]] = (), *, kind: ToolKind = "search"
 ) -> str:
-    """Human-readable 403 detail for a search or fetch tool a key may not use.
-
-    ``legacy_models`` are the model lists the refusal was read off the deprecated
-    way, if it was; a wildcard there that matches ``legacy_key`` is named.
-    """
     detail = (
         f"{kind.capitalize()} tool '{tool}' is not permitted for this API key. Name it in allowed_tools to allow it."
     )
@@ -505,13 +408,7 @@ def tool_not_allowed_detail(
 
 
 def _known_prefix(config: GatewayConfig, prefix: str, key_slugs: Collection[str]) -> bool:
-    """Whether a prefix names something a model allow-list entry can legitimately gate.
-
-    A configured provider instance, a known any-llm provider, or one of
-    ``key_slugs``, the slugs the organization's own keys are reached by. The
-    configured decision providers are accepted because ``/v1/decisions`` checks
-    ``<provider>:<model>``.
-    """
+    """Configured decision providers are accepted because /v1/decisions checks <provider>:<model>."""
     if prefix in config.providers or prefix in key_slugs:
         return True
     if prefix in config.decision_providers:
@@ -526,13 +423,8 @@ def _known_prefix(config: GatewayConfig, prefix: str, key_slugs: Collection[str]
 def _catalog_offerings(
     entry: str, *, workspace_id: uuid.UUID | None, organization_id: uuid.UUID | None
 ) -> tuple[str, ...]:
-    """The offerings a catalog ID stands for, or none when ``entry`` is not one.
-
-    ``GET /models`` lists catalog IDs, named for the model's author
-    (``mistralai/mistral-small-3``) rather than for an instance, so as written
-    one matches nothing at dispatch. Only a slash spelling with no wildcard is
-    read as one, and the legacy spelling of an offering the deployment serves
-    (``openai/gpt-4o``) keeps naming that offering alone.
+    """GET /models lists catalog IDs named for the model's author (mistralai/mistral-small-3), which
+    as written match nothing at dispatch.
     """
     if "*" in entry:
         return ()
@@ -553,16 +445,10 @@ def _validate_entry(
     within: list[str] | None = None,
     key_slugs: Collection[str] = (),
 ) -> list[str]:
-    """Validate + canonicalize one allow-list entry, or raise ``ValueError``.
-
-    A catalog ID expands to those of its offerings an allow-list can name and
-    ``within`` covers; any other entry canonicalizes to itself.
-    """
     entry = entry.strip()
     if not entry:
         raise ValueError("an allowed_models entry cannot be empty")
-    # An alias name is not a canonical key; storing it would match nothing at
-    # dispatch (a fail-open-feeling footgun), so reject it explicitly.
+    # An alias name is not a canonical key and would match nothing at dispatch, so it is rejected.
     if entry in all_alias_names(config):
         raise ValueError(f"'{entry}' is an alias name; use its canonical instance:model target")
     split = split_selector(entry)
@@ -574,9 +460,8 @@ def _validate_entry(
     if "*" in model and (model.count("*") > 1 or not model.endswith("*")):
         raise ValueError(f"'{entry}': only a single trailing '*' is allowed (openai:* or openai:gpt-4*)")
     if offerings := _catalog_offerings(entry, workspace_id=workspace_id, organization_id=organization_id):
-        # No entry can name a hosted provider called otherwise than its
-        # implementation or a hosted region, so the model's other offerings
-        # stand for those.
+        # A hosted provider can only be named by its implementation or a hosted region, so the
+        # model's other offerings stand for it.
         if storable := [
             offering for offering in offerings if _known_prefix(config, offering.partition(":")[0], key_slugs)
         ]:
@@ -606,16 +491,8 @@ def validate_allowed_models(
     within: list[str] | None = None,
     key_slugs: Collection[str] = (),
 ) -> list[str] | None:
-    """Validate + canonicalize a write. ``None`` and ``[]`` pass through as-is.
-
-    Raises ``ValueError`` (surfaced by the caller as a 400) on any bad entry.
-    Duplicates are collapsed while order is preserved. A catalog ID is stored as
-    its offerings, read from the view of the organization named directly or
-    through ``workspace_id``, so the result can be longer than ``entries``. A
-    key's write passes its owner's list as ``within``, and a catalog ID then
-    stands for the offerings that list covers, since the key may only narrow it.
-    ``key_slugs`` are the slugs the organization's keys are reached by, which an
-    entry may name like a provider.
+    """A catalog ID is stored as its offerings, so the result can be longer than entries; a key's
+    write passes its owner's list as within.
     """
     if entries is None:
         return None
@@ -639,15 +516,12 @@ def validate_allowed_models(
 
 
 def model_not_allowed_detail(model: str) -> str:
-    """Human-readable 403 detail for a model a key may not use."""
     return f"Model '{model}' is not permitted for this API key."
 
 
 def unresolvable_model_detail(model_selector: str) -> str:
-    """Human-readable 400 detail for a selector the gateway cannot resolve.
-
-    A stored alias or routing policy resolves only in its own workspace, so a name saved in another
-    one reaches here too; the listing the detail points to holds the caller's own.
+    """A stored alias or policy resolves only in its own workspace, so a name saved in another one
+    reaches here too.
     """
     return (
         f"Unknown or unsupported model {model_selector!r}. Send a catalog model id such as 'vendor/model', "
@@ -659,10 +533,8 @@ def unresolvable_model_detail(model_selector: str) -> str:
 def unresolvable_selector_detail(
     config: GatewayConfig, model_selector: str, user_id: str | None, *, workspace_id: uuid.UUID | None
 ) -> str:
-    """The 400 detail for a selector a route outside the completion routes cannot resolve.
-
-    A routing policy that chooses its model per request runs only on the completion routes, which
-    compile it, so the detail names that rule for one of the caller's own.
+    """A per-request routing policy runs only on the completion routes, so the detail names that
+    rule.
     """
     policy = resolve_effective_policy(config, model_selector, user_id, workspace_id=workspace_id)
     if policy is not None and policy.is_dynamic:
@@ -679,10 +551,6 @@ def _quoted(names: tuple[str, ...]) -> str:
 
 
 def model_not_serving_detail(model: str, key_name: str, *, served_as: tuple[str, ...] = ()) -> str:
-    """403 detail for a model an organization offers on a provider key with its serving switch off.
-
-    ``served_as`` names the dated builds an undated ``model`` stands for, where those are what is switched off.
-    """
     offered_as = f" as {_quoted(served_as)}" if served_as else ""
     return (
         f"Model '{model}' is offered on provider key '{key_name}'{offered_as} but not serving. "
@@ -691,10 +559,6 @@ def model_not_serving_detail(model: str, key_name: str, *, served_as: tuple[str,
 
 
 def model_not_found_detail(model: str, key_name: str, *, dated: tuple[str, ...] = ()) -> str:
-    """404 detail for a model no provider key of the organization offers.
-
-    ``dated`` names the dated builds of an undated ``model`` the key does offer, which it cannot choose between.
-    """
     if dated:
         return f"Provider key '{key_name}' does not offer '{model}'. It offers {_quoted(dated)}; send one of those."
     return f"Provider key '{key_name}' does not offer '{model}'. Refresh the key's models or add it."
@@ -702,8 +566,6 @@ def model_not_found_detail(model: str, key_name: str, *, dated: tuple[str, ...] 
 
 @dataclass(frozen=True)
 class ModelRefusal:
-    """Why a request's model is turned away, in wire terms."""
-
     code: str
     status_code: int
     detail: str
@@ -712,14 +574,8 @@ class ModelRefusal:
 def misspelled_model_refusal(
     organization_id: uuid.UUID | None, *, instance: str, provider: str, model: str, selector: str
 ) -> ModelRefusal | None:
-    """A 404 naming the nearest catalog ids when ``model`` looks misspelled, else None.
-
-    It looks misspelled when ``instance`` is a vendor or instance the
-    organization's catalog has models under, and neither the catalog nor
-    models.dev knows ``model``: most often a typo of a catalog id
-    (``openai/gpt-oss-12``). A known model, and a prefix the catalog has nothing
-    under, such as an undeclared local provider, are None. The detail echoes
-    ``selector``, the model as the caller sent it.
+    """Looks misspelled when the instance has catalog models but neither the catalog nor models.dev
+    knows the model.
     """
     models = catalog_models(organization_id=organization_id)
     prefix, wanted = instance.lower(), model.lower()
@@ -744,12 +600,8 @@ def misspelled_model_refusal(
 
 
 def unresolved_model_refusal(resolved_instance: str | None, *, selector: str) -> ModelRefusal | None:
-    """Why a selector that resolved to no instance is turned away, or ``None`` when it resolved.
-
-    A selector no instance, known provider, alias, policy or catalog id resolves is
-    an invalid model whatever the pricing settings: a name that names nothing is not
-    unpriced. A ``provider:model`` pair whose model the gateway does not know locally
-    still resolves, and is left to the pricing gate and the provider.
+    """A name that names nothing is invalid whatever the pricing settings; a provider:model pair
+    unknown locally still resolves, left to the pricing gate.
     """
     if resolved_instance is not None:
         return None
@@ -759,14 +611,8 @@ def unresolved_model_refusal(resolved_instance: str | None, *, selector: str) ->
 
 
 def key_model_refusal(allowlist: list[str] | None, canonical_key: str | None, *, selector: str) -> ModelRefusal | None:
-    """Why a key's allow-list turns a request away, or ``None`` when it does not.
-
-    ``canonical_key`` is the ``instance:model`` the selector resolved to, or
-    ``None`` when it resolved to nothing. Such a selector is refused as an invalid
-    model rather than as one the key may not use: the allow-list cannot judge a
-    name that names nothing, and a restricted key would otherwise be told
-    something different from what an unrestricted one hears. ``selector`` is what
-    the caller wrote and is what the detail names.
+    """An unresolved selector is refused as invalid, not as not allowed, so a restricted key hears
+    what an unrestricted one hears.
     """
     if allowlist is None:
         return None
@@ -789,25 +635,16 @@ def organization_key_refusal(
     selector: str,
     through_alias: bool,
 ) -> ModelRefusal | None:
-    """:func:`org_model_refusal` for a candidate that can be served on an organization key, else ``None``.
-
-    Only a selector that names neither a configured instance nor a named
-    hosted provider reaches an organization key (``reaches_organization_key``),
-    so only it is subject to that key's allow-list; a request with no
-    workspace has no organization key to ask about.
-
-    A workspace requiring zero data retention also refuses a configured
-    instance, which cannot be declared, and a key that is not declared. A
-    hosted provider is held to it where its credential is resolved.
+    """A workspace requiring zero data retention also refuses a configured instance and an
+    undeclared key, which cannot be declared.
     """
     if workspace_id is None:
         return None
-    # Imported here: the providers package imports this module through model discovery.
+    # Imported here because the providers package imports this module through model discovery.
     from gateway.services.providers import workspace_requires_zero_data_retention
 
-    # A slug names its key's own cache entries, and dispatch serves it on that
-    # key even where a hosted provider shares the name; any other instance reads
-    # its provider's.
+    # A slug names its own key's cache entries, and dispatch serves it on that key even where a
+    # hosted provider shares the name.
     named_by_slug = cached_org_slug_provider(workspace_id, instance) is not None
     if named_by_slug:
         provider = instance
@@ -831,15 +668,12 @@ def organization_key_refusal(
 
 
 def owned_endpoint_refusal(workspace_id: uuid.UUID | None, *, selector: str) -> ModelRefusal | None:
-    """Why an endpoint the workspace or its user owns is refused, or ``None`` when it is not.
-
-    Its owner, not the organization or the deployment, holds the account it
-    reaches, so nothing can declare it zero data retention, and a workspace
-    requiring it is refused it as it is refused a configured instance.
+    """An owned endpoint reaches an account its owner holds, so nothing can declare it zero data
+    retention.
     """
     if workspace_id is None:
         return None
-    # Imported here: the providers package imports this module through model discovery.
+    # Imported here because the providers package imports this module through model discovery.
     from gateway.services.providers import workspace_requires_zero_data_retention
 
     if not workspace_requires_zero_data_retention(workspace_id):
@@ -852,14 +686,7 @@ def owned_endpoint_refusal(workspace_id: uuid.UUID | None, *, selector: str) -> 
 
 
 def workspace_serves_target(config: GatewayConfig, workspace_id: uuid.UUID, target: str) -> bool:
-    """Whether the workspace's own narrowing lets a request billed to it reach ``target`` (``instance:model``).
-
-    The gates dispatch applies, in its order: the organization key's, which
-    also holds a configured instance to the workspace's zero data retention
-    requirement, then the hosted provider's where no key of the organization's
-    serves the workspace. A target that names nothing passes, since what it
-    resolves to is not this check's to decide.
-    """
+    """A target that names nothing passes, since what it resolves to is not this check's to decide."""
     split = split_selector(target)
     if split is None:
         return True
@@ -871,7 +698,7 @@ def workspace_serves_target(config: GatewayConfig, workspace_id: uuid.UUID, targ
         return False
     if instance in config.providers or cached_org_provider_kwargs(workspace_id, instance) is not None:
         return True
-    # Imported here: the providers package imports this module through model discovery.
+    # Imported here because the providers package imports this module through model discovery.
     from gateway.services.providers import workspace_may_use_hosted
 
     return workspace_may_use_hosted(workspace_id, instance, model)
@@ -880,25 +707,8 @@ def workspace_serves_target(config: GatewayConfig, workspace_id: uuid.UUID, targ
 def org_model_refusal(
     workspace_id: uuid.UUID, provider: str, model: str, *, selector: str, through_alias: bool
 ) -> ModelRefusal | None:
-    """Why the active organization key's allow-list turns ``model`` away, or ``None`` when it does not.
-
-    Reads the same list the catalog does (`cached_org_model_restriction`), so
-    the gate and the catalog cannot disagree about whether the model serves;
-    what it adds is the reason, which the list alone cannot carry. A model the
-    organization offers with its switch off is refused as not serving, so the
-    operator is sent to the switch rather than to a key's permissions. One no
-    key offers at all is not found, which is what a misspelled or never-listed
-    model is. A model the key serves that a workspace restriction excludes, and
-    the legacy case of a restriction on a key offering no rows, keep the
-    not-allowed refusal. ``selector`` is what the caller wrote (an alias, a
-    ``provider:model`` pair) and is what the detail names.
-
-    An undated name reaches here only where the catalog could not resolve it
-    to one serving dated build. Where every dated build of it is switched off
-    it is not serving, and otherwise the detail names the builds to choose from.
-    It names them only to a caller who wrote the model: ``through_alias`` says
-    the selector resolved through an alias, a policy or a catalog spelling,
-    whose target the detail keeps off the wire.
+    """An offered model with its switch off is not serving and one no key offers is not found; a
+    workspace restriction keeps the not-allowed refusal.
     """
     allowed = cached_org_model_restriction(workspace_id, provider)
     if allowed is None or model in allowed:

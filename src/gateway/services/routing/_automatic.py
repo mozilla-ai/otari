@@ -1,5 +1,3 @@
-"""Bounded, process-local feedback for automatic same-model provider selection."""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,8 +38,8 @@ _REFUSAL_TTL = 300.0
 _SLOW_FIRST_OUTPUT = 15.0
 # A model still missing once its refusal lapses is refused for longer, up to the last step.
 _MISSING_MODEL_STEPS = (3600.0, 3 * 3600.0, 12 * 3600.0)
-# How a provider's message says the model is not served on this credential. Request text a provider
-# echoes back could match too; the cost is one offering ranked last for a while, never one switched off.
+# Echoed request text could match too; the cost is one offering ranked last for a while, never one
+# switched off.
 _MISSING_MODEL = re.compile(
     r"model\b.{0,120}\b(does not exist|not found|not accessible)"
     r"|(do not|don't) have access to (the )?model|model not found",
@@ -70,7 +68,6 @@ _ACCOUNT_FIELDS = frozenset(
 
 
 def _credential_value(value: object) -> object:
-    """Normalize known credential identities; isolate unsupported objects with a nonce."""
     if isinstance(value, Credentials):
         return (
             value.service_account_email,
@@ -90,7 +87,6 @@ def _credential_value(value: object) -> object:
 
 
 def _credential_fields(kwargs: Mapping[str, object]) -> dict[str, object]:
-    """Stable authentication and account inputs, excluding SDK transport objects."""
     fields: dict[str, object] = {}
     for name, value in kwargs.items():
         if name == "client_args" and isinstance(value, Mapping):
@@ -101,7 +97,6 @@ def _credential_fields(kwargs: Mapping[str, object]) -> dict[str, object]:
 
 
 def preferred_region(settings: AutomaticRouting, headers: Mapping[str, str]) -> Region | None:
-    """Explicit preference, trusted edge country, then deployment default."""
     explicit = headers.get("otari-region", "").lower()
     if explicit in ("us", "eu"):
         return "us" if explicit == "us" else "eu"
@@ -124,20 +119,16 @@ class _Health:
 
 
 def _backoff(failures: int) -> float:
-    """Cooldown after ``failures`` consecutive failures: 15 seconds, doubling up to 10 minutes."""
     # Capped before exponentiation, so a long outage's count cannot overflow the float.
     return min(_COOLDOWN * 2.0 ** min(failures - 1, 6), _MAX_COOLDOWN)
 
 
 def _consecutive(failures: int, cooled_until: float, now: float) -> int:
-    """The failure count including this one, restarted when the last cooldown ended long ago."""
     return 1 if now - cooled_until > _MAX_COOLDOWN else failures + 1
 
 
 @dataclass
 class AutomaticSelection:
-    """Private request context shared with the dispatch observer."""
-
     router: AutomaticRouter
     affinity: str | None
     mode: str
@@ -149,39 +140,31 @@ class AutomaticSelection:
     origins: dict[str, Attempt] = field(default_factory=dict)
 
     def dispatched_as(self, planned: Attempt, dispatched: Attempt) -> None:
-        """Record outcomes of ``dispatched``, served on a credential resolved at dispatch, as ``planned``.
-
-        Ranking only sees the offering as planned, so health, cooldowns and session binding must be kept
-        under that identity for them to reach the next ranking.
+        """Ranking only sees the offering as planned, so health, cooldowns and session binding must
+        be kept under that identity.
         """
         self.origins[self.router.candidate_key(dispatched)] = planned
 
     def _ranked(self, attempt: Attempt) -> Attempt:
-        """The offering ``attempt`` was ranked as."""
         return self.origins.get(self.router.candidate_key(attempt), attempt)
 
     def forget(self, attempt: Attempt) -> None:
-        """Invalidate only a binding to the refused candidate, not a newer one."""
         self.forget_key(self.router.candidate_key(self._ranked(attempt)))
 
     def refuse(self, attempt: Attempt) -> None:
-        """Rank an offering that refused this caller after the others until the refusal expires."""
         self.forget(attempt)
         self.router.remember_refusal(self.scope, f"{attempt.instance}:{attempt.model}")
 
     def forget_key(self, key: str) -> None:
-        """Remove the session binding only if it still points to this credential fingerprint."""
         previous = self.router.affinities.get(self.affinity) if self.affinity else None
         if self.affinity and previous and previous[0] == key:
             self.router.unbind(self.affinity)
 
     def close(self) -> None:
-        """Release every outstanding observation without recording success or failure."""
         for observation in self.observations:
             observation.finish()
 
     def start(self, attempt: Attempt) -> AutomaticObservation:
-        """Track active load for the offering dispatched and return its observer."""
         attempt = self._ranked(attempt)
         selector = f"{attempt.instance}:{attempt.model}"
         key = self.router.candidate_key(attempt)
@@ -196,8 +179,6 @@ class AutomaticSelection:
 
 @dataclass
 class AutomaticObservation:
-    """One dispatched call; finish is idempotent on every terminal path."""
-
     selection: AutomaticSelection
     key: str
     account: str
@@ -205,15 +186,12 @@ class AutomaticObservation:
     health: _Health | None
     started: float
     first_at: float | None = None
-    # Whether the gateway's own work, such as running tools, came before the first output.
     first_waited_on_gateway: bool = False
     finished: bool = False
 
     def first_response(self, *, waited_on_gateway: bool = False) -> None:
-        """Record the first output time once for streaming latency feedback.
-
-        ``waited_on_gateway`` marks a first output that also waited on the gateway's own work, which
-        a slow start must not be blamed on the provider for.
+        """``waited_on_gateway`` marks a first output that waited on the gateway's own work, which a
+        slow start must not blame on the provider.
         """
         if self.first_at is None:
             self.first_at = self.selection.router.clock()
@@ -222,15 +200,8 @@ class AutomaticObservation:
     def finish(
         self, *, success: bool = False, unhealthy: bool = False, account: bool = False, missing: bool = False
     ) -> None:
-        """Release load once, then update health and session affinity for the reported outcome.
-
-        ``account`` marks a failure of the credential itself (exhausted quota or funds, a rejected key),
-        which cools every model served on it rather than this one alone. It applies only with ``unhealthy``,
-        so a gateway-side refusal that carries the same status never cools a shared credential.
-        A stream whose first output took longer than ``_SLOW_FIRST_OUTPUT`` succeeds for the caller and keeps its
-        session, which the provider now holds a prompt cache for, but sends new sessions elsewhere for a backoff.
-        ``missing`` marks a model the credential does not serve, which ranks last for the workspace for a while
-        (:meth:`AutomaticRouter.remember_missing`) instead of counting against the offering's health or credential.
+        """``account`` applies only with ``unhealthy``, so a gateway-side refusal carrying the same
+        status never cools a shared credential.
         """
         if self.finished:
             return
@@ -259,7 +230,6 @@ class AutomaticObservation:
                 else:
                     self.health.slowed = now + _backoff(self.health.failures)
             if success:
-                # Streaming measures first output; non-streaming measures completion.
                 elapsed = max(0.001, (self.first_at if self.first_at is not None else now) - self.started)
                 old = self.health.latency.get(self.selection.mode)
                 value = 0.8 * old[0] + 0.2 * elapsed if old and now - old[1] < _TTL else elapsed
@@ -282,36 +252,26 @@ class AutomaticObservation:
 
 
 class AutomaticRouter:
-    """Ranks eligible offerings without changing credential or budget authority.
-
-    No prompts or credentials are retained. State is per gateway worker and
-    observations expire; admission remains the authoritative capacity check.
-    """
+    """No prompts or credentials are retained; state is per gateway worker and observations expire."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        """Initialize private feedback state with an injectable monotonic clock."""
         self.clock = clock
         self._salt = secrets.token_bytes(32)
         self.health: OrderedDict[str, _Health] = OrderedDict()
         self.affinities: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
         self._tenant_affinities: dict[str, OrderedDict[str, None]] = {}
-        # Credential-wide cooldowns as (until, consecutive failures), and per-caller refusals as expiry times.
         self.accounts: OrderedDict[str, tuple[float, int]] = OrderedDict()
         self.refusals: OrderedDict[str, float] = OrderedDict()
-        # Models a credential does not serve, as (until, step reached).
         self.missing: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
     def _digest(self, value: object) -> str:
-        """Create a private process-local fingerprint without retaining its input."""
         payload = json.dumps(value, sort_keys=True).encode()
         # Keyed, process-local fingerprints are never persisted as password verifiers.
         # codeql[py/weak-sensitive-data-hashing]
         return hmac.new(self._salt, payload, hashlib.sha256).hexdigest()
 
     def bind(self, affinity: str, tenant: str, key: str, now: float, ttl: float) -> None:
-        """Bind a session to a credential, never evicting another tenant's live binding.
-
-        A full table gives up an expired binding first, then the tenant's own oldest; with
+        """A full table gives up an expired binding first, then the tenant's own oldest; with
         neither, the session goes unbound.
         """
         self.unbind(affinity)
@@ -331,7 +291,6 @@ class AutomaticRouter:
         self._tenant_affinities.setdefault(tenant, OrderedDict())[affinity] = None
 
     def unbind(self, affinity: str) -> None:
-        """Drop a session binding, if any."""
         previous = self.affinities.pop(affinity, None)
         if previous is None:
             return
@@ -342,22 +301,18 @@ class AutomaticRouter:
                 del self._tenant_affinities[previous[2]]
 
     def candidate_key(self, attempt: Attempt) -> str:
-        """Identify the actual credential, including one resolved at dispatch."""
         return self._digest(
             (attempt.instance, attempt.provider.value, attempt.model, _credential_fields(attempt.kwargs))
         )
 
     @staticmethod
     def is_account_failure(exc: BaseException) -> bool:
-        """Whether the credential itself failed, not one model: exhausted quota or funds (402), or a refused key."""
         return upstream_exception_shape(exc)[1] == 402 or is_provider_credential_rejection(exc)
 
     @staticmethod
     def is_missing_model(exc: BaseException) -> bool:
-        """Whether the provider does not serve the model on this credential: a 404, or a 400 or 403 saying so.
-
-        A 404 counts unless it names something the request referenced and not the model.
-        A status the gateway raised itself is never the provider's.
+        """A 404 counts unless it names something the request referenced; a status the gateway
+        raised itself is never the provider's.
         """
         if isinstance(exc, HTTPException):
             return False
@@ -372,15 +327,12 @@ class AutomaticRouter:
         return re.search(r"\bmodel", message, re.IGNORECASE) is not None or not _REQUEST_RESOURCE.search(message)
 
     def account_key(self, attempt: Attempt, tenant: str = "") -> str:
-        """Identify the credential an attempt is sent on, whatever model it names, for one ``tenant``.
-
-        Dispatch may resolve a different credential per organization behind the same planned fields,
-        so a credential's failure is kept to the tenant that saw it rather than shared by everyone.
+        """A credential's failure is kept to the tenant that saw it, since dispatch may resolve a
+        different credential per organization.
         """
         return self._digest((attempt.instance, attempt.provider.value, _credential_fields(attempt.kwargs), tenant))
 
     def cool_account(self, key: str, now: float) -> None:
-        """Cool every model on a failing credential, backing off further while it keeps failing."""
         previous = self.accounts.pop(key, None)
         failures = _consecutive(previous[1], previous[0], now) if previous else 1
         self.accounts[key] = (now + _backoff(failures), failures)
@@ -388,7 +340,6 @@ class AutomaticRouter:
             self.accounts.popitem(last=False)
 
     def remember_refusal(self, scope: str, selector: str) -> None:
-        """Record that ``selector`` refused callers in ``scope``, such as hosted access their tenant lacks."""
         key = self._digest((scope, selector))
         self.refusals.pop(key, None)
         self.refusals[key] = self.clock() + _REFUSAL_TTL
@@ -396,10 +347,8 @@ class AutomaticRouter:
             self.refusals.popitem(last=False)
 
     def remember_missing(self, tenant: str, mode: str, candidate: str) -> None:
-        """Record that the offering ``candidate`` identifies, on its credential, does not serve ``tenant`` in ``mode``.
-
-        Refused for an hour, then three, then twelve while it is still missing each time a refusal lapses.
-        A failure during a refusal restarts it at the same length; one long after it lapsed starts over.
+        """Refused for an hour, then three, then twelve while still missing each time a refusal
+        lapses; a failure during one restarts it at the same length.
         """
         key = self._digest(("missing", tenant, mode, candidate))
         now = self.clock()
@@ -412,7 +361,6 @@ class AutomaticRouter:
             self.missing.popitem(last=False)
 
     def _health(self, key: str) -> _Health | None:
-        """Get tracked health, evicting an idle entry when full; never evict active calls."""
         if key in self.health:
             self.health.move_to_end(key)
             return self.health[key]
@@ -427,7 +375,6 @@ class AutomaticRouter:
 
     @staticmethod
     def accepts(plan: CompiledPlan, model: str, settings: AutomaticRouting) -> bool:
-        """Whether this plan opts into automatic, unpinned catalog selection."""
         return (
             plan.selection_reason == "catalog"
             and settings.enabled
@@ -449,12 +396,8 @@ class AutomaticRouter:
         limit: int = 5,
         tenant: str = "",
     ) -> CompiledPlan:
-        """Order by price availability, health, own key, region and cost/load/latency, preserving eligible affinity.
-
-        ``own`` holds the selectors the caller's organization serves on its own provider keys. A priced,
-        healthy own key leads every other offering, so the organization's key is used before one the
-        deployment pays for; the other signals order the offerings within each tier.
-        ``organization`` owns the session binding for its share of the table.
+        """A priced, healthy own key leads every other offering, so the organization's key is used
+        before one the deployment pays for.
         """
         from gateway.services.routing.compiler import DroppedCandidate
 
@@ -487,9 +430,8 @@ class AutomaticRouter:
         neutral = median(latencies.values()) if latencies else 1.0
 
         def group(attempt: Attempt) -> tuple[bool, bool, bool, bool, int]:
-            """Partition by a known refusal, missing price, cooldown, ownership and region mismatch.
-
-            A refusal comes first: an unpriced offering may still serve, one that refused this caller will not.
+            """A refusal comes first: an unpriced offering may still serve, one that refused this
+            caller will not.
             """
             selector = f"{attempt.instance}:{attempt.model}"
             hint = settings.offerings.get(selector, settings.offerings.get(attempt.instance, AutomaticOffering()))
@@ -504,7 +446,6 @@ class AutomaticRouter:
                 floors[bucket] = min(floors.get(bucket, cost), cost)
 
         def score(attempt: Attempt) -> tuple[bool, bool, bool, bool, int, float, int]:
-            """Score cost and load within a health/region group, breaking ties by catalog order."""
             selector = f"{attempt.instance}:{attempt.model}"
             hint = settings.offerings.get(selector, settings.offerings.get(attempt.instance, AutomaticOffering()))
             health = self.health.get(keys[selector])
@@ -540,7 +481,6 @@ class AutomaticRouter:
         ordered = ranked[:limit]
 
         def left_out(attempt: Attempt) -> DroppedCandidate:
-            """Why ``attempt`` did not make the cap; a cooling one says so rather than reading as outranked."""
             selector = f"{attempt.instance}:{attempt.model}"
             if selector in cooling:
                 return DroppedCandidate(selector, "cooling", "cooling down after a slow or failed response")

@@ -1,5 +1,3 @@
-"""`otari import`: bring in usage that Otari did not proxy."""
-
 from pathlib import Path
 
 import click
@@ -15,20 +13,16 @@ from otari_agent.claude_code_import import (
 )
 from otari_agent.claude_code_paths import claude_transcripts_dir
 
-# Mirrors gateway.core.config.API_ROOT. A literal rather than an import: this
-# command talks to a gateway over HTTP that may be a different build.
-# tests/unit/test_claude_code_import.py pins the two equal.
+# Mirrors gateway.core.config.API_ROOT as a literal since the gateway may be a different build;
+# tests/unit/test_claude_code_import.py pins them equal.
 API_ROOT = "/api/v1"
 
-# The per-request cap of POST /api/v1/usage/external-events. It lives in the
-# distribution both sides depend on, and the gateway's external_usage_service
-# imports it from here, so the CLI's --batch-size check and the endpoint's own
-# validation cannot drift apart.
+# The per-request cap of POST /api/v1/usage/external-events, imported by the gateway so the CLI's
+# check and the endpoint's validation cannot drift.
 MAX_EVENTS_PER_BATCH = 1000
 
 
 def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
-    """Event counts per project name, for the projects a dry run lists."""
     prefix = f"{host}:"
     counts: dict[str, int] = {}
     for event in events:
@@ -38,12 +32,8 @@ def _events_by_label(events: list[UsageEvent], host: str) -> dict[str, int]:
 
 
 def _report_unreadable_excluded(result: ScanResult) -> None:
-    """Say why a run stops, naming every excluded transcript or directory it could not read.
-
-    Written out rather than counted, because the fix is per path: the reader has to
-    know which transcript to make readable. The response ids such a file carried are
-    unknown, so a kept project's copy of one cannot be told from new usage. A directory
-    that could not be listed hides every transcript under it, which is the same hole.
+    """Written out per path because the fix is per path; a directory that could not be listed hides
+    every transcript under it.
     """
     paths = "\n".join(f"  {path}" for path in result.unreadable_excluded)
     click.echo(
@@ -175,9 +165,8 @@ def import_claude_code(
     prefix = label_prefix or socket.gethostname().split(".")[0]
     excluded_by_option = {project: project_label(project, prefix) for project in exclude_projects}
     excluded_labels = frozenset(excluded_by_option.values())
-    # Resolved before the scan so an excluded project's transcripts are read for their
-    # response ids even when --since would skip them: a reply the excluded project
-    # carried is already recorded, so the kept project's copy must not be sent.
+    # Resolved before the scan so an excluded project's transcripts are read for response ids even
+    # when --since skips them.
     result = scan_transcripts(projects_dir, label_prefix=prefix, since=cutoff, provenance_labels=excluded_labels)
     refusal_pending = bool(result.unreadable_excluded)
     if refusal_pending:
@@ -185,8 +174,8 @@ def import_claude_code(
         if not dry_run:
             raise SystemExit(1)
     if result.unparsable_lines:
-        # Reported before the empty check: a truncated transcript is exactly the
-        # case that finds nothing to import, and silence there reads as "no usage".
+        # Reported before the empty check: a truncated transcript finds nothing to import, and
+        # silence there reads as no usage.
         click.echo(
             f"Warning: {result.unparsable_lines} line(s) could not be decoded and were skipped. "
             "Any usage they carried was not imported."
@@ -198,8 +187,8 @@ def import_claude_code(
         )
     seen_labels = result.project_labels
     for project, label in excluded_by_option.items():
-        # An unreadable transcript in the project is the reason its label can be
-        # missing, and that refusal is the message to act on rather than this one.
+        # An unreadable transcript can be why the label is missing, and that refusal is the message
+        # to act on.
         if label not in seen_labels and not refusal_pending:
             click.echo(
                 f"Warning: --exclude-project {project!r} matched no project. Use a name exactly as --dry-run prints it."
@@ -257,10 +246,8 @@ def import_claude_code(
 
     endpoint = f"{url.rstrip('/')}{API_ROOT}/usage/external-events"
     headers = {"Authorization": f"Bearer {api_key}"}
-    # The first event is posted alone, so a mistake that will reject every event
-    # (an unknown --user-id, a key that is not budget-exempt) costs one request and
-    # one error line instead of the whole history and a truncated list of identical
-    # rejections. The rest follow in full batches.
+    # The first event is posted alone so a mistake that rejects every event (unknown --user-id, non-
+    # budget-exempt key) costs one request.
     batches = [result.events[:1]]
     batches += [result.events[start : start + batch_size] for start in range(1, len(result.events), batch_size)]
 
@@ -283,8 +270,7 @@ def import_claude_code(
                 rejected += len(batch)
                 break
             if response.status_code >= 400:
-                # The whole batch failed validation or auth. Show what the server
-                # said rather than a count, because the reason is the fix.
+                # Show what the server said rather than a count, because the reason is the fix.
                 click.echo(
                     f"Batch {position + 1} of {len(batches)} was refused "
                     f"({response.status_code}): {response.text[:500]}"

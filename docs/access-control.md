@@ -20,8 +20,9 @@ shows how those pieces fit together. Each one has its own page with the steps.
 ## How they relate
 
 - **People** belong to an organization and to some of its workspaces, with one
-  of four [roles](workspaces.md#roles) in each. A person signs in as an
-  identity, and their spend is recorded against the user behind it.
+  of four [roles](workspaces.md#roles) in each. Organization owners and admins
+  are members of every workspace. A person signs in as an identity, and their
+  spend is recorded against the user behind it.
 - **Applications** never sign in. They send an API key, which ties each request
   to one workspace and one user.
 - **The workspace** decides which provider keys, aliases, routing policies and
@@ -53,7 +54,7 @@ deployment.
   key's spend from its create and edit forms, and the Budget column shows each
   key's spend against its limit. Where the deployment enables it, a key's actions
   menu offers **Workload identity…**; see
-  [Rules on a member's own key](workload-identity.md#rules-on-a-members-own-key).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 - **Activity, Traces and Routing** show an operator their active organization
   only. What Activity shows each role is in
   [Activity](review-usage-and-requests.md#activity).

@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from any_llm import LLMProvider
@@ -113,6 +113,9 @@ class _StubFiles:
         self.removed: list[str] = []
         self.discarded: list[str] = []
 
+    async def owner_exists(self, user_id: str) -> bool:
+        return True
+
     async def workspace_usage(self, workspace_id: uuid.UUID, *, excluding_purpose: str) -> tuple[int, int]:
         assert excluding_purpose == "code_execution_output"
         self.usage_reads.append(workspace_id)
@@ -177,6 +180,7 @@ def _service(
         FileBackends(storage=cast(FileStoragePort, store), provider_files=cast(ProviderFilePort, None)),
         GatewayConfig(**config),
         _default_workspace,
+        Mock(files_gone=AsyncMock()),
     )
 
 

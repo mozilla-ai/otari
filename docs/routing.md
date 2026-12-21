@@ -460,7 +460,7 @@ totals; the final row represents the caller-visible request.
 
 Each row also records why the plan looked the way it did, in `routing_plan`: the
 candidates left out before dispatch, each with a reason (`not_allowed`,
-`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
+`unresolvable`, `country_not_supported`, `ip_consent_required`, `duplicate`, `over_cap`, `cooling`) and a sentence
 for an operator, and the router's own words when it was asked and declined. A
 candidate left out never became an attempt, so no row exists for it, which makes
 this the only record that a policy compiled down for that caller. The reasons
@@ -512,6 +512,10 @@ describe gets them as asked. `response_format`, a response's `text.format` and
 a message's `output_config.format` are never left off; check each candidate's
 `supported_parameters` on `GET /api/v1/models` when building a policy that
 sends them.
+
+When a LiteLLM proxy rejects only `reasoning_effort` for Together AI before
+a chat completion starts, Otari retries that candidate once without the
+setting. The model then uses its default reasoning behavior.
 
 ## Failure behavior
 

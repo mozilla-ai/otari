@@ -1,19 +1,4 @@
-"""What settlement charged for each web search a trace shows, read beside the token-cost estimate, never in it.
-
-A figure is display only: it is never added to a span, turn or session total.
-A node shows its line's per-search rate only where that rate is what the one
-search cost:
-
-- the line priced every call at one rate, none at a reported cost
-  (``rate_priced``), and its provider bills each search (``per == "search"``);
-- the line charged something, so an unpriced or free line shows nothing rather
-  than a zero;
-- the node is a call the provider bills: it succeeded, and for a provider-run
-  search the provider is one whose every observed call is a billed search.
-
-The model request a line settled on lists the line's units and cost, so a
-charge no node can carry, or units the nodes do not add up to, stays visible.
-"""
+"""A figure is display only: it is never added to a span, turn or session total."""
 
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
@@ -24,9 +9,8 @@ from gateway.types.tool_charges import PROVIDER_WEB_SEARCH_TOOL, provider_web_se
 from gateway.types.trace_views import SearchCharge
 from gateway.types.traces import SearchChargeLine, SpanRecord
 
-# Providers whose every successful search observation is one search they bill.
-# OpenAI is not: a web_search_call may only open or search a page, which is not
-# billed, and its spans do not record which it did.
+# OpenAI is not billed per observation: a web_search_call may only open or search a page, which is
+# not billed.
 _BILLED_PER_OBSERVATION = frozenset({"anthropic"})
 
 
@@ -37,7 +21,6 @@ def _per_search_rate(line: SearchChargeLine) -> Decimal | None:
 
 
 def _charge(lines: Sequence[SearchChargeLine], label_key: str) -> SearchCharge | None:
-    """The per-search charge of the one matching line, or None where there is not exactly one."""
     matching = [line for line in lines if charge_label_key(line.label) == label_key]
     if len(matching) != 1:
         return None
@@ -48,16 +31,11 @@ def _charge(lines: Sequence[SearchChargeLine], label_key: str) -> SearchCharge |
 def search_charges(
     spans: Sequence[SpanRecord], lines: Mapping[str, tuple[SearchChargeLine, ...]]
 ) -> tuple[dict[str, SearchCharge], dict[str, tuple[SearchChargeLine, ...]]]:
-    """Each search node's charge, and each model request's charged search lines, by span id.
-
-    ``lines`` holds the web search lines of each settled usage row, by the id of
-    the model request span that row recorded.
-    """
     attempts = {span.span_id: span for span in spans if span.kind == "llm" and span.origin == "gateway"}
     shown = {
         span_id: charged
         for span_id, found in lines.items()
-        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0))
+        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0 or line.per == "session"))
     }
     # A request's gateway-run tools settle on one of its rows, whichever attempt ran them.
     by_request: dict[str, list[SearchChargeLine]] = {}

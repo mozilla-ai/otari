@@ -13,7 +13,7 @@ from gateway.models.identity import (
     BlockedEmail,
     MailedLinkStatus,
 )
-from gateway.models.tenancy import AVATAR_FACE_COUNT, OrganizationDomainRole
+from gateway.models.tenancy import AVATAR_FACE_COUNT, IP_CONSENT_FIELD_DESCRIPTION, OrganizationDomainRole
 from gateway.schemas.identity.oauth_apps import (
     AppKeyExpiration,
     AppKeyLimit,
@@ -144,6 +144,19 @@ class BlockedEmailCreatedPublic(BlockedEmailPublic):
             "How many existing accounts the entry matches. Their dashboard sessions were ended, and their API keys "
             "are refused while the entry stands."
         )
+    )
+
+
+class UpdateIpConsentRequest(BaseModel):
+    """The caller's consent to the deployment storing their IP address, given or withdrawn."""
+
+    model_config = {"json_schema_extra": {"example": {"consent": True}}}
+
+    consent: bool = Field(
+        description=(
+            "True stores the IP address and country of this request as the caller's consent, replacing "
+            "any stored before. False withdraws the consent and erases the stored address and country."
+        ),
     )
 
 
@@ -370,6 +383,7 @@ class SsoCallbackRequest(BaseModel):
             "claimed yet; ignored otherwise."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
     iss: str | None = Field(
         default=None,
         max_length=_MAX_SSO_ISS_LENGTH,

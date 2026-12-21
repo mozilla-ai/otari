@@ -2,6 +2,7 @@
 package, so a name from that ring breaks imports.
 """
 
+from gateway.services.tenancy.authorization import VisibleWorkspaces, resolve_visible_workspace_scope
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_domain_service import (
     DomainAutoJoinListener,
@@ -9,7 +10,6 @@ from gateway.services.tenancy.organization_domain_service import (
     VerifiedDomainLookup,
 )
 from gateway.services.tenancy.organization_service import (
-    InvitationClaimSettings,
     OrganizationService,
     sso_blocks_membership,
     sso_would_block_membership,
@@ -19,31 +19,36 @@ from gateway.services.tenancy.provisioning_service import ensure_bootstrap_ident
 from gateway.services.tenancy.user_service import (
     describe_caller,
     forget_unproven_access,
+    providers_closed_for_ip_consent,
     report_new_account,
     report_sign_in,
     unverified_identity_is_claimable,
     update_avatar_face,
     update_full_name,
+    update_ip_consent,
 )
 from gateway.services.tenancy.workspace_service import WorkspaceService
 
 __all__ = [
     "DomainAutoJoinListener",
-    "InvitationClaimSettings",
     "OrgProviderKeyService",
     "OrganizationDomainService",
     "OrganizationService",
     "VerifiedDomainLookup",
+    "VisibleWorkspaces",
     "WorkspaceService",
     "describe_caller",
     "ensure_bootstrap_identity",
     "forget_unproven_access",
+    "providers_closed_for_ip_consent",
     "render_password_reset_email",
     "report_new_account",
     "report_sign_in",
+    "resolve_visible_workspace_scope",
     "sso_blocks_membership",
     "sso_would_block_membership",
     "unverified_identity_is_claimable",
     "update_avatar_face",
     "update_full_name",
+    "update_ip_consent",
 ]

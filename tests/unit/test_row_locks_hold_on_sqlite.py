@@ -92,6 +92,14 @@ SESSION_BOUNDARIES = frozenset({"begin", "begin_nested", "close", "commit", "rol
 # Each entry says why the lock holds nothing on SQLite and what therefore decides from a read
 # no hold covers. A bare list cannot be ranked, so it cannot say which entry matters most.
 HOLDS_NOTHING_ON_SQLITE = {
+    "core/change_audit.py::_bulk": (
+        "Locks on PostgreSQL alone inside a synchronous SQLAlchemy hook before the bulk write runs, so on SQLite "
+        "the pre-read is not covered by a write lock."
+    ),
+    "core/change_audit.py::_snapshot_before_flush": (
+        "Locks on PostgreSQL alone inside a synchronous SQLAlchemy before_flush hook, so on SQLite the pre-read is "
+        "not covered by a write lock."
+    ),
     "repositories/api_keys/api_key_repository.py::ApiKeyRepository.reload_locked": (
         "Re-reads the key and hands the hold to a caller that writes it. Asks for the lock by keyword on "
         "refresh, so a scan for the method call alone misses it."
@@ -127,6 +135,11 @@ HOLDS_NOTHING_ON_SQLITE = {
         "rather than trusting the ids, which is what keeps it correct without the hold."
     ),
     "repositories/organizations/organization_invitation_repository.py"
+    "::OrganizationInvitationRepository.lock_live_addressed_to": (
+        "Reads whether an invitation to the address can still be accepted and hands the hold to a caller "
+        "that claims an account on the answer, so on SQLite a cancellation can commit between the two."
+    ),
+    "repositories/organizations/organization_invitation_repository.py"
     "::OrganizationInvitationRepository.get_by_token_hash": (
         "Reads the invitation as committed and hands the hold to a caller that accepts or deletes it."
     ),
@@ -135,9 +148,6 @@ HOLDS_NOTHING_ON_SQLITE = {
     ),
     "repositories/routing/subagent_decision_repository.py::SubagentDecisionRepository.get_for_caller": (
         "Reads one decision for its caller, which is the module that writes it."
-    ),
-    "repositories/tenancy/invitation_repository.py::InvitationRepository.lock_live_pending_for_user": (
-        "Reads whether a live invitation exists and leaves the membership write to its caller."
     ),
     "repositories/tenancy/organization_guardrail_definition_repository.py"
     "::OrganizationGuardrailDefinitionRepository.get_in_organization": (

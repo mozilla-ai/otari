@@ -192,6 +192,20 @@ export const DirtyGuard: Story = {
 }
 
 /**
+ * `isCloseBlocked`: something started from the body is still on its way, and
+ * its answer needs the dialog open. Close, Cancel and the submit wait, and so
+ * does Discard if the guard is showing.
+ */
+export const CloseBlocked: Story = {
+  args: { isCloseBlocked: true },
+  render: (args) => (
+    <FormDialog {...args}>
+      <KeyFields />
+    </FormDialog>
+  ),
+}
+
+/**
  * The success step is not a prop. The caller swaps the children and the submit
  * label once the mutation resolves; the frame stays mounted, so the secret
  * appears where the form was rather than in a second surface.

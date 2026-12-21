@@ -1,5 +1,3 @@
-"""Delete traces once their retention has passed."""
-
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -17,11 +15,6 @@ async def run_trace_retention(
     max_age_days: int,
     interval: float,
 ) -> None:
-    """Expire traces idle longer than ``retention_days`` or older than ``max_age_days``, once per ``interval``.
-
-    The ids of erased users go too, once they can no longer be needed. Each step runs on its
-    own, so one that keeps failing never holds back the others.
-    """
 
     async def traces(service: TraceService) -> int:
         now = datetime.now(UTC)

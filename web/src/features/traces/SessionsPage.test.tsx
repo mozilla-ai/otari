@@ -33,6 +33,7 @@ function gateCheck(gateId: string) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  window.localStorage.clear()
 })
 
 // Answers one route with a 500 and leaves every other read to `mockApi`. The
@@ -311,6 +312,7 @@ describe("SessionsPage", () => {
     })
     mockApi({
       members: [theo],
+      callerId: "someone-else",
       traces: [
         traceSummary({ trace_id: "t-theo", user_id: "theo" }),
         traceSummary({ trace_id: "t-svc", user_id: "svc-nightly-export" }),
@@ -1706,6 +1708,84 @@ describe("SessionsPage", () => {
     expect(listReads(calls)[0].toString()).toMatch(
       /sort=last_activity&order=desc/,
     )
+  })
+
+  it("shows each session's span count and sorts by it from the header label", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi({
+      traces: [traceSummary({ span_count: 1234 })],
+    })
+
+    renderPage(<SessionsPage />, "/traces?page=2")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+    const headers = within(sessions)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent)
+    const spansAt = headers.indexOf("Spans, Recorded spans in this session.")
+    expect(spansAt).toBe(headers.indexOf("Tokens") + 1)
+    expect(headers.indexOf("Total cost")).toBe(spansAt + 1)
+    expect(await within(sessions).findByText("1,234")).toBeInTheDocument()
+
+    const spans = within(sessions).getByRole("columnheader", {
+      name: "Spans, Recorded spans in this session.",
+    })
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
+    // The label is the tooltip's trigger; pressing it still sorts the column.
+    await user.click(within(spans).getByText("Spans"))
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.toString()).toMatch(
+        /skip=0.*sort=spans&order=desc/,
+      ),
+    )
+    expect(spans).toHaveAttribute("aria-sort", "descending")
+
+    await user.click(within(spans).getByText("Spans"))
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.get("order")).toBe("asc"),
+    )
+    expect(spans).toHaveAttribute("aria-sort", "ascending")
+  })
+
+  it("describes the span count header on keyboard focus and sorts from the keyboard", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi({ traces: [traceSummary()] })
+
+    renderPage(<SessionsPage />, "/traces")
+    const spans = await screen.findByRole("columnheader", { name: /^Spans/ })
+    // A key press first, so react-aria counts the focus as keyboard focus.
+    await user.keyboard("{Escape}")
+    act(() => spans.focus())
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Recorded spans in this session.",
+    )
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    expect(spans).toHaveFocus()
+
+    await user.keyboard("{ArrowLeft}{ArrowRight}")
+    expect(spans).toHaveFocus()
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Recorded spans in this session.",
+    )
+    await user.keyboard("{Enter}")
+
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.toString()).toMatch(
+        /sort=spans&order=desc/,
+      ),
+    )
+  })
+
+  it("reads a span count sort a link names", async () => {
+    const { calls } = mockApi({ traces: [traceSummary()] })
+
+    renderPage(<SessionsPage />, "/traces?sort=spans&order=asc")
+
+    await vi.waitFor(() => expect(listReads(calls).length).toBeGreaterThan(0))
+    expect(listReads(calls)[0].toString()).toMatch(/sort=spans&order=asc/)
+    expect(
+      await screen.findByRole("columnheader", { name: /^Spans/ }),
+    ).toHaveAttribute("aria-sort", "ascending")
   })
 
   it("marks a session with a request served in a TEE", async () => {

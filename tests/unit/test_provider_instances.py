@@ -473,6 +473,11 @@ def test_normalize_pricing_key_instance() -> None:
     assert normalize_pricing_key(config, "home_lab:deepseek") == "home_lab:deepseek"
 
 
+def test_normalize_pricing_key_hosted_slash_to_colon(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider_kwargs, "_hosted_names", lambda name: "openai" if name == "openai-eu" else None)
+    assert normalize_pricing_key(GatewayConfig(), "openai-eu/gpt-4o") == "openai-eu:gpt-4o"
+
+
 def test_normalize_pricing_key_provider_slash_to_colon() -> None:
     assert normalize_pricing_key(GatewayConfig(), "openai/gpt-4o") == "openai:gpt-4o"
 

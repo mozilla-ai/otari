@@ -41,13 +41,14 @@ from gateway.api.deps import (
     get_membership_listener,
     set_config,
 )
-from gateway.api.error_body import BodyHTTPException
+from gateway.api.error_body import BodyHTTPException, is_openai_error_route, openai_error
 from gateway.api.main import register_routers, run_job_settlement_sweeper, run_vector_store_ingestion
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
 from gateway.container import Container, build_container
 from gateway.context_propagation import TraceContextPropagationMiddleware
+from gateway.core.change_audit import ChangeActorMiddleware
 from gateway.core.config import (
     API_KEY_HEADER,
     API_ROOT,
@@ -58,6 +59,7 @@ from gateway.core.config import (
     REPORT_UNAVAILABLE_FILES_HEADER,
     SPONSORED_HEADER,
     TAGS_HEADER,
+    TRACE_CONTENT_HEADER,
     UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
@@ -726,6 +728,7 @@ _CORS_ALLOW_HEADERS = (
     TAGS_HEADER,
     CONVERSATION_HEADER,
     REPORT_UNAVAILABLE_FILES_HEADER,
+    TRACE_CONTENT_HEADER,
     "Otari-Region",
     *_SDK_CORS_HEADERS,
 )
@@ -1299,6 +1302,11 @@ async def _http_exception_handler(request: Request, exc: Exception) -> Response:
     if isinstance(exc, BodyHTTPException):
         body = exc.body if code is None else {**exc.body, "code": code, **body_fields_of(exc)}
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if is_openai_error_route(request):
+        fields = body_fields_of(exc)
+        body = {"detail": exc.detail, **({} if code is None else {"code": code}), **fields}
+        body["error"] = openai_error(exc.status_code, exc.detail, code, fields)
+        return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
     if code is None:
         return with_request_id(request, await http_exception_handler(request, exc))
     return with_request_id(
@@ -1525,6 +1533,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
             return ROOT_TUTORIAL_HTML
 
     # Middleware stack is registered in reverse order (last-added runs first)
+    app.add_middleware(ChangeActorMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     if config.accept_incoming_trace_context:
         app.add_middleware(TraceContextPropagationMiddleware)

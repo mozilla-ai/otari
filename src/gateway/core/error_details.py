@@ -1,20 +1,8 @@
-"""Fixed wordings Otari writes itself for a refusal, as against a message it relays."""
-
 from enum import StrEnum
 
 
 class ProviderDetail(StrEnum):
-    """Fixed wordings Otari writes itself for a provider failure.
-
-    These are client-visible API contract values, so a change to one needs a
-    deprecation plan. Some are the whole answer, for a failure that is the
-    deployment's own and carries no remedy the caller could apply. The rest stand
-    in for a message the provider did not send on a refusal the caller could act
-    on, which the provider otherwise words itself, redacted and length-capped.
-
-    NOTE: This is not the whole inventory. Otari writes other fixed wordings at
-    their point of use, and builds the ones that name a parameter or a status.
-    """
+    """These are client-visible API contract values, so a change to one needs a deprecation plan."""
 
     ACCOUNT_QUOTA = (
         "The upstream provider account is over one of its service quotas. "

@@ -46,7 +46,8 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     risk: "Can queue spend that runs after the key is revoked",
   },
   "vector-stores:read": {
-    label: "List vector stores and their files",
+    label:
+      "List and search vector stores and their files (searching also needs files:read and inference:run)",
     group: "vectorStores",
   },
   "vector-stores:write": {

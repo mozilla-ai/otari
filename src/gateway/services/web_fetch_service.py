@@ -1,5 +1,3 @@
-"""Shared bounded retrieval and extraction for gateway web tools."""
-
 from __future__ import annotations
 
 import codecs
@@ -58,17 +56,13 @@ _GENERIC_MIME_TYPES = frozenset({"", "application/octet-stream", "binary/octet-s
 tracer = trace.get_tracer(__name__)
 
 
-class WebFetchError(RuntimeError):
-    """A retrieval failed without exposing destination or parser details."""
+class WebFetchError(RuntimeError): ...
 
 
-class UnsupportedContentTypeError(WebFetchError):
-    """The response body is not one of the supported textual formats."""
+class UnsupportedContentTypeError(WebFetchError): ...
 
 
 class WebFetchHTTPStatusError(WebFetchError):
-    """The destination returned a non-success HTTP response."""
-
     def __init__(self, status_code: int) -> None:
         super().__init__("destination returned a non-success status")
         self.status_code = status_code
@@ -76,8 +70,6 @@ class WebFetchHTTPStatusError(WebFetchError):
 
 @dataclass(frozen=True, slots=True)
 class WebFetchResult:
-    """Bounded extracted content and privacy-safe retrieval metadata."""
-
     text: str
     content_type: str
     content_kind: ContentKind
@@ -103,7 +95,6 @@ def _sniff_content_kind(content: bytes) -> ContentKind | None:
 
 
 def classify_content(response: httpx.Response, content: bytes) -> tuple[ContentKind, str]:
-    """Classify a bounded response without treating arbitrary binary as text."""
     mime_type = _normalized_content_type(response)
     sniffed = _sniff_content_kind(content)
     if sniffed == "pdf":
@@ -135,8 +126,6 @@ def _decode_text(response: httpx.Response, content: bytes) -> str:
 
 
 class WebFetchService:
-    """Retrieve one URL through a policy-enforcing client and return bounded text."""
-
     def __init__(
         self,
         client: httpx.AsyncClient,
@@ -155,7 +144,6 @@ class WebFetchService:
         policy: DomainPolicy | None = None,
         allow_private: bool = False,
     ) -> WebFetchResult:
-        """Retrieve, classify, and extract one URL under fixed network bounds."""
         deadline = NetworkDeadline()
         with tracer.start_as_current_span(
             "web_retrieval",

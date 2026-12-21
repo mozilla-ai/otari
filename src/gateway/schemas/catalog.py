@@ -246,7 +246,7 @@ class ModelMetadataOverridePublic(ModelMetadataOverrideRequest):
 
 
 class CatalogProviderSummary(BaseModel):
-    """One provider instance offering at least one model the caller may see."""
+    """One provider instance and its count of models visible to the caller."""
 
     name: str = Field(description="The instance name a selector starts with, such as `fireworks` or `openai-eu`.")
     provider: str = Field(description="The any-llm implementation behind the instance.")

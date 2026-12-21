@@ -24,6 +24,7 @@ import type {
   SignupRequest,
   SignupResponse,
   UpdateAvatarRequest,
+  UpdateIpConsentRequest,
   UpdateProfileRequest,
   VerifyEmailRequest,
   VerifyEmailResponse,
@@ -207,6 +208,25 @@ export function useUpdateAvatar() {
       queryClient.setQueryData([ORGANIZATIONS, "context"], previous?.context)
       queryClient.setQueryData([PROFILE], previous?.profile)
     },
+    onSuccess: (caller) => seatCaller(queryClient, caller),
+  })
+}
+
+/**
+ * Give or withdraw the signed-in identity's consent to the deployment storing
+ * its IP address (`PUT /v1/auth/profile/ip-consent`).
+ *
+ * Not optimistic, unlike the avatar: the answer carries the time the gateway
+ * recorded, and the box should not read as agreed before the gateway agrees.
+ */
+export function useUpdateIpConsent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (consent: UpdateIpConsentRequest["consent"]) =>
+      apiFetch<CallerIdentity>("/auth/profile/ip-consent", {
+        method: "PUT",
+        body: JSON.stringify({ consent } satisfies UpdateIpConsentRequest),
+      }),
     onSuccess: (caller) => seatCaller(queryClient, caller),
   })
 }

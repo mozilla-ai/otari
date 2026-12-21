@@ -15,6 +15,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
+    AccountRecoveredMeanwhileError,
     CurrentPasswordIncorrectError,
     DisposableEmailAddressError,
     EmailAlreadyInUseError,
@@ -30,6 +31,7 @@ from gateway.exceptions.identity_exceptions import (
     VerificationPasswordIncorrectError,
     VerificationTokenInvalidError,
 )
+from gateway.models.api_keys import APIKey
 from gateway.models.identity import AddressAuthority
 from gateway.models.tenancy import CallerIdentityPublic, SignInMeans, User
 from gateway.ports.growth_signal_port import GrowthSignalPort
@@ -52,12 +54,22 @@ from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 _EMAIL_UNIQUE_INDEX = "ix_user_email"
 
 # Never checked against anything; only its length and the fixed bcrypt cost matter.
 _TIMING_EQUALIZER = "otari:no-op-verification"  # pragma: allowlist secret
+
+
+async def _equalize_timing(db: AsyncSession) -> None:
+    """Pay the derivation cost of the path not taken, with no transaction of this call still open.
+
+    NOTE: deciding eligibility takes row locks, and a derivation under one holds them for its own
+    duration. The caller must have written nothing it still needs.
+    """
+    await db.rollback()
+    await verify_absent_password_async(_TIMING_EQUALIZER)
 
 
 async def authenticate(db: AsyncSession, *, email: str, password: str) -> User:
@@ -193,6 +205,65 @@ async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | No
     return identity
 
 
+async def update_ip_consent(db: AsyncSession, identity: User, *, consent: bool, origin: ClientOrigin) -> User:
+    """Record an identity's consent to storing ``origin``'s address, or withdraw it and erase the address, and commit.
+
+    Consenting again replaces the address stored before with this request's.
+
+    Raises:
+        AccountRecoveredMeanwhileError: the mailbox was proven since ``identity`` was read, which ended
+            the session this request came with, so it may not be the person who holds the account now.
+    """
+    users = UserRepository(db)
+    proven_at = identity.email_proven_at
+    await users.lock(identity.id)
+    fresh = await users.get_fresh(identity.id)
+    if fresh is None or fresh.email_proven_at != proven_at:
+        await db.rollback()
+        raise AccountRecoveredMeanwhileError
+    if consent:
+        await users.write_ip_consent(identity.id, at=datetime.now(UTC), ip=origin.stored_ip, country=origin.country)
+    else:
+        await users.write_ip_consent(identity.id, at=None, ip=None, country=None)
+    await db.commit()
+    await db.refresh(identity)
+    return identity
+
+
+async def providers_closed_for_ip_consent(
+    db: AsyncSession,
+    config: GatewayConfig,
+    *,
+    api_key: APIKey | None,
+    session_user_id: str | None,
+    accepted_work: bool = False,
+) -> frozenset[str]:
+    """The provider types ``ip_consent_providers`` closes to a request: empty unless it speaks for a person who
+    has not agreed.
+
+    A person's own key and dashboard session bill to their identity's id, so that id names the person. Nothing
+    is closed to the master key, which names nobody, nor to a service key, which bills its end users rather
+    than its owner, nor to a key that bills to an id that is no identity, such as a name an operator chose.
+    ``accepted_work`` is a call on work a provider already accepted, such as a batch's status, results or
+    cancellation, which withdrawing consent must not strand, so nothing is closed to it either. Read only
+    where the list names a provider.
+    """
+    listed = frozenset(config.ip_consent_providers)
+    if not listed or accepted_work or (api_key is not None and api_key.is_service_key):
+        return frozenset()
+    spend_user_id = api_key.user_id if api_key is not None else session_user_id
+    if spend_user_id is None:
+        return frozenset()
+    try:
+        identity_id = uuid.UUID(spend_user_id)
+    except ValueError:
+        return frozenset()
+    person = await UserRepository(db).get(identity_id)
+    if person is None or person.ip_consented_at is not None:
+        return frozenset()
+    return listed
+
+
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
     return CallerIdentityPublic.of(identity, claims_deployment=await password_claims_deployment(db, identity))
 
@@ -204,20 +275,22 @@ def _normalized_full_name(full_name: str | None) -> str | None:
 async def unverified_identity_is_claimable(
     organizations: OrganizationService, identity: User, *, open_signup: bool
 ) -> bool:
-    """Where signup is closed, an unverified identity is claimable only with an active membership or
-    acceptable invitation.
+    """Where signup is closed, an unverified identity is claimable only while an organization still
+    wants it, as an active member or as an invitee. Asked at the moment it would let someone in, so
+    a link minted while the identity was wanted stops working once it is not.
     """
     if open_signup or identity.email_verified_at is not None:
         return True
-    return await organizations.has_live_membership(identity.id)
+    return await organizations.is_still_wanted(identity)
 
 
 async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> None:
     """For a mailbox proof replacing an address unverified or verified on an organization's word
-    alone; the earlier password's chooser may lack the mailbox.
+    alone; the earlier password's chooser, or whoever gave the IP consent, may lack the mailbox.
     """
     await revoke_user_dashboard_sessions(db, user_id)
     await WebAuthnCredentialRepository(db).delete_for_user(user_id)
+    await UserRepository(db).write_ip_consent(user_id, at=None, ip=None, country=None)
 
 
 async def report_new_account(
@@ -262,7 +335,8 @@ class SignupSubmission:
     full_name: str | None = None
     invite_token: str | None = None
     terms_accepted: bool = False
-    origin: SignupOrigin = SignupOrigin()
+    ip_consent: bool = False
+    origin: ClientOrigin = ClientOrigin()
 
 
 class _SignupRefused(Exception): ...
@@ -352,8 +426,8 @@ async def create_user_for_signup(
                 )
             if submission.terms_accepted:
                 values["terms_accepted_at"] = datetime.now(UTC)
-            values["signup_ip"] = submission.origin.stored_ip
-            values["signup_country"] = submission.origin.country
+            if submission.ip_consent:
+                values.update(submission.origin.consent_values(datetime.now(UTC)))
             # A provider sign-in or another first password can commit after the check above; the
             # condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
@@ -469,7 +543,7 @@ async def resend_verification_email(
         or not identity.is_active
         or not await unverified_identity_is_claimable(organizations, identity, open_signup=config.open_signup)
     ):
-        await verify_absent_password_async(_TIMING_EQUALIZER)
+        await _equalize_timing(db)
         return
 
     token = generate_token()
@@ -521,7 +595,7 @@ async def request_password_reset(
         or not await unverified_identity_is_claimable(organizations, identity, open_signup=config.open_signup)
         or await sso_enforcement.refuses_every_membership(user=identity)
     ):
-        await verify_absent_password_async(_TIMING_EQUALIZER)
+        await _equalize_timing(db)
         return
 
     token = generate_token()
@@ -551,10 +625,12 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
-    origin: SignupOrigin | None = None,
+    ip_consent: bool = False,
+    origin: ClientOrigin | None = None,
 ) -> User | None:
     """A shared token reaches the person via an operator, proving nothing: ``email_proven_at`` stays
     null; locked then re-resolved against concurrent resets.
+    ``ip_consent`` stores consent to ``origin``'s address; a mailbox proof first erases an earlier one.
     """
     users = UserRepository(db)
     # Before the lock: the check reads through its own block, whose commit would release the lock.
@@ -583,15 +659,15 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
-        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
-            identity.signup_ip = origin.stored_ip
-            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
         await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
+    # After the line above, which erases a consent given before the mailbox was proven.
+    if ip_consent and origin is not None:
+        await users.write_ip_consent(identity.id, at=now, ip=origin.stored_ip, country=origin.country)
     identity.hashed_password = hashed_password
     identity.password_reset_token_hash = None
     identity.password_reset_token_expires_at = None
@@ -692,6 +768,7 @@ __all__ = [
     "forget_unproven_access",
     "operator_has_password",
     "password_sign_in_possible",
+    "providers_closed_for_ip_consent",
     "request_password_reset",
     "resend_verification_email",
     "report_new_account",
@@ -701,6 +778,7 @@ __all__ = [
     "unverified_identity_is_claimable",
     "update_avatar_face",
     "update_full_name",
+    "update_ip_consent",
     "update_password",
     "verify_email",
 ]

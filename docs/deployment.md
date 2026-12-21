@@ -165,17 +165,49 @@ From hybrid mode, the gateway now serves from its own database. Leftover
 `OTARI_MODE`, `OTARI_AI_TOKEN` and `OTARI_DATA_PLANE_URL` are ignored; declare
 providers and create keys and budgets as for a new deployment.
 
-## Upgrading to vector store ingestion
+## Upgrading to vector store ingestion and private stores
 
 Stop every instance of the older version before the first new one starts,
 rather than replacing them one by one. The new version changes the database as
 it starts, and an older instance still running then fails every request that
-attaches a file to a vector store.
+attaches a file to a vector store. It also knows nothing of private stores: it
+serves every one of them, files included, to every key of the workspace that
+holds the vector store scopes, which can then read, change and delete it. A
+store it creates records no creator, so once it stops no key reaches that store
+and only a workspace owner or admin can delete it.
+
+What changes on upgrade:
+
+- **Existing stores stay shared** with their workspace (`visibility` is
+  `"workspace"`), and so do the records of forgotten stores. They have no
+  recorded creator, so nobody can make them private.
+- **New stores are private** to the user whose key creates them. An application
+  that creates a store with one user's key and reads it with another's now gets
+  404 on the read: send `visibility: "workspace"` when creating the store. See
+  [Who reaches a store](vector-stores.md#who-reaches-a-store).
 
 Files attached before the upgrade were never ingested, and Otari did not record
 which API key to bill for them, so the upgrade marks them failed with a message
 saying so: remove each from its store and attach it again. See
 [Ingestion](vector-stores.md#ingestion) for how files are ingested from then on.
+
+### Downgrading below private vector stores
+
+Downgrading the gateway's database below the revision that added private vector
+stores (`e6c8a0b2d4f7`) is refused, before anything changes, while any store, or the
+record of any forgotten store, is private: the earlier version would show it to
+its whole workspace, and upgrading again could not tell which had been private.
+
+A store's creator can share it. A workspace owner or admin
+can delete any store with
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}`,
+which is the only way out for one with no creator. Records of forgotten stores
+cannot be deleted. To accept sharing everything that is left:
+
+```sql
+UPDATE vector_stores SET visibility = 'workspace' WHERE visibility = 'private';
+UPDATE forgotten_vector_stores SET visibility = 'workspace' WHERE visibility = 'private';
+```
 
 ### Downgrading below vector store ingestion
 
@@ -187,19 +219,102 @@ refused as well while a store's deletion is unfinished, since the earlier
 schema would bring the store back: repeat the delete until it succeeds.
 
 It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](vector-stores.md#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
+a file a worker had started on, or a store one had written to, leaves until the
+ingestion workers have deleted what it names (see
+[Deleting](vector-stores.md#deleting)). Wait for the table to empty, with
+`vector_store_ingestion_enabled` on in at least one process, or empty it by
+hand:
 
 ```sql
 DELETE FROM vector_store_leftovers;
 ```
 
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+That gives up the only list of chunks and collections still waiting to be
+deleted from a vector database. Anything that was there stays with nothing in
+Otari pointing at it, so check the collections the records name first, or keep
+a copy of the table.
+
+### Upgrading to retried vector store removals
+
+Rolling upgrades stay supported. While instances of both versions run, a
+connection moved or deleted through an older instance does not keep its old
+address, so the removals waiting on it are given up and listed with the
+forgotten stores rather than carried out. Avoid moving or deleting vector
+database connections until the rollout is complete.
+
+Before this version a delete that could not reach the vector database answered
+502 and left the store or file marked as being deleted. Such a store or file
+still answers 409 to a change of visibility and to attaching the file again,
+until its delete is made once more, which now answers at once and leaves the
+rest to the workers. Find any left after the upgrade with:
+
+```sql
+SELECT workspace_id, id FROM vector_stores WHERE removing_at IS NOT NULL;
+SELECT vector_store_id, file_id FROM vector_store_files WHERE removing_at IS NOT NULL;
+```
+
+and repeat `DELETE /api/v1/vector_stores/{id}` or
+`DELETE /api/v1/vector_stores/{id}/files/{file_id}` for each, or the managers'
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
+reaches.
+
+A deleted vector database connection's address and encrypted key are kept, in
+`vector_store_removal_databases`, while removals of its deleted stores' data
+still wait, then erased. A removal ends once its second delete runs after the
+window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
+minute), or once it still fails 24 hours after it was made; a worker running late adds to
+either. Nothing reads them but the removal
+workers, and it is a worker that erases them, so with
+`vector_store_ingestion_enabled` off in every process they stay until one runs.
+
+The earlier version did not record which address a removal was made for. A
+removal record left before the upgrade is carried out at its connection's
+current address, unless that connection may have been moved or given a new key
+since: it has been moved or re-keyed at some point (`revision` above 0), it
+changed after the removal, and its last connection test is not one from before
+the removal (a move or a new key clears it). Such a record may name a database
+the connection no longer reaches, so the upgrade lists it with the forgotten
+stores, reason `database_changed`, with no address, instead of carrying it out.
+The rule can list a removal whose connection did not move after all, such as
+one moved earlier and only tested since; nothing records more than that.
+Find which database holds its collections, then delete by hand what it names: a
+record without `file_id` names whole collections, which you drop; a record with
+`file_id` names one file's chunks, so delete only the points whose `file_id` and
+`ingestion_id` match the record's file and generations, and keep the
+collections, which hold other files.
+
+### Downgrading below retried vector store removals
+
+Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
+background, is refused before anything changes while `vector_store_leftovers`
+holds a removal still waiting, since the earlier version never carries one out.
+Let the ingestion workers empty it (at least one process with
+`vector_store_ingestion_enabled`), which takes the window for late writes after
+the last delete while the database answers: `vector_store_ingestion_job_timeout_sec`
+plus about a minute, so about half an hour with the default timeout.
+
+It is refused as well while `forgotten_vector_stores` holds a record of one
+file's chunks given up (`file_id` set): the earlier schema would read it as a
+whole store left behind. Stop every gateway process first, so no worker gives
+up another removal while you work. Then, for each such record, delete its
+chunks from the vector database (the points whose `file_id` and
+`ingestion_id` match the record, in the collections it names), and delete that
+record alone once they are gone:
+
+```sql
+SELECT id, workspace_id, collection_names, file_id, generations
+FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+DELETE FROM forgotten_vector_stores WHERE id = '<record id>';
+```
+
+## Upgrading to the file search tool
+
+As for any release, stop every instance of the older version before the first
+new one starts: an older instance does not know the file search tool's usage
+rows or its `otari_fs_` items, so it would count those rows in a request's
+status and send those items, replayed in `input`, to the provider. After a
+rollback to an older version, a client should drop `otari_fs_` items from the
+history it replays.
 
 ## The country file
 

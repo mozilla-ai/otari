@@ -127,7 +127,8 @@ the corresponding startup value after the database is available.
 | `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](vector-stores.md). |
 | `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](vector-stores.md#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](vector-stores.md). |
-| `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores (default `true`). Files attached while it is off wait in the queue. See [Ingestion](vector-stores.md#ingestion). |
+| `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](vector-stores.md#search). |
+| `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores and deletes the chunks of removed files and deleted stores (default `true`). Files attached and removals made while it is off wait in the gateway's database. See [Ingestion](vector-stores.md#ingestion) and [Deleting](vector-stores.md#deleting). |
 | `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](vector-stores.md#limits). |
 | `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, 60 to 86400), and how many tries a file gets before it fails (default 5, 1 to 50). The clocks of every process sharing the database must agree to well within two thirds of the lease. A worker stopped at shutdown tries to hand its file back at once, without using up a try; if that hand-back fails, the file waits for its lease to run out and the try counts. |
@@ -1074,6 +1075,40 @@ request's country alone. A refusal names the request's country and never one
 of the account's, nor which country the list left out; the usage row's detail, a
 dropped candidate's operator detail and the log say which.
 
+### IP consent
+
+`ip_consent_providers` lists provider types that serve a person only once they
+have agreed that the deployment stores their IP address:
+
+```yaml
+ip_consent_providers: [openai]
+```
+
+As an environment variable, the list is JSON:
+`OTARI_IP_CONSENT_PROVIDERS='["openai"]'`. Empty, the default, holds no
+provider to it and offers no checkbox.
+
+Each person agrees through an optional checkbox at signup or on the account
+page, and can withdraw it there. Only that checkbox stores an address; see
+[Sign-in](sign-in.md) for what it stores. The access log and the gateway's own
+log lines leave the caller's address out. The agreement is each person's own:
+
+- A key or dashboard session that bills to a person's account, whoever issued
+  it, is held to that person's agreement: the listed providers are closed to it
+  until they agree. Other members of the same organization are not affected.
+- The master key, a service key, and a key that bills to a user with no account,
+  such as a name an operator chose, are not held to it.
+- A call on work a provider already accepted, such as a batch's status, results
+  or cancellation, is not held to it, so withdrawing does not strand that work.
+
+A closed provider is treated the way an unlisted country is: a routing policy
+or catalog id skips its candidates, and a plain model, pass-through call or
+new batch is refused with a `403` and the `ip_consent_required` code. A policy
+left with no usable candidate is refused the same way when agreeing would open
+one of them. The list
+keys on who serves the call, as `provider_supported_countries` does, so it
+covers every instance and hosted provider of that type.
+
 ## Pricing
 
 Pricing keys use `provider:model` or `instance:model`:
@@ -1245,20 +1280,20 @@ the stated charge too, rather than recorded with no cost.
 Models page to a visitor with no credential, so a deployment can show what it
 serves before anyone signs up. A visitor sees the configured `providers:`
 instances and any hosted models the deployment serves to every organization,
-priced at the deployment's rates, and never a hosted provider restricted to one
-organization, an organization's
-override, key-scoped allow-list, or usage. A caller who sends a credential is
-served as that caller, valid or not. The setting is off by default and can be
-changed at runtime.
+priced at the deployment's rates, and never models restricted to one
+organization, an organization's overrides, key-scoped allow-lists, or usage.
+A caller who sends a credential is served as that caller, valid or not. The
+setting is off by default and can be changed at runtime.
 
-The same setting publishes the Providers pages: `GET /api/v1/catalog/providers`
-lists every provider instance offering a model the caller may see, with how many,
-and `GET /api/v1/catalog/providers/{name}` lists that instance's models at its own
-rates for the caller. Both are read from the Models catalog, so a provider is
-listed exactly when one of its models is, and an instance the caller may not see
-answers 404. A hosted provider links its own terms of service and privacy policy
-there through its `terms_url` and `privacy_url`, each an absolute `http` or `https`
-address with no username or password; a `providers:` instance has neither.
+The same setting makes the Providers pages public. `GET /api/v1/catalog/providers`
+lists every hosted provider, including disabled providers and those restricted
+to one organization. Visitors can see their instance names, implementations,
+terms of service and privacy links. Other providers appear only when the caller
+can see at least one of their models.
+
+Counts and `GET /api/v1/catalog/providers/{name}` include only models the caller
+can see in the Models catalog, at that caller's rates. A hosted provider with
+no visible models has a count of zero and an empty model list.
 
 Anonymous reads are throttled per client address by
 `public_catalog_rate_limit_per_minute`, sixty a minute by default and its own
@@ -1690,6 +1725,15 @@ file or environment, then to the built-in default.
   together. Default 10. Once it is reached, later rounds no longer offer either
   tool, and a call past it within one round gets a tool error the model can
   recover from.
+- `file_search_call_timeout`: how many seconds one call of the
+  [file search tool](vector-stores.md#the-file-search-tool) may take over all
+  the vector stores it searches, above 0 and at most 600. Default 60. When it
+  runs out, the model gets what the stores already searched found.
+- `file_search_max_calls`: how many file search calls one request may make, at
+  least 1. Default 10. It is separate from `web_search_max_calls`: changing one
+  does not change the other. Once it is reached, later rounds no longer offer
+  the tool, and a call past it within one round gets a tool error the model can
+  recover from.
 
 A default that names no instance, set in the file or earlier at runtime, is treated
 as unset, with a warning at startup, or from the refresh that first finds it so.
@@ -1843,12 +1887,14 @@ laptop.
 
 ## Mail
 
-Mail is optional. An invitation that is not emailed returns its accept link, and an invitee new
-to the deployment chooses a password on the page it opens, so members can join
-a deployment with no transport configured. Without mail, signup, email verification, and password
-reset are unavailable. A member who forgot their password gets back in through a password link an
-operator creates from the dashboard's Accounts page and shares with them, or by signing in with a
-provider where one is configured.
+Mail is optional, and what a deployment loses without it depends on how its people sign in. A
+password signup proves the address it claims by a message reaching that mailbox, so with no
+transport password signup, email verification and password reset are all unavailable. A trusted
+sign-in provider proves the address itself, so where one is configured an invited address, or any
+address at all where signup is open, still reaches an account. With neither mail nor a provider,
+the operator the first boot provisions is the only way in. A member who forgot their password gets
+back in through a password link an operator creates from the dashboard's Accounts page and shares
+with them, or by signing in with a provider where one is configured.
 
 SMTP needs the deployment's public URL, a host, and a sender:
 
@@ -1911,25 +1957,21 @@ An invitation link expires after `invitation_expiry_hours` (default `168`, seven
 days). What an inviter and an invitee see is in
 [Invitations](members.md#invitations).
 
-Invitation email is limited over any 24 hours, because it carries text an
-organization chose (its name, the inviter's name) from the deployment's own
-sender, and on a deployment where anyone can create an organization that would
-otherwise make it an open relay. Both limits are counted in `rate_limit_store`,
-so with Redis they hold across replicas, and `null` turns one off:
+Inviting is limited over any 24 hours, because an invitation sends email
+carrying text an organization chose (its name, the inviter's name) from the
+deployment's own sender, and on a deployment where anyone can create an
+organization that would otherwise make it an open relay. The limit is counted in `rate_limit_store`, so
+with Redis it holds across replicas, and `null` turns it off. Under the default `memory` store, and
+while a configured Redis is unreachable, each process counts its own, so a deployment of several
+replicas admits the limit once per replica:
 
 | Setting | Limits | Default |
 | --- | --- | --- |
-| `invitation_mail_limit_per_organization` | Invitation emails one organization sends | 250 |
-| `invitation_mail_limit_per_address` | Invitation emails one address receives, from every organization together | 5 |
+| `invitation_per_address_everywhere_per_day` | Invitations one address may be sent in 24 hours, from every organization together | 5 |
 
-An invitation over a limit is still created, and its link is returned to share
-by hand, as when mail is off: the link costs the deployment nothing, and
-refusing would stop a legitimate admin partway through a bulk invite.
-
-An invitation link can set its invitee's first password, which is what lets
-somebody in on a deployment with no mail and no provider sign-in: the link is
-shared by hand. Without one, a new address waits for an operator's password
-link.
+A request over the limit is refused and no invitation is created, so neither one
+organization re-inviting an address nor several organizations together can flood
+it.
 
 ## Signup
 

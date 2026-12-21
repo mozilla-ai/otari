@@ -68,7 +68,7 @@ export function RulePage({ ruleId }: { ruleId: string }) {
     </Button>
   ) : teamDefault ? (
     <Button onPress={() => setPending({ action: "change-default", rule })}>
-      Change the limit for everyone in {teamDefault.team}
+      Change default limit
     </Button>
   ) : undefined
 

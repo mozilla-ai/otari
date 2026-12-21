@@ -1,14 +1,3 @@
-"""Workspace-scoped MCP server management, and the organization's own servers every workspace reaches.
-
-Two routers, as for web search keys: a workspace's servers under ``/workspaces/{workspace_id}/mcp-servers``,
-and the organization's own under ``/organizations/me/mcp-servers``, owners and admins only. Thin composition over
-`gateway.services.tenancy.workspace_mcp_server_service`, following
-`routes/workspace_member_budget_policies.py`'s shape: master key on the
-router, plus the caller's tenancy identity for the per-workspace role check
-the service runs. A request reaches these servers by naming their ids in
-``mcp_server_ids``; see `docs/mcp.md`.
-"""
-
 import uuid
 from typing import Annotated, Any
 
@@ -59,9 +48,6 @@ from gateway.services.tools import (
     OrganizationMcpServerWorkspaces,
 )
 
-# Auth is declared on the router, matching `routes/workspaces.py`: every
-# handler here needs the master key, and a future one that forgot the
-# decorator would be unauthenticated with nothing to notice.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/mcp-servers",
     tags=["mcp-servers"],
@@ -488,7 +474,6 @@ async def delete_workspace_mcp_server(
     return Message(message="MCP server deleted")
 
 
-# A 256 px PNG from the dashboard is far smaller; this bounds the body, multipart framing included.
 _MAX_LOGO_BODY_BYTES = 520 * 1024
 _LOGO_TOO_LARGE = "The logo is larger than 512 KB"
 _LOGO_UPLOAD_SCHEMA = {

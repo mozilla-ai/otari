@@ -208,7 +208,7 @@ export function WorkspaceMcpServersCard() {
       <section className="flex flex-col gap-2">
         <InfoBanner>
           {workspaceLoading
-            ? "Reading the workspaces you belong to."
+            ? "Loading workspaces…"
             : "MCP servers belong to a workspace. Ask an owner or admin to add you to one."}
         </InfoBanner>
       </section>

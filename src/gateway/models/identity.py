@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
 from sqlalchemy import JSON, Enum, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, KeyScopeColumn, UtcDateTime
 from gateway.models.money import UsdCost
 from gateway.types.key_scope import KeyScopeSet
@@ -231,6 +232,9 @@ class OIDCConnection(Base):
     """
 
     __tablename__ = "oidc_connection"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("issuer", "client_id", "display_name", "default_role", "enabled")
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_client_secret",)
     __table_args__ = (
         UniqueConstraint("organization_id", name="uq_oidc_connection_organization_id"),
         Index("ix_oidc_connection_resolved_issuer", "resolved_issuer"),
@@ -277,6 +281,7 @@ __all__ = [
     "OAuthIdentityLink",
     "OIDCConnection",
     "PersonalAccessToken",
+    "RetiredMcpRefreshToken",
     "ProviderIdentity",
     "ProviderSignInRefusal",
     "is_organization_connection_provider",
@@ -332,6 +337,19 @@ class PersonalAccessToken(Base):
     # The refresh token just rotated out. Presented again, it ends the sign-in, since only a
     # copy someone else kept would still be in use.
     previous_refresh_token_hash: Mapped[str | None] = mapped_column(String(64), index=True, default=None)
+
+
+class RetiredMcpRefreshToken(Base):
+    """A refresh token an MCP sign-in already rotated out.
+
+    Presenting any of them ends that sign-in. The sign-in row keeps only the latest.
+    """
+
+    __tablename__ = "retired_mcp_refresh_token"
+    refresh_token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("personal_access_token.id", ondelete="CASCADE"), index=True
+    )
 
 
 class OAuthDynamicClient(Base):

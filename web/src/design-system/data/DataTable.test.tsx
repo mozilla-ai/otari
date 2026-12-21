@@ -734,6 +734,21 @@ describe("DataTable", () => {
     await user.click(screen.getByRole("columnheader", { name: "Cost" }))
     expect(screen.getByTestId("sort")).toHaveTextContent("cost:ascending")
   })
+
+  it("names a described header with its description and adds no control", () => {
+    const columns: DataTableColumn<Row>[] = [
+      COLUMNS[0],
+      { ...COLUMNS[1], description: "What it cost." },
+    ]
+    render(<DataTable {...base({ columns })} />)
+
+    const header = screen.getByRole("columnheader", {
+      name: "Cost, What it cost.",
+    })
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    expect(header.querySelector("[tabindex]")).toBeNull()
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
+  })
 })
 
 describe('DataTable on a phone with mobileLayout="cards"', () => {
@@ -777,6 +792,21 @@ describe('DataTable on a phone with mobileLayout="cards"', () => {
     expect(
       within(alpha as HTMLElement).getByRole("button", { name: "Edit Alpha" }),
     ).toBeInTheDocument()
+  })
+
+  it("labels a described column's field with its header alone", () => {
+    stubPhone(true)
+    const described = columns.map((column) =>
+      column.id === "cost"
+        ? { ...column, description: "What it cost." }
+        : column,
+    )
+    render(
+      <DataTable {...base({ columns: described, mobileLayout: "cards" })} />,
+    )
+    const alpha = screen.getByText("Alpha").closest("li") as HTMLElement
+    expect(within(alpha).getByText("Cost")).toBeInTheDocument()
+    expect(screen.queryByText(/What it cost/)).not.toBeInTheDocument()
   })
 
   it("starts an end-aligned figure in the card's value lane", () => {

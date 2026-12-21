@@ -1,9 +1,3 @@
-"""Data access for ``workspace_mcp_server_overrides``: each workspace's settings on an organization's MCP servers.
-
-The only module that constructs or queries the table. Writes flush and leave
-the commit to the caller.
-"""
-
 import uuid
 from collections.abc import Collection
 from typing import Any, Never
@@ -20,13 +14,10 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOverride, Never, Never]):
-    """Read and stage override rows, always addressed by workspace and server."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, WorkspaceMcpServerOverride)
 
     async def find(self, *, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServerOverride | None:
-        """A workspace's override of one server, or ``None`` where it inherits."""
         found = await self.db.execute(
             select(WorkspaceMcpServerOverride).where(
                 WorkspaceMcpServerOverride.workspace_id == workspace_id,
@@ -38,7 +29,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
     async def for_workspace(
         self, workspace_id: uuid.UUID, server_ids: Collection[uuid.UUID]
     ) -> dict[uuid.UUID, WorkspaceMcpServerOverride]:
-        """A workspace's overrides of these servers, by server id; a server it inherits has none."""
         if not server_ids:
             return {}
         rows = await self.db.execute(
@@ -50,7 +40,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         return {override.server_id: override for override in rows.scalars().all()}
 
     async def for_server(self, server_id: uuid.UUID) -> list[WorkspaceMcpServerOverride]:
-        """Every workspace's override of one server, oldest first."""
         rows = await self.db.execute(
             select(WorkspaceMcpServerOverride)
             .where(WorkspaceMcpServerOverride.server_id == server_id)
@@ -59,7 +48,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         return list(rows.scalars().all())
 
     async def attaching_workspace_ids(self) -> frozenset[uuid.UUID]:
-        """Every workspace whose own settings attach one of its organization's servers to every request."""
         found = await self.db.execute(
             select(WorkspaceMcpServerOverride.workspace_id)
             .where(WorkspaceMcpServerOverride.attach_by_default.is_(True))
@@ -78,18 +66,8 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         everyone_tools: list[str] | None,
         attach_by_default: bool | None,
     ) -> WorkspaceMcpServerOverride | None:
-        """Stage a workspace's settings on an organization's ``server``: a new override, or ``override`` changed.
-
-        Settings that are all the defaults are no override: the one passed in is removed, and ``None`` returned.
-        The keys refuse a workspace of another organization than the server's.
-
-        Only the settings that differ from ``override`` as the caller read it (the defaults, where it read none)
-        are written, so a setting another writer stored meanwhile is kept. The caller's workspace lock is what
-        orders two writers on PostgreSQL; on SQLite, which takes no row lock, this is.
-
-        Raises:
-            ValueError: ``server`` is one workspace's own, which no other workspace reaches, or ``override`` is
-                another workspace's or another server's.
+        """Only settings that differ from override as the caller read it are written, so a setting
+        another writer stored meanwhile is kept.
         """
         if server.workspace_id is not None:
             raise ValueError(f"MCP server {server.id} is a workspace's own; only an organization's takes overrides")
@@ -106,7 +84,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         # Each pass is one other writer's change landing between this read and this write; a few settle it.
         for _ in range(_MAX_SAVE_PASSES):
             if override is None:
-                # None stored: these changes go onto the defaults.
                 merged = {**_DEFAULTS, **changed}
                 if merged == _DEFAULTS:
                     return None
@@ -137,7 +114,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
                     if getattr(updated, "rowcount", 0) != 1:
                         override = await self.current(workspace_id, server.id)
                         continue
-                # Read back, so the caller holds what is stored, another writer's settings included.
                 return await self.current(workspace_id, server.id)
             # Removed only while the settings this caller left alone are still the defaults it read.
             kept: list[ColumnElement[bool]] = [_is_default(name) for name in _DEFAULTS if name not in changed]
@@ -155,7 +131,6 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         raise RuntimeError("the MCP server override kept changing under this write")
 
     async def current(self, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServerOverride | None:
-        """The override as stored now, replacing what this session last read of it."""
         found = await self.db.execute(
             select(WorkspaceMcpServerOverride)
             .where(
@@ -167,14 +142,12 @@ class WorkspaceMcpServerOverrideRepository(BaseRepository[WorkspaceMcpServerOver
         return found.scalar_one_or_none()
 
     async def remove(self, override: WorkspaceMcpServerOverride) -> None:
-        """Stage an override's removal."""
         await self.db.delete(override)
         await self.db.flush()
 
 
 _MAX_SAVE_PASSES = 5
 
-# The settings of a workspace that has no override.
 _DEFAULTS: dict[str, Any] = {
     "organization_tools": None,
     "enabled": True,

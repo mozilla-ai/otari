@@ -1,13 +1,21 @@
 """An MCP client discovers Otari's sign-in, registers itself, and signs in as its person, read-only."""
 
+import asyncio
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from apron_auth.pkce import generate_code_challenge as pkce_challenge
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.models.identity import BlockedEmail, EmailAssertion, OAuthIdentityLink
+from gateway.models.tenancy import User
+from gateway.repositories.identity import BlockedEmailRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 from .conftest import build_test_client
@@ -189,6 +197,77 @@ def test_a_refresh_token_used_twice_ends_the_sign_in(client: TestClient, world: 
     # The rotation that already happened is ended too, since either side may hold the stolen copy.
     assert _renew(client, client_id, renewed["refresh_token"]).status_code == 400
     assert _get_context(client, renewed["access_token"]).status_code == 401
+
+
+def test_a_refresh_token_replayed_after_later_rotations_ends_the_sign_in(client: TestClient, world: _World) -> None:
+    client_id, token = _sign_in(client, world)
+    first = _renew(client, client_id, token["refresh_token"]).json()
+    second = _renew(client, client_id, first["refresh_token"]).json()
+    third = _renew(client, client_id, second["refresh_token"]).json()
+
+    assert _renew(client, client_id, token["refresh_token"]).status_code == 400
+    assert _get_context(client, third["access_token"]).status_code == 401
+    assert _renew(client, client_id, third["refresh_token"]).status_code == 400
+
+
+@pytest.mark.parametrize("address", ["own", "asserted"])
+def test_an_approval_does_not_sign_in_an_account_blocked_before_it_is_redeemed(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session], address: str
+) -> None:
+    client_id = _register(client).json()["client_id"]
+    code = _code(_approve(client, world, client_id))
+    with db_session_factory() as db:
+        if address == "own":
+            db.add(BlockedEmail(pattern="alpha.test"))
+        else:
+            db.add(
+                OAuthIdentityLink(
+                    provider="google",
+                    subject="member",
+                    user_id=world.users["alpha_member"],
+                    asserted_email="member@blocked.example",
+                    email_assertion=EmailAssertion.VERIFIED,
+                )
+            )
+            db.add(BlockedEmail(pattern="blocked.example"))
+        db.commit()
+
+    refused = _redeem(client, client_id, code)
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_grant"
+
+
+def test_an_address_changed_and_blocked_while_a_redemption_waits_for_the_blocklist_is_refused(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_id = _register(client).json()["client_id"]
+    code = _code(_approve(client, world, client_id))
+    waiting, resume = threading.Event(), threading.Event()
+    original_lock_shared = BlockedEmailRepository.lock_shared
+
+    async def lock_shared_once_resumed(repository: BlockedEmailRepository) -> None:
+        if not waiting.is_set():
+            waiting.set()
+            await asyncio.to_thread(resume.wait, 30)
+        await original_lock_shared(repository)
+
+    monkeypatch.setattr(BlockedEmailRepository, "lock_shared", lock_shared_once_resumed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(_redeem, client, client_id, code)
+        try:
+            assert waiting.wait(30)
+            with db_session_factory() as db:
+                member = db.get(User, world.users["alpha_member"])
+                assert member is not None
+                member.email = "member@blocked.example"
+                db.add(BlockedEmail(pattern="blocked.example"))
+                db.commit()
+        finally:
+            resume.set()
+        refused = pending.result(timeout=30)
+
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_grant"
 
 
 def test_a_refresh_token_renews_only_its_own_client(client: TestClient, world: _World) -> None:

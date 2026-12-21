@@ -1,32 +1,20 @@
-"""Settings for organizations: how far an invitation goes, and how much invitation mail is sent."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, Field
 
 from gateway.core.settings_view import SettingsGroup, Shown
 
-# The window both invitation mail limits are counted over.
 INVITATION_MAIL_WINDOW_HOURS = 24
 
 
 class OrganizationSettings(BaseModel):
-    invitation_mail_limit_per_organization: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(
-        default=250,
-        ge=1,
-        description=(
-            "Invitation emails one organization may send in 24 hours (None disables this limit). An invitation "
-            "over the limit is still created, and its accept link is returned to share by hand. Counted in "
-            "rate_limit_store."
-        ),
-    )
-    invitation_mail_limit_per_address: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(
+    invitation_per_address_everywhere_per_day: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(
         default=5,
         ge=1,
         description=(
-            "Invitation emails one address may receive in 24 hours, from every organization together (None "
-            "disables this limit). An invitation over the limit is still created, and its accept link is returned "
-            "to share by hand. Counted in rate_limit_store."
+            "Invitations one address may be sent in 24 hours, from every organization together (None "
+            "disables this limit). A request over the limit is refused, and no invitation is created. "
+            "Counted in rate_limit_store."
         ),
     )
     invitation_per_address_per_day: Annotated[int, Shown(SettingsGroup.MAIL)] = Field(
@@ -34,8 +22,8 @@ class OrganizationSettings(BaseModel):
         ge=1,
         description=(
             "Invitations one organization, and one inviting account, may each send to one address in 24 "
-            "hours. It does not bound an address across organizations; invitation_mail_limit_per_address "
-            "does that. Counted in rate_limit_store."
+            "hours. It does not bound an address across organizations; "
+            "invitation_per_address_everywhere_per_day does that. Counted in rate_limit_store."
         ),
     )
     invitation_per_day: Annotated[int, Shown(SettingsGroup.MAIL)] = Field(

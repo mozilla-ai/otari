@@ -1,33 +1,5 @@
-"""Brave: ``GET /res/v1/web/search``, with the key in the ``X-Subscription-Token`` header.
-
-The query travels in the URL, as ``q``. The adapter passes it to ``self._http``
-as ``params``, and the log filter (``install_log_filter``) redacts the URL in
-httpx's log.
-
-``max_results`` becomes ``count``, at most 20, Brave's limit. ``time_range``
-becomes ``freshness`` (``pd``, ``pw``, ``pm`` or ``py``) and wins over the
-``freshness`` option. Brave ignores a ``freshness`` value it does not know.
-
-A failure is an HTTP status with a code in ``error.code``, such as
-``SUBSCRIPTION_TOKEN_INVALID`` for a refused key, which is a 422, or
-``VALIDATION`` for a count above 20. The tag is that code in lower case, else
-``http_error``. The rest of the body can quote the request and is not read.
-
-The fields checked in a successful answer:
-
-- ``web`` is absent or null when Brave found nothing, which makes a search
-  with no hits. Otherwise it must hold a ``results`` list.
-- Each result must have a ``url`` and a ``title``, both strings.
-- ``description`` and ``page_age`` can be absent or null, and are strings otherwise.
-  ``page_age`` is an ISO 8601 date, read as UTC when it has no zone. It comes
-  from the page's own metadata, so a value that does not parse leaves the hit
-  undated and stays in ``raw``.
-
-Anything else raises ``unexpected_response``. Brave reports no cost.
-
-API: https://api-dashboard.search.brave.com/api-reference/web/search/get.
-Pricing, read 2026-11-14, https://brave.com/search/api/: $5 per 1,000
-requests, with $5 of free credit a month. Only successful requests are billed.
+"""Brave ignores a ``freshness`` value it does not know, and a refused key is a 422 with
+``error.code`` ``SUBSCRIPTION_TOKEN_INVALID``.
 """
 
 from functools import partial
@@ -159,13 +131,11 @@ class BraveProvider(AnySearch):
             results = web.get("results") if isinstance(web, dict) else None
             if not isinstance(results, list):
                 raise _unexpected(response)
-            # Only the results the caller gets are read, so only they are checked.
             hits = [_hit(item, response) for item in results[:count]]
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """Brave's ``error.code``, lowercased."""
     error = body.get("error")
     code = safe_tag(error.get("code")) if isinstance(error, dict) else None
     return code.lower() if code else None

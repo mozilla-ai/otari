@@ -1,37 +1,5 @@
-"""Tavily: ``POST /search``, with the key as a Bearer token.
-
-``max_results`` becomes Tavily's ``max_results``, at most 20, and is sent only
-when passed; Tavily answers 10 results without it. ``time_range`` is Tavily's
-own parameter of that name.
-
-``search_depth`` is Tavily's cost tier: ``basic``, ``fast`` and ``ultra-fast``
-cost 1 credit, ``advanced`` 2. ``auto_parameters`` is not offered, since it
-always costs 2 credits and can choose ``advanced`` itself.
-
-Tavily returns each page's full text only when ``include_raw_content`` asks
-for it. That text becomes the hit's text, and ``content``, the passages
-relevant to the query, its snippet.
-
-A failure is an HTTP status with a sentence in ``detail``, which is not read,
-since it can quote the request. The tag comes from the status: ``unauthorized``
-(401), ``rate_limited`` (429), ``plan_limit_exceeded`` (432),
-``pay_as_you_go_limit_exceeded`` (433), else ``http_error``.
-
-The fields checked in a successful answer:
-
-- ``results`` must be a list.
-- Each result must have a ``url``, a ``title`` and a ``content``, all strings.
-- ``raw_content`` and ``published_date`` can be absent or null, and are
-  strings otherwise. ``published_date`` is an RFC 1123 date, such as
-  ``Thu, 15 Oct 2026 00:00:00 GMT``; one that does not parse leaves the hit
-  undated and stays in ``raw``.
-
-Anything else raises ``unexpected_response``. Tavily reports credits, not
-dollars, so it reports no cost.
-
-API: https://docs.tavily.com/documentation/api-reference/endpoint/search.
-Pricing, read 2026-11-16, https://docs.tavily.com/documentation/api-credits:
-$0.008 a credit pay-as-you-go, $0.005 to $0.0075 on a monthly plan.
+"""Tavily's ``auto_parameters`` always costs 2 credits and can choose ``advanced`` itself, so it is
+not offered.
 """
 
 from datetime import UTC, datetime
@@ -142,13 +110,11 @@ class TavilyProvider(AnySearch):
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the results the caller gets are read, so only they are checked.
         hits = [_hit(item, response) for item in results[:limit]]
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """The tag for the status; Tavily's error body is a sentence."""
     return _STATUS_TAGS.get(status)
 
 
@@ -170,7 +136,6 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
 
 
 def _published(value: str | None) -> datetime | None:
-    """``published_date`` as an aware datetime, or ``None`` when Tavily sends none or one that does not parse."""
     if value is None:
         return None
     try:

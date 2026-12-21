@@ -6,6 +6,14 @@ Otari can run three tools during Chat Completions, Messages, and Responses:
 - `otari_web_search`, a search backend
 - `otari_web_fetch`, a bounded public-web fetcher
 
+A fourth, `otari_file_search`, searches the vector stores the calling key
+reaches during a Responses request. OpenAI's `file_search` runs as this tool
+when it names only stores the key reaches, and goes to the provider when it names none of them: see
+[The file search tool](vector-stores.md#the-file-search-tool). `GET /api/v1/tools`
+lists it with both types it accepts; it is `not_configured` when the Files API
+is off (`files_api_enabled: false`). Its `available` does not cover the key's
+scopes or which stores it reaches, and a master key cannot use it.
+
 Code execution needs a sandbox: a `sandbox_url` for the default `protocol`
 provider, or a hosted `sandbox_provider` such as `e2b`, which needs none. Search
 needs a search tool (see [Search tools](configuration.md#search-tools)), a
@@ -44,14 +52,15 @@ caller. That is a separate question from `available`, which is about declaring
 the tool in a model request. A direct call also needs the API key to hold the
 `web:search` or `web:fetch` [scope](api-keys.md#scopes), and the key's tool list
 to allow the tool the call runs on. Pricing and budgets still apply to the call
-itself, so an admitted call can still be refused for those. Code execution has no direct endpoint here,
-so its `direct_available` is `null`.
+itself, so an admitted call can still be refused for those. Code execution and file search have no direct
+endpoint here, so their `direct_available` is `null`; file search's own search is
+[`POST /api/v1/vector_stores/{id}/search`](vector-stores.md#search).
 
 ## Who runs a tool
 
 An `otari_*` type is executed by Otari. A provider-native web-search type is
-forwarded to the provider unless [interception](#web-search-interception), the
-workspace's pin or the request's `Otari-Web-Search` header says otherwise.
+normally forwarded to the provider. [Web-search interception](#web-search-interception)
+describes the Codex default, workspace pins and request overrides.
 Anthropic's web-fetch type is forwarded unless the workspace's pin or the
 request's [`Otari-Web-Fetch`](#anthropics-web-fetch) header says otherwise.
 A provider-native code-execution type is decided by the request's
@@ -63,8 +72,14 @@ Function tools remain the caller's responsibility.
 
 Some clients can declare only provider-native search types: `web_search`,
 `web_search_<date>`, and `web_search_preview`. By default such a declaration is
-forwarded to the provider. Set `web_search_intercept: true` to run every one of
-them on Otari's configured backend instead. Interception is off by default.
+forwarded to the provider. For [Codex](codex.md#web-search) on Responses,
+`web_search` defaults to `auto` when a search backend is configured. An explicit
+header or workspace pin takes precedence over that default. Otari cannot run
+a cached-only search. When it would handle one, it omits optional Codex
+search or refuses the attempt for other requests.
+
+Set `web_search_intercept: true` to route all provider-native search declarations
+to Otari's configured backend. Interception is off by default.
 
 Without interception, a request can choose for itself with the
 `Otari-Web-Search` header:
@@ -679,6 +694,13 @@ runs natively against an Anthropic model, and the same request against an open
 model runs on the sandbox, with the same `server_tool_use` and
 `code_execution_tool_result` blocks coming back.
 
+For Responses requests to Anthropic, use
+`{"type": "code_execution_20250825", "name": "code_execution"}` and
+`Otari-Code-Execution: provider` to forward the tool through Chat Completions.
+With `auto`, Otari uses its own sandbox if configured. Provider runs appear in
+[Sessions](sessions-reference.md#provider-run-code-execution), not as client
+function calls.
+
 Fallbacks are decided the same way, one attempt at a time. A routing policy or
 catalog ID that falls back from Claude to Claude on Vertex or Bedrock sends
 Anthropic its own tool, and only if Anthropic fails before any output does the
@@ -765,6 +787,52 @@ into Otari's store under the provider's own ID. See
 the provider issued addresses the provider's container, not the sandbox; to keep
 Otari's sandbox across turns, see
 [Reusing a sandbox across requests](#reusing-a-sandbox-across-requests).
+
+### Code a provider runs itself
+
+Code a model's provider runs in its own container is billed by the provider by
+container time, and no provider reports that time in its response. Otari counts
+one session per distinct provider container in a request and adds it to
+the row as a `code_execution` call labeled `<provider>:code_execution`. A priced
+session is an estimate, and its charge line says so (`"per": "session",
+"estimate": true`):
+
+- Anthropic: a Messages response that ran code, or loaded the request's files
+  into a container, names that container (`container.id`, on `message_delta`
+  when streamed); its `usage` counts no code execution. Anthropic bills $0.05 per
+  container hour with a 5-minute minimum, but each organization's first 1,550
+  container hours a month are free, and the response does not say which
+  sessions were. So Anthropic's sessions have no default price: they are counted
+  at no cost until an operator, or an organization on its own key, prices
+  `anthropic:code_execution`. A deployment that pays Anthropic itself and is past
+  the free hours should set that row, or its budgets will not see the charge
+  ($0.0041667 is the 5-minute minimum). Code execution in a request that also
+  forwards `web_search_20260209`, `web_fetch_20260209` or a later version to
+  Anthropic is free, and is not added.
+- OpenAI: a Responses response lists a `code_interpreter_call` item per run,
+  each naming its `container_id`, and its `usage` counts none. Each container
+  named is one session. OpenAI bills $0.03 per 20-minute session of a 1 GB
+  container, by the minute with a 5-minute minimum, so a session is priced at
+  $0.0075. A larger `memory_limit` (4 GB, 16 GB, 64 GB) costs 4, 16 or 64 times
+  as much and is not read, so set an operator row for it.
+- Gemini charges nothing for code execution beyond the model's tokens, so
+  nothing is added.
+
+A session is priced at, in order:
+
+1. the operator's `<provider>:code_execution` row, such as
+   `anthropic:code_execution`, per session; an organization's override prices
+   the sessions on its own provider key, as it prices the call's tokens;
+2. with `default_pricing` on, OpenAI's minimum charge above;
+3. otherwise no cost; the sessions stay on the row, and the trace lists them as
+   not priced.
+
+The sessions count toward `usage.tool_cost_usd` and the budget like the
+provider's own searches, and, like them, are part of the model call rather than
+a gateway-run tool. A gateway tool loop counts each container once across all
+rounds, including hidden rounds. Reusing the container in a separate request
+counts it again. Code Otari runs on its own sandbox is priced under
+`otari:code_execution`, never also as `<provider>:code_execution`.
 
 ### Per-workspace code policy
 
@@ -1215,10 +1283,13 @@ distinct surfaces with separate pricing keys.
 A direct search that names no tool runs on the workspace's usable
 [organization search key](#organization-search-keys), if it has one, in place of
 the deployment's default tool. The request is still checked against the key's
-`allowed_tools`, rate-limited and timed out as that tool and logged under its
-name, or, with no default tool to pick, as `web_search` on the key's provider
-with a 30 second timeout. The search is priced under `otari:web_search`. A search that names a tool, in the path or in
-`search_tool_name`, runs on that tool with its own key.
+`allowed_tools`, rate-limited and timed out as that tool, or, with no default
+tool to pick, as `web_search` with a 30 second timeout. The response's
+`search_tool` and the usage row name the search `web_search` on the organization
+key's provider, and it is priced under `otari:web_search`; a usage row Otari
+writes for a search it refuses after picking a configured tool names that tool.
+A search that names a tool, in the path or in `search_tool_name`, runs on that
+tool with its own key.
 
 A deployment with no search tool falls back to the search backend the legacy
 settings describe (`web_search_provider` with its key, else `web_search_url`),
@@ -1537,8 +1608,10 @@ A direct fetch that names no tool runs on the workspace's usable
 [organization fetch key](#organization-search-keys), if it has one, in place of
 the deployment's tool, and is priced under `otari:web_fetch`; a fetch that names
 a tool runs on that tool with its own key. Either way the request is checked
-against the key's `allowed_tools`, rate-limited and timed out as that tool and
-logged under its name, and priced as
+against the key's `allowed_tools`, rate-limited and timed out as that tool. The
+response's `fetch_tool` and the usage row name a fetch the organization key
+serves `web_fetch` on that key's provider, and any other fetch by its tool. Each
+is priced as
 [Pricing a gateway-run tool](#pricing-a-gateway-run-tool) says: the provider's
 reported cost, else the tool's own `fetch` price, `builtin_fetch`'s included.
 
@@ -1559,6 +1632,20 @@ The request, the response and the errors are in the
 ## Upgrading
 
 Each note applies when upgrading from the release it names to a later one.
+
+### From 0.79: a direct call on an organization key is recorded as that key's
+
+A direct search or fetch that names no tool, and that the workspace's
+[organization key](#organization-search-keys) serves, is answered and recorded
+as `web_search` or `web_fetch` on the key's provider. That name is the
+response's `search_tool` or `fetch_tool` and the usage row's model, and the
+key's provider is the usage row's provider. Both carried the name and provider
+of the deployment's default tool, which did not run the call, so a usage summary
+showed the organization's own searches under the deployment's provider. Usage
+rows already written keep their names, and a usage row Otari writes for a call
+it refuses after picking the default tool names that tool as before. The default
+tool still decides the access check, the `rate_limits` rules and the timeout,
+and the call is still priced under `otari:web_search` or `otari:web_fetch`.
 
 ### From 0.48: a request that declares only Fetch
 

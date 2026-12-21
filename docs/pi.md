@@ -5,6 +5,16 @@
 provider, so pi can use every model your workspace serves, with its budgets,
 routing and usage tracking.
 
+Launch with `otari pi` for [all coding models](setup-coding-tools.md#manage-the-model-picker)
+and personal additions. The launcher sets `OTARI_MODELS_ONLY=1` for the
+pi-otari extension to limit picker visibility without trimming the discovery
+cache. An explicit `OTARI_MODELS` overrides the launcher's selection.
+
+Filtering requires pi-otari 0.11.0 or later. Run `otari setup --tool pi` to
+update an older unpinned npm installation. If you pinned a version or manage
+the extension yourself, update it in Pi. Older copies can still show the
+full catalog. Launching `otari pi` never updates packages.
+
 ## Quickest way
 
 pi must already be installed; setup skips it otherwise. Install the CLI and run `otari setup`:
@@ -24,7 +34,7 @@ otari pi
 
 `otari pi` hands pi this machine's key but does not choose a model, so in pi run
 `/model` and pick an `otari` model. A key you saved in pi with `/login otari`
-takes precedence; run `/logout otari` to use the machine's key. On the EU region
+takes precedence and Pi handles discovery for that login. Run `/logout otari` to use the machine's key and Otari picker. On the EU region
 or your own gateway, pass `--url` to `otari setup`; see
 [Set up coding tools with one command](setup-coding-tools.md). On Windows, or without Homebrew, see
 [Set up coding tools with one command](setup-coding-tools.md). Leave out

@@ -84,6 +84,7 @@ function SessionUser({ userId }: { userId: string }) {
 export function columns(
   peekId: string,
   withMarks: boolean,
+  showUser = true,
 ): DataTableColumn<TraceListItem>[] {
   return [
     {
@@ -124,12 +125,20 @@ export function columns(
       header: "Model",
       cell: (session) => <SessionModels models={session.models} />,
     },
-    {
-      id: "user",
-      header: "User",
-      cell: (session) =>
-        session.user_id ? <SessionUser userId={session.user_id} /> : EMPTY,
-    },
+    ...(showUser
+      ? [
+          {
+            id: "user",
+            header: "User",
+            cell: (session: TraceListItem) =>
+              session.user_id ? (
+                <SessionUser userId={session.user_id} />
+              ) : (
+                EMPTY
+              ),
+          },
+        ]
+      : []),
     {
       id: "levels",
       allowsSorting: true,
@@ -167,6 +176,18 @@ export function columns(
         ) : (
           EMPTY
         ),
+    },
+    {
+      id: "spans",
+      allowsSorting: true,
+      header: "Spans",
+      description: "Recorded spans in this session.",
+      align: "end",
+      cell: (session) => (
+        <span className="text-mono-caption">
+          {formatNumber(session.span_count)}
+        </span>
+      ),
     },
     {
       id: "cost",

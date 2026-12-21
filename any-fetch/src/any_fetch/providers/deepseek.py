@@ -1,37 +1,5 @@
-"""DeepSeek: ``POST /v1/tools/fetch``, with the key in a bearer header.
-
-DeepSeek's Fetch API fetches one page per call and returns its title and its
-text as markdown. It takes the URL and nothing else, so there are no native
-options. It has no length cap, so ``max_chars`` cuts the text it returns, and
-without ``max_chars`` the whole page is returned. It says neither where the
-page was found nor what it was served as, so ``final_url`` is the URL asked
-for and ``content_type`` is empty.
-
-DeepSeek signals every failure with an HTTP status and an OpenAI-shaped body.
-Its ``error.type`` becomes the tag, and ``error.code`` when there is no type,
-since DeepSeek sends ``invalid_request_error`` as the code of every failure.
-The message is never read: it carries the key's last four characters for a
-refused key. A page DeepSeek cannot turn into markdown fails the call with a
-404 tagged ``not_found_error``, and nothing in the answer says why. Seen live
-for a page that does not exist, a site's 500, a private address, a PDF, a
-zero-byte file and HTML with an empty body, so DeepSeek never answers a page
-with no text, and a missing page is never the site's own error page. A
-successful answer carries no error of its own. It follows a redirect, but does
-not say where it ended.
-
-Every field read from a successful answer is checked, so a change on
-DeepSeek's side fails the call rather than degrading it: ``title`` and
-``content``, which DeepSeek documents as always present, must be strings.
-Anything else raises ``unexpected_response``. DeepSeek reports no cost and no
-date. Fields the adapter does not read are ignored, so a field DeepSeek adds
-breaks nothing.
-
-API: https://api-docs.deepseek.com/api/fetch and
-https://api-docs.deepseek.com/guides/search. Pricing, read 2026-10-19: $0.75
-per 1,000 successful fetches; 25 fetches a second per account, apart from
-searches, and a per-domain limit DeepSeek does not state. DeepSeek's free
-period covers only calls made through its Harness, Claude Code or Codex, not
-this adapter's.
+"""A page DeepSeek cannot turn into markdown, such as a PDF or an empty body, fails with a 404
+tagged ``not_found_error`` and no reason.
 """
 
 from typing import Any
@@ -43,8 +11,6 @@ from any_fetch._types import FetchedPage, ProviderMetadata
 
 
 class DeepSeekProvider(AnyFetch):
-    """DeepSeek's Fetch API."""
-
     METADATA = ProviderMetadata(
         name="deepseek",
         doc_url="https://api-docs.deepseek.com/api/fetch",
@@ -84,6 +50,5 @@ class DeepSeekProvider(AnyFetch):
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """DeepSeek's ``error.type``, else its ``error.code``."""
     error = body.get("error")
     return (safe_tag(error.get("type")) or safe_tag(error.get("code"))) if isinstance(error, dict) else None

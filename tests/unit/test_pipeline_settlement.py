@@ -107,6 +107,7 @@ from gateway.services.inference import (
     UpstreamFailure,
     aresponses_via_chat_completions,
 )
+from gateway.services.inference._messages_responses_bridge import ResponsesStreamFailedError
 from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
 from gateway.services.pricing import NO_FACTS
 from gateway.services.pricing_service import ResolvedPricing
@@ -1369,8 +1370,12 @@ _TWO_TEXT_CHUNKS = [_text_chunk("abcd" * 2), _text_chunk("abcd" * 2)]
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cut",
-    [streaming.IncompleteStreamError(2), httpx.RemoteProtocolError("peer closed connection")],
-    ids=["ended-without-completing", "connection-dropped"],
+    [
+        streaming.IncompleteStreamError(2),
+        httpx.RemoteProtocolError("peer closed connection"),
+        ResponsesStreamFailedError("response.failed", "server_error"),
+    ],
+    ids=["ended-without-completing", "connection-dropped", "responses-stream-failed"],
 )
 async def test_a_provider_cut_before_usage_writes_an_estimated_error_row(
     monkeypatch: pytest.MonkeyPatch, cut: BaseException
@@ -2264,6 +2269,53 @@ async def test_a_charge_openrouter_states_settles_in_place_of_a_rate_nobody_chos
     assert (row.billing_meters, row.pricing_breakdown) == (None, None)
     assert row.calculated_at == row.timestamp
     assert pipeline.inline_settlement(logged) is not None
+
+
+async def _openrouter_stream_ends(ends: str) -> AsyncIterator[ChatCompletionChunk]:
+    yield _chunk(CompletionUsage.model_validate(_OPENROUTER_USAGE)).model_copy(
+        update={"choices": [ChunkChoice(delta=ChoiceDelta(content="hi"), finish_reason=None, index=0)]}
+    )
+    if ends == "error":
+        raise RuntimeError("upstream broke")
+    yield _chunk()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["error", "abandoned"])
+async def test_a_named_openrouter_instance_keeps_its_stated_charge_on_a_stream_that_fails_or_is_left(
+    monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    _stub_pricing(monkeypatch, _openrouter_rate(origin="seed"))
+    monkeypatch.setattr(pipeline, "reconcile_reservation", AsyncMock())
+    monkeypatch.setattr(pipeline, "refund_reservation", AsyncMock())
+    monkeypatch.setattr(pipeline_settlement, "metadata_entry", lambda *_: SimpleNamespace(reasoning=False))
+    writer = _FakeLogWriter()
+    response = build_streaming_response(
+        report_refusal=lambda _exc: None,
+        adapter=chat._ADAPTER,
+        stream=_openrouter_stream_ends(ends),
+        provider="openrouter-eu",
+        provider_type="openrouter",
+        model="openai/gpt-oss-120b",
+        config=GatewayConfig(),
+        db=cast(Any, object()),
+        log_writer=cast(Any, writer),
+        api_key_id="key-1",
+        user_id="user-1",
+        rate_limit_info=None,
+        reservation=_reservation(),
+        workspace_id=uuid.uuid4(),
+        organization_id=_ORGANIZATION_ID,
+        uow=cast(Any, AsyncMock()),
+    )
+
+    if ends == "error":
+        await _drain(response)
+    else:
+        await _abandon(response)
+
+    (row,) = writer.put_rows
+    assert (row.cost, row.pricing_source) == (Decimal("0.000010"), "reported")
 
 
 @pytest.mark.asyncio
@@ -5317,6 +5369,27 @@ async def test_a_refused_answer_without_usage_is_billed_its_estimate(
     # The refusal is the row's failure, not the policy's own "no usage" text.
     assert logged["error"] == UpstreamFailure(refused.value).logged_message
     assert logged["status_code"] == refused.value.status_code
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.refunded == 0
+
+
+@pytest.mark.parametrize("policy", ["estimate", "fail"])
+@pytest.mark.asyncio
+async def test_a_streamed_answer_refused_without_usage_is_billed_its_estimate(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def refused() -> AsyncIterator[ChatCompletionChunk]:
+        raise AnswerRefused({"message": "blocked"})
+        yield  # pragma: no cover
+
+    await _drain(_build(refused(), GatewayConfig(stream_missing_usage_policy=cast(Any, policy))))
+
+    (logged,) = settlement.logged
+    assert logged["cost_override"] == _ESTIMATE
+    assert logged["answered"] is True
     assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
 

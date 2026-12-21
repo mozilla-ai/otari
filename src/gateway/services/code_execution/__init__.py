@@ -1,8 +1,5 @@
-"""Code execution across requests: the container a client resumes a sandbox by.
-
-Kept apart from ``services/tools``, whose package import reaches
-``sandbox_backend`` through the built-in tool registry; the backend imports
-this package, so the two cannot share one.
+"""Kept apart from ``services/tools``: its package import reaches ``sandbox_backend``, which imports
+this package, so they cannot share one.
 """
 
 from gateway.services.code_execution.containers import (

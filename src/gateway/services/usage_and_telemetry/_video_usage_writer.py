@@ -1,5 +1,3 @@
-"""Recording what a settled video job used, in the transaction that claims it."""
-
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger
 from gateway.ports.usage_signal_port import RecordedUsage, UsageSignalPort
@@ -10,10 +8,8 @@ from gateway.services.pricing_service import pricing_provenance
 
 
 class VideoUsageWriter:
-    """Records what a settled video job used, in the same transaction that claims the job.
-
-    NOTE: callers own that transaction and must not record the usage through the shared usage log,
-    which may drop what it has already accepted.
+    """Callers own the transaction and must not record the usage through the shared usage log, which
+    may drop what it has already accepted.
     """
 
     def __init__(self, uow: UnitOfWork, signal: UsageSignalPort) -> None:
@@ -45,7 +41,6 @@ class VideoUsageWriter:
         await self._rows.add(row)
 
     async def recorded(self, usage: CompletedVideoUsage) -> None:
-        """Announces the usage once the caller has committed it."""
         facts = self._facts.pop(usage.video_id, None)
         if facts is None:
             return

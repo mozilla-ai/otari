@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 
 import type { SummaryDimension, UsageFilters, UsageGroupRow } from "@/client"
 import {
@@ -9,8 +9,10 @@ import { FilterMultiComboBox } from "@/design-system/navigation/FilterMultiCombo
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { STATUS_OPTIONS } from "@/features/activity/activityModel"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
+import { useTeamUsers } from "@/features/users/teamUsers"
+import { useUserColumnState } from "@/features/users/UserColumnContext"
 import { userDisplay } from "@/features/users/userDisplay"
-import { useUsageSummary } from "@/shared/api/usage"
+import { useUsageScope, useUsageSummary } from "@/shared/api/usage"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { findPreset, localMidnightIso } from "@/shared/helpers/timeRange"
 import { useUrlState } from "@/shared/helpers/urlState"
@@ -20,11 +22,12 @@ import {
   statusApplies,
   windowFor,
 } from "./observeSearch"
+import { rememberRange } from "./rememberedRange"
 import { useObserveScope } from "./useObserveScope"
 import { useViewWorkspace } from "./viewWorkspace"
 
-// The pickers read these two summaries. by_user and by_api_key carry each
-// entity's display name, so naming an option costs nothing beyond the breakdown.
+// The pickers read these summaries. by_user and by_api_key carry each entity's
+// display name, so naming an option costs nothing beyond the breakdown.
 const MODEL_BREAKDOWN: SummaryDimension[] = ["model"]
 const PROVIDER_BREAKDOWN: SummaryDimension[] = ["provider"]
 const ENTITY_BREAKDOWNS: SummaryDimension[] = ["user", "api_key"]
@@ -41,6 +44,8 @@ const URL_DEFAULTS = {
   provider: "",
   page: "0",
 } as const
+
+type Picker = "model" | "entity" | "provider"
 
 const realGroups = (rows: UsageGroupRow[] | undefined) =>
   (rows ?? []).filter((group) => !group.is_other && group.key !== null)
@@ -72,6 +77,9 @@ export function ObserveFilterBar({
 }) {
   const url = useUrlState(URL_DEFAULTS)
   const memberLabels = useMemberAttributionLabels()
+  const team = useTeamUsers()
+  const usageScope = useUsageScope()
+  const isUserColumnShown = useUserColumnState()?.isShown ?? false
   const workspaceId = useViewWorkspace() || undefined
 
   const status = url.get("status")
@@ -125,6 +133,7 @@ export function ObserveFilterBar({
   ]
   const pickRange = (value: string) => {
     if (value === CUSTOM) return
+    if (view !== "usage") rememberRange(value)
     patch(
       value === TODAY
         ? { range: "", start_date: localMidnightIso(), end_date: "" }
@@ -171,17 +180,30 @@ export function ObserveFilterBar({
     }),
     [base, models, isMine, users, appliedProvider],
   )
+  // Each picker's options are a full pass over the window, so they are read once
+  // its menu first opens rather than on every visit. The entity summary is also
+  // read while a user or key filter is applied, because its chip is labeled
+  // from it.
+  const [opened, setOpened] = useState<ReadonlySet<Picker>>(new Set())
+  const open = (picker: Picker) => (isOpen: boolean) => {
+    if (isOpen && !opened.has(picker))
+      setOpened((was) => new Set(was).add(picker))
+  }
+  const canRead = usageAvailable && isResolved
   const modelSummary = useUsageSummary(
     modelFilters,
     "day",
     MODEL_BREAKDOWN,
-    usageAvailable && isResolved,
+    canRead && opened.has("model"),
   )
   const entitySummary = useUsageSummary(
     entityFilters,
     "day",
     ENTITY_BREAKDOWNS,
-    usageAvailable && isResolved,
+    canRead &&
+      (opened.has("entity") ||
+        apiKeys.length > 0 ||
+        (!isMine && users.length > 0)),
   )
 
   const modelOptions = realGroups(modelSummary.data?.by_model).map((group) => ({
@@ -192,7 +214,7 @@ export function ObserveFilterBar({
     providerFilters,
     "day",
     PROVIDER_BREAKDOWN,
-    usageAvailable && isResolved && offersProvider,
+    canRead && offersProvider && opened.has("provider"),
   )
   const providerIds = realGroups(providerSummary.data?.by_provider).map(
     (group) => group.key as string,
@@ -280,6 +302,8 @@ export function ObserveFilterBar({
       : []),
   ]
 
+  const offersUsers =
+    usageScope.isDeploymentWide || team.isTeam || isUserColumnShown
   return (
     <div className="pb-3">
       <FilterChips
@@ -321,8 +345,10 @@ export function ObserveFilterBar({
           allowsCustom
           placeholder="All keys"
           options={keyOptions}
+          isLoading={entitySummary.isLoading}
+          onOpenChange={open("entity")}
         />
-        {isMine ? null : (
+        {isMine || !offersUsers ? null : (
           <FilterMultiComboBox
             label="User"
             values={users}
@@ -330,6 +356,8 @@ export function ObserveFilterBar({
             allowsCustom
             placeholder="All users"
             options={userOptions}
+            isLoading={entitySummary.isLoading}
+            onOpenChange={open("entity")}
           />
         )}
         <FilterMultiComboBox
@@ -339,6 +367,8 @@ export function ObserveFilterBar({
           allowsCustom
           placeholder="Any model"
           options={modelOptions}
+          isLoading={modelSummary.isLoading}
+          onOpenChange={open("model")}
         />
         {offersProvider ? (
           <FilterSelect
@@ -346,6 +376,8 @@ export function ObserveFilterBar({
             value={provider}
             onChange={(value) => patch({ provider: value })}
             options={providerOptions}
+            onOpenChange={open("provider")}
+            isLoading={providerSummary.isLoading}
           />
         ) : null}
       </FilterChips>

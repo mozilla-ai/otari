@@ -1,10 +1,5 @@
-"""The vector store ingestion worker, wired to the gateway: its files, its embeddings path, the tenant's database.
-
-The worker's embedding calls go through ``run_passthrough``, the scaffold the
-embeddings route runs, on a request made for the purpose: the key that attached
-the file is the caller, so the same user, workspace, rate limit, pricing,
-budget reservation, usage row and settlement apply as to that key's own
-``/v1/embeddings`` call, and the row is recorded under the same endpoint label.
+"""Embedding calls go through run_passthrough as the attaching key, so its user, rate limit,
+pricing, budget and usage row apply as to its own call.
 """
 
 from __future__ import annotations
@@ -65,31 +60,26 @@ if TYPE_CHECKING:
 
     from gateway.models.api_keys import APIKey
 
-# How much of a refusal's detail the worker's log repeats. A failed file's message never does: it is read by
-# whoever can read the store, who need not be the key's owner, and a budget's detail can name its spend.
+# A failed file's message never repeats a refusal's detail: it is read by whoever can read the
+# store, and a budget's detail can name its spend.
 _DETAIL_CHARS = 300
-# Every scope attaching a file needs, checked again before the file is read and before each embedding call, so a
-# key narrowed since the attach stops acting for it.
+# Checked again before the file is read and before each embedding call, so a key narrowed since the
+# attach stops acting for it.
 _ATTACH_SCOPES = (KeyScope.VECTOR_STORES_WRITE, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
-# Words a provider's 400 refusing an input longer than the model takes is phrased in, where any-llm did not type it.
-# Only ever read on a 400 or a 413: a throttle can say "too many tokens" and a timeout "took too long".
+# Only read on a 400 or 413: a throttle can say "too many tokens" and a timeout "took too long".
 _TOO_LONG_WORDS = ("maximum context length", "maximum input length", "input is too long", "too long for")
 _TOO_LONG_STATUSES = (status.HTTP_400_BAD_REQUEST, status.HTTP_413_CONTENT_TOO_LARGE)
 _DIMENSIONS_STATUSES = (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
 
 class _InputTooLong(HTTPException):
-    """The provider refused an input as longer than the model takes."""
-
     def __init__(self) -> None:
         super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail="An input is longer than the model takes.")
 
 
 def _input_too_long(exc: Exception) -> HTTPException | None:
-    """``run_passthrough``'s provider-error hook: name a too-long input, which ingestion splits and retries.
-
-    Trusts any-llm's typed error, or a 400 or 413 in those words. A rate limit, a timeout, a network failure
-    or any other status is never one, whatever its message says, so it keeps its own meaning (a retry).
+    """A rate limit, timeout, network failure or other status is never a too-long input, whatever
+    its message says, so it keeps its meaning (a retry).
     """
     chain = list(upstream_exception_chain(exc))
     if any(isinstance(current, RateLimitError | GatewayTimeoutError) for current in chain):
@@ -105,15 +95,11 @@ def _input_too_long(exc: Exception) -> HTTPException | None:
 
 
 class _DimensionsRefused(HTTPException):
-    """The model does not take the ``dimensions`` the store asks of it."""
-
     def __init__(self) -> None:
         super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail="The model does not take dimensions.")
 
 
 def _dimensions_refused(exc: Exception) -> bool:
-    """Whether a call sent with ``dimensions`` failed for that parameter: any-llm's typed refusal of it, or a
-    provider's 400 or 422 naming it. A throttle, a timeout or any other status never is."""
     chain = list(upstream_exception_chain(exc))
     if any(isinstance(current, RateLimitError | GatewayTimeoutError) for current in chain):
         return False
@@ -124,7 +110,6 @@ def _dimensions_refused(exc: Exception) -> bool:
 
 
 def _provider_error(dimensions: int | None) -> Callable[[Exception], HTTPException | None]:
-    """``run_passthrough``'s provider-error hook: a too-long input, or a refused ``dimensions`` when one was sent."""
 
     def mapped(exc: Exception) -> HTTPException | None:
         if dimensions is not None and _dimensions_refused(exc):
@@ -135,10 +120,8 @@ def _provider_error(dimensions: int | None) -> Callable[[Exception], HTTPExcepti
 
 
 def _request_for(app: Starlette, country: str | None) -> Request:
-    """A request on ``app`` with no client, headers or body, for a call the worker makes on a key's behalf.
-
-    It carries the country of the request that attached the file, which the country gate reads in place of
-    its own (none), so a provider's country list is checked as it would have been then.
+    """It carries the country of the request that attached the file, so a provider's country list is
+    checked as it would have been then.
     """
     return Request(
         {
@@ -160,11 +143,8 @@ def _request_for(app: Starlette, country: str | None) -> Request:
 
 
 def _refusal(exc: HTTPException, country: str | None) -> Exception:
-    """What a refused or failed embedding call means for the file: fail it now, or retry it later.
-
-    A budget's or a balance's refusal fails the file but keeps what was embedded, as a failure that may pass
-    does once its retries run out, so attaching the file again carries on instead of paying for them again.
-    The file's message is fixed wording per kind; the refusal's own detail goes to the log.
+    """A budget's or balance's refusal fails the file but keeps what was embedded, so attaching it
+    again carries on instead of paying twice.
     """
     code = exc.status_code
     if isinstance(exc, _InputTooLong):
@@ -212,8 +192,6 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
 
 
 class GatewayEmbedder:
-    """Embeds as the key that attached the file, through the embeddings route's own scaffold."""
-
     def __init__(self, app: Starlette, config: GatewayConfig) -> None:
         self._app = app
         self._config = config
@@ -221,7 +199,6 @@ class GatewayEmbedder:
     async def _key(
         self, db: Any, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None = None
     ) -> APIKey:
-        """The key, once shown able to act in ``workspace_id`` now, and still to be ``user_id``'s when one is given."""
         if api_key_id is None:
             raise IngestionRefusedError("server_error", "The API key that attached this file was deleted.")
         key = await get_api_key_service(get_unit_of_work(db)).key(api_key_id)
@@ -250,7 +227,7 @@ class GatewayEmbedder:
     async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None) -> ActingKey:
         async with create_session() as db:
             key = await self._key(db, api_key_id, workspace_id, user_id)
-        assert key.user_id is not None  # _key refuses a key with no user
+        assert key.user_id is not None
         return ActingKey(key.id, key.user_id, workspace_id)
 
     async def confirm(self, acting: ActingKey) -> None:
@@ -328,15 +305,18 @@ class GatewayEmbedder:
 
 
 class _TargetMoved(HTTPException):
-    """An HTTPException, so the call is refused before it is sent and its hold given back like any refusal."""
+    """An HTTPException, so the call is refused before it is sent and its hold given back like any
+    refusal.
+    """
 
     def __init__(self) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "The embedding model moved.")
 
 
 class _NotSent(HTTPException):
-    """What ``before_sending`` raised, as an HTTPException for the same reason as ``_TargetMoved``: any other error
-    would be recorded as the provider's failure."""
+    """An HTTPException for the same reason as ``_TargetMoved``: any other error would be recorded
+    as the provider's failure.
+    """
 
     def __init__(self, reason: Exception) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "The embedding call was not sent.")
@@ -352,10 +332,8 @@ async def _call_reaching_exactly(
     seconds: float,
     before_sending: Callable[[], Awaitable[None]],
 ) -> CreateEmbeddingResponse:
-    """Send the call only if ``model`` (an ``instance:model``) reached that very model as it was resolved for it.
-
-    Bounded by ``seconds``, the SDK's own retries included: a provider that stalls would otherwise hold a worker, and
-    its workspace's running slot, until the whole job's time limit.
+    """Bounded by ``seconds``, the SDK's own retries included: a stalled provider would otherwise
+    hold a worker and its workspace's slot until the job limit.
     """
     if f"{resolved.instance}:{resolved.model}" != model:
         logger.warning(
@@ -371,7 +349,6 @@ async def _call_reaching_exactly(
 
 
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:
-    """Ingest the files attached to vector stores until shutdown."""
     if app is None:
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return

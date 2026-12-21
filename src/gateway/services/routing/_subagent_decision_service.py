@@ -1,12 +1,3 @@
-"""The record of each subagent model recommendation the gateway answered.
-
-A row is what a later reading of the recommendation's worth starts from: the
-model the subagent would have started on, the model recommended, and what the
-decision call cost. When the harness reports what the subagent consumed, the
-same tokens are priced twice, at the models it ran on and at the baseline, and
-both amounts are stored.
-"""
-
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -16,7 +7,6 @@ from typing import Any, Literal
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.metered_pricing import RATE_FIELDS, calculate_token_cost, priced_per_request, quantize_cost
-from gateway.core.sql import WorkspaceIds
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.routing_exceptions import (
     RecommenderNotConfiguredError,
@@ -66,7 +56,6 @@ _INHERIT = "inherit"
 
 
 def _baseline(spawn: SubagentSpawn) -> tuple[str, str]:
-    """The model the subagent would have started on with no recommendation, and where that came from."""
     requested = spawn.requested_model
     if requested and requested != _INHERIT:
         return requested, BASELINE_REQUESTED
@@ -75,10 +64,8 @@ def _baseline(spawn: SubagentSpawn) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class _BaseRate:
-    """A rate's base prices, without its context tiers.
-
-    A report sums a whole run, whose total would reach a long-context tier no
-    single request in it reached, so both sides are priced at the base rates.
+    """A report sums a whole run, which could reach a long-context tier no single request did, so
+    both sides are priced at base rates.
     """
 
     model_key: str
@@ -133,14 +120,11 @@ def _amounts(sums: DecisionSums) -> dict[str, Any]:
         "actual_cost": float(sums.actual_cost),
         "router_cost": float(sums.router_cost),
         "gross_saved": float(gross),
-        # Every decision's router cost comes off, also where no saving could be read.
         "net_saved": float(gross - sums.router_cost),
     }
 
 
 class SubagentDecisionService:
-    """Keep what each answered recommendation decided, and what came of it."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -167,11 +151,8 @@ class SubagentDecisionService:
         recommended_model: str,
         router_cost: Decimal | None,
     ) -> uuid.UUID | None:
-        """Store one answered recommendation and return its id, or None where it could not be stored.
-
-        The recommendation was already answered and charged, so a failed write
-        costs the caller nothing but this row. The task and its description are
-        left out.
+        """The recommendation was already answered and charged, so a failed write must not fail the
+        caller.
         """
         baseline_model, baseline_source = _baseline(spawn)
         try:
@@ -204,16 +185,8 @@ class SubagentDecisionService:
         api_key_id: str | None = None,
         lines: Sequence[SubagentUsageLine],
     ) -> None:
-        """Store what the subagent a decision started consumed, as its harness counted it, and price it.
-
-        ``lines`` are running totals and replace an earlier report. A caller
-        named by ``user_id`` and ``workspace_id`` reaches only its own
-        decisions, and one with no user is named by ``api_key_id`` too, so it
-        reaches only the decisions its own key made. Metered usage is never replaced by a harness's count.
-
-        Raises:
-            SubagentDecisionNotFoundError: no decision of the caller's has this id.
-
+        """``lines`` are running totals that replace an earlier report, and metered usage is never
+        replaced by a harness's count.
         """
         async with self._uow:
             row = await self._rows.get_for_caller(
@@ -239,10 +212,6 @@ class SubagentDecisionService:
             await self._rows.save(row)
 
     async def _price(self, row: SubagentDecision, lines: Sequence[SubagentUsageLine]) -> _Priced:
-        """Price ``lines`` at the models they name and at the decision's baseline, or say why not.
-
-        A line with no tokens is a placeholder a harness lists and is left out.
-        """
         lines = [line for line in lines if _has_tokens(line)]
         key = baseline_key(
             row.harness, row.baseline_model, parent_model=row.parent_model, ran_on=[line.model for line in lines]
@@ -283,17 +252,12 @@ class SubagentDecisionService:
     async def savings(
         self,
         *,
-        workspaces: WorkspaceIds,
+        scope: UsageScope,
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
         bucket: Literal["hour", "day"],
     ) -> SubagentSavingsPublic:
-        """What the recommendations made in the window saved, with no dates the last 30 days.
-
-        In all, over time, by subagent type and by model swap. ``workspaces``
-        is the caller's scope and ``user_ids`` narrows it.
-        """
         start, end = resolve_window(start_date, end_date)
         try:
             self._recommender.quote()
@@ -310,9 +274,9 @@ class SubagentDecisionService:
                 provider=ROUTER_LABEL_PROVIDER,
                 endpoint=DECISIONS_ENDPOINT,
             ),
-            UsageScope(workspaces=workspaces),
+            scope,
         )
-        window = DecisionWindow(workspaces=workspaces, start=start, end=end, user_ids=user_ids)
+        window = DecisionWindow(scope=scope, start=start, end=end, user_ids=user_ids)
         async with self._uow:
             totals = await self._rows.totals(window)
             kinds = {sums.key[0]: sums for sums in await self._rows.by_outcome_kind(window)}

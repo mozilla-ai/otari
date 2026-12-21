@@ -1,8 +1,11 @@
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
 import pytest
 from any_llm import AnyLLM
+from openai import BadRequestError
 
 from gateway.services.providers import acompletion, amessages, aresponses, provider_for
 
@@ -100,3 +103,61 @@ async def test_a_prompt_cache_key_reaches_only_a_provider_that_takes_it(
     cache_key = {"prompt_cache_key": "k"} if forwarded else {}
     llm.acompletion.assert_awaited_once_with(model="deepseek-v4", messages=[], **cache_key)
     llm.amessages.assert_awaited_once_with(model="deepseek-v4", messages=[], max_tokens=1, **cache_key)
+
+
+_TOGETHER_REJECTION = (
+    "litellm.UnsupportedParamsError: together_ai does not support parameters: ['reasoning_effort'], "
+    "for model=deepseek-ai/DeepSeek-V4.1-Flash-1017. No fallback model group found."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+async def test_together_proxy_retries_once_without_rejected_effort(stream: bool, unified: bool) -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def proxy(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        if len(bodies) == 1:
+            return httpx2.Response(400, json={"error": {"message": _TOGETHER_REJECTION}})
+        if stream:
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text="data: [DONE]\n\n")
+        return httpx2.Response(
+            200, json={"id": "ok", "object": "chat.completion", "created": 1, "model": "alias", "choices": []}
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(proxy)) as client:
+        await acompletion(
+            model="openai:alias",
+            api_base="https://proxy.example/v1",
+            api_key="test",
+            client_args={"http_client": client, "unified_exceptions": unified},
+            messages=[{"role": "user", "content": "hello"}],
+            stream=stream,
+            reasoning_effort="low",
+            max_tokens=100,
+        )
+
+    first, second = bodies
+    assert first.pop("reasoning_effort") == "low"
+    assert second == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "kwargs"),
+    [
+        (_TOGETHER_REJECTION, {}),
+        (_TOGETHER_REJECTION.replace("'reasoning_effort'", "'reasoning_effort', 'tools'"), {"reasoning_effort": "low"}),
+        ("Invalid reasoning_effort", {"reasoning_effort": "low"}),
+    ],
+)
+async def test_other_bad_requests_are_not_retried(created: Any, message: str, kwargs: dict[str, Any]) -> None:
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://proxy.example"))
+    error = BadRequestError(message, response=response, body={"message": message})
+    llm = MagicMock(acompletion=AsyncMock(side_effect=error))
+    created.side_effect = lambda *a, **k: llm
+    with pytest.raises(BadRequestError):
+        await acompletion(model="openai:alias", messages=[], **kwargs)
+    llm.acompletion.assert_awaited_once()

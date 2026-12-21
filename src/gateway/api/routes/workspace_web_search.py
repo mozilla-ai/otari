@@ -1,14 +1,3 @@
-"""Per-workspace web-access configuration.
-
-The deployment-wide search backend (its URL, its engines, its purpose hint)
-stays on ``/api/v1/tool-settings``, and the tools ``POST /api/v1/search`` dispatches to
-stay on ``/api/v1/search-tools``; this surface says which workspaces on that
-deployment may search or fetch and which domains those operations may reach. Thin composition
-over `gateway.services.tenancy.workspace_web_search_service`, following
-`routes/workspace_code_execution_policy.py`'s shape (master key on the router,
-plus the caller's tenancy identity for the per-workspace role checks).
-"""
-
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -19,9 +8,6 @@ from gateway.services.tenancy.workspace_web_search_service import (
     WorkspaceWebSearchConfigUpdate,
 )
 
-# Auth is declared on the router, matching the sibling per-workspace routers:
-# every handler here needs the master key, and a future one that forgot the
-# decorator would be unauthenticated with nothing to notice.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/web-search",
     tags=["workspace-web-search"],

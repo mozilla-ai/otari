@@ -163,6 +163,24 @@ describe("rule targets", () => {
     expect(detail.Research).toBe("1 person")
   })
 
+  it("counts an organization owner in every workspace", () => {
+    const withOwner = buildTargets({
+      ...SOURCES,
+      members: [
+        ...SOURCES.members,
+        organizationMember({ role: "owner", workspaces: [] }),
+        organizationMember({
+          role: "owner",
+          status: "suspended",
+          workspaces: [],
+        }),
+      ],
+    })
+    expect(
+      targetsOfKind(withOwner, "workspace").map((one) => one.detail),
+    ).toEqual(["3 people", "2 people"])
+  })
+
   it("leaves out a join it does not have", () => {
     const [key] = targetsOfKind(
       buildTargets({ ...SOURCES, members: [], workspaces: [] }),

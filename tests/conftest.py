@@ -339,6 +339,15 @@ def _builtin_fetcher_registered() -> None:
     register_builtin_fetcher()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _lock_tracking_installed() -> None:
+    """Install lock tracking for every test in this worker, refusing rather than reporting."""
+    from gateway.core.lock_tracking import install_lock_tracking, refuse_work_under_a_lock
+
+    install_lock_tracking()
+    refuse_work_under_a_lock()
+
+
 @pytest.fixture(scope="session")
 def _migrated_sqlite_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A SQLite database migrated to head once per worker, for new databases to start from."""

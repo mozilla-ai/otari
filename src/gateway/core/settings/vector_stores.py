@@ -1,5 +1,3 @@
-"""Settings for vector stores: the vector database an operator configures, and the worker that ingests files."""
-
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -60,12 +58,23 @@ class VectorStoreSettings(BaseModel):
             "or unset it whenever the model changes: it is read as the new model's."
         ),
     )
+    vector_store_search_timeout_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=30.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "The longest the vector database part of one search may take, every call it makes included, closing "
+            "the connection afterwards aside. A search that runs over before its query is embedded answers 504 "
+            "unbilled; one that runs over after answers 504 and its query is still billed."
+        ),
+    )
 
     vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
         default=True,
         description=(
-            "Whether this process runs the worker that ingests files attached to vector stores. Jobs are claimed "
-            "safely across processes, so every process may run it; turn it off where only some should."
+            "Whether this process runs the worker that ingests files attached to vector stores and deletes the "
+            "chunks of removed files and deleted stores. Work is claimed safely across processes, so every process "
+            "may run it; turn it off where only some should."
         ),
     )
     vector_store_ingestion_concurrency: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -161,10 +170,6 @@ class VectorStoreSettings(BaseModel):
     @field_validator("vector_store_database_url")
     @classmethod
     def _base_url_only(cls, value: str | None) -> str | None:
-        """A whole base URL, checked here so a bad one stops the start rather than failing a request.
-
-        A private host and a path prefix are fine: the operator chose them.
-        """
         if value is None:
             return None
         try:
