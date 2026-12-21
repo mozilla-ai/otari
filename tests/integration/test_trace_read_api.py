@@ -611,6 +611,7 @@ def test_a_workspace_filter_narrows_the_scope_and_never_widens_it(
         ("tokens", ["s-short", "s-costly", "s-long"]),
         ("cost", ["s-costly", "s-short", "s-long"]),
         ("errors", ["s-long", "s-short", "s-costly"]),
+        ("spans", ["s-costly", "s-long", "s-short"]),
     ],
 )
 def test_the_list_sorts_by_the_column_asked_for_across_pages(
@@ -622,10 +623,10 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
 ) -> None:
     with db_session_factory() as session:
         workspace = session.scalars(select(Workspace).where(col(Workspace.name) == "One")).one()
-        for trace_id, started, last, tokens, cost, errors in (
-            ("s-short", 60, 61, (900, 100), "0.05", 1),
-            ("s-long", 0, 50, (10, 10), "0.01", 3),
-            ("s-costly", 10, 40, (300, 200), "0.90", 0),
+        for trace_id, started, last, tokens, cost, errors, spans in (
+            ("s-short", 60, 61, (900, 100), "0.05", 1, 2),
+            ("s-long", 0, 50, (10, 10), "0.01", 3, 5),
+            ("s-costly", 10, 40, (300, 200), "0.90", 0, 9),
         ):
             session.add(
                 Trace(
@@ -638,7 +639,7 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
                     output_tokens=tokens[1],
                     cost_snapshot=Decimal(cost),
                     error_count=errors,
-                    span_count=1,
+                    span_count=spans,
                 )
             )
         session.commit()
@@ -662,7 +663,7 @@ def test_the_list_sorts_by_the_column_asked_for_across_pages(
     assert listed("asc") == descending[::-1]
 
 
-@pytest.mark.parametrize("sort", ["latency", "tokens", "cost", "errors"])
+@pytest.mark.parametrize("sort", ["latency", "tokens", "cost", "errors", "spans"])
 def test_sessions_that_tie_on_the_sort_page_once_each(
     client: TestClient,
     world: dict[str, str],

@@ -588,7 +588,7 @@ class TraceFilter:
 
 # What the session list can be ordered by. Latency is a session's span from its
 # start to its last activity, and tokens are input and output together.
-TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors"]
+TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors", "spans"]
 
 
 @dataclass(frozen=True)

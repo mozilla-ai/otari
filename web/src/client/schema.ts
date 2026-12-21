@@ -38565,7 +38565,7 @@ export interface operations {
                 skip?: number;
                 limit?: number;
                 /** @description What to order by. Latency runs from a session's start to its last activity. */
-                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors";
+                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors" | "spans";
                 /** @description The direction of `sort`. */
                 order?: "asc" | "desc";
                 /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
@@ -42480,7 +42480,7 @@ export interface operations {
                 skip?: number;
                 limit?: number;
                 /** @description What to order by. Latency runs from a session's start to its last activity. */
-                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors";
+                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors" | "spans";
                 /** @description The direction of `sort`. */
                 order?: "asc" | "desc";
                 /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
