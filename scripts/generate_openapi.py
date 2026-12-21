@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Generate OpenAPI specification for Otari.
-
-This script creates the FastAPI application and exports its OpenAPI specification
-to a JSON file. It can be run in two modes:
-- Generate mode (default): Writes the spec to docs/openapi.json
-- Check mode (--check): Compares generated spec with existing file and exits with
-  error if they differ (useful for CI/CD)
-"""
 
 import argparse
 import json
@@ -29,29 +21,19 @@ from gateway.services.secret_box import generate_secret_key
 
 
 def generate_openapi_spec() -> dict[str, object]:
-    """Generate OpenAPI specification from FastAPI app.
-
-    Returns:
-        OpenAPI specification as a dictionary
-
-    """
     with tempfile.TemporaryDirectory() as tmpdir:
         database_url = f"sqlite:///{Path(tmpdir) / 'openapi.db'}"
         config = GatewayConfig(
             database_url=database_url,
             bootstrap_api_key=False,
             oauth_apps={"example": OAuthAppConfig(name="Example", redirect_uris=["https://example.invalid/callback"])},
-            # A placeholder, so the conditionally mounted token exchange (mounted
-            # only where a federation issuer is trusted) is in the published
-            # contract. The spec has to describe every route this app can serve,
-            # not only the ones a bare default config happens to reach. Nothing is
-            # called during generation; it never authenticates anything.
+            # A placeholder so the conditionally mounted token exchange is in the published
+            # contract, which must describe every route the app can serve.
             federation_issuers=[FederationIssuer(issuer="https://openapi-generation-placeholder.invalid")],
             federation_audiences=["https://openapi-generation-placeholder.invalid"],
-            # Off by default, and on wherever Contact is offered, so it is part of the contract too.
+            # Off by default but on wherever Contact is offered, so it is part of the contract.
             feedback_enabled=True,
         )
-        # The token exchange needs a secret to start; a throwaway one, for this process only.
         previous = os.environ.get("OTARI_SECRET_KEY")
         os.environ["OTARI_SECRET_KEY"] = previous or generate_secret_key()
         try:
@@ -63,13 +45,6 @@ def generate_openapi_spec() -> dict[str, object]:
 
 
 def write_spec(spec: dict[str, object], output_path: Path) -> None:
-    """Write OpenAPI spec to file with pretty formatting.
-
-    Args:
-        spec: OpenAPI specification dictionary
-        output_path: Path to output JSON file
-
-    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(spec, f, indent=2, sort_keys=True)
@@ -77,16 +52,6 @@ def write_spec(spec: dict[str, object], output_path: Path) -> None:
 
 
 def check_spec(spec: dict[str, object], existing_path: Path) -> bool:
-    """Check if generated spec matches existing file.
-
-    Args:
-        spec: Generated OpenAPI specification
-        existing_path: Path to existing spec file
-
-    Returns:
-        True if specs match, False otherwise
-
-    """
     if not existing_path.exists():
         print(f"Error: {existing_path} does not exist", file=sys.stderr)
         return False
@@ -94,7 +59,6 @@ def check_spec(spec: dict[str, object], existing_path: Path) -> bool:
     with open(existing_path, encoding="utf-8") as f:
         existing_spec = cast(dict[str, object], json.load(f))
 
-    # Create copies to avoid modifying originals
     spec_copy = spec.copy()
     existing_copy = existing_spec.copy()
 
@@ -126,12 +90,6 @@ def check_spec(spec: dict[str, object], existing_path: Path) -> bool:
 
 
 def main() -> int:
-    """Generate or check OpenAPI specification.
-
-    Returns:
-        Exit code (0 for success, 1 for failure)
-
-    """
     parser = argparse.ArgumentParser(description="Generate OpenAPI specification")
     parser.add_argument(
         "--check",

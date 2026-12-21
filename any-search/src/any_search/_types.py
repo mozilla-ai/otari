@@ -1,5 +1,3 @@
-"""The envelope every provider answers in, and the metadata that describes each one."""
-
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
@@ -30,15 +28,11 @@ class OptionSpec(BaseModel):
     enum: list[str] | None = None
     default: Any = None
     description: str = ""
-    # Only the deployment's operator may set it, never a tenant or a request.
-    # The library accepts it from anyone; enforcing that is the host's job.
+    # Only the operator may set it; the library accepts it from anyone, so the host must enforce
+    # that.
     operator_only: bool = False
-    # The option's values are the provider's cost tiers: a call made with one
-    # value is billed at that tier's own price per call, as the provider's
-    # pricing lists. It records no amount; the adapter's pricing note has those.
-    # ``enum`` lists the tiers and ``default`` is the one a call is billed at
-    # when the option is not passed: the provider's own, unless the adapter
-    # sends another.
+    # The values are the provider's cost tiers, each billed at its own price per call; ``default``
+    # is the tier a call is billed at when not passed.
     cost_tier: bool = False
 
     @model_validator(mode="after")
@@ -61,7 +55,6 @@ class SearchHit(BaseModel):
     url: str
     title: str = ""
     snippet: str = ""
-    # The page text, when the provider returned it.
     text: str | None = None
     published: datetime | None = None
     # The provider's own item, untouched. Never logged, and left out of repr.
@@ -95,12 +88,9 @@ class ProviderMetadata(BaseModel):
     default_api_base: str | None
     tier: Literal["production", "test"]
     max_results: int
-    # The query, or the key, travels in the request URL.
     query_in_url: bool
     key_in_url: bool
     options: list[OptionSpec]
-    # The provider's answer says what each call cost, which the adapter returns
-    # as the result's cost.
     reports_cost: bool = False
 
     @model_validator(mode="after")
