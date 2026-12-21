@@ -111,6 +111,7 @@ rule's audience and `format=full` (which puts the email in it), writes it
 atomically to a 0600 file, and rewrites it every 30 minutes:
 
 ```python
+import logging
 import os
 import tempfile
 import threading
@@ -121,6 +122,8 @@ from google.oauth2 import id_token
 AUDIENCE = "https://otari.example.com"
 TOKEN_FILE = "/var/run/otari/identity-token"
 REFRESH_SECONDS = 30 * 60
+
+logger = logging.getLogger(__name__)
 
 
 def write_token() -> None:
@@ -137,7 +140,10 @@ def write_token() -> None:
 def refresh_forever() -> None:
     stop = threading.Event()
     while not stop.wait(REFRESH_SECONDS):
-        write_token()
+        try:
+            write_token()
+        except Exception:
+            logger.exception("refreshing the identity token failed; retrying")
 
 
 write_token()  # before the workload starts
@@ -145,7 +151,10 @@ threading.Thread(target=refresh_forever, daemon=True).start()
 ```
 
 On GKE, a projected service account token volume can write the file instead,
-with its own refresh.
+with its own refresh. The cluster's OIDC issuer signs that token rather than
+Google, so give the key a rule with that issuer as **Issuer** and the token's
+`system:serviceaccount:<namespace>:<name>` as **Subject**, and set the volume's
+audience to one the operator lists in `federation_audiences`.
 
 ## Remove access
 
