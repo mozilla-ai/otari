@@ -35,9 +35,10 @@ workload should have. You will not need its secret.
 2. Fill in the rule:
    - **Issuer**: who signs the token. Google Cloud's is
      `https://accounts.google.com`, which is filled in.
-   - **Audience**: the audience the workload will ask its platform for. Keep
-     the gateway's URL, which is filled in; the token has to name an audience
-     this deployment answers to as well.
+   - **Audience**: the audience the workload will ask its platform for. The
+     gateway's URL is filled in, and works when the operator lists it in
+     `federation_audiences`; otherwise ask the operator for one they list. The
+     rule, the token and the refresher's `AUDIENCE` below all carry it.
    - **Service account email**, **Subject**, or both: which identity the token
      must carry. Giving both is strictest, since a service account recreated
      under the same email gets a new subject.
