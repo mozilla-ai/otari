@@ -57783,7 +57783,8 @@
                 "latency",
                 "tokens",
                 "cost",
-                "errors"
+                "errors",
+                "spans"
               ],
               "title": "Sort",
               "type": "string"
@@ -66627,7 +66628,8 @@
                 "latency",
                 "tokens",
                 "cost",
-                "errors"
+                "errors",
+                "spans"
               ],
               "title": "Sort",
               "type": "string"
