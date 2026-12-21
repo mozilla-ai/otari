@@ -1114,34 +1114,6 @@ class InvitationNextStep(StrEnum):
         return member
 
 
-class InvitationPreviewPublic(SQLModel):
-    """What an unauthenticated visitor sees before committing to accept.
-
-    Deliberately narrow: the address it was sent to, the organization's name,
-    the role on offer, and what to do next.
-    The token is the caller's only credential here, not a session, so this
-    carries nothing that identifies who sent it or any other member.
-    """
-
-    email: str
-    organization_name: str
-    role: str
-    expires_at: datetime
-    next_step: InvitationNextStep = Field(
-        description=(
-            "What the invited address does to get in. Accept refuses a password unless this is 'set_password'."
-        )
-    )
-    ways_in: list[InvitationWayIn] = Field(
-        description=(
-            "What this deployment offers instead, where next_step names them: 'provider' (sign in with Google "
-            "or GitHub) and 'password_reset' (choose a password with \"Forgot your password?\"). Empty for the "
-            "other steps, and empty where the deployment offers neither, in which case whoever administers it "
-            "has to help."
-        )
-    )
-
-
 class InviteOrganizationMemberRequest(SQLModel):
     # Not ``EmailStr`` (avoids email-validator for one field); SQLModel's ``schema_extra`` drops
     # unrecognized keys, so the format hint goes under ``json_schema_extra``.
@@ -1275,11 +1247,11 @@ class AcceptInvitationResultPublic(AcceptedMembershipPublic):
 class PendingOrganizationInvitationPublic(SQLModel):
     """One invitation waiting on the caller, as their own inbox lists it.
 
-    The authenticated counterpart to ``InvitationPreviewPublic``, and wider
-    than it on purpose: that one answers a visitor whose only credential is
-    the token, so it carries nothing it does not strictly need, while this one
-    answers the addressee's own session and can name the ids its accept and
-    decline calls take.
+    The authenticated counterpart to an invitation link's public preview, and
+    wider than it on purpose: a preview answers a visitor whose only credential
+    is the token, so it carries nothing it does not strictly need, while this
+    one answers the addressee's own session and can name the ids its accept
+    and decline calls take.
 
     ``organization_member_id`` is what those two calls address, not
     ``invitation_id``: the membership is the row that outlives a revoke and a
@@ -1589,7 +1561,6 @@ __all__ = [
     "Invitation",
     "InvitationCreate",
     "InvitationNextStep",
-    "InvitationPreviewPublic",
     "InvitationStatus",
     "InvitationUpdate",
     "InviteOrganizationMemberRequest",

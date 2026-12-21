@@ -82,7 +82,6 @@ from gateway.models.tenancy import (
     CallerWorkspacePublic,
     Invitation,
     InvitationNextStep,
-    InvitationPreviewPublic,
     InvitationWayIn,
     InviteOrganizationMemberRequest,
     InviteOrganizationMemberResultPublic,
@@ -1637,25 +1636,6 @@ class OrganizationService:
         now = datetime.now(UTC)
         pending = await self.invitations.get_pending_by_organization_members(invited)
         return not any(invitation.expires_at >= now for invitation in pending)
-
-    async def get_invitation_preview(self, token: str, *, claims: InvitationClaimSettings) -> InvitationPreviewPublic:
-        """Only said to someone holding this invitation, which already names the address, so it
-        widens nothing signup's enumeration-safety protects.
-        """
-        invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
-        next_step, ways_in = _invitation_outcome(
-            invitee.sign_in_means,
-            may_set_password=await self._invitee_is_claimable(invitee, organization.id),
-            settings=claims,
-        )
-        return InvitationPreviewPublic(
-            email=invitation.email,
-            organization_name=organization.name,
-            role=membership.role,
-            expires_at=invitation.expires_at,
-            next_step=next_step,
-            ways_in=ways_in,
-        )
 
     async def accept_invitation(
         self,
