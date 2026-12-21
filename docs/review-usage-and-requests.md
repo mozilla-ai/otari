@@ -23,9 +23,10 @@ picked beside the window when there is more than one:
   many sessions ran. **See the sessions** opens them, on the workspace Activity
   shows or on all of them.
 
-To set your first organization-wide limit, open **Organization settings** >
-**Spend & budgets** and [create a budget and apply a ceiling](set-a-budget-and-ceiling.md).
-Once a limit is in place, select **Team budget** in the sidebar to change it.
+Owners and admins can [set or change a spending limit](set-a-budget-and-ceiling.md)
+under **Organization settings** > **Spend & budgets**. If the organization has
+a USD limit across all providers, expand the sidebar and select **Team budget**
+to open the same page. Provider-specific limits alone don't show this shortcut.
 
 **Where it went** then breaks the window's spend down by **People**,
 **API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
