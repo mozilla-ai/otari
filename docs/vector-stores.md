@@ -74,7 +74,7 @@ connection is gone from every read, list and test straight away; a new one can
 be made at once. If data of deleted stores is still waiting to be removed from
 the database (see [Deleting](#deleting)), Otari keeps the old address and key
 until that removal ends, then erases them: about a day at most, once the window
-for late writes has passed or after 24 hours of failures. The key stays encrypted as
+for late writes has passed, or once it still fails 24 hours after it was made. The key stays encrypted as
 it was, nothing in the API or the dashboard can read or use it, and it is erased
 as soon as the last of those removals is done or given up. With nothing
 waiting, the delete erases everything at once.

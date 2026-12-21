@@ -231,7 +231,7 @@ A deleted vector database connection's address and encrypted key are kept, in
 `vector_store_removal_databases`, while removals of its deleted stores' data
 still wait, then erased. A removal ends once its second delete runs after the
 window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
-minute), or once it has failed for 24 hours; a worker running late adds to
+minute), or once it still fails 24 hours after it was made; a worker running late adds to
 either. Nothing reads them but the removal
 workers, and it is a worker that erases them, so with
 `vector_store_ingestion_enabled` off in every process they stay until one runs.
