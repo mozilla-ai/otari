@@ -373,9 +373,11 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
     organization = test_db.query(Organization).first()
     assert organization is not None
     workspace = Workspace(name="Retry", organization_id=organization.id)
-    test_db.add_all([workspace, User(user_id="ada")])
+    probed = Workspace(name="Probed", organization_id=organization.id)
+    test_db.add_all([workspace, probed, User(user_id="ada")])
     test_db.commit()
     workspace_id = workspace.id
+    probed_id = probed.id
     test_db.close()
     config = _alembic_config(postgres_url)
     added = {
@@ -408,10 +410,27 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
             connection_id = uuid.uuid4()
             connection.execute(
                 text(
-                    "INSERT INTO vector_database_connections (id, workspace_id, provider, api_base) "
-                    "VALUES (:id, :workspace, 'qdrant', 'https://who:secret@1.1.1.1:6333/base')"
+                    "INSERT INTO vector_database_connections (id, workspace_id, provider, api_base, revision) "
+                    "VALUES (:id, :workspace, 'qdrant', 'https://who:secret@1.1.1.1:6333/base', 1)"
                 ),
                 {"id": connection_id, "workspace": workspace_id},
+            )
+            # Never moved nor given another key, only tested since the removal: its address is the removal's.
+            probed_connection = uuid.uuid4()
+            connection.execute(
+                text(
+                    "INSERT INTO vector_database_connections (id, workspace_id, provider, api_base, last_probe_at) "
+                    "VALUES (:id, :workspace, 'qdrant', 'https://2.2.2.2:6333', now())"
+                ),
+                {"id": probed_connection, "workspace": probed_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                    "generations, connection_id, removed_at) VALUES (:id, :workspace, 'vs_probed', '[]', '[]', "
+                    ":connection, '2000-01-01T00:00:00+00:00')"
+                ),
+                {"id": uuid.uuid4(), "workspace": probed_id, "connection": probed_connection},
             )
             connection.execute(
                 text(
@@ -451,6 +470,7 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 text("SELECT provider, api_base FROM vector_store_leftovers WHERE vector_store_id = 'vs_tenant'")
             ).one()
         assert tuple(tenant) == ("qdrant", "https://1.1.1.1:6333/base")
+        assert [row[6] for row in rows if row[0] == "vs_probed"] == ["qdrant"]
         with engine.connect() as connection:
             assert (
                 connection.execute(
@@ -466,7 +486,7 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
             ).one()
         assert tuple(moved[:4]) == ("unknown", None, "database_changed", "otari")
         assert "otari_vs_moved_v1" in str(moved[4])
-        rows = [row for row in rows if row[0] != "vs_moved"]
+        rows = [row for row in rows if row[0] not in ("vs_moved", "vs_probed")]
         rows = [row for row in rows if row[0] != "vs_tenant"]
         assert {row[0]: tuple(row[1:]) for row in rows} == {
             "vs_shared": ("workspace", "ada", "vs_shared", 0, False, "qdrant"),
@@ -505,7 +525,8 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
             connection.execute(text("DELETE FROM vector_store_leftovers"))
             connection.execute(text("DELETE FROM vector_stores WHERE id IN ('vs_shared', 'vs_mine')"))
             connection.execute(
-                text("DELETE FROM vector_database_connections WHERE workspace_id = :w"), {"w": workspace_id}
+                text("DELETE FROM vector_database_connections WHERE workspace_id IN (:w, :p)"),
+                {"w": workspace_id, "p": probed_id},
             )
             connection.execute(text("DELETE FROM users WHERE user_id = 'ada'"))
         command.upgrade(config, "head")

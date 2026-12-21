@@ -14,9 +14,10 @@ one more delete and goes. Their store's visibility and creator are copied where
 the store still exists; otherwise they read as private, which shows them to the
 workspace's managers alone. The provider and address are copied from the
 connection, or the provider from the deployment database's recorded identity.
-A record older than its connection's last change may name a database the
-connection no longer reaches, so it is not carried out: it is listed with the
-forgotten stores as ``database_changed``, with no address.
+A record whose connection may have been moved or given a new key since it was
+made may name a database the connection no longer reaches, so it is not
+carried out: it is listed with the forgotten stores as ``database_changed``,
+with no address.
 
 ``vector_store_removal_databases`` keeps, encrypted as the connection held it,
 what reaching a deleted or re-pointed connection's database takes, while records
@@ -130,17 +131,20 @@ def upgrade() -> None:
 
 
 def _give_up_records_older_than_their_connection(bind: sa.Connection) -> None:
+    # A move or a new key bumps ``revision`` and clears ``last_probe_at``; a test or a model change does neither.
     if bind.dialect.name == "sqlite":
-        changed_since = (
-            "julianday(vector_database_connections.updated_at) > julianday(vector_store_leftovers.removed_at)"
+        changed, probed = (
+            "julianday(c.updated_at) > julianday(l.removed_at)",
+            "julianday(c.last_probe_at) > julianday(l.removed_at)",
         )
     else:
-        changed_since = "vector_database_connections.updated_at > vector_store_leftovers.removed_at"
+        changed, probed = "c.updated_at > l.removed_at", "c.last_probe_at > l.removed_at"
     stale = (
         bind.execute(
             sa.text(
-                "SELECT vector_store_leftovers.id FROM vector_store_leftovers JOIN vector_database_connections "
-                "ON vector_database_connections.id = vector_store_leftovers.connection_id WHERE " + changed_since
+                "SELECT l.id FROM vector_store_leftovers l JOIN vector_database_connections c "
+                f"ON c.id = l.connection_id WHERE c.revision > 0 AND {changed} "
+                f"AND (c.last_probe_at IS NULL OR {probed})"
             )
         )
         .scalars()

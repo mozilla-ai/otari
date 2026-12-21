@@ -41,7 +41,7 @@ from gateway.repositories.vector_stores.vector_database_connection_repository im
 )
 from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
-from gateway.services.vector_stores import VectorStoreRemovals
+from gateway.services.vector_stores import VectorStoreCreators, VectorStoreRemovals
 from gateway.services.vector_stores import _removals as _removals_module
 from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
@@ -1062,3 +1062,47 @@ def test_a_failure_on_a_connection_s_old_address_does_not_hold_back_removals_at_
     (other,) = [row for row in _leftovers(test_db) if row.vector_store_id == healthy]
     assert other.failures == 0
     assert other.run_after.replace(tzinfo=other.run_after.tzinfo or UTC) < datetime.now(UTC) + timedelta(minutes=1)
+
+
+def test_an_account_erased_while_a_removal_is_being_given_up_leaves_no_creator_on_its_record(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    test_db.execute(update(VectorStoreLeftover).values(created_by="ada", removed_at=datetime.now(UTC) - GIVE_UP_AFTER))
+    test_db.commit()
+    portal = client.portal
+    assert portal is not None
+
+    async def erase() -> None:
+        async with create_unit_of_work() as uow, uow:
+            await VectorStoreCreators(VectorStoreRepositories.on(uow)).forget_creators(["ada"], [])
+
+    async def down(self: Any, database: Any, claims: Any) -> str:
+        return "network"
+
+    original = _removals_module._record_given_up
+    erasing: list[threading.Thread] = []
+
+    async def erased_before_the_commit(*args: Any) -> None:
+        await original(*args)
+        # The removal is deleted and its record written, neither committed, when the erasure starts.
+        erasing.append(threading.Thread(target=lambda: portal.call(erase), daemon=True))
+        erasing[0].start()
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", down)
+    monkeypatch.setattr(_removals_module, "_record_given_up", erased_before_the_commit)
+    run_removals(client, fake_db, later=timedelta(minutes=1))
+    erasing[0].join(timeout=10)
+    assert not erasing[0].is_alive()
+    (record,) = _given_up(test_db)
+    test_db.refresh(record)
+    assert record.created_by is None

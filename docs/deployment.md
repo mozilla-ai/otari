@@ -227,11 +227,15 @@ still wait: up to 24 hours, then erased. Nothing reads them but the removal
 workers, and it is a worker that erases them, so with
 `vector_store_ingestion_enabled` off in every process they stay until one runs.
 
-A removal record left before the upgrade whose connection changed since (its
-`updated_at` is later than the record's `removed_at`) may name a database the
-connection no longer reaches. The upgrade does not carry it out: it lists it
-with the forgotten stores, reason `database_changed`, with no address. Check
-where those collections are and delete them by hand.
+The earlier version did not record which address a removal was made for. A
+removal record left before the upgrade is carried out at its connection's
+current address, unless that connection may have been moved or given a new key
+since: it has been moved or re-keyed at some point (`revision` above 0), it
+changed after the removal, and its last connection test is not one from before
+the removal (a move or a new key clears it). Such a record may name a database the connection no longer reaches,
+so the upgrade lists it with the forgotten stores, reason `database_changed`,
+with no address, instead of carrying it out. Check where those collections are
+and delete them by hand.
 
 ### Downgrading below retried vector store removals
 

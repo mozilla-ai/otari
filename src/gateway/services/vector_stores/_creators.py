@@ -29,8 +29,9 @@ class VectorStoreCreators:
         held = await self._stores.hold_for_creators(user_ids, attached_to)
         await self._stores.clear_creators(held, user_ids)
         await self._files.clear_attached_by(held, user_ids)
-        await self._forgotten.clear_creators(user_ids)
+        # A worker giving up a removal holds it until it has written the record that replaces it.
         await self._leftovers.clear_creators(user_ids)
+        await self._forgotten.clear_creators(user_ids)
 
     async def has_creator(self, user_ids: Collection[str]) -> bool:
         """Whether a store, an attachment or a forgotten store's record still names one of these users.
