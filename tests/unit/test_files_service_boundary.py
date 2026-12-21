@@ -51,6 +51,7 @@ def _service(uow: _Transactions, repo: Mock, store: Mock, copies: Mock | None = 
         FileBackends(storage=store, provider_files=cast(ProviderFilePort, None)),
         GatewayConfig(),
         AsyncMock(side_effect=AssertionError("Workspace resolution is not expected")),
+        Mock(files_gone=AsyncMock()),
     )
 
 

@@ -11,9 +11,11 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from any_llm import AnyLLM, LLMProvider
+from any_llm.exceptions import AnyLLMError
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.messages import MessageResponse, MessageStreamEvent, ParsedBetaMessage, ParsedMessage
 from any_llm.types.responses import ParsedResponse, Response, ResponseStreamEvent
+from openai import BadRequestError
 from openresponses_types import ResponseResource
 
 from gateway.services.providers import _openai_request_transform
@@ -79,6 +81,16 @@ def _split(model: str, provider: str | LLMProvider | None) -> tuple[str | LLMPro
     return AnyLLM.resolve_provider_key(provider), model
 
 
+def _together_rejected_effort(exc: BadRequestError | AnyLLMError) -> bool:
+    error = exc.original_exception if isinstance(exc, AnyLLMError) else exc
+    if not isinstance(error, BadRequestError) or not isinstance(error.body, dict):
+        return False
+    message = error.body.get("message")
+    return isinstance(message, str) and message.startswith(
+        "litellm.UnsupportedParamsError: together_ai does not support parameters: ['reasoning_effort'],"
+    )
+
+
 async def acompletion(
     model: str,
     *,
@@ -90,9 +102,15 @@ async def acompletion(
 ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
-    result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await llm.acompletion(
-        model=model_id, **_without_unsupported_cache_key(llm, kwargs)
-    )
+    params = _without_unsupported_cache_key(llm, kwargs)
+    result: ChatCompletion | AsyncIterator[ChatCompletionChunk]
+    try:
+        result = await llm.acompletion(model=model_id, **params)
+    except (BadRequestError, AnyLLMError) as exc:
+        if params.get("reasoning_effort") is None or not _together_rejected_effort(exc):
+            raise
+        del params["reasoning_effort"]
+        result = await llm.acompletion(model=model_id, **params)
     return result
 
 

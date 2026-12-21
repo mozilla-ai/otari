@@ -10,8 +10,10 @@ carries what went wrong and not what served the request.
 
 from typing import Any
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from mistralai.client.errors import SDKError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.routes._pipeline import log_usage
@@ -30,6 +32,7 @@ class _LeakyError(Exception):
     def __init__(self, message: str, status_code: int = 400) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.body: str | None = None
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -52,6 +55,56 @@ def test_stored_error_masks_credentials_topology_and_account(
     assert _ORG not in stored
     assert "[redacted]" in stored
     assert "check the model name" in stored
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_usage_row_keeps_the_mistral_error_without_the_sdk_body(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    stream: bool,
+) -> None:
+    message = "temperature is controlled by reasoning_effort for this model; omit it or use 1.0."
+    response = httpx2.Response(400, json={"message": message, "request_body": {"content": "secret prompt"}})
+    with _upstream_fails(SDKError("API error occurred", response, response.text)):
+        _chat(client, api_key_header, stream=stream)
+
+    [row] = _error_rows(client, master_key_header)
+    assert row["status_code"] == 400
+    assert row["error_message"] == message
+
+
+def test_usage_row_does_not_share_unmarked_prompt_text_in_a_provider_message(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_user: dict[str, Any],
+) -> None:
+    message = "temperature is controlled by reasoning_effort for this model; omit it or use 1.0. Private meeting notes"
+    response = httpx2.Response(400, json={"message": message})
+    with _upstream_fails(SDKError("API error occurred", response, response.text)):
+        _chat(client, api_key_header)
+
+    [row] = _error_rows(client, master_key_header)
+    assert row["error_message"] == ProviderDetail.ERROR
+
+
+@pytest.mark.parametrize("body", ["<html>Bad Request</html>", "{invalid", "{}"])
+def test_usage_row_preserves_the_redacted_diagnostic_when_the_body_has_no_message(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    body: str,
+) -> None:
+    error = _LeakyError(f"Model unavailable at {_URL}")
+    error.body = body
+    with _upstream_fails(error):
+        _chat(client, api_key_header)
+
+    [row] = _error_rows(client, master_key_header)
+    assert row["error_message"] == "Model unavailable at [redacted]"
 
 
 def test_stored_error_drops_an_echoed_request_payload(

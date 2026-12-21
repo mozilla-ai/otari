@@ -3,6 +3,7 @@
 ``./run.sh BASE HEAD`` drives it, swapping the image under test between calls:
 
     uv run ab.py prepare    --dir D     # records the plan, prints the turn order
+    uv run ab.py seed       --dir D --variant base|head
     uv run ab.py turn       --dir D --variant base|head --turn N
     uv run ab.py statements --dir D --variant base|head
     uv run ab.py warm                   # one request on a fresh replica, touching no usage rows
@@ -89,7 +90,12 @@ READS = {
     "catalog-model": Read("/api/v1/catalog/models/{model}", cold=True),
     "catalog-model-speed": Read("/api/v1/catalog/models/{model}", (("include_speed", "true"),)),
     "catalog-list": Read("/api/v1/catalog/models"),
-    "usage-summary": Read("/api/v1/usage/summary", cold=True),
+    # Home's spend summary: these four breakdowns, as the dashboard asks for them.
+    "usage-summary": Read(
+        "/api/v1/usage/summary",
+        (("dimensions", "user"), ("dimensions", "api_key"), ("dimensions", "model"), ("dimensions", "provider")),
+        cold=True,
+    ),
     "usage-tool": Read("/api/v1/usage/summary", (("dimensions", "tool"), ("tool", "code_execution"))),
     "fallbacks": Read("/api/v1/organizations/me/automatic-fallbacks", cold=True),
 }
@@ -368,6 +374,13 @@ def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
     ranges = [(first, min(first + chunk - 1, SEED_ROWS)) for first in range(1, SEED_ROWS + 1, chunk)]
     with ThreadPoolExecutor(len(ranges)) as pool:
         list(pool.map(lambda r: _insert_usage(variant, tenant, *r), ranges))
+    with psycopg.connect(dsn(f"ab_{variant}")) as conn:
+        # Written past the hourly rollup, into hours its worker may already have built; hold the
+        # worker's lock so deleting cells and coverage cannot interleave with a refresh pass.
+        if conn.execute("SELECT to_regclass('usage_hourly')").fetchone()[0] is not None:
+            conn.execute("SELECT pg_advisory_xact_lock(7394211603)")
+            conn.execute("DELETE FROM usage_hourly")
+            conn.execute("DELETE FROM usage_hourly_coverage")
     with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
         conn.execute("VACUUM ANALYZE usage_logs")
         size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
@@ -430,7 +443,7 @@ def _read_paths(directory: Path, variant: str) -> dict[str, str]:
         save(
             path,
             {
-                name: httpx.URL(read.path.format(model=model), params=dict(read.params)).raw_path.decode()
+                name: httpx.URL(read.path.format(model=model), params=read.params).raw_path.decode()
                 for name, read in READS.items()
             },
         )
@@ -761,7 +774,7 @@ def render(perf: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["prepare", "turn", "statements", "warm", "cold-reads", "cold"])
+    parser.add_argument("step", choices=["prepare", "seed", "turn", "statements", "warm", "cold-reads", "cold"])
     parser.add_argument("--dir", type=Path)
     parser.add_argument("--variant", choices=VARIANTS)
     parser.add_argument("--turn", type=int)
@@ -770,6 +783,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.step == "prepare":
         prepare(args.dir)
+    elif args.step == "seed":
+        _seed(args.dir, args.variant, _tenants(args.dir, args.variant)[False])
     elif args.step == "turn":
         turn(args.dir, args.variant, args.turn)
     elif args.step == "statements":

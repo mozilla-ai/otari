@@ -19,6 +19,7 @@ from gateway.api.deps._base import (
 from gateway.api.deps._deployment_access import deployment_administration_access
 from gateway.api.key_scopes import UndeclaredKeyScope, declared_key_scope
 from gateway.auth.models import MCP_ACCESS_TOKEN_PREFIX, PERSONAL_ACCESS_TOKEN_PREFIX, hash_key
+from gateway.core.change_audit import ChangeActor, set_change_actor
 from gateway.core.config import (
     API_KEY_HEADER,
     X_API_KEY_HEADER,
@@ -36,6 +37,7 @@ from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.api_keys import APIKey
+from gateway.models.audit import ACTOR_API_KEY, ACTOR_MASTER_KEY, ACTOR_SESSION
 from gateway.models.tenancy import User as TenancyUser
 from gateway.ports.api_key_format_port import ApiKeyFormatPort, Malformed, Misdirected
 from gateway.repositories.api_keys import ApiKeyRepository, FederationRuleRepository
@@ -276,6 +278,7 @@ async def _verify_credential(request: Request, db: AsyncSession, token: str, con
     else:
         api_key = await _verify_and_update_api_key(db, token, _api_key_format(request, db))
     _require_route_scope(request, api_key)
+    set_change_actor(ChangeActor(ACTOR_API_KEY, key_id=api_key.id))
     return api_key
 
 
@@ -439,9 +442,12 @@ async def get_session_identity(
         record_auth_failure("cross_site_cookie")
         return None
     try:
-        return await resolve_dashboard_session(db, token)
+        session_user = await resolve_dashboard_session(db, token)
     except DATABASE_ERRORS as exc:
         raise _authentication_unavailable("db_error") from exc
+    if session_user is not None:
+        set_change_actor(ChangeActor(ACTOR_SESSION, user_id=session_user.id))
+    return session_user
 
 
 def refuse_ended_session(request: Request, config: GatewayConfig) -> None:
@@ -531,8 +537,10 @@ async def verify_master_key(
                 detail="Master key not configured. Set OTARI_MASTER_KEY environment variable.",
             )
         if is_generated_master_key(token) and secrets.compare_digest(hash_master_key(token), stored_hash):
+            set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
             return token
     elif config.is_master_key(token):
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
         return token
 
     raise HTTPException(
@@ -570,6 +578,7 @@ async def verify_api_key_or_master_key(
     token = extract_credential_token(request)
 
     if await is_valid_master_key(token, config, db):
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
         return None, True
 
     api_key = await _verify_credential(request, db, token, config)

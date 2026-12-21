@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.deps.vector_stores import file_removal_listener
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
@@ -77,7 +78,10 @@ async def _race(database_url: str, store: LocalDirFileStore, user_id: str, works
             uow = UnitOfWork(session)
             files = _PausingFiles(uow, pause) if pausing else FileRepository(uow)
             repositories = FileRepositories(files=files, provider_copies=FileProviderCopyRepository(uow))
-            service = FileService(uow, repositories, backends, GatewayConfig(), default_workspace)
+            config = GatewayConfig()
+            service = FileService(
+                uow, repositories, backends, config, default_workspace, file_removal_listener(uow, config)
+            )
             if not pausing:
                 # The second writer lands its whole commit inside the first one's.
                 await first_paused.wait()

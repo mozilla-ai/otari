@@ -468,7 +468,7 @@
         "type": "object"
       },
       "ActiveOrganizationMemberPublic": {
-        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's\ncurrent invitation, which may have expired, so a caller can offer to\nrevoke or reissue it.\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership ended, and is null where the caller does\nnot manage the organization. Withheld rather than zeroed, because a null would\notherwise read as a membership nobody removed, and because it says that a named\nperson refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
+        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership ended, and is null where the caller does\nnot manage the organization. Withheld rather than zeroed, because a null would\notherwise read as a membership nobody removed, and because it says that a named\nperson refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
         "properties": {
           "attribution": {
             "anyOf": [
@@ -547,31 +547,6 @@
             ],
             "title": "Full Name"
           },
-          "invitation_expires_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When the invitation in invitation_id expires, or expired. Null when there is none.",
-            "title": "Invitation Expires At"
-          },
-          "invitation_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Invitation Id"
-          },
           "is_sso_account": {
             "default": false,
             "description": "Whether an organization's own OIDC connection provisioned this member's account. Such an account is created with no sign-in address, so email is null until one is set.",
@@ -589,14 +564,6 @@
               }
             ],
             "title": "Organization Member Id"
-          },
-          "pending_workspaces": {
-            "description": "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.",
-            "items": {
-              "$ref": "#/components/schemas/MemberPendingWorkspacePublic"
-            },
-            "title": "Pending Workspaces",
-            "type": "array"
           },
           "role": {
             "title": "Role",
@@ -2561,6 +2528,198 @@
         "title": "AudioSpeechRequest",
         "type": "object"
       },
+      "AuditActorPublic": {
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That person's current email address; null once the account is gone.",
+            "title": "Email"
+          },
+          "key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The API key that made the change, when one did.",
+            "title": "Key Id"
+          },
+          "kind": {
+            "description": "How the change was authenticated: 'session' (dashboard sign-in), 'master_key', 'api_key', or 'system' (a worker or the config.yml sync at startup).",
+            "title": "Kind",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person who made the change; null for an API key or 'system'.",
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "kind",
+          "user_id",
+          "email",
+          "key_id"
+        ],
+        "title": "AuditActorPublic",
+        "type": "object"
+      },
+      "AuditChangePublic": {
+        "properties": {
+          "new": {
+            "description": "The value after the change; null when deleted.",
+            "title": "New"
+          },
+          "old": {
+            "description": "The value before the change; null when created, or '<unloaded>' when it was not loaded.",
+            "title": "Old"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ],
+        "title": "AuditChangePublic",
+        "type": "object"
+      },
+      "AuditEventListPublic": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEventPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass as ``cursor`` for the next, older page; null on the last.",
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "AuditEventListPublic",
+        "type": "object"
+      },
+      "AuditEventPublic": {
+        "description": "One change to an audited setting. A secret's value is never shown: it reads ``\"<set>\"`` or null.",
+        "properties": {
+          "action": {
+            "description": "'create', 'update' or 'delete'.",
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/AuditActorPublic"
+          },
+          "changes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AuditChangePublic"
+            },
+            "description": "Each audited column the change touched.",
+            "title": "Changes",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a deployment-wide row.",
+            "title": "Organization Id"
+          },
+          "resource_id": {
+            "description": "The changed row's primary key; a composite key is joined with commas.",
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "resource_type": {
+            "description": "The table the changed row is in, such as 'api_keys' or 'budgets'.",
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The trace of the request that made the change, when traced.",
+            "title": "Trace Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "id",
+          "occurred_at",
+          "organization_id",
+          "workspace_id",
+          "actor",
+          "resource_type",
+          "resource_id",
+          "action",
+          "changes",
+          "trace_id"
+        ],
+        "title": "AuditEventPublic",
+        "type": "object"
+      },
       "AuthenticatePasskeyRequest": {
         "description": "A completed sign-in ceremony.",
         "properties": {
@@ -3756,7 +3915,7 @@
         "type": "object"
       },
       "CallerIdentityPublic": {
-        "description": "Who the caller is, as against what they may do.\n\nThe account control at the foot of the dashboard's sidebar draws a person,\nand no authenticated route reported the caller's own name or address, so it\ndrew a role for everybody who could reach it: \"Operator\", which is not a\nname and on a multi-tenant deployment was not even true\n(mozilla-ai/otari#832).\n\nCarried on the membership context for the reason ``deployment_operator`` is:\nthe shell reads that context before it paints, so an identity taken from it\nneeds no request of its own and cannot arrive a beat after the chrome it\nnames. Publishing it costs nothing either, since it is the caller's own\nidentity and they are holding the credential that resolved to it.\n\n``email`` and ``full_name`` are nullable for opposite reasons. A local\noperator identity has no address, because first boot provisions it with a\nname and nothing to sign in with but the master key; an invited member has\nno name until they claim the identity and supply one. So a shell has to be\nready to draw either one alone.",
+        "description": "Who the caller is, as against what they may do.\n\nThe account control at the foot of the dashboard's sidebar draws a person,\nand no authenticated route reported the caller's own name or address, so it\ndrew a role for everybody who could reach it: \"Operator\", which is not a\nname and on a multi-tenant deployment was not even true\n(mozilla-ai/otari#832).\n\nCarried on the membership context for the reason ``deployment_operator`` is:\nthe shell reads that context before it paints, so an identity taken from it\nneeds no request of its own and cannot arrive a beat after the chrome it\nnames. Publishing it costs nothing either, since it is the caller's own\nidentity and they are holding the credential that resolved to it.\n\n``email`` and ``full_name`` are nullable for opposite reasons. A local\noperator identity has no address, because first boot provisions it with a\nname and nothing to sign in with but the master key; an account created\nwithout a name has none until its holder or their sign-in provider supplies\none. So a shell has to be ready to draw either one alone.",
         "properties": {
           "avatar_face": {
             "anyOf": [
@@ -10779,7 +10938,7 @@
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
+        "description": "What Otari left in a vector database and no longer tries to delete: where the chunks may still be, and who\nforgot them when.\n\nA workspace manager forgetting a store leaves a record with ``reason`` null and ``forgotten_by`` the manager.\nA removal Otari gave up on leaves one with ``forgotten_by`` ``otari`` and ``reason`` saying why:\n``connection_removed`` (the workspace's connection was gone with nothing kept of it), ``database_changed`` (the\ndeployment's database is no longer the store's) or ``unreachable`` (the database could not be reached for a\nday). With ``file_id`` set, the record is of that file's chunks in the\nlisted collections, those whose ``ingestion_id`` is one of ``generations``; without, of the collections whole.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -10822,6 +10981,17 @@
             ],
             "title": "Created By"
           },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
           "forgotten_at": {
             "format": "date-time",
             "title": "Forgotten At",
@@ -10831,6 +11001,20 @@
             "title": "Forgotten By",
             "type": "string"
           },
+          "generations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generations"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -10839,6 +11023,16 @@
           "provider": {
             "title": "Provider",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RemovalGivenUp"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "vector_store_id": {
             "title": "Vector Store Id",
@@ -15617,7 +15811,7 @@
         "description": "One tool the gateway can run itself.",
         "properties": {
           "accepted_types": {
-            "description": "Every `tools[].type` this deployment currently routes to the tool. Always includes the canonical `otari_*` type; for web search it also includes the provider-named keywords when interception is enabled and the deployment has a search of its own, and for code execution the provider-named keywords unless the deployment's executor is `provider`.",
+            "description": "Every `tools[].type` this deployment currently routes to the tool. Always includes the canonical `otari_*` type; for web search it also includes the provider-named keywords when interception is enabled and the deployment has a search of its own, for code execution the provider-named keywords unless the deployment's executor is `provider`, and for file search OpenAI's `file_search` when the Files API is on, claimed only when it names vector stores the API key reaches.",
             "items": {
               "type": "string"
             },
@@ -15625,7 +15819,7 @@
             "type": "array"
           },
           "available": {
-            "description": "Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused.",
+            "description": "Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused. File search further needs an API key holding the `vector-stores:read`, `files:read` and `inference:run` scopes, on the Responses API, which this field does not check: `otari_file_search` from a key without them is refused, and OpenAI's `file_search` from a key without `vector-stores:read` goes to the provider untouched, as it names none of this workspace's stores for that key.",
             "title": "Available",
             "type": "boolean"
           },
@@ -17554,26 +17748,6 @@
           "max_budget"
         ],
         "title": "MemberCeilingPublic",
-        "type": "object"
-      },
-      "MemberPendingWorkspacePublic": {
-        "description": "A workspace an invited member joins on accepting, and the role they get there.\n\nNot a placement: the grant is parked on the invitation until it is accepted, so\nthere is no workspace membership yet to name.",
-        "properties": {
-          "role": {
-            "title": "Role",
-            "type": "string"
-          },
-          "workspace_id": {
-            "format": "uuid",
-            "title": "Workspace Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "workspace_id",
-          "role"
-        ],
-        "title": "MemberPendingWorkspacePublic",
         "type": "object"
       },
       "MemberWorkspacePlacementPublic": {
@@ -26277,6 +26451,16 @@
         ],
         "title": "RegisterPasskeyRequest",
         "type": "object"
+      },
+      "RemovalGivenUp": {
+        "description": "Why a removal from a vector database was given up and listed with the forgotten stores.",
+        "enum": [
+          "connection_removed",
+          "database_changed",
+          "unreachable"
+        ],
+        "title": "RemovalGivenUp",
+        "type": "string"
       },
       "RequestPasswordResetRequest": {
         "properties": {
@@ -39526,6 +39710,395 @@
         ]
       }
     },
+    "/api/v1/admin/audit-events": {
+      "get": {
+        "description": "Audit events in every organization, and deployment-wide ones, newest first. The deployment\noperator only.",
+        "operationId": "audit-list_deployment_audit_events",
+        "parameters": [
+          {
+            "description": "Only changes in this organization.",
+            "in": "query",
+            "name": "organization_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this organization.",
+              "title": "Organization Id"
+            }
+          },
+          {
+            "description": "Events per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Events per page.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventListPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Deployment Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-events/export": {
+      "get": {
+        "description": "Every matching audit event on the deployment as CSV, newest first. The deployment operator only.",
+        "operationId": "audit-export_deployment_audit_events",
+        "parameters": [
+          {
+            "description": "Only changes in this organization.",
+            "in": "query",
+            "name": "organization_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this organization.",
+              "title": "Organization Id"
+            }
+          },
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Export Deployment Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
     "/api/v1/admin/blocked-emails": {
       "get": {
         "description": "List the addresses and domains blocked from holding an account on this deployment, newest first.",
@@ -52228,6 +52801,357 @@
         ]
       }
     },
+    "/api/v1/organizations/me/audit-events": {
+      "get": {
+        "description": "Who changed which key, budget, guardrail, member, policy or other audited setting in your\norganization, newest first. Organization owners and admins only.",
+        "operationId": "audit-list_organization_audit_events",
+        "parameters": [
+          {
+            "description": "Events per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Events per page.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventListPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Organization Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/audit-events/export": {
+      "get": {
+        "description": "Every matching audit event in your organization as CSV, newest first. Organization owners\nand admins only.",
+        "operationId": "audit-export_organization_audit_events",
+        "parameters": [
+          {
+            "description": "Only changes in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Only changes to this kind of row, such as 'api_keys'.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this kind of row, such as 'api_keys'.",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Only changes to this row.",
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes to this row.",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "description": "Only changes this person made.",
+            "in": "query",
+            "name": "actor_user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes this person made.",
+              "title": "Actor User Id"
+            }
+          },
+          {
+            "description": "Only changes at or after this time.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes at or after this time.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Only changes before this time.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only changes before this time.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "The previous page's next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Export Organization Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
     "/api/v1/organizations/me/automatic-fallbacks": {
       "get": {
         "description": "The models the caller's organization sent requests to in the last 30 days, and the fallback each gets.\n\nA request that sends a model's catalog ID moves to the model's next offering\nwhen one fails, with no policy. Each model lists its offerings in the order\nsuch a request tries them before automatic selection reorders it, each with\nits input price for this organization and who runs the built-in tools on it,\nbeside its traffic: how many requests a backup served, and how many named one\noffering or a policy instead, by API key and provider. The counts and keys\ncover the caller's own requests and all requests in workspaces they manage.",
@@ -55453,7 +56377,7 @@
     },
     "/api/v1/organizations/me/members/{organization_member_id}/restore": {
       "post": {
-        "description": "Restore a member an owner or admin removed. Organization owners and admins only.\n\nRefused with 409 for an invited membership, whose holder accepts the invitation themselves,\nand for a membership that anything other than a removal by an owner or admin ended. A\nmembership that has not ended is returned unchanged.",
+        "description": "Restore a member an owner or admin removed. Organization owners and admins only.\n\nRefused with 409 for a membership that anything other than a removal by an owner or admin\nended. A membership that has not ended, and that the caller may manage, is returned unchanged.",
         "operationId": "organizations-restore_active_organization_member",
         "parameters": [
           {
@@ -58306,7 +59230,8 @@
                 "latency",
                 "tokens",
                 "cost",
-                "errors"
+                "errors",
+                "spans"
               ],
               "title": "Sort",
               "type": "string"
@@ -67050,7 +67975,7 @@
     },
     "/api/v1/tools": {
       "get": {
-        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched, except file search (`otari_file_search`, and OpenAI's\n`file_search` naming the caller's vector stores), which the Responses API\nruns here without listing it. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
+        "description": "List the tools Otari runs itself, with the declaration forms it accepts.\n\nCalled with an API key, a tool its workspace does not allow is listed as\nunavailable, and so is a tool that runs on the deployment's account while\nthe key's organization has no funds. File search runs on the Responses API\nonly, for an API key, and claims OpenAI's `file_search` only when it names\nvector stores the key reaches. Every other `tools[]` entry, including\nprovider-native keywords not listed here, is forwarded to the upstream\nprovider untouched. Web search and web fetch also say whether their direct\nendpoints would run a call from this caller.",
         "operationId": "tools-list_tools",
         "responses": {
           "200": {
@@ -67150,7 +68075,8 @@
                 "latency",
                 "tokens",
                 "cost",
-                "errors"
+                "errors",
+                "spans"
               ],
               "title": "Sort",
               "type": "string"
@@ -71020,7 +71946,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nThe store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.\nA write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the\ndatabase cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the\nstore, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.\nA store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a\ncollection that may be there all the same is dropped if it can be, and logged if not. The files themselves\nstay in the Files API.",
+        "description": "Delete a vector store. Answers without reaching the vector database.\n\nOtari's records of the store go at once, which stops its ingestion. A worker then drops its collections in the\nvector database, once more after any write already sent could have landed, and retries a failed drop for a\nday before listing it under the workspace's forgotten stores. The files themselves stay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {
@@ -71053,9 +71979,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "502": {
-            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -71397,7 +72320,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
       "delete": {
-        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nThe file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A\nwrite sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, still marked: make the same request again to finish it. Until then attaching it again answers 409.\nThe file itself stays in the Files API.",
+        "description": "Remove a file from a vector store. Answers without reaching the vector database.\n\nThe attachment goes at once, which stops its ingestion, and the file can be attached again straight away. A\nworker then deletes the chunks it wrote, once more after any write already sent could have landed, and retries\na failed delete for a day before listing it under the workspace's forgotten stores. A file attached again is\nwritten under a new generation, which that delete never touches. The file itself stays in the Files API.",
         "operationId": "vector-stores-delete_vector_store_file",
         "parameters": [
           {
@@ -71439,9 +72362,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "502": {
-            "description": "The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -77473,7 +78393,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete any vector store of the workspace, private ones included. Workspace owners and admins only.\n\nThe same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's\nrecords, and a 502 that keeps the records when the database does not confirm the drop.",
+        "description": "Delete any vector store of the workspace, private ones included. Workspace owners and admins only.\n\nThe same delete as ``DELETE /vector_stores/{id}``: Otari's records go at once, and a worker drops the\ncollections afterwards.",
         "operationId": "vector-stores-delete_managed_vector_store",
         "parameters": [
           {
@@ -77516,9 +78436,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "502": {
-            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -77537,7 +78454,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
       "post": {
-        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, without the day a delete spends retrying it. The store, its\nfiles, chunk ids and jobs are removed.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
         "operationId": "vector-stores-forget_vector_store",
         "parameters": [
           {

@@ -1,10 +1,3 @@
-"""The fake provider: canned answers, with its behavior taken from native options.
-
-It is a provider like any other, in the ``test`` tier, so the library's own
-tests and a host's can drive every path a real provider takes without a
-network or a monkeypatch.
-"""
-
 import asyncio
 from decimal import Decimal
 from typing import Any, Literal
@@ -53,8 +46,6 @@ class FakeOptions(BaseModel):
 
 
 class FakeProvider(AnySearch):
-    """Answers from canned data; see the option descriptions for what each one does."""
-
     METADATA = ProviderMetadata(
         name="fake",
         doc_url="https://github.com/mozilla-ai/otari/tree/main/any-search#the-fake-provider",
@@ -119,8 +110,7 @@ class FakeProvider(AnySearch):
         time_range: TimeRange | None,
         options: dict[str, Any],
     ) -> SearchResult:
-        # A known option with a value of the wrong type, such as delay=abc from the command line, is refused
-        # the way a provider refuses a bad value: as a library error, never pydantic's, which quotes the value.
+        # A bad value must raise a library error, never pydantic's, which quotes the value.
         try:
             parsed = FakeOptions.model_validate(options)
         except ValidationError:
@@ -131,7 +121,6 @@ class FakeProvider(AnySearch):
             raise RuntimeError(f"fake search failed for {query!r}")
         if parsed.error is not None:
             raise ProviderError(self.METADATA.name, parsed.error_status, parsed.error)
-        # The request is echoed, minus the query, so a host's test can see what reached the provider.
         request = {"max_results": max_results, "time_range": time_range, "options": options}
         if parsed.in_body_error is not None:
             return SearchResult(

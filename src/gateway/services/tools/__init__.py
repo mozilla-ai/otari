@@ -53,7 +53,8 @@ from gateway.services.tools._direct_tool_call import (
     WorkspaceWebPolicies,
 )
 from gateway.services.tools._file_search_admission import AdmittedFileSearch, FileSearchAdmission
-from gateway.services.tools._file_search_backend import FileSearchBackend
+from gateway.services.tools._file_search_backend import FileSearchBackend, file_search_tool_definition
+from gateway.services.tools._file_search_citations import CitedResponsesStream, FileSearchCitations, cite_response
 from gateway.services.tools._file_search_responses import ResponsesFileSearchRendering
 from gateway.services.tools._file_search_seam import (
     FileSearchFailedError,
@@ -266,6 +267,10 @@ __all__ = [
     "FileSearchSource",
     "ResponsesFileSearchRendering",
     "VectorStoreFileSearch",
+    "CitedResponsesStream",
+    "FileSearchCitations",
+    "cite_response",
+    "file_search_tool_definition",
     "CODE_EXECUTION_HEADER",
     "CODE_EXECUTION_TOOL",
     "CODE_INTERPRETER_CALL_ID_PREFIX",

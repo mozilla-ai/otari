@@ -14,7 +14,7 @@ version = "0.0.0"
 description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
-    "any-llm-sdk[all]>=1.59.1",
+    "any-llm-sdk[all]>=1.59.2",
     # The web search, web fetch and vector database libraries, workspace members
     # at any-search/, any-fetch/ and any-vector/. Each may not import the gateway back.
     "any-fetch",

@@ -36,21 +36,14 @@ from jsonschema import Draft202012Validator
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "docs" / "public" / "code-execution-openapi.yaml"
 
-# Echoed by the executed code so a check confirms it ran, and not merely that the
-# backend answered with a well-shaped envelope.
 _MARKER = "otari-conformance-ok"
 _DEFAULT_TIMEOUT_SECONDS = 30
-# The budget to fall back to when a backend refuses the requested one as over its
-# own cap. Low enough that any backend should accept it, high enough to run the
-# trivial snippets these checks send.
 _MODEST_BUDGET_SECONDS = 10
-# The contract's rule for a client's own budget: allow more wall-clock than the
-# execution budget granted, since transport and the backend's teardown come on
-# top of it. See "Execute" in docs/code-execution-protocol.md.
+# The contract tells a client to allow more wall-clock than the execution budget granted; see
+# "Execute" in docs/code-execution-protocol.md.
 _TIMEOUT_BUFFER_SECONDS = 10.0
-# A file operation the backend does not serve answers on the route, not on the
-# session: the session was just used successfully, so these statuses mean "not
-# implemented here" rather than "gone".
+# These statuses on a file route mean "not implemented here", since the session was just used
+# successfully.
 _UNSERVED_STATUSES = (404, 405, 501)
 
 PASS = "pass"
@@ -63,8 +56,6 @@ _EDITED_FILE = "conformance_editor.txt"
 
 @dataclass(frozen=True)
 class Check:
-    """One contract requirement, and how the backend answered it."""
-
     name: str
     status: str
     detail: str = ""
@@ -77,12 +68,6 @@ def load_spec(path: Path = SPEC_PATH) -> dict[str, Any]:
 
 
 def validator_for(spec: dict[str, Any], schema_name: str) -> Draft202012Validator:
-    """A validator for one named schema, with the spec's internal refs resolvable.
-
-    OpenAPI 3.1 schemas are JSON Schema 2020-12, so they validate directly. The
-    document's own `components` travel along inside the schema so that its
-    `#/components/schemas/...` references resolve with no registry to set up.
-    """
     return Draft202012Validator(
         {
             "$ref": f"#/components/schemas/{schema_name}",
@@ -100,11 +85,6 @@ def schema_errors(spec: dict[str, Any], schema_name: str, payload: Any) -> list[
 
 
 def _validated_request(spec: dict[str, Any], schema_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Refuse to send a request the contract does not describe.
-
-    A checker that sends a malformed request reports the backend's rejection of
-    it as a backend fault, which is the one verdict it must never get wrong.
-    """
     errors = schema_errors(spec, schema_name, payload)
     if errors:  # pragma: no cover - a bug in this script, not in a backend
         raise AssertionError(f"conformance script built a non-conforming {schema_name}: {errors}")
@@ -132,7 +112,6 @@ def _checked(
     spec: dict[str, Any],
     schema_name: str | None,
 ) -> tuple[Check, Any]:
-    """Status and schema together, since every operation is checked on both."""
     if response.status_code != expected_status:
         return Check(name, FAIL, f"expected {expected_status}, got {response.status_code}"), None
     if schema_name is None:
@@ -164,16 +143,8 @@ def _check_create_session(
         return [check], None
 
     checks = [check]
-    # A backend may accept the hint or clamp it to a ceiling of its own, so the
-    # reported value may be lower. Higher would break the client's only guarantee
-    # about how long the session lives.
-    #
-    # Compared as a number, not as an `int`: JSON has one numeric type, so a
-    # backend serializing the timeout as `99999.0` is still conforming (JSON
-    # Schema counts a zero-fraction float as an integer) and arrives here as a
-    # Python float. An `isinstance(reported, int)` guard would skip it, and skip
-    # it precisely in the case this check exists to catch. `bool` is excluded
-    # because it is an `int` subclass that no comparison here should reach.
+    # JSON has one numeric type, so a timeout serialized as ``99999.0`` arrives as a float; an
+    # ``isinstance(reported, int)`` guard would skip it.
     reported = handle.get("idle_timeout_seconds")
     reported_a_number = isinstance(reported, int | float) and not isinstance(reported, bool)
     if reported_a_number and reported > idle_hint:
@@ -201,28 +172,13 @@ def _check_exec(
     timeout_seconds: int,
     expect_marker: bool = True,
 ) -> Check:
-    """One Execute call, checked as an envelope and (usually) as a real run.
-
-    `expect_marker` is off for a call whose output the contract says is not
-    echoed back, such as a text-editor `create`: there the envelope and the exit
-    status are all there is to check.
-    """
     payload = _exec_payload(spec, tool, tool_input, timeout_seconds)
     response = _post_exec(client, session_id, payload, timeout_seconds=timeout_seconds)
 
     note = ""
     if response.status_code in (400, 422) and timeout_seconds > _MODEST_BUDGET_SECONDS:
-        # The contract lets a backend cap `timeout_seconds` and refuse a larger
-        # value rather than clamping it, so this refusal is its ceiling talking,
-        # not a broken Execute. Retry inside a budget any backend should accept:
-        # without this, `--timeout-seconds 300` reports the reference backend
-        # (which caps at 120) as non-conforming to the contract it defines.
-        #
-        # The retry is what evidences the diagnosis, which is why it is not keyed
-        # on the error body: the contract says a client MUST NOT depend on that
-        # body, and the two requests differ in nothing but the budget, so a retry
-        # that runs proves the budget is what the backend objected to. A refusal
-        # for any other reason is refused again and still fails the check.
+        # The contract lets a backend cap ``timeout_seconds`` and refuse a larger value rather than
+        # clamp it, so this refusal is its ceiling.
         note = (
             f"refused a {timeout_seconds}s budget and accepted {_MODEST_BUDGET_SECONDS}s, "
             "the same call at a lower budget; the ceiling is the backend's own"
@@ -270,14 +226,11 @@ def _check_unknown_tool_refused(client: httpx.Client, session_id: str, *, timeou
     if response.is_success:
         return Check(name, FAIL, f"ran an unknown tool kind and answered {response.status_code}")
     if response.status_code >= 500:
-        # A server error is not a refusal: the backend fell over on input it was
-        # supposed to reject.
         return Check(name, FAIL, f"failed with {response.status_code} instead of refusing the call")
     return Check(name, PASS, f"refused with {response.status_code}; the contract documents 400 or 422")
 
 
 def _session_survives(client: httpx.Client, spec: dict[str, Any], session_id: str, *, timeout_seconds: int) -> bool:
-    """Whether the session is still usable, which a 404 alone does not say."""
     check = _check_exec(
         client,
         spec,
@@ -291,13 +244,8 @@ def _session_survives(client: httpx.Client, spec: dict[str, Any], session_id: st
 
 
 def _check_files(client: httpx.Client, spec: dict[str, Any], session_id: str, *, timeout_seconds: int) -> list[Check]:
-    """The optional file operations, each probed on its own.
-
-    The three are independently optional, so they are reported independently. A
-    read-only backend that serves `ListFiles` and `GetFile` but not `PutFile` is
-    conforming, and skipping its served operations as a group would take the
-    workspace-confinement check down with them: the one check here that says
-    something about safety rather than shape.
+    """The three are independently optional: skipping a read-only backend's served operations as a
+    group would skip the workspace-confinement check.
     """
     body = f"{_MARKER}\n".encode()
     upload = client.post(
@@ -306,10 +254,8 @@ def _check_files(client: httpx.Client, spec: dict[str, Any], session_id: str, *,
         data={"path": _UPLOADED_FILE},
     )
     if upload.status_code in _UNSERVED_STATUSES:
-        # A 404 on a file route is ambiguous: no such route, or no such session.
-        # Reporting a reclaimed session as "these operations are optional and
-        # absent" would pass a backend that dropped the session mid-run, so ask
-        # the session before reading any of these statuses as "not served".
+        # A 404 on a file route is ambiguous, no such route or no such session, so ask the session
+        # before reading it as "not served".
         if not _session_survives(client, spec, session_id, timeout_seconds=timeout_seconds):
             return [Check("File operations", FAIL, "the session was gone before they could be checked")]
         uploaded = False
@@ -330,8 +276,6 @@ def _check_files(client: httpx.Client, spec: dict[str, Any], session_id: str, *,
             paths = [entry["path"] for entry in files["files"]]
             if uploaded and not any(path.endswith(_UPLOADED_FILE) for path in paths):
                 list_check = Check("ListFiles", FAIL, f"the file just written is absent from the listing: {paths}")
-            # Without PutFile there is nothing known to read, so borrow a path
-            # from the listing to give GetFile something to fetch.
             if known_file is None and paths:
                 known_file = paths[0]
         checks.append(list_check)
@@ -356,21 +300,11 @@ def _check_reads(
     expected: bytes | None,
     file_routes_served: bool,
 ) -> list[Check]:
-    """`GetFile`, and the confinement it must enforce.
-
-    Reading a known file comes first, because whether it worked is what tells the
-    confinement probe apart from an absent route. Asking the traversal attempt to
-    answer both questions cannot work: a backend that sanitizes an escaping path
-    and answers `404` is refusing it, and reading that as "no read route here"
-    would skip the confinement check on a backend that does serve reads, which is
-    the one place a skip is more dangerous than a failure.
+    """A backend that sanitizes an escaping path and answers 404 is refusing it, so reading a known
+    file first tells that from an absent route.
     """
     name = "GetFile"
     if known_file is None:
-        # Nothing to read. If some other file route answered, the file surface
-        # exists and the probe can interpret its own answer; if none did, there is
-        # no read route to confine and saying so beats a pass for a check that
-        # could not run.
         return [
             Check(name, SKIP, "no file available to read: PutFile is not served and the workspace is empty"),
             _check_workspace_confinement(client, session_id, reads_served=None if file_routes_served else False),
@@ -393,15 +327,6 @@ def _check_reads(
 
 
 def _check_workspace_confinement(client: httpx.Client, session_id: str, *, reads_served: bool | None) -> Check:
-    """Whether an escaping path is refused, given what the read probe already learned.
-
-    `reads_served` is the caller's verdict from reading a known file: `False`
-    skips, because there is no read route to confine, and `True` or `None` means
-    the probe is worth making. A `404` here is then read as a refusal rather than
-    as an absent route: a backend that rejects `../../etc/passwd` by declaring it
-    not found has refused it, and the contract's requirement is that it not be
-    served.
-    """
     name = "GetFile confines access to the session workspace"
     if reads_served is False:
         return Check(name, SKIP, "backend does not serve reads, so there is nothing to confine")
@@ -426,8 +351,6 @@ def _check_destroy_session(client: httpx.Client, spec: dict[str, Any], session_i
     )
     checks = [check]
 
-    # Releasing a session that is already gone is not an error worth
-    # distinguishing: it is in the desired state either way. A server error is.
     name = "DestroySession is idempotent"
     repeat = client.delete(f"/sessions/{session_id}")
     if repeat.status_code >= 500:
@@ -443,12 +366,6 @@ def run_checks(
     *,
     timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS,
 ) -> list[Check]:
-    """Drive one backend through the contract.
-
-    A backend that answers badly produces a failing check, not an exception; a
-    backend that stops answering at all produces one too, so the checks that did
-    run are still reported.
-    """
     try:
         checks, session_id = _check_create_session(client, spec, idle_hint=300)
     except httpx.HTTPError as exc:
@@ -479,8 +396,7 @@ def run_checks(
                 timeout_seconds=timeout_seconds,
             )
         )
-        # `create` then `view`: a create does not echo the file's content back, so
-        # the marker has to come back from the view.
+        # A create does not echo the file's content back, so the marker has to come from the view.
         checks.append(
             _check_exec(
                 client,
@@ -517,7 +433,6 @@ def run_checks(
 
 
 def report(checks: list[Check]) -> int:
-    """Print one line per check and return the process exit code."""
     labels = {PASS: "PASS", FAIL: "FAIL", SKIP: "SKIP"}
     for check in checks:
         detail = f"  ({check.detail})" if check.detail else ""
@@ -535,12 +450,6 @@ def report(checks: list[Check]) -> int:
 
 
 def _execution_budget(value: str) -> int:
-    """An execution budget the contract allows, rejected at the CLI if not.
-
-    Without this, a zero or negative value only fails when the first request is
-    validated, after a session has already been leased, and reports as this
-    script being at fault rather than the invocation.
-    """
     parsed = int(value)
     if parsed < 1:
         raise argparse.ArgumentTypeError("must be at least 1 second, as the contract requires")

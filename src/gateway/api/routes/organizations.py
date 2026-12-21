@@ -320,9 +320,8 @@ async def restore_active_organization_member(
 ) -> ActiveOrganizationMemberPublic:
     """Restore a member an owner or admin removed. Organization owners and admins only.
 
-    Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-    and for a membership that anything other than a removal by an owner or admin ended. A
-    membership that has not ended is returned unchanged.
+    Refused with 409 for a membership that anything other than a removal by an owner or admin
+    ended. A membership that has not ended, and that the caller may manage, is returned unchanged.
     """
     return await service.restore_active_organization_member_for_user(
         user=current_identity,

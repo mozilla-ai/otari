@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, UtcDateTime
 
 
@@ -26,6 +27,8 @@ class ModelAlias(Base):
     """
 
     __tablename__ = "model_aliases"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("name", "target")
     __table_args__ = (
         # Workspace-scoped, so two workspaces can each hold a ``fast`` pointing elsewhere; this
         # relies on ``services/alias_service`` keying resolution by workspace too.
@@ -252,6 +255,8 @@ class WorkspaceHostedProviderAccess(Base):
     """
 
     __tablename__ = "workspace_hosted_provider_access"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("provider", "enabled", "models")
     __table_args__ = (
         UniqueConstraint("workspace_id", "provider", name="uq_workspace_hosted_provider_access_workspace_provider"),
     )
@@ -275,7 +280,7 @@ class WorkspaceProviderPolicy(Base):
     """
 
     __tablename__ = "workspace_provider_policies"
-    # Recorded on the request's span when they change (core/change_audit.py).
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
     __audited__: ClassVar[tuple[str, ...]] = ("require_zero_data_retention", "allowed_data_locations")
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(

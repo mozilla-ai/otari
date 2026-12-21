@@ -58,7 +58,7 @@ These steps do the same without the CLI.
 - `ANTHROPIC_API_KEY` works in place of `ANTHROPIC_AUTH_TOKEN`.
 - A workload on Google Cloud, or behind another OpenID Connect issuer, can use
   Claude Code's workload identity instead of a key; see
-  [Claude Code and the Anthropic SDKs](workload-identity.md#claude-code-and-the-anthropic-sdks).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ## Tag Claude Code traffic
 

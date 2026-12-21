@@ -112,7 +112,7 @@ Owns routing policies, compiled plans, router backends, and subagent model recom
 
 ### files
 
-Owns uploaded files (`file_objects`), provider file cache copies (`file_provider_copies`), and file lifecycle/retention via `FileService`, `ports/file_storage_port.py`, and `ports/provider_file_port.py`.
+Owns uploaded files (`file_objects`), provider file cache copies (`file_provider_copies`), and file lifecycle/retention via `FileService`, `ports/file_storage_port.py`, and `ports/provider_file_port.py`. Defines `FileRemovalListener`, told inside the caller's Unit of Work of files deleted, expired or released with their owner's account.
 
 A file may also carry a `path`, which makes it addressable by name in its
 owner's tree (Otari Files): one served file per path in a user's workspace,
@@ -203,11 +203,19 @@ A connection's `api_base` is a tenant's, so it is held to public addresses and
 dialed through the providers domain's pinned transport (a subclass of it that
 also admits PUT, which vector databases write with); the database an operator
 configures may be private. Attaching a file asks the files domain, through
-`FileService`, whether the caller may read it. Deleting a file or a store deletes
-its chunks in the tenant's database before the rows that name them, and keeps
-the rows when that fails. A write already sent can still land after that, so a
-delete that succeeds leaves a record in `vector_store_leftovers`, with no foreign
-keys, of what a later cleanup must delete again. A workspace manager may instead forget a store whose
+`FileService`, whether the caller may read it. Removing a file from a store, or
+deleting the store, drops the rows at once and leaves a record in
+`vector_store_leftovers`, with no foreign keys, of the generations, chunk ids or
+collections to delete; the ingestion workers delete them from the tenant's
+database, twice to catch a write that lands late, retry with backoff, and after
+a day list the removal with the forgotten stores. The files domain tells this
+one of files it stops serving through `FileRemovalListener`, inside its own Unit
+of Work, and each attachment of them is removed the same way. Deleting or
+re-pointing a connection, or deleting its workspace (seen through the
+organizations domain's `MembershipListener`), copies its address and encrypted
+key to `vector_store_removal_databases`, also without foreign keys, for the
+removals still waiting on it; only the workers read it, and the last of those
+removals erases it. A workspace manager may instead forget a store whose
 database is gone, which removes its rows without reaching the database and keeps
 a record, with no foreign keys, of the collections it leaves behind. A store is
 private to the user who created it unless that user shares it with the
@@ -219,6 +227,16 @@ Search embeds the query through an interface the caller supplies
 (`QueryEmbedder`), so the route, or a model's tool, decides how it is billed. It
 asks the files domain, through `LiveFiles`, which of the store's files are still
 served, reads under the same rule on who reaches a store, and locks nothing.
+
+Built in the target shape from the start.
+
+### audit
+
+Owns the admin audit log: who changed an audited setting, when, and from what to what. A model in
+any domain opts in with `__audited__`, `__audited_secrets__` and `__audit_scope__`, and
+`core/change_audit.py` writes the `audit_events` row in the change's own transaction, so a change
+that rolls back leaves no event. This domain reads, exports and expires those rows; it never writes
+one. The actor's email is read through the identity domain's users when listed, never copied.
 
 Built in the target shape from the start.
 

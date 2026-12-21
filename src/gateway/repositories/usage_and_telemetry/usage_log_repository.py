@@ -411,7 +411,7 @@ def _totals_aggregates(status_filter: str | None) -> list[Any]:
     ]
 
 
-def _totals_from_mapping(row: RowMapping) -> UsageTotals:
+def totals_from_mapping(row: RowMapping) -> UsageTotals:
     avg_latency = row["avg_latency_ms"]
     return UsageTotals(
         cost=float(row["cost"]),
@@ -515,6 +515,8 @@ def usage_cells(
     start: datetime | None = None,
     end: datetime | None = None,
     workspace_ids: Collection[uuid.UUID] | None = None,
+    conditions: Sequence[ColumnElement[bool]] = (),
+    keyed: bool = True,
 ) -> Select[Any]:
     """The matching usage rows summed by their ``usage_hourly`` cell, labeled as its columns, in key order.
 
@@ -522,7 +524,8 @@ def usage_cells(
     sum of the per-row expressions the summaries read, so a cell built here and a
     summary over the same rows agree. Ordered so two writers upserting overlapping
     cells lock them in the same order rather than deadlocking on each other.
-    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution.
+    ``by_ids`` matches the rows whose ids are bound as ``ids`` at execution, and
+    ``keyed=False`` leaves out ``cell_key``, which only a write needs.
     """
     described: list[tuple[str, Any]] = [
         ("model", func.coalesce(UsageLog.model, ROLLUP_NONE)),
@@ -539,7 +542,7 @@ def usage_cells(
     key: list[tuple[str, Any]] = [
         ("workspace_id", UsageLog.workspace_id),
         ("hour", usage_hour(dialect)),
-        ("cell_key", _cell_key(dialect, [expr for _, expr in described])),
+        *([("cell_key", _cell_key(dialect, [expr for _, expr in described]))] if keyed else []),
         *described,
     ]
     measures: list[tuple[str, Any]] = [
@@ -561,7 +564,7 @@ def usage_cells(
         ("needs_pricing", _sum(case((needs_pricing_expr(), 1), else_=0))),
         ("deployment_paid_cost", _sum(deployment_paid_cost_expr(), 0.0)),
     ]
-    where: list[ColumnElement[bool]] = []
+    where = list(conditions)
     if by_ids:
         where.append(UsageLog.id.in_(bindparam("ids", expanding=True)))
     if start is not None:
@@ -832,7 +835,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 )
             )
         ).one()
-        return _totals_from_mapping(row._mapping)
+        return totals_from_mapping(row._mapping)
 
     async def summary_aggregates(
         self, filters: UsageFilters, scope: UsageScope, *, dimensions: Mapping[str, int]
@@ -889,7 +892,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
             mapping = row._mapping
             grouped_away = [mapping[f"grouping_{i}"] for i in range(len(names))]
             if all(one == 1 for one in grouped_away):
-                totals = _totals_from_mapping(mapping)
+                totals = totals_from_mapping(mapping)
                 continue
             index = grouped_away.index(0)
             groups[names[index]].append(

@@ -31,6 +31,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from gateway.core.change_audit import record_inserted_rows
+
 # Shared by read endpoints and bulk-mutation bodies so the count an operator confirms and the re-
 # derived target set accept the same values.
 MAX_FILTER_VALUES = 50
@@ -239,7 +241,14 @@ async def insert_ignoring_duplicates(
         await db.execute(text(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"))
     insert = postgresql_insert if postgres else sqlite_insert
     statement = insert(model).on_conflict_do_nothing(index_elements=list(conflict)).returning(returning)
-    return list((await db.execute(statement, values)).scalars().all())
+    inserted = list((await db.execute(statement, values)).scalars().all())
+    if (
+        inserted
+        and returning is model
+        and (getattr(model, "__audited__", None) or getattr(model, "__audited_secrets__", None))
+    ):
+        await db.run_sync(record_inserted_rows, inserted)
+    return inserted
 
 
 async def insert_replacing_duplicates(

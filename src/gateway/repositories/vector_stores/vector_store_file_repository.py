@@ -23,6 +23,7 @@ from gateway.repositories.vector_stores.vector_store_repository import (
 from gateway.schemas.vector_stores import CompoundFilter, SearchFilter
 
 _ATTACHER_FK = "fk_vector_store_files_attached_by"
+_IDS_PER_QUERY = 10_000
 
 
 class FileAlreadyAttached(Exception): ...
@@ -147,6 +148,20 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         oldest = ordering(VectorStoreFile.created_at, VectorStoreFile.file_id, ascending=True)
         result = await self.db.execute(select(VectorStoreFile.file_id).where(*others).order_by(*oldest).limit(limit))
         return list(result.scalars()), total
+
+    async def attachments_of(self, file_ids: Collection[str]) -> list[tuple[str, str]]:
+        """Every (store, file) attaching one of these files, whatever the store; any number of them."""
+        ids = list(file_ids)
+        found: list[tuple[str, str]] = []
+        # asyncpg sends at most 32,767 parameters in one statement.
+        for start in range(0, len(ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreFile.vector_store_id, VectorStoreFile.file_id).where(
+                    VectorStoreFile.file_id.in_(ids[start : start + _IDS_PER_QUERY])
+                )
+            )
+            found.extend((store_id, file_id) for store_id, file_id in result.all())
+        return found
 
     async def stores_with_files_of(self, user_ids: Collection[str]) -> list[str]:
         """The stores holding a file one of these users attached."""

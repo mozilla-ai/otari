@@ -17,6 +17,10 @@ if TYPE_CHECKING:
     from gateway.models.api_keys import APIKey
 
 
+DEFAULT_MAX_NUM_RESULTS = 10
+DEFAULT_RANKER = "auto"
+
+
 @dataclass(frozen=True)
 class FileSearchOptions:
     """How to search, in the terms of OpenAI's ``file_search`` tool: always the request's, never the model's.
@@ -25,10 +29,10 @@ class FileSearchOptions:
     comparison or an ``and``/``or`` of them), checked for shape only.
     """
 
-    max_num_results: int = 10
+    max_num_results: int = DEFAULT_MAX_NUM_RESULTS
     filters: Mapping[str, Any] | None = None
     score_threshold: float = 0.0
-    ranker: str = "auto"
+    ranker: str = DEFAULT_RANKER
 
 
 @dataclass(frozen=True)
@@ -48,12 +52,15 @@ class FileSearchResult:
     """One store's hits, best first, or the tag of why that store could not be searched.
 
     ``incomplete`` says the store may hold more matches than it answered with, as the search route's page says.
+    ``files_indexing`` and ``files_failed`` count the store's files whose text a search cannot find yet or at all.
     """
 
     hits: Sequence[FileSearchHit]
     store_id: str = ""
     failure_tag: str | None = None
     incomplete: bool = False
+    files_indexing: int = 0
+    files_failed: int = 0
 
 
 class FileSearchFailedError(Exception):

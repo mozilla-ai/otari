@@ -30,6 +30,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deployment Audit Events
+         * @description Audit events in every organization, and deployment-wide ones, newest first. The deployment
+         *     operator only.
+         */
+        get: operations["audit-list_deployment_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-events/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Deployment Audit Events
+         * @description Every matching audit event on the deployment as CSV, newest first. The deployment operator only.
+         */
+        get: operations["audit-export_deployment_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/blocked-emails": {
         parameters: {
             query?: never;
@@ -4059,6 +4100,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Organization Audit Events
+         * @description Who changed which key, budget, guardrail, member, policy or other audited setting in your
+         *     organization, newest first. Organization owners and admins only.
+         */
+        get: operations["audit-list_organization_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/audit-events/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Organization Audit Events
+         * @description Every matching audit event in your organization as CSV, newest first. Organization owners
+         *     and admins only.
+         */
+        get: operations["audit-export_organization_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/automatic-fallbacks": {
         parameters: {
             query?: never;
@@ -5089,9 +5172,8 @@ export interface paths {
          * Restore Active Organization Member
          * @description Restore a member an owner or admin removed. Organization owners and admins only.
          *
-         *     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-         *     and for a membership that anything other than a removal by an owner or admin ended. A
-         *     membership that has not ended is returned unchanged.
+         *     Refused with 409 for a membership that anything other than a removal by an owner or admin
+         *     ended. A membership that has not ended, and that the caller may manage, is returned unchanged.
          */
         post: operations["organizations-restore_active_organization_member"];
         delete?: never;
@@ -8292,11 +8374,11 @@ export interface paths {
          *
          *     Called with an API key, a tool its workspace does not allow is listed as
          *     unavailable, and so is a tool that runs on the deployment's account while
-         *     the key's organization has no funds. Every other `tools[]` entry, including
+         *     the key's organization has no funds. File search runs on the Responses API
+         *     only, for an API key, and claims OpenAI's `file_search` only when it names
+         *     vector stores the key reaches. Every other `tools[]` entry, including
          *     provider-native keywords not listed here, is forwarded to the upstream
-         *     provider untouched, except file search (`otari_file_search`, and OpenAI's
-         *     `file_search` naming the caller's vector stores), which the Responses API
-         *     runs here without listing it. Web search and web fetch also say whether their direct
+         *     provider untouched. Web search and web fetch also say whether their direct
          *     endpoints would run a call from this caller.
          */
         get: operations["tools-list_tools"];
@@ -8937,15 +9019,11 @@ export interface paths {
         post: operations["vector-stores-modify_vector_store"];
         /**
          * Delete Vector Store
-         * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
+         * @description Delete a vector store. Answers without reaching the vector database.
          *
-         *     The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
-         *     A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
-         *     database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
-         *     store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
-         *     A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
-         *     collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
-         *     stay in the Files API.
+         *     Otari's records of the store go at once, which stops its ingestion. A worker then drops its collections in the
+         *     vector database, once more after any write already sent could have landed, and retries a failed drop for a
+         *     day before listing it under the workspace's forgotten stores. The files themselves stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
         options?: never;
@@ -9021,13 +9099,12 @@ export interface paths {
         post: operations["vector-stores-update_vector_store_file"];
         /**
          * Delete Vector Store File
-         * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
+         * @description Remove a file from a vector store. Answers without reaching the vector database.
          *
-         *     The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
-         *     write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
-         *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-         *     attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
-         *     The file itself stays in the Files API.
+         *     The attachment goes at once, which stops its ingestion, and the file can be attached again straight away. A
+         *     worker then deletes the chunks it wrote, once more after any write already sent could have landed, and retries
+         *     a failed delete for a day before listing it under the workspace's forgotten stores. A file attached again is
+         *     written under a new generation, which that delete never touches. The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
         options?: never;
@@ -10609,8 +10686,8 @@ export interface paths {
          * Delete Managed Vector Store
          * @description Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
          *
-         *     The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
-         *     records, and a 502 that keeps the records when the database does not confirm the drop.
+         *     The same delete as ``DELETE /vector_stores/{id}``: Otari's records go at once, and a worker drops the
+         *     collections afterwards.
          */
         delete: operations["vector-stores-delete_managed_vector_store"];
         options?: never;
@@ -10631,8 +10708,8 @@ export interface paths {
          * Forget Vector Store
          * @description Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
          *
-         *     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
-         *     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+         *     For a store whose database is gone for good, without the day a delete spends retrying it. The store, its
+         *     files, chunk ids and jobs are removed.
          *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
          *     where chunks may remain and the connection with its address, or, for a store on a former deployment database,
          *     only the provider. A store on the deployment's database while that is still configured is refused (409).
@@ -11035,10 +11112,6 @@ export interface components {
          *     rewritten around a new contract, except that ``email`` is nullable here (a
          *     local operator identity has no sign-in address).
          *
-         *     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-         *     current invitation, which may have expired, so a caller can offer to
-         *     revoke or reissue it.
-         *
          *     ``is_sso_account`` records how the account came about, not whether the
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
@@ -11082,13 +11155,6 @@ export interface components {
             /** Full Name */
             full_name?: string | null;
             /**
-             * Invitation Expires At
-             * @description When the invitation in invitation_id expires, or expired. Null when there is none.
-             */
-            invitation_expires_at?: string | null;
-            /** Invitation Id */
-            invitation_id?: string | null;
-            /**
              * Is Sso Account
              * @description Whether an organization's own OIDC connection provisioned this member's account. Such an account is created with no sign-in address, so email is null until one is set.
              * @default false
@@ -11096,11 +11162,6 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
-            /**
-             * Pending Workspaces
-             * @description The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.
-             */
-            pending_workspaces?: components["schemas"]["MemberPendingWorkspacePublic"][];
             /** Role */
             role: string;
             /** Status */
@@ -12028,6 +12089,100 @@ export interface components {
             /** Voice */
             voice: string;
         };
+        /** AuditActorPublic */
+        AuditActorPublic: {
+            /**
+             * Email
+             * @description That person's current email address; null once the account is gone.
+             */
+            email: string | null;
+            /**
+             * Key Id
+             * @description The API key that made the change, when one did.
+             */
+            key_id: string | null;
+            /**
+             * Kind
+             * @description How the change was authenticated: 'session' (dashboard sign-in), 'master_key', 'api_key', or 'system' (a worker or the config.yml sync at startup).
+             */
+            kind: string;
+            /**
+             * User Id
+             * @description The person who made the change; null for an API key or 'system'.
+             */
+            user_id: string | null;
+        };
+        /** AuditChangePublic */
+        AuditChangePublic: {
+            /**
+             * New
+             * @description The value after the change; null when deleted.
+             */
+            new: unknown;
+            /**
+             * Old
+             * @description The value before the change; null when created, or '<unloaded>' when it was not loaded.
+             */
+            old: unknown;
+        };
+        /** AuditEventListPublic */
+        AuditEventListPublic: {
+            /** Data */
+            data: components["schemas"]["AuditEventPublic"][];
+            /**
+             * Next Cursor
+             * @description Pass as ``cursor`` for the next, older page; null on the last.
+             */
+            next_cursor: number | null;
+        };
+        /**
+         * AuditEventPublic
+         * @description One change to an audited setting. A secret's value is never shown: it reads ``"<set>"`` or null.
+         */
+        AuditEventPublic: {
+            /**
+             * Action
+             * @description 'create', 'update' or 'delete'.
+             */
+            action: string;
+            actor: components["schemas"]["AuditActorPublic"];
+            /**
+             * Changes
+             * @description Each audited column the change touched.
+             */
+            changes: {
+                [key: string]: components["schemas"]["AuditChangePublic"];
+            };
+            /** Id */
+            id: number;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /**
+             * Organization Id
+             * @description Null for a deployment-wide row.
+             */
+            organization_id: string | null;
+            /**
+             * Resource Id
+             * @description The changed row's primary key; a composite key is joined with commas.
+             */
+            resource_id: string;
+            /**
+             * Resource Type
+             * @description The table the changed row is in, such as 'api_keys' or 'budgets'.
+             */
+            resource_type: string;
+            /**
+             * Trace Id
+             * @description The trace of the request that made the change, when traced.
+             */
+            trace_id: string | null;
+            /** Workspace Id */
+            workspace_id: string | null;
+        };
         /**
          * AuthenticatePasskeyRequest
          * @description A completed sign-in ceremony.
@@ -12653,9 +12808,9 @@ export interface components {
          *
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
-         *     name and nothing to sign in with but the master key; an invited member has
-         *     no name until they claim the identity and supply one. So a shell has to be
-         *     ready to draw either one alone.
+         *     name and nothing to sign in with but the master key; an account created
+         *     without a name has none until its holder or their sign-in provider supplies
+         *     one. So a shell has to be ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**
@@ -15986,7 +16141,15 @@ export interface components {
         };
         /**
          * ForgottenVectorStorePublic
-         * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+         * @description What Otari left in a vector database and no longer tries to delete: where the chunks may still be, and who
+         *     forgot them when.
+         *
+         *     A workspace manager forgetting a store leaves a record with ``reason`` null and ``forgotten_by`` the manager.
+         *     A removal Otari gave up on leaves one with ``forgotten_by`` ``otari`` and ``reason`` saying why:
+         *     ``connection_removed`` (the workspace's connection was gone with nothing kept of it), ``database_changed`` (the
+         *     deployment's database is no longer the store's) or ``unreachable`` (the database could not be reached for a
+         *     day). With ``file_id`` set, the record is of that file's chunks in the
+         *     listed collections, those whose ``ingestion_id`` is one of ``generations``; without, of the collections whole.
          *
          *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
          *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
@@ -16003,6 +16166,8 @@ export interface components {
             connection_id: string | null;
             /** Created By */
             created_by: string | null;
+            /** File Id */
+            file_id?: string | null;
             /**
              * Forgotten At
              * Format: date-time
@@ -16010,6 +16175,8 @@ export interface components {
             forgotten_at: string;
             /** Forgotten By */
             forgotten_by: string;
+            /** Generations */
+            generations?: string[] | null;
             /**
              * Id
              * Format: uuid
@@ -16017,6 +16184,7 @@ export interface components {
             id: string;
             /** Provider */
             provider: string;
+            reason?: components["schemas"]["RemovalGivenUp"] | null;
             /** Vector Store Id */
             vector_store_id: string;
             /** Vector Store Name */
@@ -18192,12 +18360,12 @@ export interface components {
         ManagedTool: {
             /**
              * Accepted Types
-             * @description Every `tools[].type` this deployment currently routes to the tool. Always includes the canonical `otari_*` type; for web search it also includes the provider-named keywords when interception is enabled and the deployment has a search of its own, and for code execution the provider-named keywords unless the deployment's executor is `provider`.
+             * @description Every `tools[].type` this deployment currently routes to the tool. Always includes the canonical `otari_*` type; for web search it also includes the provider-named keywords when interception is enabled and the deployment has a search of its own, for code execution the provider-named keywords unless the deployment's executor is `provider`, and for file search OpenAI's `file_search` when the Files API is on, claimed only when it names vector stores the API key reaches.
              */
             accepted_types: string[];
             /**
              * Available
-             * @description Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused.
+             * @description Whether a request from this caller may declare the tool: the deployment has enabled and configured it and, for an API key, the key's workspace allows it and its organization can pay for what the tool runs on the deployment's account. A master key or a dashboard session gets the deployment's answer alone. A request declaring an unavailable tool is refused. File search further needs an API key holding the `vector-stores:read`, `files:read` and `inference:run` scopes, on the Responses API, which this field does not check: `otari_file_search` from a key without them is refused, and OpenAI's `file_search` from a key without `vector-stores:read` goes to the provider untouched, as it names none of this workspace's stores for that key.
              */
             available: boolean;
             /**
@@ -19234,22 +19402,6 @@ export interface components {
             id: string;
             /** Max Budget */
             max_budget: number | null;
-        };
-        /**
-         * MemberPendingWorkspacePublic
-         * @description A workspace an invited member joins on accepting, and the role they get there.
-         *
-         *     Not a placement: the grant is parked on the invitation until it is accepted, so
-         *     there is no workspace membership yet to name.
-         */
-        MemberPendingWorkspacePublic: {
-            /** Role */
-            role: string;
-            /**
-             * Workspace Id
-             * Format: uuid
-             */
-            workspace_id: string;
         };
         /**
          * MemberWorkspacePlacementPublic
@@ -23401,6 +23553,12 @@ export interface components {
              */
             name?: string | null;
         };
+        /**
+         * RemovalGivenUp
+         * @description Why a removal from a vector database was given up and listed with the forgotten stores.
+         * @enum {string}
+         */
+        RemovalGivenUp: "connection_removed" | "database_changed" | "unreachable";
         /** RequestPasswordResetRequest */
         RequestPasswordResetRequest: {
             /**
@@ -29099,6 +29257,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeploymentAdminAccessPublic"];
+                };
+            };
+        };
+    };
+    "audit-list_deployment_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this organization. */
+                organization_id?: string | null;
+                /** @description Events per page. */
+                limit?: number;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEventListPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "audit-export_deployment_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this organization. */
+                organization_id?: string | null;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -35708,6 +35958,94 @@ export interface operations {
             };
         };
     };
+    "audit-list_organization_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Events per page. */
+                limit?: number;
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditEventListPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "audit-export_organization_audit_events": {
+        parameters: {
+            query?: {
+                /** @description Only changes in this workspace. */
+                workspace_id?: string | null;
+                /** @description Only changes to this kind of row, such as 'api_keys'. */
+                resource_type?: string | null;
+                /** @description Only changes to this row. */
+                resource_id?: string | null;
+                /** @description Only changes this person made. */
+                actor_user_id?: string | null;
+                /** @description Only changes at or after this time. */
+                since?: string | null;
+                /** @description Only changes before this time. */
+                until?: string | null;
+                /** @description The previous page's next_cursor. */
+                cursor?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "routing-list_automatic_fallbacks": {
         parameters: {
             query?: {
@@ -39020,7 +39358,7 @@ export interface operations {
                 skip?: number;
                 limit?: number;
                 /** @description What to order by. Latency runs from a session's start to its last activity. */
-                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors";
+                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors" | "spans";
                 /** @description The direction of `sort`. */
                 order?: "asc" | "desc";
                 /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
@@ -42935,7 +43273,7 @@ export interface operations {
                 skip?: number;
                 limit?: number;
                 /** @description What to order by. Latency runs from a session's start to its last activity. */
-                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors";
+                sort?: "last_activity" | "latency" | "tokens" | "cost" | "errors" | "spans";
                 /** @description The direction of `sort`. */
                 order?: "asc" | "desc";
                 /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
@@ -44116,13 +44454,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
     "vector-stores-list_vector_store_files": {
@@ -44299,13 +44630,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
-            };
-            /** @description The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -47438,13 +47762,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
-            };
-            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
