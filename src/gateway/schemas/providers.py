@@ -1559,7 +1559,6 @@ MAX_FILTER_NAME_LENGTH = 128
 
 
 def filter_names(value: list[str] | None) -> list[str] | None:
-    """Trimmed, lowercased and deduplicated in order; an empty list is the same as null."""
     if value is None:
         return None
     cleaned: list[str] = []
@@ -1571,7 +1570,7 @@ def filter_names(value: list[str] | None) -> list[str] | None:
             raise ValueError(f"A name is at most {MAX_FILTER_NAME_LENGTH} characters")
         if name not in cleaned:
             cleaned.append(name)
-    return cleaned or None
+    return cleaned
 
 
 class WorkspaceProviderPolicyRequest(SQLModel):

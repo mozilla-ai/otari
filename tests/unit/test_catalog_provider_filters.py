@@ -76,7 +76,7 @@ def test_preview_and_save_normalize_names_and_reject_oversized_entries(
 ) -> None:
     request = schema(allowed_providers=[" Team ", "team", " ", "Host"], blocked_vendors=[" "])
     assert request.allowed_providers == ["team", "host"]
-    assert request.blocked_vendors is None
+    assert request.blocked_vendors == []
     assert "blocked_vendors" in request.model_fields_set
     assert "allowed_vendors" not in request.model_fields_set
     with pytest.raises(ValidationError):

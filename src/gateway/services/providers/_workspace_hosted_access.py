@@ -500,7 +500,7 @@ class WorkspaceHostedAccessService:
     ) -> OrganizationProviderFiltersPublic:
         organization = await self.access.require_organization_management_access(user=user)
         sent = {
-            column: _folded(getattr(request, column)) if column.endswith("_providers") else getattr(request, column)
+            column: _stored_names(column, getattr(request, column))
             for column in FILTER_COLUMNS
             if column in request.model_fields_set
         }
@@ -529,10 +529,11 @@ class WorkspaceHostedAccessService:
         )
 
 
-def _folded(names: list[str] | None) -> list[str] | None:
-    """Lists hold providers, so a region-pinned hosted name is stored as its provider."""
-    if names is None:
+def _stored_names(column: str, names: list[str] | None) -> list[str] | None:
+    if not names:
         return None
+    if not column.endswith("_providers"):
+        return names
     return list(dict.fromkeys(filter_provider_name(name) for name in names))
 
 

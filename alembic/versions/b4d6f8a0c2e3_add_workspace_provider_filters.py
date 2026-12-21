@@ -1,8 +1,6 @@
-"""Add an organization's provider and model maker filters.
+"""Organization provider and model maker filters.
 
-Four nullable name lists on ``organization_provider_filters``, one row per organization that sets
-any of them. Null on an allow list allows every name, and null on a block list blocks none, so an
-organization without a row keeps serving as it did.
+A missing row and null lists both mean unrestricted access.
 
 Revision ID: b4d6f8a0c2e3
 Revises: d3a7c9e1f5b2
