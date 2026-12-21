@@ -153,10 +153,11 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         record.deleted_at = at
         await self.db.flush()
 
-    async def release_owned(self, user_ids: Collection[str], to_user_id: str, at: datetime) -> None:
+    async def release_owned(self, user_ids: Collection[str], to_user_id: str, at: datetime) -> list[str]:
+        """The ids of the files released."""
         if not user_ids:
-            return
-        await self.db.execute(
+            return []
+        result = await self.db.execute(
             update(FileObject)
             .where(FileObject.user_id.in_(list(user_ids)))
             .values(
@@ -165,8 +166,10 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
                 metadata_={},
                 deleted_at=func.coalesce(FileObject.deleted_at, at),
             )
+            .returning(FileObject.id)
             .execution_options(synchronize_session=False)
         )
+        return list(result.scalars())
 
     async def existing_ids(self, file_ids: Collection[str]) -> set[str]:
         usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]

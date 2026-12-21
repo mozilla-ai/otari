@@ -130,7 +130,6 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
         assert _count(test_db, model) == 1, model
 
     fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 502
     opened = len(fake_db.state.opened)
 
     forgotten = client.post(_forget(workspace_id, store["id"]), headers=master_key_header)

@@ -57,6 +57,8 @@ from gateway.services.files import FileScope, StagedFile
 from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
+    FILE_ID_KEY,
+    GENERATION_KEY,
     OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
@@ -66,11 +68,10 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
+from gateway.services.vector_stores._removals import VectorStoreRemovals
 
-_FILE_ID_KEY = "file_id"
-GENERATION_KEY = "ingestion_id"
 _RESERVED_KEYS = frozenset(
-    {_FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
+    {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
 )
 _METADATA_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Fixed: changing the namespace would orphan every chunk already written.
@@ -558,6 +559,7 @@ class VectorStoreIngestion:
         self._worker = worker
         self._clock = clock
         self._sweep_after: datetime | None = None
+        self._removals = VectorStoreRemovals(units=units, databases=databases, config=config, clock=clock)
 
     @staticmethod
     def chunk_id(
@@ -626,15 +628,16 @@ class VectorStoreIngestion:
             # A queue that is never empty would otherwise starve the sweep.
             self._sweep_after = now + _SWEEP_EVERY
             ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
-            for _ in range(_SWEEP_BATCH):
-                if not await self._sweep_kept():
-                    break
-                swept = True
-                if asyncio.get_running_loop().time() >= ends:
+            for sweep in (self._sweep_kept, self._removals.run_one):
+                for _ in range(_SWEEP_BATCH):
+                    if not await sweep():
+                        break
+                    swept = True
+                    if asyncio.get_running_loop().time() >= ends:
+                        more_due = True
+                        break
+                else:
                     more_due = True
-                    break
-            else:
-                more_due = True
             # A claim stamped before a sweep that waits on the tenant's database would start nearer
             # its lease's end, for another worker to take over.
             now = self._clock()
@@ -1011,7 +1014,7 @@ class VectorStoreIngestion:
                     await client.probe()
                     return
                 try:
-                    await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
+                    await client.ensure_indexes(target.collection, [FILE_ID_KEY, GENERATION_KEY])
                 except NotFoundError:
                     # Only the collection lookup may say so: a not-found elsewhere is about the
                     # server.
@@ -1093,7 +1096,7 @@ class VectorStoreIngestion:
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
-                    target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY, GENERATION_KEY]
+                    target.collection, dimension=dimension, indexed_keys=[FILE_ID_KEY, GENERATION_KEY]
                 )
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
@@ -1134,7 +1137,7 @@ class VectorStoreIngestion:
                 text=piece.text,
                 metadata={
                     **target.attributes,
-                    _FILE_ID_KEY: claim.file_id,
+                    FILE_ID_KEY: claim.file_id,
                     GENERATION_KEY: str(target.generation),
                     "vector_store_id": claim.store_id,
                     "chunk_index": piece.chunk.ordinal,
@@ -1544,9 +1547,9 @@ class VectorStoreIngestion:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
                     if by_filter and markers:
-                        await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
+                        await client.ensure_indexes(target.collection, [FILE_ID_KEY, GENERATION_KEY])
                         await client.delete_where(
-                            target.collection, and_(eq(_FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
+                            target.collection, and_(eq(FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
                         )
                     elif not by_filter and unique:
                         await client.delete(target.collection, unique)

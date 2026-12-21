@@ -12,10 +12,11 @@ class VectorStoreCreators:
         self._stores = repositories.stores
         self._files = repositories.files
         self._forgotten = repositories.forgotten
+        self._leftovers = repositories.leftovers
 
     async def forget_creators(self, user_ids: Collection[str]) -> None:
         """Stage clearing these users from their stores, which keep their visibility, from the files they attached and
-        from the records of stores since forgotten.
+        from the records of stores since forgotten or removed.
 
         Each store is locked before its attachments: a deletion of the store
         takes it first too, and its cascade reaches them in no order.
@@ -25,6 +26,7 @@ class VectorStoreCreators:
         await self._stores.clear_creators(held, user_ids)
         await self._files.clear_attached_by(held, user_ids)
         await self._forgotten.clear_creators(user_ids)
+        await self._leftovers.clear_creators(user_ids)
 
     async def has_creator(self, user_ids: Collection[str]) -> bool:
         """Whether a store, an attachment or a forgotten store's record still names one of these users.
@@ -35,4 +37,5 @@ class VectorStoreCreators:
             await self._stores.names_creator(user_ids)
             or bool(await self._files.stores_with_files_of(user_ids))
             or await self._forgotten.names_creator(user_ids)
+            or await self._leftovers.names_creator(user_ids)
         )

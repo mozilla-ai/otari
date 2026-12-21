@@ -148,6 +148,17 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         result = await self.db.execute(select(VectorStoreFile.file_id).where(*others).order_by(*oldest).limit(limit))
         return list(result.scalars()), total
 
+    async def attachments_of(self, file_ids: Collection[str]) -> list[tuple[str, str]]:
+        """Every (store, file) attaching one of these files, whatever the store."""
+        if not file_ids:
+            return []
+        result = await self.db.execute(
+            select(VectorStoreFile.vector_store_id, VectorStoreFile.file_id).where(
+                VectorStoreFile.file_id.in_(list(file_ids))
+            )
+        )
+        return [(store_id, file_id) for store_id, file_id in result.all()]
+
     async def stores_with_files_of(self, user_ids: Collection[str]) -> list[str]:
         """The stores holding a file one of these users attached."""
         result = await self.db.execute(

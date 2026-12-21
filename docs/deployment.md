@@ -188,19 +188,37 @@ refused as well while a store's deletion is unfinished, since the earlier
 schema would bring the store back: repeat the delete until it succeeds.
 
 It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](vector-stores.md#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
+a file a worker had started on, or a store one had written to, leaves until the
+ingestion workers have deleted what it names (see
+[Deleting](vector-stores.md#deleting)). Wait for the table to empty, with
+`vector_store_ingestion_enabled` on in at least one process, or empty it by
+hand:
 
 ```sql
 DELETE FROM vector_store_leftovers;
 ```
 
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+That gives up the only list of chunks and collections still waiting to be
+deleted from a vector database. Anything that was there stays with nothing in
+Otari pointing at it, so check the collections the records name first, or keep
+a copy of the table.
+
+### Downgrading below retried vector store removals
+
+Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
+background, is refused before anything changes while `forgotten_vector_stores`
+holds a record of one file's chunks given up (`file_id` set): the earlier
+schema would read it as a whole store left behind. Delete those chunks from the
+vector database first (the points whose `file_id` and `ingestion_id` match the
+record, in the collections it names), then:
+
+```sql
+DELETE FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+```
+
+Records still waiting in `vector_store_leftovers` stay in the table. The
+earlier version does nothing with them, so what they name stays in the vector
+database until you upgrade again, when the workers pick them back up.
 
 ## Upgrading to the file search tool
 

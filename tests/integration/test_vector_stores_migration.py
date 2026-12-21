@@ -18,6 +18,7 @@ from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
 
 from gateway.models.tenancy import Organization, Workspace
+from gateway.models.users import User
 
 from ._lock_waits import until_a_session_waits_on_a_lock
 
@@ -27,6 +28,8 @@ _BEFORE = "a7d3f5b9c1e2"
 _VISIBILITY_REVISION = "e6c8a0b2d4f7"
 _INGESTION_REVISION = "c5e7a9b1d3f2"
 _BEFORE_VISIBILITY = "d4f7a2c9e1b5"
+_RETRY_REVISION = "f2b6d8a4c0e1"
+_BEFORE_RETRY = "d3a7c9e1f5b2"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -360,4 +363,81 @@ def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is
         )
     finally:
         writer.close()
+        command.upgrade(config, "head")
+
+
+def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_holds_the_downgrade_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Retry", organization_id=organization.id)
+    test_db.add_all([workspace, User(user_id="ada")])
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    added = {"attempts", "run_after", "late_writes_until", "deleted_once", "last_error", "visibility", "created_by"}
+    try:
+        command.downgrade(config, _BEFORE_RETRY)
+        assert added.isdisjoint(c["name"] for c in inspect(engine).get_columns("vector_store_leftovers"))
+        with engine.begin() as connection:
+            for store_id, visibility in (("vs_shared", "workspace"), ("vs_mine", "private")):
+                connection.execute(
+                    text(
+                        "INSERT INTO vector_stores (id, workspace_id, name, metadata, collection_name, "
+                        "embedding_model, visibility, created_by) "
+                        "VALUES (:id, :workspace, :id, '{}', 'c', 'm', :visibility, 'ada')"
+                    ),
+                    {"id": store_id, "workspace": workspace_id, "visibility": visibility},
+                )
+            for store_id in ("vs_shared", "vs_mine", "vs_gone"):
+                connection.execute(
+                    text(
+                        "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                        "generations) VALUES (:id, :workspace, :store, '[]', '[]')"
+                    ),
+                    {"id": uuid.uuid4(), "workspace": workspace_id, "store": store_id},
+                )
+
+        command.upgrade(config, _RETRY_REVISION)
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT vector_store_id, visibility, created_by, vector_store_name, attempts, deleted_once "
+                    "FROM vector_store_leftovers"
+                )
+            ).all()
+        assert {row[0]: tuple(row[1:]) for row in rows} == {
+            "vs_shared": ("workspace", "ada", "vs_shared", 0, False),
+            "vs_mine": ("private", "ada", None, 0, False),
+            "vs_gone": ("private", None, None, 0, False),
+        }
+
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores (id, workspace_id, vector_store_id, collection_names, "
+                    "provider, forgotten_by, visibility, file_id, generations, reason) VALUES (:id, :workspace, "
+                    "'vs_gone', '[]', 'qdrant', 'otari', 'private', 'file-1', '[]', 'unreachable')"
+                ),
+                {"id": uuid.uuid4(), "workspace": workspace_id},
+            )
+        with pytest.raises(RuntimeError, match="one file's chunks"):
+            command.downgrade(config, _BEFORE_RETRY)
+        assert "file_id" in {c["name"] for c in inspect(engine).get_columns("forgotten_vector_stores")}
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM forgotten_vector_stores WHERE file_id IS NOT NULL"))
+        command.downgrade(config, _BEFORE_RETRY)
+        inspector = inspect(engine)
+        assert added.isdisjoint(c["name"] for c in inspector.get_columns("vector_store_leftovers"))
+        assert "reason" not in {c["name"] for c in inspector.get_columns("forgotten_vector_stores")}
+    finally:
+        test_db.close()
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_store_leftovers"))
+            connection.execute(text("DELETE FROM vector_stores WHERE id IN ('vs_shared', 'vs_mine')"))
+            connection.execute(text("DELETE FROM users WHERE user_id = 'ada'"))
         command.upgrade(config, "head")

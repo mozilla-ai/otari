@@ -33,6 +33,10 @@ from gateway.services.web_retrieval_network import NoCookieJar
 
 SECRET_LABEL = "vector database keys"
 
+# The chunk metadata keys Otari writes and filters on: the file, and the generation that wrote the chunk.
+FILE_ID_KEY = "file_id"
+GENERATION_KEY = "ingestion_id"
+
 # httpx applies this to each phase of a request separately, and any-vector sends it as each
 # request's timeout, so it bounds no request whole.
 TIMEOUT_SECONDS = 30.0
@@ -121,6 +125,12 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     netloc = host if parts.port is None else f"{host}:{parts.port}"
     address = urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
+
+
+def without_secrets(api_base: str) -> str:
+    parts = urlsplit(api_base)
+    netloc = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def operator_database(config: GatewayConfig) -> ResolvedDatabase:

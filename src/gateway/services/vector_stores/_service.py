@@ -4,23 +4,18 @@ before Otari's rows go.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
-from contextlib import AbstractAsyncContextManager, contextmanager, suppress
+from collections.abc import Awaitable, Callable, Collection, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from any_vector import (
     AnyVector,
     AnyVectorError,
-    Capability,
     DimensionMismatchError,
     DistanceMismatchError,
-    NotFoundError,
-    and_,
-    eq,
-    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -54,6 +49,7 @@ from gateway.exceptions.vector_stores_exceptions import (
 from gateway.log_config import logger
 from gateway.models.tenancy import User, Workspace
 from gateway.models.vector_stores import (
+    RemovalGivenUp,
     VectorDatabaseConnection,
     VectorStore,
     VectorStoreFile,
@@ -102,23 +98,29 @@ from gateway.services.secret_box import SecretBoxUnavailableError, encrypt_secre
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     CLOSE_SECONDS,
+    FILE_ID_KEY,
+    GENERATION_KEY,
     OPERATION_SECONDS,
     SECRET_LABEL,
     ResolvedDatabase,
     VectorDatabaseOpener,
-    database_of_store,
     failure_reason,
     failure_tag,
     opened,
     operator_database,
     operator_identity,
     tenant_database,
+    without_secrets,
 )
-from gateway.services.vector_stores._ingestion import GENERATION_KEY
+from gateway.services.vector_stores._removals import (
+    give_up_on_connection,
+    late_writes_window,
+    stage_file_removal,
+    stage_store_removal,
+)
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
 # The metadata key every chunk carries, which a file's deletion filters on.
-FILE_ID_KEY = "file_id"
 
 _NO_PROBE: dict[str, Any] = {
     "last_probe_at": None,
@@ -282,12 +284,6 @@ def _require_tls_for_key(api_base: str, has_key: bool) -> None:
         raise VectorDatabaseSettingRefusedError("api_base", "must use https when an api_key is set")
 
 
-def _without_secrets(api_base: str) -> str:
-    parts = urlsplit(api_base)
-    netloc = parts.netloc.rpartition("@")[2]
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-
-
 def _encrypted(api_key: str | None) -> str | None:
     if not api_key:
         return None
@@ -423,6 +419,7 @@ class VectorStoreService:
             in_use = await self._repos.stores.count_on_connection(row.id)
             if in_use:
                 raise ConnectionInUseError(in_use)
+            await give_up_on_connection(self._repos, row, RemovalGivenUp.CONNECTION_REMOVED)
             await self._repos.connections.remove(row)
 
     async def test_connection(self, *, user: User, workspace_id: uuid.UUID) -> VectorDatabaseConnectionPublic:
@@ -615,16 +612,11 @@ class VectorStoreService:
             return await self._public_store(row)
 
     async def delete_store(self, caller: StoreCaller, store_id: str) -> VectorStoreDeleted:
-        """The store is marked and its jobs cancelled before its collections drop;
-        ``vector_store_leftovers`` catches calls sent before the mark.
-        """
+        """Answers without reaching the database: a worker deletes the store's collections afterwards."""
         async with self._uow:
             held = await self._store(caller, store_id, lock=True)
-            await self._mark_for_removal(held)
-            on_operator_database = held.connection_id is None
-        if on_operator_database:
-            await self._adopt_operator_name()
-        return await self._finish_delete(store_id, caller.workspace_id)
+            await self._stage_store_removal(held)
+        return VectorStoreDeleted(id=store_id)
 
     async def list_managed_stores(
         self, *, user: User, workspace_id: uuid.UUID, page: PageRequest
@@ -668,64 +660,15 @@ class VectorStoreService:
             held = await self._repos.stores.managed_locked(store_id, manager.workspace_id)
             if held is None:
                 raise VectorStoreNotFoundError
-            await self._mark_for_removal(held)
-            on_operator_database = held.connection_id is None
-        if on_operator_database:
-            await self._adopt_operator_name()
-        deleted = await self._finish_delete(store_id, manager.workspace_id)
+            await self._stage_store_removal(held)
         logger.info(
             "Vector store %s deleted in workspace %s by manager %s", store_id, manager.workspace_id, manager.user_id
         )
-        return deleted
-
-    async def _mark_for_removal(self, held: VectorStore) -> None:
-        if held.removing_at is None:
-            await self._repos.stores.change(held, {"removing_at": _now()})
-        await self._repos.jobs.cancel_for_removal(held.id, None, _now())
-
-    async def _finish_delete(self, store_id: str, workspace_id: uuid.UUID) -> VectorStoreDeleted:
-        unrecorded: str | None = None
-        async with self._uow:
-            row = await self._repos.stores.by_id_held(store_id)
-            if row is None:
-                return VectorStoreDeleted(id=store_id)
-            collections = [row.collection_name] if row.collection_created else []
-            if row.next_index_version is not None:
-                collections.append(collection_name_for(row.id, row.next_index_version))
-            database = await self._database_of_store(row) if collections else None
-            if not row.collection_created:
-                unrecorded = row.collection_name
-                if database is None:
-                    with suppress(NoVectorDatabaseError, VectorDatabaseUnavailableError):
-                        database = await self._database_of_store(row)
-        if collections and database is not None:
-            try:
-                async with self._opened(database, deadline=OPERATION_SECONDS) as client:
-                    for collection in collections:
-                        await client.drop_collection(collection)
-            except (AnyVectorError, ValueError, TimeoutError) as exc:
-                logger.warning("Could not drop the collection of vector store %s: %s", store_id, failure_tag(exc))
-                raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
-        if unrecorded is not None and database is not None:
-            await self._drop_quietly(
-                database, unrecorded, workspace_id, ends=asyncio.get_running_loop().time() + CLEANUP_SECONDS
-            )
-        async with self._uow:
-            current = await self._repos.stores.managed_locked(store_id, workspace_id)
-            if current is not None:
-                names = [current.collection_name]
-                if current.next_index_version is not None:
-                    names.append(collection_name_for(current.id, current.next_index_version))
-                if current.embedding_target is not None or current.next_index_version is not None:
-                    await self._repos.leftovers.add(
-                        workspace_id=current.workspace_id,
-                        vector_store_id=store_id,
-                        connection_id=current.connection_id,
-                        operator_database=current.operator_database,
-                        collection_names=names,
-                    )
-                await self._repos.stores.remove(current)
         return VectorStoreDeleted(id=store_id)
+
+    async def _stage_store_removal(self, held: VectorStore) -> None:
+        now = _now()
+        await stage_store_removal(self._repos, held, now=now, late_until=now + late_writes_window(self._config))
 
     async def forget_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> ForgottenVectorStorePublic:
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
@@ -758,7 +701,7 @@ class VectorStoreService:
                 where = {
                     "connection_id": connection.id,
                     "provider": connection.provider,
-                    "api_base": _without_secrets(connection.api_base),
+                    "api_base": without_secrets(connection.api_base),
                 }
             record = await self._repos.forgotten.add(
                 workspace_id=manager.workspace_id,
@@ -890,52 +833,14 @@ class VectorStoreService:
             return VectorStoreFileObject.of(row)
 
     async def remove_file(self, caller: StoreCaller, store_id: str, file_id: str) -> VectorStoreFileDeleted:
-        """Marked and its jobs cancelled under the worker's locks first; the rows go only after the
-        chunk delete succeeds.
-        """
+        """Answers without reaching the database: a worker deletes the file's chunks afterwards."""
         async with self._uow:
             store = await self._store(caller, store_id, hold=True)
             held = await self._attached(store.id, file_id, lock=True)
-            if held.removing_at is None:
-                await self._repos.files.change(held, {"removing_at": _now()})
-            await self._repos.jobs.cancel_for_removal(store.id, file_id, _now())
-            jobs = await self._repos.jobs.ids_for_file(store.id, file_id)
-            on_operator_database = store.connection_id is None
-        if on_operator_database:
-            await self._adopt_operator_name()
-        async with self._uow:
-            current = await self._repos.stores.by_id_held(store_id)
-            row = await self._repos.files.in_store_locked(store_id, file_id)
-            if current is None or row is None or await self._repos.jobs.ids_for_file(store_id, file_id) != jobs:
-                return VectorStoreFileDeleted(id=file_id)
-            collection = current.collection_name if current.collection_created else None
-            database = await self._database_of_store(current) if collection is not None else None
-            generations = sorted(
-                {
-                    *await self._repos.jobs.generations_for_file(store_id, file_id),
-                    *await self._repos.chunks.generations_for_file(store_id, file_id),
-                },
-                key=str,
+            now = _now()
+            await stage_file_removal(
+                self._repos, store, held, now=now, late_until=now + late_writes_window(self._config)
             )
-            claimed = await self._repos.jobs.was_claimed(store_id, file_id)
-            leftover = {
-                "workspace_id": current.workspace_id,
-                "vector_store_id": store_id,
-                "file_id": file_id,
-                "connection_id": current.connection_id,
-                "operator_database": current.operator_database,
-                "collection_names": [current.collection_name],
-                "generations": [str(generation) for generation in generations],
-            }
-        chunk_ids: list[str] | None = None
-        if database is not None and collection is not None:
-            chunk_ids = await self._delete_chunks(database, collection, store_id, file_id, generations)
-        async with self._uow:
-            row = await self._repos.files.in_store_locked(store_id, file_id)
-            if row is not None and await self._repos.jobs.ids_for_file(store_id, file_id) == jobs:
-                if claimed:
-                    await self._repos.leftovers.add(**leftover, chunk_ids=chunk_ids)
-                await self._repos.files.remove(row)
         return VectorStoreFileDeleted(id=file_id)
 
     @staticmethod
@@ -978,8 +883,10 @@ class VectorStoreService:
             raise VectorDatabaseSettingRefusedError("api_base", "could not be resolved in time") from None
 
     async def _refuse_move_in_use(self, row: VectorDatabaseConnection) -> None:
+        """A removal still waiting on the connection is given up: its chunks are on the database it leaves."""
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
+        await give_up_on_connection(self._repos, row, RemovalGivenUp.CONNECTION_MOVED)
 
     async def _store(
         self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
@@ -1123,22 +1030,8 @@ class VectorStoreService:
             return self._tenant_database(connection, use_recorded_capabilities=True)
         return self._operator_database()
 
-    async def _database_of_store(self, store: VectorStore) -> ResolvedDatabase:
-        connection = None
-        if store.connection_id is not None:
-            connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
-        return database_of_store(self._config, store, connection)
-
     def _operator_database(self) -> ResolvedDatabase:
         return operator_database(self._config)
-
-    async def _adopt_operator_name(self) -> None:
-        try:
-            database = self._operator_database()
-        except NoVectorDatabaseError:
-            return
-        async with self._uow:
-            await self._adopt_name(database)
 
     async def _adopt_name(self, database: ResolvedDatabase) -> None:
         address, name = database.operator_address_identity, database.operator_identity
@@ -1233,37 +1126,6 @@ class VectorStoreService:
                 database.provider,
                 failure_tag(exc),
             )
-
-    async def _delete_chunks(
-        self,
-        database: ResolvedDatabase,
-        collection: str,
-        store_id: str,
-        file_id: str,
-        generations: Sequence[uuid.UUID],
-    ) -> list[str] | None:
-        try:
-            async with self._opened(database, deadline=OPERATION_SECONDS) as client:
-                by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
-                chunk_ids: list[str] | None = None
-                if not by_filter:
-                    async with self._uow:
-                        chunk_ids = list(await self._repos.chunks.ids_for_generations(store_id, file_id, generations))
-                try:
-                    if by_filter and generations:
-                        markers = [str(generation) for generation in generations]
-                        await client.ensure_indexes(collection, [FILE_ID_KEY, GENERATION_KEY])
-                        await client.delete_where(
-                            collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, markers))
-                        )
-                    elif chunk_ids:
-                        await client.delete(collection, chunk_ids)
-                except NotFoundError:
-                    return chunk_ids
-        except (AnyVectorError, ValueError, TimeoutError) as exc:
-            logger.warning("Could not delete the chunks of a vector store file: %s", failure_tag(exc))
-            raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
-        return chunk_ids
 
 
 async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:
