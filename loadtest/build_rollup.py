@@ -24,7 +24,7 @@ _LOCK_RETRY_S = 0.5
 async def main() -> None:
     init_db(load_config("/app/config.yml"))
     reached = None
-    skipped = 0
+    stalled = 0
     while True:
         async with create_unit_of_work() as uow:
             service = get_usage_service(uow)
@@ -32,18 +32,24 @@ async def main() -> None:
                 now=datetime.now(UTC), settle=SETTLE, recent_hours=RECENT_HOURS, backfill_hours=BACKFILL_HOURS
             )
         if ran is False:
-            skipped += 1
-            if skipped > _LOCK_RETRIES:
+            stalled += 1
+            if stalled > _LOCK_RETRIES:
                 raise RuntimeError("usage rollup lock stayed held")
             await asyncio.sleep(_LOCK_RETRY_S)
             continue
-        skipped = 0
         async with create_unit_of_work() as uow, uow:
             coverage = await UsageRollupRepository(uow).coverage()
             oldest = await UsageLogRepository(uow).oldest_hour()
-        if oldest is None or (coverage is not None and (coverage.from_hour <= oldest or coverage.from_hour == reached)):
+        if oldest is None or (coverage is not None and coverage.from_hour <= oldest):
             break
-        reached = coverage.from_hour if coverage is not None else None
+        if coverage is None or coverage.from_hour == reached:
+            stalled += 1
+            if stalled > _LOCK_RETRIES:
+                raise RuntimeError(f"usage rollup backfill stalled at {coverage} (oldest hour {oldest})")
+            await asyncio.sleep(_LOCK_RETRY_S)
+            continue
+        stalled = 0
+        reached = coverage.from_hour
     print(f"usage rollup built: {coverage}")
 
 
