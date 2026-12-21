@@ -455,3 +455,15 @@ def test_a_recovered_or_cancelled_call_counts_no_error_and_leaves_its_failed_ste
     cancelled = replace(_span("call-2", "llm", "req-1", request_id="req-1"), outcome="cancelled")
 
     assert counted_errors([step, absorbed, cancelled]) == [step]
+
+
+def test_a_recent_turn_ends_when_the_last_step_fails_or_is_interrupted() -> None:
+    step = _span("turn", "step", opens_turn=True)
+    for outcome, error_class, state, errors in (
+        ("cancelled", "client_disconnected", "incomplete", 0),
+        ("error", "incomplete", "incomplete", 1),
+        ("error", "rate_limit", "failed", 1),
+    ):
+        last = replace(step, outcome=outcome, error_class=error_class)
+        [turn] = _turns([last], now=_T0 + timedelta(seconds=2), last_activity=_T0)
+        assert (turn.state, turn.errors) == (state, errors)

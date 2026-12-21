@@ -3,6 +3,7 @@
 import uuid
 from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 import pytest_asyncio
@@ -139,3 +140,19 @@ async def test_a_tool_error_follows_a_failure_that_fails_the_session(store: Trac
     page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
 
     assert [(group.kind, group.count) for group in page.errors[(_WORKSPACE, "s1")]] == [("llm", 1), ("tool", 3)]
+
+
+async def test_partial_pricing_counts_both_fallbacks_but_only_the_known_difference(store: TraceService) -> None:
+    route = {"otari.routing.move": "fallback", "otari.routing.first_choice_cost": 0.125}
+    priced = _call("c1", "r1", outcome="ok", attributes=route, cost_snapshot=Decimal("0.375"))
+    unknown = _call("c2", "r2", outcome="ok", attributes=route)
+    await store.write(
+        (_session("mixed", *_request("r1", priced, step_outcome="ok"), *_request("r2", unknown, step_outcome="ok")),)
+    )
+
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+
+    [summary] = page.items
+    assert summary.fallback_count == 2
+    assert summary.unpriced_count == 1
+    assert summary.routing_extra_cost == Decimal("0.25")
