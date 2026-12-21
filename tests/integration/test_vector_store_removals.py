@@ -638,9 +638,10 @@ def _keep_and_drop_the_connection(test_db: Session, workspace_id: str) -> uuid.U
         .where(VectorStoreLeftover.connection_id == connection.id)
         .values(kept_database_id=kept.id)
     )
+    kept_id = kept.id
     test_db.delete(connection)
     test_db.commit()
-    return kept.id
+    return kept_id
 
 
 def _one_pass_store_removal(
