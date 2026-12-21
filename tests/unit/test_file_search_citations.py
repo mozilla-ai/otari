@@ -18,7 +18,12 @@ from openai.types.responses import (
     ResponseTextDeltaEvent,
     ResponseTextDoneEvent,
 )
-from openai.types.responses.response_output_text import AnnotationFilePath, AnnotationURLCitation
+from openai.types.responses.response_output_text import (
+    AnnotationContainerFileCitation,
+    AnnotationFilePath,
+    AnnotationURLCitation,
+    Logprob,
+)
 from openai.types.responses.response_output_text_annotation_added_event import (
     AnnotationURLCitation as AddedURLCitation,
 )
@@ -236,21 +241,32 @@ def _text_done(raw: str, item_id: str = "msg_1") -> ResponseTextDoneEvent:
     )
 
 
-def _stream_tail(raw: str) -> list[Any]:
+def _stream_tail(raw: str, annotations: list[Any] | None = None, logprobs: list[Any] | None = None) -> list[Any]:
+    """The events that finish a part whose text was ``raw``, the provider's snapshots holding ``annotations``."""
+    part = ResponseOutputText(type="output_text", text=raw, annotations=annotations or [], logprobs=logprobs)
+    message = _message(raw).model_copy(update={"content": [part]})
     return [
-        _text_done(raw),
+        _text_done(raw).model_copy(update={"logprobs": logprobs or []}),
         ResponseContentPartDoneEvent(
             type="response.content_part.done",
             item_id="msg_1",
             output_index=1,
             content_index=0,
-            part=ResponseOutputText(type="output_text", text=raw, annotations=[]),
+            part=part,
             sequence_number=0,
         ),
-        ResponseOutputItemDoneEvent(
-            type="response.output_item.done", item=_message(raw), output_index=1, sequence_number=0
-        ),
-        ResponseCompletedEvent(type="response.completed", response=_response(_message(raw)), sequence_number=0),
+        ResponseOutputItemDoneEvent(type="response.output_item.done", item=message, output_index=1, sequence_number=0),
+        ResponseCompletedEvent(type="response.completed", response=_response(message), sequence_number=0),
+    ]
+
+
+def _finished_parts(sent: list[Any]) -> list[ResponseOutputText]:
+    """The part as the content-part, item and response snapshots each finish it."""
+    by_type = {event.type: event for event in sent}
+    return [
+        by_type["response.content_part.done"].part,
+        by_type["response.output_item.done"].item.content[0],
+        by_type["response.completed"].response.output[0].content[0],
     ]
 
 
@@ -431,6 +447,73 @@ def test_a_providers_annotation_between_two_markers_of_one_file_does_not_cite_it
     assert [_dumped(event.annotation)["type"] for event in _added(sent)] == ["url_citation", "file_citation"]
 
 
+def test_an_annotation_only_in_the_providers_snapshot_is_kept_and_moved() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = f"Leave{_m(1)} is in report.csv."
+    start = raw.index("report.csv")
+    container = AnnotationContainerFileCitation(
+        type="container_file_citation",
+        container_id="cntr_1",
+        file_id="cfile_1",
+        filename="report.csv",
+        start_index=start,
+        end_index=start + 10,
+    )
+
+    sent = _run(stream, [_delta(raw), *_stream_tail(raw, annotations=[container])])
+
+    for part in _finished_parts(sent):
+        assert part.text == "Leave is in report.csv."
+        cited, kept = (_dumped(note) for note in part.annotations)
+        assert (cited["type"], cited["index"]) == ("file_citation", 5)
+        assert kept["file_id"] == "cfile_1"
+        assert part.text[kept["start_index"] : kept["end_index"]] == "report.csv"
+
+
+def test_a_providers_annotation_in_both_its_events_and_its_snapshot_is_kept_once() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = f"Leave{_m(1)} see x.com."
+    start = raw.index("x.com")
+    url = AnnotationURLCitation(type="url_citation", url="https://x", title="x", start_index=start, end_index=start + 5)
+
+    sent = _run(
+        stream,
+        [_delta(raw), _provider_event(AddedURLCitation(**url.model_dump())), *_stream_tail(raw, annotations=[url])],
+    )
+
+    for part in _finished_parts(sent):
+        assert [note.type for note in part.annotations] == ["file_citation", "url_citation"]
+
+
+_LOGPROBS = [Logprob(token="t", logprob=-0.1, top_logprobs=[], bytes=[])]
+
+
+@pytest.mark.parametrize(("raw", "kept"), [(f"cut{_m(1)}.", False), ("intact.", True)])
+def test_finished_text_keeps_its_log_probabilities_only_if_unchanged(raw: str, kept: bool) -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+
+    sent = _run(stream, [_delta(raw), *_stream_tail(raw, logprobs=_LOGPROBS)])
+
+    done = next(event for event in sent if event.type == "response.output_text.done")
+    assert bool(done.logprobs) is kept
+    for part in _finished_parts(sent):
+        assert bool(part.logprobs) is kept
+    whole = _response(_stream_tail(raw, logprobs=_LOGPROBS)[2].item)
+    cite_response(whole, _citations((1, "file-a")))
+    assert bool(whole.output[0].content[0].logprobs) is kept  # type: ignore[union-attr,index]
+
+
+def test_a_part_never_streamed_still_loses_its_markers_in_the_finished_response() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = f"Only in the snapshot{_m(1)}."
+
+    (completed,) = _run(stream, [_stream_tail(raw)[-1]])
+
+    part = completed.response.output[0].content[0]
+    assert part.text == "Only in the snapshot."
+    assert [(note.type, note.index) for note in part.annotations] == [("file_citation", 20)]
+
+
 # ---------- Streamed and whole agree ----------
 
 _ATOMS = [
@@ -483,22 +566,31 @@ def _whole(text: str, citations: FileSearchCitations, urls: list[AnnotationURLCi
 
 
 def _streamed(
-    text: str, citations: FileSearchCitations, cuts: list[int], urls: list[AnnotationURLCitation]
+    text: str, citations: FileSearchCitations, cuts: list[int], urls: list[AnnotationURLCitation], rng: random.Random
 ) -> tuple[str, list[_Note]]:
     pieces = [text[start:end] for start, end in zip([0, *cuts], [*cuts, len(text)], strict=True)]
-    # A provider sends an annotation once the text it covers has streamed.
+    ends = [*cuts, len(text)]
+    # A provider sends an annotation once the text it covers has streamed, sometimes some deltas later.
+    arrives = {url.url: rng.choice([end for end in ends if end >= url.end_index]) for url in urls}
     events: list[Any] = []
-    for end, piece in zip([*cuts, len(text)], pieces, strict=True):
+    for end, piece in zip(ends, pieces, strict=True):
         events.append(_delta(piece))
-        events += [_provider_event(AddedURLCitation(**url.model_dump())) for url in urls if url.end_index == end]
+        events += [_provider_event(AddedURLCitation(**url.model_dump())) for url in urls if arrives[url.url] == end]
     stream = CitedResponsesStream(citations)
-    sent = _run(stream, events + _stream_tail(text))
-    final = next(event for event in sent if event.type == "response.completed").response.output[0].content[0]
+    sent = _run(stream, events + _stream_tail(text, annotations=list(urls)))
+    finished = [_key_of_part(part) for part in _finished_parts(sent)]
+    assert finished[0] == finished[1] == finished[2]
+    final_text, final_notes = finished[-1]
     added = [_key_of(event.annotation) for event in _added(sent)]
-    assert _texts(sent) == final.text
-    assert added == [_key_of(note) for note in final.annotations]
+    assert _texts(sent) == final_text
+    # Events go out as they are made; the finished snapshots put them in position order.
+    assert sorted(added) == sorted(final_notes)
     assert [event.annotation_index for event in _added(sent)] == list(range(len(added)))
-    return final.text, added
+    return final_text, final_notes
+
+
+def _key_of_part(part: ResponseOutputText) -> tuple[str, list[_Note]]:
+    return part.text, [_key_of(note) for note in part.annotations]
 
 
 def test_a_streamed_answer_matches_the_whole_one_however_it_is_split() -> None:
@@ -509,4 +601,4 @@ def test_a_streamed_answer_matches_the_whole_one_however_it_is_split() -> None:
         cuts = sorted(rng.sample(range(1, len(text)), rng.randint(0, len(text) - 1))) if len(text) > 1 else []
         ends = sorted(rng.choices([*cuts, len(text)], k=rng.randint(0, 3)))
         urls = [_url(rng.randint(0, end), end, number) for number, end in enumerate(ends)]
-        assert _streamed(text, citations, cuts, urls) == _whole(text, citations, urls), (text, cuts, urls)
+        assert _streamed(text, citations, cuts, urls, rng) == _whole(text, citations, urls), (text, cuts, urls)

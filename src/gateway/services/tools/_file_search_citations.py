@@ -107,9 +107,12 @@ class _PartCitations:
         # A provider's annotations that came before the text they cover settled, placed once it has.
         self._waiting: list[Any] = []
         self._last_cited: AnnotationFileCitation | None = None
-        # Where each of our citations' markers began in the text as the model wrote it, in order.
-        self.cited_at: list[int] = []
+        # Our citations, each with where its marker began in the text as the model wrote it.
+        self._cited: list[tuple[AnnotationFileCitation, int]] = []
+        # The provider's annotations as it sent them, positions as the model wrote the text.
+        self._provider_sent: list[Any] = []
         self.text = ""
+        # In the order they were sent.
         self.annotations: list[Any] = []
 
     @property
@@ -134,10 +137,20 @@ class _PartCitations:
 
     def provider_annotation(self, annotation: Any) -> list[Any]:
         """``annotation`` with its positions moved past the markers taken out, once the text it covers settles."""
+        self._provider_sent.append(annotation)
         self._waiting.append(annotation)
         placed = self._released([], everything=False)
         self.annotations.extend(placed)
         return placed
+
+    def assembled(self, snapshot: Iterable[Any]) -> list[Any]:
+        """The part's annotations for a finished snapshot of it, in position order: ours, those the snapshot
+        holds, and any the provider sent as events alone; a stream may have sent them in another order."""
+        provider = list(snapshot)
+        known = [_dumped(note) for note in provider]
+        provider += [note for note in self._provider_sent if _dumped(note) not in known]
+        moved = [(_with_positions(note, self.clean_position), _end(note)) for note in provider]
+        return _in_position_order(self._cited, moved)
 
     def clean_position(self, raw: int) -> int:
         """Where position ``raw`` of the text as the model wrote it is in the text the client receives."""
@@ -169,7 +182,7 @@ class _PartCitations:
         text = "".join(pieces)
         self._raw_settled += len(raw)
         self.text += text
-        self.cited_at.extend(raw for _note, raw in made)
+        self._cited.extend(made)
         placed = self._released(made, everything=ended)
         self.annotations.extend(placed)
         return text, placed
@@ -180,7 +193,7 @@ class _PartCitations:
         while self._waiting and (everything or _end(self._waiting[0]) <= self._raw_settled):
             waiting = self._waiting.pop(0)
             ready.append((_with_positions(waiting, self.clean_position), _end(waiting)))
-        return _in_stream_order(made, ready)
+        return _in_position_order(made, ready)
 
     def _repeats(self, cited: _CitedFile, index: int) -> bool:
         """Whether the last citation is of ``cited``'s file at ``index`` already, as two passages of one file are."""
@@ -193,9 +206,9 @@ def _ends_clause(following: str) -> bool:
     return not following or following.isspace() or unicodedata.category(following).startswith("P")
 
 
-def _in_stream_order(ours: list[tuple[Any, int]], providers: list[tuple[Any, int]]) -> list[Any]:
-    """Annotations in the order a stream sends them, each paired with where it falls in the text as the
-    model wrote it: one of ours where its marker starts, a provider's where the text it covers ends."""
+def _in_position_order(ours: list[tuple[Any, int]], providers: list[tuple[Any, int]]) -> list[Any]:
+    """Annotations ordered by where each falls in the text as the model wrote it: one of ours where its
+    marker starts, a provider's where the text it covers ends. A provider's keep their own order."""
     placed: list[Any] = []
     left = list(ours)
     for note, end in providers:
@@ -218,6 +231,7 @@ def _with_positions(annotation: Any, moved: Callable[[int], int]) -> Any:
 
 
 def _end(annotation: Any) -> int:
+    """Where an annotation's span ends, or its one position."""
     for name in ("end_index", "index", "start_index"):
         value = annotation.get(name) if isinstance(annotation, dict) else getattr(annotation, name, None)
         if isinstance(value, int):
@@ -235,11 +249,24 @@ def _cited_part(part: Any, citations: FileSearchCitations) -> Any:
     cited.finish()
     if cited.text == text:
         return part
-    providers = [
-        (_with_positions(note, cited.clean_position), _end(note)) for note in getattr(part, "annotations", None) or []
-    ]
-    annotations = _in_stream_order(list(zip(cited.annotations, cited.cited_at, strict=True)), providers)
-    return part.model_copy(update={"text": cited.text, "annotations": annotations})
+    return _as_finished(part, cited)
+
+
+def _as_finished(part: Any, cited: _PartCitations) -> Any:
+    """A finished snapshot of a part with the text the client receives and every annotation."""
+    raw = getattr(part, "text", None)
+    update: dict[str, Any] = {
+        "text": cited.text,
+        "annotations": cited.assembled(getattr(part, "annotations", None) or []),
+    }
+    if raw != cited.text and getattr(part, "logprobs", None) is not None:
+        # Token log probabilities no longer line up with text that was cut.
+        update["logprobs"] = []
+    return part.model_copy(update=update)
+
+
+def _dumped(annotation: Any) -> Any:
+    return annotation.model_dump() if hasattr(annotation, "model_dump") else annotation
 
 
 def cite_response(response: Any, citations: FileSearchCitations) -> None:
@@ -368,16 +395,20 @@ class CitedResponsesStream:
             # No delta came: the event's own text is the part's text, sent in this event alone.
             _, made = part.feed(event.text or "")
             _, rest = part.finish()
-            return [*self._sent(event, part, "", [*made, *rest]), event.model_copy(update={"text": part.text})]
+            return [*self._sent(event, part, "", [*made, *rest]), _with_text(event, part.text)]
         text, made = part.finish()
-        return [*self._sent(event, part, text, made), event.model_copy(update={"text": part.text})]
+        return [*self._sent(event, part, text, made), _with_text(event, part.text)]
 
     def _part_done(self, event: Any) -> Any:
-        part = self._parts.get(_key(event))
-        if part is None or getattr(event.part, "type", None) != "output_text":
-            return event
-        shown = event.part.model_copy(update={"text": part.text, "annotations": list(part.annotations)})
-        return event.model_copy(update={"part": shown})
+        shown = self._finished(_key(event), event.part)
+        return event if shown is event.part else event.model_copy(update={"part": shown})
+
+    def _finished(self, key: tuple[str, int], part: Any) -> Any:
+        """A finished snapshot of a part, as the client assembled it from this stream."""
+        if getattr(part, "type", None) != "output_text":
+            return part
+        cited = self._parts.get(key)
+        return _cited_part(part, self._citations) if cited is None else _as_finished(part, cited)
 
     def _item_done(self, event: Any) -> Any:
         item = self._as_assembled(getattr(event, "item", None))
@@ -397,14 +428,11 @@ class CitedResponsesStream:
         """A message item with each part's text and annotations as the client assembled them."""
         if getattr(item, "type", None) != "message":
             return item
-        content = list(getattr(item, "content", None) or [])
-        changed = False
-        for index, part in enumerate(content):
-            cited = self._parts.get((str(item.id), index))
-            if cited is not None and getattr(part, "type", None) == "output_text":
-                content[index] = part.model_copy(update={"text": cited.text, "annotations": list(cited.annotations)})
-                changed = True
-        return item.model_copy(update={"content": content}) if changed else item
+        parts = list(getattr(item, "content", None) or [])
+        content = [self._finished((str(item.id), index), part) for index, part in enumerate(parts)]
+        if all(new is old for new, old in zip(content, parts, strict=True)):
+            return item
+        return item.model_copy(update={"content": content})
 
     def _numbered(self, event: Any) -> Any:
         if not hasattr(event, "sequence_number"):
@@ -413,6 +441,13 @@ class CitedResponsesStream:
         if event.sequence_number == number:
             return event
         return event.model_copy(update={"sequence_number": number})
+
+
+def _with_text(event: Any, text: str) -> Any:
+    """A text-done event carrying ``text``; its log probabilities go when the text changed."""
+    if event.text == text:
+        return event
+    return event.model_copy(update={"text": text, "logprobs": []})
 
 
 def _key(event: Any) -> tuple[str, int]:

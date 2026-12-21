@@ -1097,8 +1097,12 @@ moved to match the text. A stream holds back the end of a text delta that could
 still become a marker, or a whole marker whose space depends on what follows it
 (at most 14 characters, the space included), until the next delta settles it,
 so no marker reaches the client, and sends each citation as
-`response.output_text.annotation.added` after the delta it lands in; a streamed
-answer ends with the same text and annotations as one that is not streamed.
+`response.output_text.annotation.added` after the delta it lands in. Those
+events go out in the order they are made, so a provider's annotation that comes
+late can follow a citation placed after it; the finished part, item and response
+list every annotation in position order, the same text and annotations, in the
+same order, as an answer that is not streamed. An annotation the provider gives
+only in a finished snapshot is kept there, its positions moved to match.
 Text still held when a content part, the stream, or the request ends or fails is
 sent before that end.
 
