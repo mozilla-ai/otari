@@ -65,14 +65,12 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
     session, other_session = "s" + uuid.uuid4().hex[:16], "s" + uuid.uuid4().hex[:16]
     context = {"otari:purpose": "trace-content", "otari:workspace": str(ws), "otari:session": session}
 
-    # 1. Round trip through real KMS.
     sealed = await SpanContent(keyring(kms, alias)).seal(CONTENT, workspace_id=ws, trace_id=session, span_id="t1")
     check("seal through real KMS", sealed is not None and sealed.startswith("otc1.kms."))
     assert sealed is not None
     opened = await SpanContent(keyring(kms, alias)).open(sealed, workspace_id=ws, trace_id=session, span_id="t1")
     check("open through real KMS", opened == CONTENT)
 
-    # 2. KMS itself refuses the data key for another session or workspace.
     for label, wrong in (
         ("another session", {**context, "otari:session": other_session}),
         ("another workspace", {**context, "otari:workspace": str(other_ws)}),
@@ -87,7 +85,6 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
     moved = await SpanContent(keyring(kms, alias)).open(sealed, workspace_id=ws, trace_id=other_session, span_id="t1")
     check("otari reads a value moved to another session as empty", moved == {})
 
-    # 3. Automatic rotation leaves content readable.
     kms.enable_key_rotation(KeyId=key_a)
     try:
         kms.rotate_key_on_demand(KeyId=key_a)
@@ -97,7 +94,6 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
     after = await SpanContent(keyring(kms, alias)).open(sealed, workspace_id=ws, trace_id=session, span_id="t1")
     check("content opens after rotation", after == CONTENT, rotated)
 
-    # 4. Alias moved to a new key: old content opens while the old key is listed, not otherwise.
     kms.update_alias(AliasName=alias, TargetKeyId=key_b)
     time.sleep(5)  # alias updates are eventually consistent
     listed = keyring(kms, alias, previous=(key_a,))
@@ -121,7 +117,6 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
         await SpanContent(skipping).open(sealed, workspace_id=ws, trace_id=session, span_id="t1") == CONTENT,
     )
 
-    # 5. Latency: real GenerateDataKey, and the batch deadline across many cold sessions.
     single: list[float] = []
     for _ in range(10):
         started = time.perf_counter()
@@ -145,7 +140,6 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
             f"{sealed_count}/{sessions} sealed in {elapsed * 1000:.0f} ms (budget 1500 ms)",
         )
 
-    # 6. Break-glass opens afresh: a reading with its own keys calls KMS even when the cache is warm.
     warm = SpanContent(keyring(kms, alias, previous=(key_a,)))
     await warm.open(sealed, workspace_id=ws, trace_id=session, span_id="t1")
     calls: list[str] = []

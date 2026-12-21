@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 from openai.types.responses import ResponseFileSearchToolCall
 from openai.types.responses.response_file_search_tool_call import Result
 
+from gateway.services.tools._file_search_citations import FileSearchCitations
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -42,12 +44,19 @@ class ResponsesFileSearchRendering:
         return []
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """The item for one call: ``failed`` where no store was searched, ``incomplete`` where only some were."""
+        """The item for one call: ``failed`` where no store was searched, ``incomplete`` where only some were.
+
+        The passages of a call that did not fail become citable in the answer.
+        """
         take: Any = getattr(pool, "take_last_call", None)
         last: FileSearchCall | None = take() if callable(take) else None
         query = last.query if last is not None else str(call.arguments.get("query") or "")
         failed = call.failed or call.raised or (last is not None and last.failure_tag is not None)
         partial = last is not None and last.partial
+        citations = getattr(pool, "citations", None)
+        if not failed and last is not None and isinstance(citations, FileSearchCitations):
+            # Only now: a guardrail that withheld the passages from the model fails the call.
+            citations.keep(last.shown)
         results = None
         if not failed and last is not None and getattr(pool, "include_results", False):
             results = [

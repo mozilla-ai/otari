@@ -46,7 +46,7 @@ curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-databa
 | `GET /api/v1/workspaces/{workspace_id}/vector-database` | Read the connection. Any member of the workspace may. The key is never returned, only `last4`. |
 | `PUT /api/v1/workspaces/{workspace_id}/vector-database` | Create or replace the connection. |
 | `PATCH /api/v1/workspaces/{workspace_id}/vector-database` | Change the fields sent. |
-| `DELETE /api/v1/workspaces/{workspace_id}/vector-database` | Remove it. Refused (409) while a vector store uses it. |
+| `DELETE /api/v1/workspaces/{workspace_id}/vector-database` | Remove it. Refused (409) while a vector store uses it. See [after a connection is deleted](#after-a-connection-is-deleted-or-moved). |
 | `POST /api/v1/workspaces/{workspace_id}/vector-database/test` | Ask the database what it can do and record the answer in `last_probe`. |
 
 Rules the connection follows:
@@ -66,6 +66,26 @@ Rules the connection follows:
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
+
+#### After a connection is deleted or moved
+
+Deleting a connection, or the workspace that holds it, answers at once, and the
+connection is gone from every read, list and test straight away; a new one can
+be made at once. If data of deleted stores is still waiting to be removed from
+the database (see [Deleting](#deleting)), Otari keeps the old address and key
+until that removal ends, then erases them: about a day at most, once the window
+for late writes has passed, or once it still fails 24 hours after it was made. The key stays encrypted as
+it was, nothing in the API or the dashboard can read or use it, and it is erased
+as soon as the last of those removals is done or given up. With nothing
+waiting, the delete erases everything at once.
+
+Pointing a connection at another `api_base` works the same way: for up to a
+day, Otari still contacts the old address with the old key to remove deleted
+stores' data there, and deletes nothing on the new one.
+
+Erasing the account that owned the workspace blanks a kept key at once, as it
+does the workspace's live keys. The removals waiting on it then fail, and are
+given up and listed with the forgotten stores a day after they were made.
 
 ### The deployment's database
 
@@ -91,16 +111,17 @@ The store records the database by `vector_store_database_name` when it is set,
 and by the URL otherwise. Changing `vector_store_database_api_key` is always
 fine. With a name, the URL's host, port and scheme can change too, as long as
 the name stays. Without one, a new URL reads as another database: deleting a
-store made before answers 502 and keeps it, rather than looking on the new
-server, finding nothing, and losing track of chunks still on the old one. Point
-the URL back to delete such stores, or forget them.
+store made before still answers at once, but the worker does not look for its
+chunks on the new server, where it would find nothing and lose track of the
+ones still on the old one. It keeps trying for a day, then lists the removal
+with the [forgotten stores](#forgetting-a-store-whose-database-is-gone). Point
+the URL back within that day and the removal finishes.
 
 So set the name before you change the URL. Stores made before the name was set
 are recorded by the URL. While that URL is still the one configured, they all
 move to the name together, in one statement: when an instance with the name set
-starts, and again when a store is created on the deployment's database, or one
-of its stores is deleted or has a file removed. Reading or listing stores does
-not move them. In order:
+starts, and again when a store is created on the deployment's database. Reading,
+listing or deleting stores does not move them. In order:
 
 1. Set `vector_store_database_name` and keep the URL as it is.
 2. Restart or roll out every instance, and wait until none still runs the
@@ -113,7 +134,7 @@ not move them. In order:
 4. Only then change the URL.
 
 A store recorded by the old URL once the URL has changed reads as being on
-another database, with the 502 described above.
+another database, as described above.
 
 Neither the name nor the URL can tell when the same URL is pointed at another
 server, by DNS or a proxy, and the same holds for a workspace's own connection:
@@ -199,17 +220,12 @@ Rules that go with it:
   refused (409): that person could no longer see or remove their file. The
   answer names up to five of those files and counts the rest. Remove them from
   the store first (any key that reaches the store can), then make it private.
-  Your own files never stand in the way, even once deleted from the Files API;
-  someone else's deleted file still does, until it is removed from the store. A
-  removal that answered 502 because the database could not be reached has not
-  finished, so it still counts: repeat it once the database answers, and the
-  store can then turn private.
-  If a colleague's removal of one of your own files has not finished, the store
-  can still turn private, but they can then no longer repeat it. Repeat it
-  yourself.
-- **A store being deleted keeps its visibility.** If a delete answered 502, a
-  change of visibility is refused (409) until the same delete is made again and
-  finishes, so whoever started it can still finish it.
+  A file deleted from the Files API leaves every store it was in, so it no
+  longer stands in the way.
+- **A store an earlier version left half deleted keeps its visibility.** Before
+  this version a delete that could not reach the database answered 502 and left
+  the store or file marked. A change of visibility is refused (409) while such a
+  mark remains; repeat the delete, which now answers at once.
 - **Stores made before stores recorded their creator are shared.** They have no
   creator, so nobody can make them private. Create a new store to get a private
   one.
@@ -241,7 +257,7 @@ nothing of a private store's files or search:
 | Route | What it does |
 | --- | --- |
 | `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
-| `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
+| `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
 An ordinary member gets 403 on all three, and someone who cannot see the
@@ -268,7 +284,9 @@ When the creator leaves:
   nobody is left to do that: the chunks stay until someone removes them in the
   vector database directly. So if you are alone in your organization, delete your
   stores before your account. Shared stores stay shared. The records of their
-  forgotten stores lose their creator the same way. The person's files are deleted, and any still waiting to be ingested fails. The
+  forgotten stores lose their creator the same way. The person's files are
+  deleted, which removes them from every store they were attached to, shared
+  ones included, and any still waiting to be ingested fails. The
   deletion waits its turn for each store it clears, so ingestion into a busy
   one can delay it, and other changes to the person's organizations and
   workspaces wait with it, each wait bounded by `db_command_timeout` and
@@ -390,9 +408,14 @@ embedding and billing every chunk again. To put new attributes on the chunks of
 a completed file, for something else that reads your database, remove it from
 the store and attach it again.
 
-Deleting a file through the Files API, letting it expire, or deleting the
-account that uploaded it does not yet remove its chunks from your vector
-database: remove the file from each store it is attached to first.
+Deleting a file through the Files API, or deleting the account that uploaded
+it, removes it from every store it is attached to, as if each had been removed
+by hand (see [Deleting](#deleting)). A file that expires is removed the same
+way when the Files API's sweep takes it, within `files_sweep_interval_sec` (an
+hour by default). Search stops returning it as soon as it expires, but it stays
+attached, and its chunks stay in the vector database, until the sweep takes
+it; with the sweep turned off (`0`), expired files stay attached until removed
+by hand.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -401,49 +424,84 @@ OpenAI's sizes.
 
 ### Deleting
 
-Deleting a file from a store, or the store, first marks it as being deleted
-and stops its ingestion: a worker checks for that mark before each write, and
-sends nothing more once it finds it. The delete goes ahead at once. It deletes the file's chunks, by
-filtering on the file's id and the generations it was ingested under where the
-database can, and by every chunk id Otari recorded for the file where it
-cannot, or drops the store's whole collection. Only once the database has
-answered does Otari drop its own records.
+Deleting a file from a store, or the store, answers at once without reaching
+your database. Otari drops its own records of the file or store in that same
+request, so it is gone from every list and from search straight away, and a
+file can be attached again at once. Earlier versions deleted from your
+database first and answered 502 when it could not be reached; a delete no
+longer fails that way. What was written to your database is deleted afterwards
+by a worker, from a record the request leaves:
 
-A write can still land after the delete: one a worker had already sent, or one
-whose check passed just before the mark and that it sends just after. Otari
-cannot stop either. So every delete that
-succeeds, of a file a worker had started on or a store one had written to,
-leaves a record of what could land late: the file's generations, and
-its chunk ids where the database cannot delete by filter, or the store's
-collection names. **Nothing acts on that record yet.** The pass that will
-delete those chunks again is not part of this version, and repeating the delete
-does not do it: the file is no longer in the store, so the request answers 404.
-Until that pass ships, such a chunk stays in your database. Search does not
-return it: only the chunks of a file's published generation count, and a removed
-file has none.
+- for a file a worker had started on, the generations it was written under,
+  and every chunk id Otari recorded for them;
+- for a store that has, or may have, a collection, the names of its
+  collections, a re-index's included.
 
-If the database cannot be reached, or answers without confirming the delete
-went through, the request answers 502 and Otari's records are kept, still
-marked. Make the same request again to finish it. The database itself may
-already have applied a delete whose answer was lost; repeating it is safe
-either way. Until the delete is finished, the file or store reads as before,
-attaching it again answers 409, and its ingestion stays stopped. The file itself
-stays in the Files API either way.
+A file no worker had started on, and a store that never got a collection, leave
+nothing to delete.
 
-A store whose collection was never created (its dimension was not known yet)
-is deleted, files included, whether or not the database answers. Ingestion may
-still have made its collection without recording it (a worker that stopped
-between creating it and saying so), so that collection is dropped too, best
-effort, wherever the database can be reached; a warning in the log names one it
-could not drop.
+A file attached at the very moment it is deleted from the Files API can stay
+attached until the Files API's sweep takes the deleted file (within
+`files_sweep_interval_sec`), which then removes it like any other. Search does
+not return it meanwhile, since the file is no longer served.
+
+The worker deletes a file's chunks by filtering on the file's id and its
+recorded generations where the database can, and by the recorded chunk ids
+where it cannot, and drops a store's collections. A collection or chunk already
+gone counts as deleted. It never touches a generation it did not record, so a
+file attached again, which writes under a new generation, keeps its new chunks.
+Files removed from one store are deleted together, up to 50 in one call. Each
+call has 20 seconds, plus up to 5 to close the connection.
+
+**Every removal is deleted twice.** A write can still land after the first
+delete: one an ingestion worker had already sent, or one that passed its last
+check just before the removal. So once the first delete succeeds, the worker
+deletes again once the longest such a write can take has passed
+(`vector_store_ingestion_job_timeout_sec` plus one database call, about 31
+minutes by default), and only then drops the record. A first delete that
+already starts after that time is the only one.
+
+**A delete that fails is retried.** The record is kept in the gateway's
+database, so a restart loses nothing. The worker tries again after 1 minute,
+then 4, 16, and every hour after that; the waits start from 1 minute again once
+a delete works. A failure also holds back every other removal waiting on the
+same database for as long, without trying them, so a database that is down
+costs one try per wait, whatever the number of removals on it. Once it answers
+again, those removals go when their wait ends, at most an hour later. A failure
+of a kind Otari does not expect is retried and given up the same way. A removal
+still failing a day after it was made is given up and listed with the [forgotten
+stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
+
+| `reason` | What happened |
+| --- | --- |
+| `unreachable` | Your database could not be reached or refused the delete for a day, or its key could not be decrypted. |
+| `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above). |
+| `connection_removed` | The connection was gone and nothing of it was kept, as when it was deleted outside Otari. |
+
+The workers that do this are the ingestion workers below, so a process with
+`vector_store_ingestion_enabled` off never runs a removal. With it off in every
+process, removals wait in the gateway's database until one is turned on. A
+worker with no file to ingest works through due removals without pause. One
+busy ingesting looks for them between files, at most once a minute, so a long
+file holds them back until it is done. Each look spends about 10 seconds on
+them (up to 20 calls, each of up to 50 files of one store), apart from the 10
+seconds it spends on kept chunks; the budget is checked between calls, so one
+slow call can run past it.
+
+The `otari_vector_store_removals_total` counter counts removals finished
+(`outcome="deleted"`), failed tries (`retried`) and removals given up
+(`given_up`). Each failed try and each removal given up also logs a warning,
+once per wait rather than once per pass. A record given up names the database's
+provider and address as they were when the removal was made, so it still says
+where the chunks are once the connection or the workspace is gone. A workspace's
+records outlive it in the operator's list (`GET /api/v1/forgotten-vector-stores`).
 
 ### Forgetting a store whose database is gone
 
-If a workspace's own database is gone for good, deleting its stores can never
-succeed, which also keeps its connection and its workspace from being deleted.
-Try a normal delete first: a store that never got a collection is deleted
-without reaching the database.
-A workspace owner or admin can then forget the store, private or shared, from a
+If a workspace's own database is gone for good, deleting a store still answers
+at once, and its removal is given up after a day. Forgetting does the same without the wait, and leaves a
+record naming who forgot it. A workspace owner or admin can forget the store,
+private or shared, from a
 dashboard session or, [within its reach](#what-the-master-key-reaches), with the
 master key. An API key cannot, whatever its scopes, and neither can an ordinary
 member (403).
@@ -455,28 +513,30 @@ curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-store
 
 A store on the deployment's own database is not forgotten while that database
 is still the one configured (409), whether or not it is reachable right now.
-While it is reachable the normal delete works there; while it is down, deleting
-answers 502 and keeps the store. Forgetting would leave a tenant's chunks among
-other tenants' in a shared database where nobody could find them again. What the operator does
-depends on what happened to that database:
+Forgetting would leave a tenant's chunks among other tenants' in a shared
+database with nobody trying to delete them. Deleting the store works instead,
+and its removal is retried for a day. What the operator does depends on what
+happened to that database:
 
 - **The same database, restored or moved.** Keep its name (or, with no name,
-  its URL) and point the URL at it. The normal delete works again. While it is
-  down, deleting answers 502 and keeps the store, and forgetting still answers
-  409.
+  its URL) and point the URL at it within the day, and the removal finishes.
 - **A different database in its place, under the same name.** Otari cannot
-  tell it apart from the old one, so forgetting still answers 409. The normal
-  delete works instead: the new database has no such collection, which Otari
-  takes as already dropped, so it removes its records. Any chunks left on the
-  old database are the operator's to remove.
+  tell it apart from the old one, so forgetting still answers 409. Deleting
+  works: the new database has no such collection, which Otari takes as already
+  dropped. Any chunks left on the old database are the operator's to remove.
 - **A different database under another name, or with no name and another
-  URL.** The store can be deleted nowhere and can be forgotten; its record names
-  the provider and the collections, but not the operator's address.
+  URL.** The store can be forgotten, and a removal is given up after a day as
+  `database_changed`. Either record names the provider and the collections, but
+  not the operator's address.
 
 Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
-and never contacts the database. The normal delete never falls back to it. The
-answer is a record that stays after the store, the connection and the workspace
-are deleted. For a store on a workspace's own database it names the connection
+and never contacts the database. The answer is a record that stays after the
+store, the connection and the workspace are deleted. A removal given up leaves
+the same kind of record, with `forgotten_by` set to `otari` and its `reason`.
+One for a single file also names the file (`file_id`) and the generations its
+chunks were written under (`generations`): delete the points whose `file_id` and
+`ingestion_id` match from the collections named. A record of a whole store has
+both null. For a store on a workspace's own database it names the connection
 (`connection_id`, `provider`, and `api_base` without any query string, fragment
 or user info). For one on a former deployment database, `connection_id` and
 `api_base` are null and only `provider` is given: the operator knows which
@@ -499,13 +559,9 @@ Who can read the records:
 Both are paged the way the store lists are (`limit`, `order`, `after`,
 `before`), newest first by default.
 
-There is no way to forget a single file. While its database is reachable, a file
-can be removed normally, and so can any file of a store that never got a
-collection, which needs no database. When the database is gone for good, every
-file of a store that has a collection is stuck the same way, so the store is
-what gets forgotten. A file left
-attached blocks nothing else: neither the Files API's own delete nor the
-connection waits on it.
+There is no way to forget a single file, and no need: removing a file always
+answers at once, and its removal is given up after a day if the database stays
+gone.
 
 ## Ingestion
 
@@ -627,7 +683,7 @@ chunks that are due between files, about once a minute, cleaning up at most 10
 files each time while other files wait to be ingested. A worker busy on one
 long file looks again only once that file is done, so with every worker busy a
 deletion can wait that long. A deletion that fails is tried again a day later.
-Removing the file deletes them at once.
+Removing the file deletes them as described under [Deleting](#deleting).
 
 After every other failure Otari tries to delete what was written, and attaching
 the file again answers 409: the key is gone, revoked, expired, short of a scope
@@ -687,14 +743,13 @@ taken over is not left behind queued ones.
 
 A file removed from its store, or a store deleted or forgotten, while its file
 is being ingested stops the work before its next write. What that attachment's
-job wrote is deleted by the removal itself, and again by the worker, best
+job wrote is deleted by the removal (see [Deleting](#deleting)), whose second
+delete also catches a write that lands late, and by the ingestion worker, best
 effort, when it next finds the attachment gone. A collection it created for a
 store that was deleted is dropped. A forgotten store's chunks and collection
 are left as they are, since forgetting touches nothing in the database: the
 record of it names the collection, one a worker had only just created included.
-A write that lands after both, or after the worker died, stays in your
-database: the removal recorded it, and cleaning it up from that record is still
-to come (see [Deleting](#deleting)). The worker can be turned off with
+The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page,
 and the steps for upgrading to this version, or downgrading from it, on the
@@ -1001,8 +1056,11 @@ With the Files API off (`files_api_enabled: false`) the tool answers 404, as
 every vector store route does.
 
 **What the model reads.** Each call searches every declared store with the
-model's query and merges their hits by rank, taking one from each store in turn. The model
-reads numbered passages under a notice that the text is untrusted data. Each
+model's query and merges their hits by rank, taking one from each store in turn. A passage
+found in two stores (one file attached to both, chunked the same way) is read once,
+as the first store in turn found it, and counts once toward `max_num_results`. The model
+reads passages labeled with citation markers under a notice that the text is
+untrusted data, and is asked to cite them (see **Citations** below). Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start
 of another; a file name loses any angle brackets and is cut at 200 characters.
@@ -1020,10 +1078,14 @@ full, including those the model did not read, and nothing in the response marks
 which they are.
 
 **Files still being indexed.** Only the chunks [search counts](#which-chunks-count)
-are read: files still `in_progress`, and files that `failed`, are skipped, and
-neither the model nor the client is told. When nothing else matches, the model reads that no passages
-matched the query, and may answer that the files do not cover the question. Wait
-until a file's status is `completed` before asking about it.
+are read: files still `in_progress`, and files that `failed`, are skipped. The
+model reads a note above the passages saying how many such files the searched
+stores hold, as counts without names, so it can say its answer may be
+incomplete. The count covers every such file in the stores that answered,
+whatever the declared filter, and is left out when the call's deadline passes
+before it is taken. The client is not told on the `file_search_call` item: read
+the store's `file_counts`. Wait until a file's status is `completed` before
+asking about it.
 
 When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
@@ -1031,7 +1093,7 @@ call may take `file_search_call_timeout` seconds over all its stores (60 by
 default); stores it has not reached by then count as failed with `timeout`.
 Work already under way when the deadline passes finishes first, so a call can
 run past it by the longest of these waits, plus up to 5 seconds to close the
-store's database connection:
+store's database connection and the time to record the embedding's charge:
 
 - an embedding already sent, which `provider_request_timeout_seconds` bounds.
   It is charged when the provider answers; one the provider fails or that times
@@ -1040,6 +1102,10 @@ store's database connection:
 - readying the store's database before the embedding is sent, which
   `vector_store_search_timeout_sec` bounds. Nothing is then sent or charged,
   and the hold is given back.
+
+These waits are not a hard bound. Holding budget before the embedding is sent
+and recording its charge after the provider answers are writes to Otari's own
+database, with no timeout of their own; they normally take milliseconds.
 
 A store whose deletion starts after the request was admitted, or whose embedding
 model no longer resolves, fails too. Only when every store fails (an unreachable database, a refused embedding, the
@@ -1061,13 +1127,44 @@ model was kept from. A stream announces each call with `response.output_item.add
 `response.file_search_call.in_progress`, `response.file_search_call.searching`,
 `response.file_search_call.completed` (only when the status is `completed`) and
 `response.output_item.done` (the finished item, whatever its status), once the
-search has run. Otari does not add `file_citation` annotations yet: the answer's
-`annotations` list is present and gets none from this tool, and citations placed
-where the answer uses a passage are planned.
+search has run.
+
+**Citations.** Each passage the model reads is labeled with a marker such as
+`【3f2a†3】`: a tag drawn fresh for each request, then the passage's number. The
+model is asked to copy a passage's marker right after a claim it took from that
+passage. Otari takes every marker of this shape out of the answer's text, with
+one space or tab before it when punctuation, a space or the end of the text
+follows (so a marker between two words leaves them apart), and for each one that carries this request's tag and
+names a passage the model was shown, puts a `file_citation` annotation
+(`file_id`, `filename`, `index`) on the `output_text` where the marker stood, as
+OpenAI's file search does: `index` is where the citation goes in the text the
+client receives, counted in characters (Unicode code points). Two markers of one
+file side by side give one annotation. A marker with another tag, such as one
+copied from an earlier answer, or with a number no passage had, is removed
+without an annotation. A marker the model writes malformed, such as one
+missing its closing bracket or with capital letters in its tag, stays in the text
+as written. The shape was chosen so that ordinary text, code,
+Markdown, CJK punctuation and web search's own `[1]` markers never match it, and
+they stay as written. A passage a guardrail withheld from the model is never
+cited. So only the files the answer cites are annotated, and a model that writes
+no markers gets none. Annotations the provider added are kept, their positions
+moved to match the text. A stream holds back the end of a text delta that could
+still become a marker, or a whole marker whose space depends on what follows it
+(at most 14 characters, the space included), until the next delta settles it,
+so no marker reaches the client, and sends each citation as
+`response.output_text.annotation.added` after the delta it lands in. Those
+events go out in the order they are made, so a provider's annotation that comes
+late can follow a citation placed after it; the finished part, item and response
+list every annotation in position order, the same text and annotations, in the
+same order, as an answer that is not streamed. An annotation the provider gives
+only in a finished snapshot is kept there, its positions moved to match.
+Text still held when a content part, the stream, or the request ends or fails is
+sent before that end.
 
 **Billing.** A call embeds the query at most once per embedding model and
 requested dimensions among the stores it searches (a call whose stores are all
-empty embeds nothing), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
+empty embeds nothing, except that a very large store can be found empty only
+after its query is embedded: see [Empty stores and errors](#empty-stores-and-errors)), so stores that share both share one embedding; stores of one model at different dimensions each get their own. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, model allowlist and country rules. The

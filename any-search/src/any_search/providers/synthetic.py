@@ -1,30 +1,4 @@
-"""Synthetic: ``POST /v2/search``, with the key as a Bearer token.
-
-The request carries the query and nothing else: Synthetic documents no other
-parameter, no result count and no recency filter. ``max_results`` therefore
-cuts the hits Synthetic returns, and ``time_range`` drops the hits dated
-before the range's first day, in UTC. A hit Synthetic sends without a date is
-kept, since nothing says it is outside the range.
-
-Synthetic signals every failure with an HTTP status and an ``error`` sentence
-in the body, such as ``Invalid API Key.`` for a 401, which is also the
-status for a valid key whose account has no subscription. The sentence never
-reaches an error: the tag is the adapter's own, by how it starts, else
-``http_error``. A successful search carries no error of its own.
-
-Every field read from a successful answer is checked, so a change on
-Synthetic's side fails the call rather than degrading it: ``results`` and each
-item's ``url`` and ``title`` must be there and be strings, and ``text`` and
-``published`` must be a string, or null, when they are. ``published`` must
-parse as an ISO 8601 date. Anything else raises ``unexpected_response``.
-Fields the adapter does not read are ignored, so a field Synthetic adds breaks
-nothing. Synthetic reports no cost.
-
-API: https://dev.synthetic.new/docs/synthetic/search. Pricing, read
-2026-11-05, https://synthetic.new/pricing: the search API comes with every
-subscription (Go at $9 a month, Standard at $30, Big at $90), and neither the
-pricing page nor the documentation gives a price per search or a search quota.
-"""
+"""A 401 ``Invalid API Key.`` is also the status for a valid key whose account has no subscription."""
 
 from datetime import UTC, datetime, time
 from functools import partial
@@ -39,7 +13,6 @@ from any_search._types import TIME_RANGE_SPANS, ProviderMetadata, SearchHit, Sea
 MAX_RESULTS = 10
 """The most results Synthetic returns for one search; it takes no count."""
 
-# The errors Synthetic was seen to send, by how they start, as tags; any other is "http_error".
 _ERROR_TAGS = (
     ("invalid api key", "invalid_api_key"),
     ("authorization header required", "missing_api_key"),
@@ -48,8 +21,6 @@ _ERROR_TAGS = (
 
 
 class SyntheticProvider(AnySearch):
-    """Synthetic's web search API."""
-
     METADATA = ProviderMetadata(
         name="synthetic",
         doc_url="https://dev.synthetic.new/docs/synthetic/search",
@@ -83,7 +54,6 @@ class SyntheticProvider(AnySearch):
             raise _unexpected(response)
         since = None if time_range is None else _since(time_range)
         count = MAX_RESULTS if max_results is None else min(max_results, MAX_RESULTS)
-        # Only the items read until the count is reached are checked, as only they reach the caller.
         hits: list[SearchHit] = []
         for item in results:
             if len(hits) == count:
@@ -95,12 +65,10 @@ class SyntheticProvider(AnySearch):
 
 
 def _since(time_range: TimeRange) -> datetime:
-    """The start of the day the range begins on, in UTC, so a page dated by its day alone is not left out."""
     return datetime.combine((datetime.now(UTC) - TIME_RANGE_SPANS[time_range]).date(), time(), UTC)
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str:
-    """The tag for Synthetic's ``error``, from how it starts, so none of Synthetic's text reaches an error."""
     error = body.get("error")
     lowered = error.strip().lower() if isinstance(error, str) else ""
     return next((tag for start, tag in _ERROR_TAGS if lowered.startswith(start)), "http_error")
@@ -110,7 +78,6 @@ _unexpected = partial(unexpected_response, SyntheticProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
-    """One result as a hit: ``url`` and ``title``, and ``text`` and ``published`` when sent."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title, text = item.get("url"), item.get("title"), item.get("text")

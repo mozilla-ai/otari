@@ -1,5 +1,3 @@
-"""Normalize explicit Anthropic server-tool evidence, from Messages or any-llm's Chat Completions shapes."""
-
 from collections.abc import Callable, Sequence
 
 from gateway.services.traces._native_tool_state import NativeToolState, field
@@ -7,7 +5,6 @@ from gateway.services.traces._native_tool_types import NativeToolLimits, NativeT
 
 
 def _chat_server_blocks(choices: list[object], key: str) -> list[object]:
-    """The raw server-tool blocks any-llm keeps beside a Chat Completions message or delta."""
     blocks: list[object] = []
     for choice in choices:
         extra = field(field(choice, key), "extra_content")
@@ -36,7 +33,6 @@ def _fetched_page(result: object) -> list[object] | None:
     ]
 
 
-# Each server tool's action and input keys, named as OpenAI's so a provider-run call's input reads alike for both.
 _INPUTS = {
     "web_search": ("search", ("query",)),
     "web_fetch": ("fetch", ("url",)),
@@ -50,13 +46,11 @@ def _is_server_tool(name: object) -> bool:
     return isinstance(name, str) and name in _INPUTS
 
 
-# Each result block's successful records and the public fields kept from them; its error is ``<type>_error``.
 _RESULTS: dict[str, tuple[Callable[[object], list[object] | None], tuple[str, ...]]] = {
     "web_search_tool_result": (_search_hits, ("title", "url", "page_age")),
     "web_fetch_tool_result": (_fetched_page, ("url", "title", "retrieved_at")),
 }
 
-# Each result block kept as one record: its successful content types and fields, the last cut first to fit.
 _RECORDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
     # An encrypted result's stdout is ``encrypted_stdout``, which is never kept.
     "code_execution_tool_result": (
@@ -128,7 +122,6 @@ class _AnthropicAccumulator:
             for block in _chat_server_blocks(choices, "delta"):
                 self.block(block)
             return
-        # Parsed stop blocks carry complete arguments; partial JSON is not retained.
         if field(event, "type") not in ("content_block_start", "content_block_stop"):
             return
         index = field(event, "index")
@@ -146,8 +139,6 @@ class _AnthropicAccumulator:
 
 
 class AnthropicNativeTools:
-    """Read explicit server search, fetch, and code-execution invocations and their structured results."""
-
     provider = "anthropic"
 
     def __init__(self, limits: NativeToolLimits) -> None:

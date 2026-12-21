@@ -57,11 +57,13 @@
 * [Budgets](budgets.md)
 * [Access control](access-control.md)
 * [API keys](api-keys.md)
+* [Let a workload use a key without its secret](use-a-key-without-its-secret.md)
 * [Set a budget and ceiling](set-a-budget-and-ceiling.md)
 * [Create a multi-provider routing](create-a-multi-provider-routing.md)
 * [Configure guardrails](configure-guardrails.md)
 * [Host your own guardrail](host-your-own-guardrail.md)
 * [Track spend per end user](end-users.md)
+* [Audit log](audit-log.md)
 
 ## Organize
 
@@ -96,7 +98,7 @@
 
 ## Operations
 
-* [Workload identity](workload-identity.md)
+* [Workload identity on a deployment you run](workload-identity.md)
 * [Health checks](health-checks.md)
 * [MCP server catalog](mcp-catalog.md)
 * [Update check](update-check.md)

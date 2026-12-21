@@ -29,12 +29,15 @@ from gateway.api.deps.organizations import (
 from gateway.api.deps.ports import (
     IdentityProviderPortDep,
 )
+from gateway.core.change_audit import ChangeActor, set_change_actor
 from gateway.core.config import (
     OAUTH_PROVIDERS,
     GatewayConfig,
 )
 from gateway.core.database import get_db
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import DeploymentAdministrationUnavailableError
+from gateway.models.audit import ACTOR_MASTER_KEY
 from gateway.models.tenancy import User as TenancyUser
 from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.repositories.identity import (
@@ -55,6 +58,7 @@ from gateway.services.api_keys import ApiKeyDeactivationListener
 from gateway.services.identity import (
     DeploymentAdministrationAccess,
     DeploymentUserService,
+    IdentityPeople,
     IdentityService,
     OAuthAppService,
     OIDCConnectionService,
@@ -88,6 +92,7 @@ async def get_current_identity(
             uow=uow,
             membership_listener=membership_listener,
         )
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY, user_id=identity.id))
     trace.get_current_span().set_attribute("enduser.id", str(identity.id))
     return identity
 
@@ -243,3 +248,7 @@ def get_personal_access_token_service(uow: UnitOfWorkDep) -> PersonalAccessToken
 
 
 PersonalAccessTokenServiceDep = Annotated[PersonalAccessTokenService, Depends(get_personal_access_token_service)]
+
+
+def build_identity_people(uow: UnitOfWork) -> IdentityPeople:
+    return IdentityPeople(IdentityRepositories.on(uow))

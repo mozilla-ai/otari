@@ -4,6 +4,35 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.81.0](https://github.com/mozilla-ai/otari/releases/tag/v0.81.0) - 2026-12-21
+
+
+
+### Bug Fixes
+
+- **web:** Ignore aborted chunk loads while the page is unloading in [#4244](https://github.com/mozilla-ai/otari/pull/4244) by [@otari-bot[bot]](https://github.com/otari-bot[bot]) ([`d0bd659`](https://github.com/mozilla-ai/otari/commit/d0bd6590c6dc498c19bb3462ce5993bc70ac0f16))
+- Preserve tool images in the Responses to Chat Completions bridge in [#4252](https://github.com/mozilla-ai/otari/pull/4252) by [@tbille](https://github.com/tbille) ([`b90791c`](https://github.com/mozilla-ai/otari/commit/b90791c7d7e8c18d3157bf28f6e213623ccdb82a))
+
+
+### Features
+
+- **BREAKING:** **organizations:** Remove the old invitation flow from the server in [#4228](https://github.com/mozilla-ai/otari/pull/4228) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`1c9ca14`](https://github.com/mozilla-ai/otari/commit/1c9ca1483c97a96682a2a950bead75d3a56de6a0))
+- **tools:** File search citations and follow-ups in [#4245](https://github.com/mozilla-ai/otari/pull/4245) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`e5e6277`](https://github.com/mozilla-ai/otari/commit/e5e6277ab36b1903832cc28cb90630dd80f6a43b))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.80.0...v0.81.0
+## [0.80.0](https://github.com/mozilla-ai/otari/releases/tag/v0.80.0) - 2026-12-19
+
+
+
+### Bug Fixes
+
+- **tools:** Record a direct search or fetch on an organization key under the key's provider in [#4222](https://github.com/mozilla-ai/otari/pull/4222) by [@aittalam](https://github.com/aittalam) ([`3f7e20d`](https://github.com/mozilla-ai/otari/commit/3f7e20d1a938af02aa49e9184c90d5048b7b0789))
+- **gateway:** Retry when LiteLLM rejects reasoning effort for Together AI in [#4229](https://github.com/mozilla-ai/otari/pull/4229) by [@tbille](https://github.com/tbille) ([`01a9a12`](https://github.com/mozilla-ai/otari/commit/01a9a124ea6cb05e5f41a617a7ea6621427b1fa0))
+- **usage:** Keep redacted provider error details on rejected requests in [#4236](https://github.com/mozilla-ai/otari/pull/4236) by [@tbille](https://github.com/tbille) ([`16f8109`](https://github.com/mozilla-ai/otari/commit/16f81091322cf41be9ced7f7f7b767b2771267fa))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.79.0...v0.80.0
 ## [0.79.0](https://github.com/mozilla-ai/otari/releases/tag/v0.79.0) - 2026-12-18
 
 
@@ -25,6 +54,7 @@ The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 - **web:** Edit a task budget in a dialog from the row menu by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`33f1447`](https://github.com/mozilla-ai/otari/commit/33f14471bbfde4ed6255e17ad1c81e223e5fb66c))
 - **web:** Link a task's model names to the model catalog in [#4221](https://github.com/mozilla-ai/otari/pull/4221) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`9a612a4`](https://github.com/mozilla-ai/otari/commit/9a612a40a8962242a43aa2ac943ef5be27a0081e))
 - **vector-stores:** Add file search to the Responses API in [#4225](https://github.com/mozilla-ai/otari/pull/4225) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`d559f91`](https://github.com/mozilla-ai/otari/commit/d559f9138a6f90dd6b0efc0490a5bf0b29d0e0d2))
+- **dashboard:** List invitations on People in [#4224](https://github.com/mozilla-ai/otari/pull/4224) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`33139fa`](https://github.com/mozilla-ai/otari/commit/33139fa90d81a99459f055517b90cceaa5fa1d9e))
 
 
 ### Performance

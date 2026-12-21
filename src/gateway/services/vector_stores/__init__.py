@@ -1,5 +1,3 @@
-"""The vector-stores domain: vector stores in OpenAI's shapes, whose chunks live in a database the tenant runs."""
-
 from gateway.services.vector_stores._creators import VectorStoreCreators
 from gateway.services.vector_stores._database import (
     AnyVectorDatabases,
@@ -17,6 +15,8 @@ from gateway.services.vector_stores._ingestion import (
     IngestionRetryableError,
     VectorStoreIngestion,
 )
+from gateway.services.vector_stores._membership import VectorStoreMembershipListener
+from gateway.services.vector_stores._removals import VectorStoreFileRemovals, VectorStoreRemovals
 from gateway.services.vector_stores._search import (
     EmbeddedQuery,
     QueryEmbedder,
@@ -59,6 +59,9 @@ __all__ = [
     "StoreSearchResult",
     "VectorDatabaseOpener",
     "VectorStoreIngestion",
+    "VectorStoreMembershipListener",
+    "VectorStoreFileRemovals",
+    "VectorStoreRemovals",
     "VectorStoreSearch",
     "VectorStoreService",
     "WorkspaceChecks",

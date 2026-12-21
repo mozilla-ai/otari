@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
+from gateway.api.deps.vector_stores import file_removal_listener
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import FileStorageError, OwnerStorageFullError, WorkspaceStorageFullError
@@ -160,12 +161,14 @@ def _service(db: AsyncSession, root: Path, billing: object, **config: Any) -> Fi
         partial(organization_for_workspace_id, db),
         WorkspaceRepository(db).get_ids_by_organization,
     )
+    gateway_config = GatewayConfig(**config)
     return FileService(
         uow,
         FileRepositories.on(uow),
         FileBackends(storage=LocalDirFileStore(str(root)), provider_files=AnyLlmProviderFiles()),
-        GatewayConfig(**config),
+        gateway_config,
         no_default_workspace,
+        file_removal_listener(uow, gateway_config),
         allowances,
     )
 

@@ -178,6 +178,18 @@ export function columns(
         ),
     },
     {
+      id: "spans",
+      allowsSorting: true,
+      header: "Spans",
+      description: "Recorded spans in this session.",
+      align: "end",
+      cell: (session) => (
+        <span className="text-mono-caption">
+          {formatNumber(session.span_count)}
+        </span>
+      ),
+    },
+    {
       id: "cost",
       allowsSorting: true,
       header: "Total cost",

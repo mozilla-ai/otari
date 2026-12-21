@@ -114,6 +114,24 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.first() is not None
 
+    async def lock_in_workspaces(self, workspace_ids: Collection[uuid.UUID]) -> list[tuple[str, uuid.UUID]]:
+        """Lock the stores of these workspaces in one id order and return each id with its workspace; one being
+        deleted now is waited for.
+
+        SQLite has no row locks, so there a write that matches no row takes the engine's one write lock first.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
+        if not workspace_ids:
+            return []
+        result = await self.db.execute(
+            select(VectorStore.id, VectorStore.workspace_id)
+            .where(VectorStore.workspace_id.in_(list(workspace_ids)))
+            .order_by(VectorStore.id)
+            .with_for_update()
+        )
+        return [(store_id, owner) for store_id, owner in result.all()]
+
     async def hold_for_creators(self, user_ids: Collection[str], store_ids: Collection[str]) -> list[str]:
         """Lock the stores these users created, and ``store_ids``, in id order, and return the ids of all of them.
 

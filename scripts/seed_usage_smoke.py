@@ -1,15 +1,3 @@
-"""Seed synthetic usage_logs for smoke-testing the Usage & analytics page.
-
-Usage:
-    uv run otari init-db --database-url sqlite:///./smoke.db
-    uv run python scripts/seed_usage_smoke.py sqlite:///./smoke.db
-    uv run otari serve --database-url sqlite:///./smoke.db --master-key sk-smoke --port 8000
-
-Spreads rows across ~50 days (so the current and previous 30-day windows both have
-data and the deltas render), over several models / users / API keys, with a mix of
-success and error rows, cache tokens, and latencies.
-"""
-
 import random
 import sys
 import uuid
@@ -28,7 +16,7 @@ from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 from gateway.services.pricing_service import gateway_tool_pricing_key
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "sqlite:///./smoke.db"
-rng = random.Random(303)  # deterministic
+rng = random.Random(303)
 
 MODELS = [
     ("gpt-5.6", "openai", 0.020, 900),
@@ -38,9 +26,6 @@ MODELS = [
 ]
 USERS = ["alice", "bob", "carol", "dave"]
 
-# Gateway-run tools, with the per-call rate the seeded rows are billed at. Priced so
-# the dashboard shows a real charge; `otari:code_execution` is deliberately left
-# unpriced so the "unpriced tool" treatment is visible too.
 TOOL_UNIT_RATES = {"web_search": 0.01, "code_execution": None}
 KEYS = [("key-prod", "alice"), ("key-staging", "bob"), ("key-batch", "carol")]
 
@@ -50,13 +35,8 @@ db = Session()
 
 
 def default_workspace_id() -> uuid.UUID:
-    """The workspace a directly-built request-plane row belongs to.
-
-    ``api_keys`` and ``usage_logs`` carry a NOT NULL ``workspace_id``, and the
-    ORM sends an explicit NULL for a column it was given no value for, so the
-    migration's ``server_default`` does not cover a writer like this one. The
-    migration seeds this row; the fallback covers a database built some other
-    way.
+    """``api_keys`` and ``usage_logs`` have a NOT NULL ``workspace_id`` and the ORM sends explicit
+    NULL, so ``server_default`` does not apply.
     """
     workspace = (
         db.query(Workspace)
@@ -80,7 +60,6 @@ def default_workspace_id() -> uuid.UUID:
 
 WORKSPACE_ID = default_workspace_id()
 
-# Users + keys the logs reference (FKs are ON DELETE SET NULL, but present here).
 for uid in USERS:
     if db.query(User).filter(User.user_id == uid).first() is None:
         db.add(User(user_id=uid, alias=uid.capitalize(), spend=0.0, blocked=False))
@@ -104,9 +83,6 @@ if db.query(ModelPricing).filter(ModelPricing.model_key == gateway_tool_pricing_
     db.add(
         ModelPricing(
             model_key=gateway_tool_pricing_key("web_search"),
-            # Narrowed for the type checker: this entry is priced by construction,
-            # while code_execution is deliberately left unpriced (None) so the
-            # dashboard's unpriced-tool treatment is visible in the seeded data.
             input_price_per_million=(TOOL_UNIT_RATES["web_search"] or 0.0) * 1_000_000,
             output_price_per_million=0.0,
             effective_at=datetime.now(UTC) - timedelta(days=60),
@@ -114,10 +90,8 @@ if db.query(ModelPricing).filter(ModelPricing.model_key == gateway_tool_pricing_
     )
 db.flush()
 
-# Read the rate back rather than trusting TOOL_UNIT_RATES: the pricing row above is
-# only created when absent, so an instance already priced differently (say through
-# POST /v1/pricing) would otherwise get seeded rows whose unit_rate and cost
-# contradict the pricing table the dashboard reads.
+# The pricing row is created only when absent, so an instance priced differently would seed rows
+# contradicting the pricing table.
 for tool in list(TOOL_UNIT_RATES):
     row = (
         db.query(ModelPricing)
@@ -132,8 +106,6 @@ now = datetime.now(UTC)
 n = 0
 tool_rows = 0
 for _ in range(1500):
-    # Weighted toward recent so the "24h" and "7d" presets have plenty; tail reaches
-    # ~50 days back so the previous-30d comparison window is populated too.
     age_days = rng.random() ** 2 * 50
     ts = now - timedelta(days=age_days, hours=rng.random() * 24)
     model, provider, unit_cost, base_latency = rng.choice(MODELS)
@@ -143,8 +115,6 @@ for _ in range(1500):
     completion = 0 if is_error else rng.randint(50, 1500)
     cache_read = rng.choice([0, 0, 0, rng.randint(100, 2000)])
 
-    # ~12% of requests run a gateway tool, the way a search-enabled deployment looks:
-    # mostly web search, occasionally code execution, occasionally a failed call.
     tool_meters: dict[str, dict[str, float]] = {}
     tool_lines: list[dict[str, float | int | str]] = []
     tool_cost = 0.0
@@ -163,9 +133,8 @@ for _ in range(1500):
 
     token_cost = None if is_error else round((prompt + completion) / 1000 * unit_cost, 6)
 
-    # Real priced rows carry the normalized token meters the pricing writer emits, and
-    # the dashboard's token bar and the "needs pricing" predicate both read them, so
-    # the seed writes them too rather than looking like a legacy unmetered row.
+    # The dashboard's token bar and the "needs pricing" predicate read the normalized token meters,
+    # so seeded rows must carry them.
     token_meters: dict[str, float] = {}
     if token_cost is not None:
         token_meters = {
@@ -196,7 +165,6 @@ for _ in range(1500):
             pricing_breakdown=tool_lines or None,
             status="error" if is_error else "success",
             error_message="provider quota exceeded" if is_error else None,
-            # A tool-loop request is slower: it made several provider round trips.
             latency_ms=None if is_error else base_latency + rng.randint(-200, 800) + (1800 if tool_meters else 0),
         )
     )

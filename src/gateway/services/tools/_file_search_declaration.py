@@ -14,7 +14,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
-from gateway.services.tools._file_search_seam import FileSearchOptions
+from gateway.services.tools._file_search_seam import (
+    DEFAULT_MAX_NUM_RESULTS,
+    DEFAULT_RANKER,
+    FileSearchOptions,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -26,14 +30,13 @@ FILE_SEARCH_TOOL_NAME = "otari_file_search"
 OPENAI_FILE_SEARCH_TYPE = "file_search"
 FILE_SEARCH_TYPES = frozenset({FILE_SEARCH_TOOL_NAME, OPENAI_FILE_SEARCH_TYPE})
 
-# OpenAI's range for max_num_results, and its default.
+# OpenAI's range for max_num_results.
 MAX_NUM_RESULTS = 50
-DEFAULT_NUM_RESULTS = 10
 # How many stores one declaration may name. Every store costs one query embedding per call.
 MAX_VECTOR_STORES = 10
 _MAX_STORE_ID_CHARS = 64
 # The rankers OpenAI names. Otari does not re-rank, so each means the database's own order.
-_RANKERS = frozenset({"auto", "none", "default-2024-11-15"})
+_RANKERS = frozenset({DEFAULT_RANKER, "none", "default-2024-11-15"})
 _COMPARISONS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"})
 _COMPOUNDS = frozenset({"and", "or"})
 # How deep and how wide a filter may be, so a declaration cannot make the check itself expensive.
@@ -137,7 +140,7 @@ def _store_ids(value: object) -> tuple[str, ...]:
 
 def _max_num_results(value: object) -> int:
     if value is None:
-        return DEFAULT_NUM_RESULTS
+        return DEFAULT_MAX_NUM_RESULTS
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_NUM_RESULTS:
         raise FileSearchDeclarationError(f"max_num_results must be an integer from 1 to {MAX_NUM_RESULTS}")
     return value

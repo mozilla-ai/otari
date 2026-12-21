@@ -25,7 +25,7 @@ from unittest.mock import patch
 import pytest
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from any_vector import (
@@ -1287,7 +1287,7 @@ def test_a_store_turned_private_while_the_query_is_embedded_serves_nothing(
 # Removal.
 
 
-def test_a_file_being_removed_is_skipped_and_a_store_being_deleted_is_refused(
+def test_a_removed_file_is_not_searched_before_its_chunks_go_and_a_store_being_deleted_is_refused(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -1297,17 +1297,15 @@ def test_a_file_being_removed_is_skipped_and_a_store_being_deleted_is_refused(
 ) -> None:
     kept, _ = _add_file(test_db, fake_db, store, [Chunk("kept", 0.5)])
     going, _ = _add_file(test_db, fake_db, store, [Chunk("going", 0.9)])
-    # A removal the database does not answer leaves the file marked, its chunks and published generation in place.
-    fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{store}/files/{going}", headers=api_key_header).status_code == 502
-    fake_db.state.unreachable = False
+    # The removal answers before a worker deletes the chunks, which are still in the database meanwhile.
+    assert client.delete(f"{_STORES}/{store}/files/{going}", headers=api_key_header).status_code == 200
 
     page = _search(client, api_key_header, store).json()
     assert [r["file_id"] for r in page["data"]] == [kept]
 
-    fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{store}", headers=api_key_header).status_code == 502
-    fake_db.state.unreachable = False
+    # A delete that answered 502 before this version left its store marked.
+    test_db.execute(update(VectorStore).where(VectorStore.id == store).values(removing_at=datetime.now(UTC)))
+    test_db.commit()
     embeddings.inputs.clear()
 
     response = _search(client, api_key_header, store)

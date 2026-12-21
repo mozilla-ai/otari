@@ -69,11 +69,13 @@ from gateway.exceptions.vector_stores_exceptions import (
 )
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter, Histogram
-from gateway.models.vector_stores import VectorStore
+from gateway.models.vector_stores import VectorStore, VectorStoreFileStatus
 from gateway.repositories.vector_stores import PublishedFile, VectorStoreRepositories
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.vector_stores._database import (
     CLOSE_SECONDS,
+    FILE_ID_KEY,
+    GENERATION_KEY,
     ResolvedDatabase,
     VectorDatabaseOpener,
     database_of_store,
@@ -81,8 +83,8 @@ from gateway.services.vector_stores._database import (
     failure_tag,
 )
 from gateway.services.vector_stores._filters import check_filter
-from gateway.services.vector_stores._ingestion import GENERATION_KEY, EmbeddingTargetMovedError
-from gateway.services.vector_stores._service import FILE_ID_KEY, StoreCaller, could_be_an_id
+from gateway.services.vector_stores._ingestion import EmbeddingTargetMovedError
+from gateway.services.vector_stores._service import StoreCaller, could_be_an_id
 
 # The chunk metadata keys ingestion writes, which search reads back.
 _FILENAME_KEY = "filename"
@@ -201,6 +203,14 @@ class StoreSearchHit:
     attributes: dict[str, Any] | None
     text: str
     chunk_index: int | None
+
+
+@dataclass(frozen=True)
+class UnsearchedFiles:
+    """A store's files a search cannot find: those still being indexed, and those whose indexing failed."""
+
+    indexing: int = 0
+    failed: int = 0
 
 
 @dataclass(frozen=True)
@@ -499,6 +509,22 @@ class VectorStoreSearch:
             span.set_attribute("vector_store.returned", len(result.hits))
             _outcome(span, "served", result.mode)
         return result
+
+    async def unsearched_files(self, caller: StoreCaller, store_ids: Collection[str]) -> dict[str, UnsearchedFiles]:
+        """For each of ``store_ids`` the caller reaches and is not deleting, how many of its files a search
+        cannot find yet or at all."""
+        async with self._uow:
+            reached = await self._repos.stores.reachable_among(store_ids, caller.audience)
+            tallies = await self._repos.files.tallies(
+                [store_id for store_id, removing in reached.items() if not removing]
+            )
+        return {
+            store_id: UnsearchedFiles(
+                indexing=tally.by_status.get(VectorStoreFileStatus.IN_PROGRESS, 0),
+                failed=tally.by_status.get(VectorStoreFileStatus.FAILED, 0),
+            )
+            for store_id, tally in tallies.items()
+        }
 
     async def _run(
         self,

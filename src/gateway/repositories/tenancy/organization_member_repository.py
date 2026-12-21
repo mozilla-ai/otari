@@ -27,7 +27,7 @@ from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order, user_matches_search
 
 # Removal suspends rather than deletes, so suspended is the status that grants nothing.
-LISTABLE_STATUSES = ("active", "invited")
+LISTABLE_STATUSES = ("active",)
 ENDED_STATUSES = ("suspended",)
 
 

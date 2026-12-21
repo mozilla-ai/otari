@@ -6,7 +6,7 @@ uploaded into. Every existing row counted against its workspace, so it reads
 false.
 
 Revision ID: d8f3a1c6e924
-Revises: d3a7c9e1f5b2
+Revises: b7e2d9f4a1c3
 Create Date: 2026-12-08
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d8f3a1c6e924"
-down_revision: str | Sequence[str] | None = "d3a7c9e1f5b2"
+down_revision: str | Sequence[str] | None = "b7e2d9f4a1c3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

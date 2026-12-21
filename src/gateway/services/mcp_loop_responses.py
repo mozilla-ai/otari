@@ -43,10 +43,14 @@ from gateway.services.tool_format import openai_to_responses_tools
 from gateway.services.tool_usage import is_tool_error
 from gateway.services.tools import (
     MAX_USES_EXCEEDED_ERROR,
+    AdmittedFileSearch,
+    CitedResponsesStream,
     Dialect,
+    FileSearchCitations,
     NativeCall,
     Refusal,
     ToolUseBudget,
+    cite_response,
     is_capped_call,
     native_rendering,
     owning_backend,
@@ -503,6 +507,7 @@ class _ResponsesToolLoopStrategy:
             tools=self._native_tools,
         )
         transcript.extend(outputs)
+        _sent_to_the_model(pool)
         if acc is not None:
             acc["compactions"].extend(_compaction_items(output))
 
@@ -745,6 +750,7 @@ class _ResponsesToolLoopStrategy:
                 replay_items.append(call)
         transcript.extend(_items_to_dicts(replay_items))
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
+        _sent_to_the_model(pool)
         return
         yield  # pragma: no cover - makes this a no-event async iterator
 
@@ -781,6 +787,21 @@ def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:
 _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()
 
 
+def _file_search_citations(pool: ToolBackend) -> FileSearchCitations | None:
+    """The passages the request's file search showed the model, which the answer may cite; ``None`` without it."""
+    owner = owning_backend(pool, AdmittedFileSearch.TOOL_NAME)
+    if not owner.owns_tool(AdmittedFileSearch.TOOL_NAME):
+        return None
+    citations = getattr(owner, "citations", None)
+    return citations if isinstance(citations, FileSearchCitations) else None
+
+
+def _sent_to_the_model(pool: ToolBackend) -> None:
+    """Passages become citable only once a transcript carrying them goes to the model's next round."""
+    if (citations := _file_search_citations(pool)) is not None:
+        citations.sent()
+
+
 def _strategy_for(
     budget: ToolUseBudget | None,
     *,
@@ -806,7 +827,7 @@ async def responses_tool_loop(
     """Lock-in matters more here: call_ids and reasoning items in a Responses transcript cannot be
     replayed against another provider.
     """
-    return await run_tool_loop(
+    result = await run_tool_loop(
         strategy=_strategy_for(use_budget, native_tools=native_tools, native_capture=native_capture),
         native_capture=native_capture,
         completion_kwargs=completion_kwargs,
@@ -816,6 +837,9 @@ async def responses_tool_loop(
         round_gate=round_gate,
         use_budget=use_budget,
     )
+    if (citations := _file_search_citations(pool)) is not None:
+        cite_response(result, citations)
+    return result
 
 
 async def responses_tool_loop_stream(
@@ -848,5 +872,20 @@ async def responses_tool_loop_stream(
             native_capture=native_capture,
         )
     ) as inner:
-        async for event in inner:
-            yield event
+        citations = _file_search_citations(pool)
+        if citations is None:
+            async for event in inner:
+                yield event
+            return
+        cited = CitedResponsesStream(citations)
+        try:
+            async for event in inner:
+                for shown in cited.events(event):
+                    yield shown
+        except Exception:
+            # Text held back as a possible marker was written by the model; the client gets it before the error.
+            for shown in cited.flush():
+                yield shown
+            raise
+        for shown in cited.flush():
+            yield shown

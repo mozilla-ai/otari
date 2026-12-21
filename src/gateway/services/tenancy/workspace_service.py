@@ -21,6 +21,7 @@ from gateway.exceptions.organizations_exceptions import (
     WorkspaceMemberAlreadyExistsError,
     WorkspaceMemberNotFoundError,
     WorkspaceNameRequiredError,
+    WorkspaceNotFoundError,
 )
 from gateway.models.tenancy import (
     MANAGEMENT_ROLES,
@@ -253,7 +254,18 @@ class WorkspaceService:
 
         try:
             async with self._uow:
-                updated = await self.workspaces.update_workspace(workspace, update_data)
+                await self.workspaces.lock(workspace.id)
+                await self._require_still_managing(user=user, workspace=workspace)
+                current = await self.workspaces.get_as_stored(workspace.id)
+                if current is None:
+                    raise WorkspaceNotFoundError(workspace_id)
+                if "name" in update_data and update_data["name"] != current.name:
+                    clash = await self.workspaces.get_by_organization_and_name(
+                        current.organization_id, update_data["name"]
+                    )
+                    if clash is not None:
+                        raise WorkspaceAlreadyExistsError(update_data["name"])
+                updated = await self.workspaces.update_workspace(current, update_data)
         except IntegrityError:
             raise WorkspaceAlreadyExistsError(str(update_data.get("name", workspace.name))) from None
         if narrows and stop_content is not None:

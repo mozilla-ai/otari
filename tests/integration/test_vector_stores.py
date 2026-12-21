@@ -36,8 +36,8 @@ from gateway.models.vector_stores import (
     VectorDatabaseConnection,
     VectorStore,
     VectorStoreChunk,
-    VectorStoreFile,
     VectorStoreJob,
+    VectorStoreLeftover,
 )
 from gateway.repositories.vector_stores import (
     vector_database_connection_repository as connection_repository_module,
@@ -45,10 +45,12 @@ from gateway.repositories.vector_stores import (
 from gateway.repositories.vector_stores import vector_store_file_repository as file_repository_module
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import workspace_service as workspace_service_module
+from gateway.services.vector_stores import _database as _database_module
+from gateway.services.vector_stores import _removals as _removals_module
 from gateway.services.vector_stores import _service as _service_module
 
 from ._lock_waits import until_a_session_waits_on_a_lock
-from ._vector_database_fake import FakeDatabases
+from ._vector_database_fake import FakeDatabases, run_removals, run_removals_to_the_end
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -240,8 +242,10 @@ def test_store_lifecycle(
     assert client.get(f"{_STORES}/{store['id']}/files?filter=completed", headers=api_key_header).json()["data"] == []
     assert client.get(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
 
-    # Chunks a later ingestion would have written, under the job's generation, and one of another file.
+    # Chunks a worker wrote under the job's generation, and one of another file.
     generation = str(jobs[0].generation)
+    jobs[0].attempts = 1
+    test_db.commit()
     fake_db.state.collections[collection].update(
         {
             "c1": Point(id="c1", vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": generation}),
@@ -251,18 +255,38 @@ def test_store_lifecycle(
     removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
     assert removed.status_code == 200, removed.text
     assert removed.json() == {"id": file_id, "object": "vector_store.file.deleted", "deleted": True}
-    assert set(fake_db.state.collections[collection]) == {"c2"}
     assert test_db.execute(select(func.count()).select_from(VectorStoreJob)).scalar_one() == 0
+    assert client.get(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 404
     assert client.get(f"{API_ROOT}/files/{file_id}", headers=api_key_header).status_code == 200
+    # The request answers before the database is reached; a worker deletes the chunks after.
+    assert set(fake_db.state.collections[collection]) == {"c1", "c2"}
+    assert run_removals_to_the_end(client, fake_db) == 2
+    assert set(fake_db.state.collections[collection]) == {"c2"}
 
     deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
-    assert collection not in fake_db.state.collections
     assert client.get(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 404
+    assert collection in fake_db.state.collections
+    run_removals_to_the_end(client, fake_db)
+    assert collection not in fake_db.state.collections
+    assert test_db.execute(select(func.count()).select_from(VectorStoreLeftover)).scalar_one() == 0
 
 
-def test_deletes_keep_the_rows_when_the_database_cannot_be_reached(
+def _claimed(test_db: Session, file_id: str) -> uuid.UUID:
+    """Mark the file's job as taken by a worker, so its removal has chunks to delete; its generation."""
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    job.attempts = 1
+    test_db.commit()
+    return job.generation
+
+
+def _leftovers(test_db: Session) -> list[VectorStoreLeftover]:
+    test_db.expire_all()
+    return list(test_db.execute(select(VectorStoreLeftover)).scalars())
+
+
+def test_deletes_answer_at_once_and_a_worker_retries_while_the_database_cannot_be_reached(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -272,20 +296,33 @@ def test_deletes_keep_the_rows_when_the_database_cannot_be_reached(
 ) -> None:
     _connect(client, master_key_header, workspace_id)
     store = client.post(_STORES, json={}, headers=api_key_header).json()
+    collection = f"otari_{store['id']}_v1"
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    generation = str(_claimed(test_db, file_id))
+    fake_db.state.collections[collection]["c1"] = Point(
+        id="c1", vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": generation}
+    )
 
     fake_db.state.unreachable = True
-    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 502
-    assert "could not confirm what the database did, so it kept its records" in removed.json()["detail"]
-    deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
-    assert deleted.status_code == 502
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
-
-    fake_db.state.unreachable = False
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
     assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 0
+
+    # One try finds the database down, and the other removal on it waits as long without trying.
+    assert run_removals(client, fake_db) == 1
+    waiting = _leftovers(test_db)
+    assert len(waiting) == 2
+    assert sorted(row.attempts for row in waiting) == [0, 1]
+    assert all(row.failures == 1 and not row.deleted_once for row in waiting)
+    # Not due again before its wait has passed.
+    assert run_removals(client, fake_db, later=timedelta(seconds=30)) == 0
+
+    fake_db.state.unreachable = False
+    assert run_removals(client, fake_db, later=timedelta(minutes=2)) == 2
+    assert collection not in fake_db.state.collections
+    assert run_removals(client, fake_db, later=timedelta(hours=2)) == 2
+    assert _leftovers(test_db) == []
 
 
 def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
@@ -301,9 +338,7 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
-    generation = test_db.execute(
-        select(VectorStoreJob.generation).where(VectorStoreJob.file_id == file_id)
-    ).scalar_one()
+    generation = _claimed(test_db, file_id)
     test_db.add_all(
         [
             VectorStoreChunk(
@@ -319,21 +354,14 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     )
     test_db.commit()
 
-    row_at_delete: list[bool] = []
-
-    def attached() -> bool:
-        test_db.expire_all()
-        return test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
-
-    async def note_the_row() -> None:
-        row_at_delete.append(await asyncio.to_thread(attached))
-
-    fake_db.state.before_delete = note_the_row
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    # Once, with every recorded id, while the rows that name them are still there.
-    assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"]]
-    assert row_at_delete == [True]
     assert test_db.execute(select(func.count()).select_from(VectorStoreChunk)).scalar_one() == 0
+    (leftover,) = _leftovers(test_db)
+    assert leftover.chunk_ids == ["k0", "k1", "k2"]
+    run_removals_to_the_end(client, fake_db)
+    # Every recorded id, once at once and once more after the last late write could land.
+    assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"], ["k0", "k1", "k2"]]
+    assert _leftovers(test_db) == []
 
 
 def test_unknown_dimension_defers_the_collection(
@@ -599,8 +627,9 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
     test_db.rollback()
 
     assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
-    assert fake_db.state.collections == {}
     assert test_db.execute(select(func.count()).select_from(VectorStoreJob)).scalar_one() == 0
+    run_removals(client, fake_db)
+    assert fake_db.state.collections == {}
 
 
 def test_a_collection_already_there_with_another_dimension_is_refused_and_kept(
@@ -738,15 +767,13 @@ def test_a_write_the_database_did_not_confirm_counts_as_not_done(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    _claimed(test_db, file_id)
 
     fake_db.state.unconfirmed_writes = True
-    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 502
-    assert "did not confirm" in removed.json()["detail"]
-    deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
-    assert deleted.status_code == 502
-    assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 1
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error == "write_not_confirmed" and not leftover.deleted_once
 
     # A create the database did not confirm leaves no store, and asks for the collection to go again.
     monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_unconfirmed")
@@ -755,10 +782,10 @@ def test_a_write_the_database_did_not_confirm_counts_as_not_done(
     assert "otari_vs_unconfirmed_v1" not in fake_db.state.collections
     assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 1
 
-    # Retried once the database confirms, the deletes go through.
     fake_db.state.unconfirmed_writes = False
-    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db, later=timedelta(minutes=2))
+    (leftover,) = _leftovers(test_db)
+    assert leftover.deleted_once and leftover.last_error is None
 
 
 def _on_operator_database(
@@ -785,27 +812,21 @@ def test_a_store_on_the_operator_database_is_only_looked_for_on_that_database(
     _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", "first-key")
     kept = client.post(_STORES, json={}, headers=api_key_header).json()
     rotated = client.post(_STORES, json={}, headers=api_key_header).json()
-
-    # A new key for the same server is the same database: the delete goes through.
-    _on_operator_database(client, monkeypatch, "HTTP://Qdrant.Internal:6333/", "second-key")
     assert client.delete(f"{_STORES}/{rotated['id']}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{kept['id']}", headers=api_key_header).status_code == 200
 
-    # Another server is not: the store's collection is not there to drop, so nothing is removed.
+    # Another server is not the database the collections are on: nothing is sent there, and the removal waits.
     _on_operator_database(client, monkeypatch, "http://qdrant-new.internal:6333", "second-key")
-    refused = client.delete(f"{_STORES}/{kept['id']}", headers=api_key_header)
-    assert refused.status_code == 502
-    assert "has changed since this store was created" in refused.json()["detail"]
-    assert test_db.get(VectorStore, kept["id"]) is not None
-    assert f"otari_{kept['id']}_v1" in fake_db.state.collections
+    opened = len(fake_db.state.opened)
+    assert run_removals(client, fake_db) == 1
+    assert len(fake_db.state.opened) == opened
+    assert {row.last_error for row in _leftovers(test_db)} == {"database_changed", None}
 
-    # Nor can it be deleted anywhere now, so a workspace manager may forget it. The record keeps the address out.
-    forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{kept['id']}/forget"
-    forgotten = client.post(forget, headers=master_key_header)
-    assert forgotten.status_code == 200, forgotten.text
-    record = forgotten.json()
-    assert (record["provider"], record["connection_id"], record["api_base"]) == ("qdrant", None, None)
-    assert record["collection_names"] == [f"otari_{kept['id']}_v1"]
-    assert "qdrant.internal" not in forgotten.text
+    # A new key for the same server is the same database: the collections go.
+    _on_operator_database(client, monkeypatch, "HTTP://Qdrant.Internal:6333/", "second-key")
+    assert run_removals(client, fake_db, later=timedelta(minutes=2)) == 2
+    assert f"otari_{kept['id']}_v1" not in fake_db.state.collections
+    assert f"otari_{rotated['id']}_v1" not in fake_db.state.collections
 
 
 def test_a_later_step_of_creating_the_collection_failing_drops_it(
@@ -1006,7 +1027,7 @@ def test_attaching_a_file_pushes_the_expiry_out(
     assert row.expires_at == row.last_active_at + timedelta(days=7)
 
 
-def test_a_late_delete_leaves_a_file_attached_again_meanwhile(
+def test_a_removal_leaves_the_chunks_of_the_file_attached_again_meanwhile(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -1016,28 +1037,23 @@ def test_a_late_delete_leaves_a_file_attached_again_meanwhile(
 ) -> None:
     _connect(client, master_key_header, workspace_id)
     store = client.post(_STORES, json={}, headers=api_key_header).json()
+    collection = f"otari_{store['id']}_v1"
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
-
-    def attached_again() -> None:
-        old = test_db.get(VectorStoreFile, (store["id"], file_id))
-        assert old is not None
-        test_db.delete(old)
-        test_db.flush()
-        test_db.add(
-            VectorStoreFile(
-                vector_store_id=store["id"],
-                file_id=file_id,
-                chunking_strategy=old.chunking_strategy,
-                created_at=old.created_at + timedelta(seconds=1),
-            )
-        )
-        test_db.commit()
-
-    fake_db.state.after_delete = attached_again
+    old = str(_claimed(test_db, file_id))
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    test_db.expire_all()
-    assert test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+    again = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    new = str(_claimed(test_db, file_id))
+    assert new != old
+    for point_id, generation in (("old", old), ("new", new)):
+        fake_db.state.collections[collection][point_id] = Point(
+            id=point_id, vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": generation}
+        )
+
+    run_removals_to_the_end(client, fake_db)
+    assert set(fake_db.state.collections[collection]) == {"new"}
+    assert client.get(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
 
 
 def test_attributes_refuse_values_that_are_not_finite_numbers(
@@ -1065,6 +1081,7 @@ def test_a_named_operator_database_keeps_its_stores_across_a_new_address(
     api_key_header: dict[str, str],
     workspace_id: str,
     fake_db: FakeDatabases,
+    test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None, name="shared-qdrant")
@@ -1075,11 +1092,16 @@ def test_a_named_operator_database_keeps_its_stores_across_a_new_address(
     forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{first['id']}/forget"
     assert client.post(forget, headers=master_key_header).status_code == 409
     assert client.delete(f"{_STORES}/{first['id']}", headers=api_key_header).status_code == 200
+    assert run_removals(client, fake_db) == 1
     assert fake_db.state.opened[-1].api_base == "https://vectors.example.net:443"
 
     # Another name is another database, whatever the address.
     _on_operator_database(client, monkeypatch, "https://vectors.example.net:443", None, name="other-qdrant")
-    assert client.delete(f"{_STORES}/{second['id']}", headers=api_key_header).status_code == 502
+    assert client.delete(f"{_STORES}/{second['id']}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
+    assert [row.last_error for row in _leftovers(test_db) if row.vector_store_id == second["id"]] == [
+        "database_changed"
+    ]
 
 
 def test_naming_the_operator_database_adopts_the_stores_recorded_by_its_address(
@@ -1094,28 +1116,23 @@ def test_naming_the_operator_database_adopts_the_stores_recorded_by_its_address(
     _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None)
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     untouched = client.post(_STORES, json={}, headers=api_key_header).json()
-    file_id = _upload(client, api_key_header)
-    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
 
-    # Named at the same address: still this database, so forget is refused and a delete is served.
+    # Named at the same address: still this database, so forget is refused and a new store adopts the name.
     _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None, name="shared-qdrant")
     forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{store['id']}/forget"
     assert client.post(forget, headers=master_key_header).status_code == 409
-    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.post(_STORES, json={}, headers=api_key_header).status_code == 200
     test_db.expire_all()
-    row = test_db.get(VectorStore, store["id"])
-    assert row is not None
-    assert row.operator_database == "qdrant:name=shared-qdrant"
-    # Every store recorded by that address moved with it, not only the one used.
-    other = test_db.get(VectorStore, untouched["id"])
-    assert other is not None and other.operator_database == "qdrant:name=shared-qdrant"
+    for store_id in (store["id"], untouched["id"]):
+        row = test_db.get(VectorStore, store_id)
+        assert row is not None and row.operator_database == "qdrant:name=shared-qdrant"
 
     # Recorded by name now, so the address can move.
     _on_operator_database(client, monkeypatch, "https://vectors.example.net", None, name="shared-qdrant")
     assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
-    assert fake_db.state.opened[-1].api_base == "https://vectors.example.net"
     assert client.delete(f"{_STORES}/{untouched['id']}", headers=api_key_header).status_code == 200
-    assert fake_db.state.opened[-1].api_base == "https://vectors.example.net"
+    assert run_removals(client, fake_db) == 2
+    assert {database.api_base for database in fake_db.state.opened[-2:]} == {"https://vectors.example.net"}
 
 
 def test_a_collection_that_could_not_be_dropped_is_logged_with_where_it_lives(
@@ -1165,17 +1182,20 @@ def test_a_not_found_while_asking_what_the_database_can_do_deletes_nothing(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    _claimed(test_db, file_id)
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
 
     fake_db.state.discovery_not_found = True
-    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 502, removed.text
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+    run_removals(client, fake_db)
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error is not None and not leftover.deleted_once
 
     fake_db.state.discovery_not_found = False
     # The collection itself being gone is still a delete that has nothing left to do.
     fake_db.state.collections.clear()
-    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 0
+    run_removals(client, fake_db, later=timedelta(minutes=2))
+    (leftover,) = _leftovers(test_db)
+    assert leftover.deleted_once
 
 
 def test_a_database_that_never_answers_is_ended_by_the_gateways_deadline(
@@ -1188,19 +1208,24 @@ def test_a_database_that_never_answers_is_ended_by_the_gateways_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_service_module, "OPERATION_SECONDS", 0.2)
+    monkeypatch.setattr(_removals_module, "CLEANUP_SECONDS", 0.2)
     _connect(client, master_key_header, workspace_id)
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    _claimed(test_db, file_id)
 
     fake_db.state.discovery_hangs = True
     tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
     assert tested.status_code == 200, tested.text
     assert tested.json()["last_probe"]["ok"] is False
     assert tested.json()["last_probe"]["error"] == "timeout"
-    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 502, removed.text
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    started = time.monotonic()
+    assert run_removals(client, fake_db) == 1
+    assert time.monotonic() - started < 3
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error == "timeout"
 
 
 def test_a_store_that_never_got_a_collection_is_deleted_without_its_database(
@@ -1332,25 +1357,7 @@ def test_a_workspace_held_only_by_vector_stores_names_them_when_its_delete_is_re
     assert "API keys" not in response.json()["detail"]
 
 
-def test_deleting_a_store_with_no_collection_adopts_the_name_for_every_store(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    test_db: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None)
-    empty = client.post(_STORES, json={"embedding_model": "mistral:mistral-embed"}, headers=api_key_header).json()
-    other = client.post(_STORES, json={}, headers=api_key_header).json()
-
-    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None, name="shared-qdrant")
-    assert client.delete(f"{_STORES}/{empty['id']}", headers=api_key_header).status_code == 200
-    test_db.expire_all()
-    row = test_db.get(VectorStore, other["id"])
-    assert row is not None and row.operator_database == "qdrant:name=shared-qdrant"
-
-
-def test_a_store_on_an_operator_database_no_longer_configured_answers_502_and_is_kept(
+def test_a_store_on_an_operator_database_no_longer_configured_is_deleted_and_its_removal_waits(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -1361,12 +1368,13 @@ def test_a_store_on_an_operator_database_no_longer_configured_answers_502_and_is
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     monkeypatch.setattr(cast(Any, client.app).state.config, "vector_store_database_url", None)
 
-    deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
-    assert deleted.status_code == 502, deleted.text
-    assert test_db.get(VectorStore, store["id"]) is not None
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert test_db.get(VectorStore, store["id"]) is None
+    run_removals(client, fake_db)
+    assert [row.last_error for row in _leftovers(test_db)] == ["database_changed"]
 
 
-def test_a_store_whose_key_the_deployment_cannot_open_answers_502_and_is_kept(
+def test_a_store_whose_key_the_deployment_cannot_open_is_deleted_and_its_removal_waits(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -1379,9 +1387,10 @@ def test_a_store_whose_key_the_deployment_cannot_open_answers_502_and_is_kept(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     monkeypatch.delenv("OTARI_SECRET_KEY")
 
-    deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
-    assert deleted.status_code == 502, deleted.text
-    assert test_db.get(VectorStore, store["id"]) is not None
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert test_db.get(VectorStore, store["id"]) is None
+    run_removals(client, fake_db)
+    assert [row.last_error for row in _leftovers(test_db)] == ["unconfigured"]
 
 
 def test_a_test_does_not_report_to_a_connection_moved_away_and_back(
@@ -1524,8 +1533,10 @@ def test_a_close_that_stalls_after_the_deadline_is_abandoned_in_time(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
-    monkeypatch.setattr(_service_module, "OPERATION_SECONDS", 0.2)
-    monkeypatch.setattr(_service_module, "CLOSE_SECONDS", 0.2)
+    _claimed(test_db, file_id)
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    monkeypatch.setattr(_removals_module, "CLEANUP_SECONDS", 0.2)
+    monkeypatch.setattr(_database_module, "CLOSE_SECONDS", 0.2)
     fake_db.state.discovery_hangs = True
     fake_db.state.close_hangs = True
 
@@ -1533,14 +1544,14 @@ def test_a_close_that_stalls_after_the_deadline_is_abandoned_in_time(
     try:
         with caplog.at_level(logging.WARNING, logger=gateway_logger.name):
             started = time.monotonic()
-            removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
+            run_removals(client, fake_db)
             elapsed = time.monotonic() - started
     finally:
         gateway_logger.removeHandler(caplog.handler)
-    assert removed.status_code == 502, removed.text
     assert elapsed < 3
     assert "did not close in time" in caplog.text
-    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error == "timeout"
 
 
 def test_a_short_key_never_stores_a_suffix_and_a_suffix_without_a_key_is_never_shown(

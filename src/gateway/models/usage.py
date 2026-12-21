@@ -198,9 +198,9 @@ class UsageHourly(Base):
     any window of whole hours; whatever depends on a row's status (requests, errors,
     the latency average, unpriced rows) is read with ``status`` from the key.
 
-    ``api_key_id`` keeps a key's id after the key is deleted, where the usage log's
-    own column is set to NULL, so a reader joins ``api_keys`` and reads a missing
-    key as no key.
+    ``api_key_id`` and ``user_id`` keep their ids after deletion, where the usage
+    log's own columns are set to NULL, so readers check which still exist and fold
+    missing ones into the absent group.
     """
 
     __tablename__ = "usage_hourly"

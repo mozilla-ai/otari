@@ -166,28 +166,15 @@ async def modify_vector_store(
     return await service.update_store(_caller(api_key), vector_store_id, body)
 
 
-@router.delete(
-    "/{vector_store_id}",
-    openapi_extra=_WRITE,
-    responses={
-        502: {
-            "description": "The vector database could not be reached or did not confirm the delete. Otari kept "
-            "its records and could not confirm what the database did."
-        }
-    },
-)
+@router.delete("/{vector_store_id}", openapi_extra=_WRITE)
 async def delete_vector_store(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str
 ) -> VectorStoreDeleted:
-    """Delete a vector store: its collection in the vector database first, then Otari's records of it.
+    """Delete a vector store. Answers without reaching the vector database.
 
-    The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
-    A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
-    database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
-    store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
-    A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
-    collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
-    stay in the Files API.
+    Otari's records of the store go at once, which stops its ingestion. A worker then drops its collections in the
+    vector database, once more after any write already sent could have landed, and retries a failed drop for a
+    day before listing it under the workspace's forgotten stores. The files themselves stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
 
@@ -362,26 +349,16 @@ async def update_vector_store_file(
     return await service.update_file(_caller(api_key), vector_store_id, file_id, request)
 
 
-@router.delete(
-    "/{vector_store_id}/files/{file_id}",
-    openapi_extra=_WRITE,
-    responses={
-        502: {
-            "description": "The vector database could not be reached or did not confirm the removal. Otari kept "
-            "its records and could not confirm what the database did."
-        }
-    },
-)
+@router.delete("/{vector_store_id}/files/{file_id}", openapi_extra=_WRITE)
 async def delete_vector_store_file(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, file_id: str
 ) -> VectorStoreFileDeleted:
-    """Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
+    """Remove a file from a vector store. Answers without reaching the vector database.
 
-    The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
-    write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
-    If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-    attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
-    The file itself stays in the Files API.
+    The attachment goes at once, which stops its ingestion, and the file can be attached again straight away. A
+    worker then deletes the chunks it wrote, once more after any write already sent could have landed, and retries
+    a failed delete for a day before listing it under the workspace's forgotten stores. A file attached again is
+    written under a new generation, which that delete never touches. The file itself stays in the Files API.
     """
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 
@@ -466,22 +443,14 @@ async def list_managed_vector_stores(
     )
 
 
-@forget_router.delete(
-    "/{vector_store_id}",
-    responses={
-        502: {
-            "description": "The vector database could not be reached or did not confirm the delete. Otari kept "
-            "its records and could not confirm what the database did."
-        }
-    },
-)
+@forget_router.delete("/{vector_store_id}")
 async def delete_managed_vector_store(
     service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, vector_store_id: str
 ) -> VectorStoreDeleted:
     """Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
 
-    The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
-    records, and a 502 that keeps the records when the database does not confirm the drop.
+    The same delete as ``DELETE /vector_stores/{id}``: Otari's records go at once, and a worker drops the
+    collections afterwards.
     """
     return await service.delete_managed_store(
         user=current_identity, workspace_id=workspace_id, store_id=vector_store_id
@@ -494,8 +463,8 @@ async def forget_vector_store(
 ) -> ForgottenVectorStorePublic:
     """Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
 
-    For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
-    store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+    For a store whose database is gone for good, without the day a delete spends retrying it. The store, its
+    files, chunk ids and jobs are removed.
     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
     where chunks may remain and the connection with its address, or, for a store on a former deployment database,
     only the provider. A store on the deployment's database while that is still configured is refused (409).

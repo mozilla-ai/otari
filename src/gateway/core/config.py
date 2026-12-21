@@ -24,6 +24,7 @@ from gateway.core.addresses import normalized_address
 from gateway.core.env import otari_env
 from gateway.core.link_urls import normalize_base_url, normalize_link_url, strip_path_slashes
 from gateway.core.settings.api_keys import ApiKeySettings
+from gateway.core.settings.audit import AuditSettings
 from gateway.core.settings.budgets import BudgetSettings
 from gateway.core.settings.feedback import FeedbackSettings
 from gateway.core.settings.health_checks import HealthCheckFeatureSettings
@@ -508,6 +509,7 @@ def _is_origin(value: str) -> bool:
 
 
 class GatewayConfig(
+    AuditSettings,
     RoutingSettings,
     InferenceSettings,
     BudgetSettings,

@@ -13,6 +13,7 @@ from gateway.repositories.vector_stores.vector_store_file_repository import (
     VectorStoreFileRepository,
 )
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
+from gateway.repositories.vector_stores.vector_store_leftover_repository import Finished, RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_repository import (
     CallerGone,
     PageCut,
@@ -26,9 +27,11 @@ __all__ = [
     "ConnectionAlreadyStored",
     "FileAlreadyAttached",
     "FileTally",
+    "Finished",
     "ForgottenVectorStoreRepository",
     "PageCut",
     "PublishedFile",
+    "RemovalDatabase",
     "StoreAudience",
     "StoreGone",
     "VectorDatabaseConnectionRepository",

@@ -32,8 +32,6 @@ DOCKER_TIMEOUT_SECONDS = 60
 _FENCE = re.compile(r"^```bash\n(.*?)^```", re.DOTALL | re.MULTILINE)
 _SETUP_LINK = re.compile(r"^http\S+/setup#key=(otari-mk-\S+)\s*$", re.MULTILINE)
 _PRINTED_SECRET = re.compile(r"\b(?:otari-mk-|tk-)\S+")
-# Everything a zero-config first start may print besides the setup link itself
-# and uvicorn's access log, which only starts once a request arrives.
 _NOTICE_LINES = (
     re.compile(r"^Otari \S+ is running at http\S+$"),
     re.compile(r"^Open this link to choose your password and finish setup:$"),
@@ -42,12 +40,10 @@ _NOTICE_LINES = (
 _ACCESS_LOG = re.compile(r'^INFO: +"')
 
 
-class QuickstartFailure(Exception):
-    """The README quickstart did not give the first run it promises."""
+class QuickstartFailure(Exception): ...
 
 
 def quickstart_command(readme: str) -> str:
-    """Return the first ``bash`` block under ``## Quickstart``, which must be a ``docker run``."""
     start = readme.find("\n## Quickstart\n")
     if start == -1:
         raise QuickstartFailure("README.md has no '## Quickstart' section")
@@ -63,14 +59,12 @@ def quickstart_command(readme: str) -> str:
 
 
 def for_image(command: str, image: str) -> str:
-    """Swap the published image for ``image``, the one change made to the command."""
     if command.count(PUBLISHED_IMAGE) != 1:
         raise QuickstartFailure(f"The README quickstart must name {PUBLISHED_IMAGE} exactly once")
     return command.replace(PUBLISHED_IMAGE, image)
 
 
 def setup_key(log: str) -> str:
-    """Return the master key in the setup link the first run printed, on a line of its own."""
     match = _SETUP_LINK.search(log)
     if match is None:
         raise QuickstartFailure("The gateway printed no setup link")
@@ -78,12 +72,6 @@ def setup_key(log: str) -> str:
 
 
 def unexpected_lines(log: str) -> list[str]:
-    """The lines of a first start's output that are not its setup notice, with any key hidden.
-
-    A zero-config first start prints where it runs and the setup link, so a
-    newcomer finds the link without scrolling. Anything else is startup chatter
-    that came back, or a warning that start should not have.
-    """
     extra = []
     for line in log.splitlines():
         text = line.strip()
@@ -120,8 +108,7 @@ def _await_health(process: subprocess.Popen[bytes]) -> None:
 
 
 def _await_key(log_path: Path) -> str:
-    # The link is printed during startup, but stdout reaches the file through
-    # the docker client, so give a moment for it to land after health answers.
+    # stdout reaches the file through the docker client, so the link can land after health answers.
     deadline = time.monotonic() + 10
     while True:
         try:
@@ -133,7 +120,6 @@ def _await_key(log_path: Path) -> str:
 
 
 def redact(log: str) -> str:
-    """Hide the keys the first run printed, so a failure's output carries none."""
     return _PRINTED_SECRET.sub("[redacted]", log)
 
 
@@ -159,10 +145,8 @@ def _remove(containers: set[str]) -> None:
 
 
 def check(image: str, log_path: Path) -> None:
-    """Run the quickstart against ``image`` and walk the first run it describes."""
     command = for_image(quickstart_command(README.read_text(encoding="utf-8")), image)
     print(f"Running the README quickstart against {image}:\n{command}", flush=True)
-    # The command names no container, so the one it starts is the one that was not there before it.
     already_there = _containers_of(image)
     with log_path.open("wb") as log_file:
         process = subprocess.Popen(["bash", "-c", command], stdout=log_file, stderr=subprocess.STDOUT)  # noqa: S603, S607

@@ -34,7 +34,7 @@ from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore
 from gateway.services.budgets import reserve_budget
 from gateway.services.secret_box import generate_secret_key
-from gateway.services.vector_stores import VectorStoreService
+from gateway.services.vector_stores import VectorStoreSearch, VectorStoreService
 
 from .conftest import ALL_KEY_SCOPES, MODEL_NAME
 from .test_file_search_tool import (
@@ -264,6 +264,62 @@ def test_chunks_of_a_failed_ingestion_never_reach_the_model(
     (text,) = _outputs(sent)
     assert _SENTENCE in text
     assert "Half-written chunk." not in text
+
+
+def test_the_model_is_told_how_many_files_are_still_indexing_or_failed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)])
+    _add_file(test_db, fake_db, store, [], status="in_progress", job_status="running", filename="draft.md")
+    _add_file(test_db, fake_db, store, [], status="in_progress", job_status="queued", filename="draft-2.md")
+    _add_file(test_db, fake_db, store, [], status="failed", job_status="failed", filename="broken.md")
+    _add_file(test_db, fake_db, store, [], status="cancelled", job_status="cancelled", filename="dropped.md")
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text.startswith(
+        "[note] 2 files in the searched vector stores are still being indexed and 1 failed to index;"
+    )
+    assert _SENTENCE in text
+    assert "draft" not in text and "broken" not in text
+    assert _search_item(response)["status"] == "completed"
+
+
+def test_files_of_a_store_whose_deletion_started_after_its_search_are_not_counted(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)])
+    _add_file(test_db, fake_db, store, [], status="in_progress", job_status="running", filename="draft.md")
+    real = VectorStoreSearch.unsearched_files
+
+    async def deleted_meanwhile(self: VectorStoreSearch, caller: Any, store_ids: Any) -> Any:
+        test_db.execute(update(VectorStore).where(VectorStore.id == store).values(removing_at=datetime.now(UTC)))
+        test_db.commit()
+        return await real(self, caller, store_ids)
+
+    with (
+        patch.object(VectorStoreSearch, "unsearched_files", new=deleted_meanwhile),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert "[note]" not in text
+    assert _SENTENCE in text
 
 
 def test_an_embedding_the_key_may_not_make_fails_the_call_and_not_the_request(
