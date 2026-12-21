@@ -184,13 +184,16 @@ function DescribedHeader({
   description: string
   isFocusVisible: boolean
 }) {
-  const [isHovered, setHovered] = useState(false)
+  const [isOpen, setOpen] = useState(false)
+  // Sync only on focus transitions so Escape can close the tooltip without blur.
+  useEffect(() => setOpen(isFocusVisible), [isFocusVisible])
+
   return (
     <Tooltip
       content={description}
       delay={0}
-      isOpen={isHovered || isFocusVisible}
-      onOpenChange={setHovered}
+      isOpen={isOpen}
+      onOpenChange={setOpen}
     >
       {({ ref, role: _role, tabIndex: _tabIndex, ...trigger }) => (
         <span

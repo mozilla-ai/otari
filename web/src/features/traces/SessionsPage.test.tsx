@@ -1758,6 +1758,15 @@ describe("SessionsPage", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Recorded spans in this session.",
     )
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    expect(spans).toHaveFocus()
+
+    await user.keyboard("{ArrowLeft}{ArrowRight}")
+    expect(spans).toHaveFocus()
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Recorded spans in this session.",
+    )
     await user.keyboard("{Enter}")
 
     await vi.waitFor(() =>
