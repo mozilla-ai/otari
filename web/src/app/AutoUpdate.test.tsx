@@ -189,4 +189,14 @@ describe("reloadOnStaleChunk", () => {
 
     expect(reload).toHaveBeenCalledTimes(1)
   })
+
+  it("leaves a full navigation alone when it cancels a chunk load", () => {
+    const reload = mockReload()
+    uninstall = reloadOnStaleChunk()
+
+    window.dispatchEvent(new Event("beforeunload"))
+    window.dispatchEvent(new Event("vite:preloadError"))
+
+    expect(reload).not.toHaveBeenCalled()
+  })
 })
