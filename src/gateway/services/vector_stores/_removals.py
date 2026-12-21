@@ -341,7 +341,7 @@ class VectorStoreRemovals:
             await repos.leftovers.settle(
                 claimed.id,
                 claimed.attempt,
-                {"deleted_once": True, "attempts": 0, "last_error": None, "run_after": claimed.late_until},
+                {"deleted_once": True, "last_error": None, "run_after": claimed.late_until},
             )
             return
         if now - claimed.removed_at >= GIVE_UP_AFTER:
@@ -355,7 +355,12 @@ class VectorStoreRemovals:
         )
 
     async def _give_up(
-        self, repos: VectorStoreRepositories, claimed: _Claimed, reason: RemovalGivenUp, *, last_error: str | None = None
+        self,
+        repos: VectorStoreRepositories,
+        claimed: _Claimed,
+        reason: RemovalGivenUp,
+        *,
+        last_error: str | None = None,
     ) -> None:
         if not await repos.leftovers.finish(claimed.id, claimed.attempt):
             return

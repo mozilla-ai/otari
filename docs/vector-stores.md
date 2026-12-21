@@ -406,8 +406,10 @@ OpenAI's sizes.
 Deleting a file from a store, or the store, answers at once without reaching
 your database. Otari drops its own records of the file or store in that same
 request, so it is gone from every list and from search straight away, and a
-file can be attached again at once. What was written to your database is
-deleted afterwards by a worker, from a record the request leaves:
+file can be attached again at once. Earlier versions deleted from your
+database first and answered 502 when it could not be reached; a delete no
+longer fails that way. What was written to your database is deleted afterwards
+by a worker, from a record the request leaves:
 
 - for a file a worker had started on, the generations it was written under,
   and every chunk id Otari recorded for them;

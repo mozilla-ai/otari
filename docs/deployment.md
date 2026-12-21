@@ -206,19 +206,21 @@ a copy of the table.
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
-background, is refused before anything changes while `forgotten_vector_stores`
-holds a record of one file's chunks given up (`file_id` set): the earlier
-schema would read it as a whole store left behind. Delete those chunks from the
-vector database first (the points whose `file_id` and `ingestion_id` match the
-record, in the collections it names), then:
+background, is refused before anything changes while `vector_store_leftovers`
+holds a removal still waiting, since the earlier version never carries one out.
+Let the ingestion workers empty it (at least one process with
+`vector_store_ingestion_enabled`), which takes about half an hour after the
+last delete while the database answers.
+
+It is refused as well while `forgotten_vector_stores` holds a record of one
+file's chunks given up (`file_id` set): the earlier schema would read it as a
+whole store left behind. Delete those chunks from the vector database first
+(the points whose `file_id` and `ingestion_id` match the record, in the
+collections it names), then:
 
 ```sql
 DELETE FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
 ```
-
-Records still waiting in `vector_store_leftovers` stay in the table. The
-earlier version does nothing with them, so what they name stays in the vector
-database until you upgrade again, when the workers pick them back up.
 
 ## Upgrading to the file search tool
 

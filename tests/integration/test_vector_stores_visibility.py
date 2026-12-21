@@ -541,6 +541,7 @@ def test_a_private_stores_forgotten_record_is_shown_to_its_creator_and_managers_
     assert {record["vector_store_id"] for record in operator.json()["data"]} == {private["id"], shared["id"]}
 
 
+@pytest.mark.parametrize("removed", ["store", "file"])
 def test_a_private_stores_given_up_removal_is_shown_to_its_creator_and_managers_only(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -548,14 +549,22 @@ def test_a_private_stores_given_up_removal_is_shown_to_its_creator_and_managers_
     workspace_id: str,
     fake_db: FakeDatabases,
     test_db: Session,
+    removed: str,
 ) -> None:
     carol = _member(test_db, workspace_id, role="member")
     dave = _member(test_db, workspace_id, role="member")
     admin = _member(test_db, workspace_id, role="admin")
     carols_key = _key(client, master_key_header, api_key_header, str(carol))
     private = client.post(_STORES, json={"name": "carol's"}, headers=carols_key).json()
+    path = f"{_STORES}/{private['id']}"
+    if removed == "file":
+        file_id = _upload(client, carols_key)
+        assert client.post(f"{path}/files", json={"file_id": file_id}, headers=carols_key).status_code == 200
+        test_db.execute(update(VectorStoreJob).where(VectorStoreJob.file_id == file_id).values(attempts=1))
+        test_db.commit()
+        path = f"{path}/files/{file_id}"
     fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{private['id']}", headers=carols_key).status_code == 200
+    assert client.delete(path, headers=carols_key).status_code == 200
     run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
     forgotten = f"{_managed(workspace_id)}/forgotten"
 

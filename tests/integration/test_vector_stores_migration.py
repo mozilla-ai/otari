@@ -215,7 +215,7 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
                 ),
                 {"id": uuid.uuid4(), "workspace": workspace_id},
             )
-        with pytest.raises(RuntimeError, match="vector_store_leftovers holds a record"):
+        with pytest.raises(RuntimeError, match="vector_store_leftovers holds a"):
             command.downgrade(config, _REVISION)
         assert added_to_stores <= {c["name"] for c in inspect(engine).get_columns("vector_stores")}
 
@@ -424,6 +424,12 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 ),
                 {"id": uuid.uuid4(), "workspace": workspace_id},
             )
+        with pytest.raises(RuntimeError, match="removal still waiting"):
+            command.downgrade(config, _BEFORE_RETRY)
+        assert "attempts" in {c["name"] for c in inspect(engine).get_columns("vector_store_leftovers")}
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_store_leftovers"))
         with pytest.raises(RuntimeError, match="one file's chunks"):
             command.downgrade(config, _BEFORE_RETRY)
         assert "file_id" in {c["name"] for c in inspect(engine).get_columns("forgotten_vector_stores")}

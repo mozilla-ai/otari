@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,10 +22,11 @@ from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
 from gateway.api.deps import build_file_service
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
-from gateway.core.unit_of_work import UnitOfWork
+from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.models.api_keys import APIKey
 from gateway.models.files import FileObject
 from gateway.models.vector_stores import ForgottenVectorStore, VectorStoreFile, VectorStoreJob, VectorStoreLeftover
+from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores._removals import GIVE_UP_AFTER
@@ -218,3 +220,55 @@ def test_an_expired_file_leaves_its_stores_when_the_file_sweep_takes_it(
     assert leftover.file_id == file_id
     run_removals_to_the_end(client, fake_db)
     assert fake_db.state.collections[f"otari_{store_id}_v1"] == {}
+
+
+def test_of_two_workers_taking_one_removal_one_wins_and_a_stalled_one_records_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
+    now = datetime.now(UTC)
+    held = timedelta(minutes=5)
+
+    async def claim(at: datetime) -> tuple[uuid.UUID, int] | None:
+        async with create_unit_of_work() as uow, uow:
+            row = await VectorStoreRepositories.on(uow).leftovers.claim_due(at, held_until=at + held)
+            return None if row is None else (row.id, row.attempts)
+
+    async def finish(leftover_id: uuid.UUID, attempt: int) -> bool:
+        async with create_unit_of_work() as uow, uow:
+            return await VectorStoreRepositories.on(uow).leftovers.finish(leftover_id, attempt)
+
+    async def settle(leftover_id: uuid.UUID, attempt: int) -> bool:
+        async with create_unit_of_work() as uow, uow:
+            return await VectorStoreRepositories.on(uow).leftovers.settle(
+                leftover_id, attempt, {"deleted_once": True, "run_after": now + timedelta(hours=1)}
+            )
+
+    portal = client.portal
+    assert portal is not None
+    first = portal.call(claim, now)
+    assert first is not None
+    # A second worker meanwhile finds nothing due.
+    assert portal.call(claim, now) is None
+    # The first stalls past its hold; another takes the record over and records the first delete.
+    second = portal.call(claim, now + held + timedelta(seconds=1))
+    assert second is not None and second[1] == first[1] + 1
+    assert portal.call(settle, *second) is True
+    third = portal.call(claim, now + timedelta(hours=2))
+    assert third is not None
+
+    # Whatever the stalled worker and the one it lost to record now changes nothing.
+    assert portal.call(finish, *first) is False
+    assert portal.call(settle, *first) is False
+    assert portal.call(finish, *second) is False
+    (leftover,) = _leftovers(test_db)
+    assert leftover.attempts == third[1]
+    assert portal.call(finish, *third) is True
+    assert _leftovers(test_db) == []

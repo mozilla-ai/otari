@@ -153,6 +153,12 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         record.deleted_at = at
         await self.db.flush()
 
+    async def owned_ids(self, user_ids: Collection[str]) -> list[str]:
+        if not user_ids:
+            return []
+        result = await self.db.execute(select(FileObject.id).where(FileObject.user_id.in_(list(user_ids))))
+        return list(result.scalars())
+
     async def release_owned(self, user_ids: Collection[str], to_user_id: str, at: datetime) -> list[str]:
         """The ids of the files released."""
         if not user_ids:

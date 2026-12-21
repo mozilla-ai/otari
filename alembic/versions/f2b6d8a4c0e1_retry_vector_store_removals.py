@@ -16,7 +16,8 @@ workspace's managers alone.
 ``forgotten_vector_stores`` also lists removals given up: ``reason`` says why,
 and ``file_id`` with ``generations`` names one file's chunks rather than whole
 collections. A downgrade is refused while such a file record exists, since the
-earlier schema would read it as a whole store left behind.
+earlier schema would read it as a whole store left behind, and while a removal
+is still waiting, since nothing in the earlier version would carry it out.
 
 Revision ID: f2b6d8a4c0e1
 Revises: d3a7c9e1f5b2
@@ -73,12 +74,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema, refused before any change while a record names one file's chunks."""
+    """Downgrade schema, refused before any change while a removal waits or a record names one file's chunks."""
     if op.get_bind().dialect.name == "sqlite":
         op.execute("BEGIN IMMEDIATE")
     elif op.get_bind().dialect.name == "postgresql":
         # Held from before the check, so an instance still running writes no such record between it and the drops.
         op.execute("LOCK TABLE forgotten_vector_stores, vector_store_leftovers IN ACCESS EXCLUSIVE MODE")
+    if op.get_bind().execute(sa.text("SELECT 1 FROM vector_store_leftovers LIMIT 1")).first():
+        raise RuntimeError(
+            "Downgrading below f2b6d8a4c0e1 is refused while vector_store_leftovers holds a removal still waiting: "
+            "the earlier version would never carry it out. Let the ingestion workers empty the table "
+            "(vector_store_ingestion_enabled on in at least one process), or empty it by hand once you have "
+            "deleted what its records name, and downgrade."
+        )
     if (
         op.get_bind()
         .execute(sa.text("SELECT 1 FROM forgotten_vector_stores WHERE file_id IS NOT NULL LIMIT 1"))

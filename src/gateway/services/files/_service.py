@@ -161,6 +161,10 @@ class FileService:
         self._default_workspace = default_workspace
         self._provider_copies = ProviderCopies(uow, repositories.provider_copies, backends, config)
 
+    async def owned_ids(self, user_ids: Collection[str]) -> list[str]:
+        """The ids of the files these users own, deleted ones included. Takes no lock."""
+        return await self._files.owned_ids(user_ids)
+
     async def release_owned(self, user_ids: Collection[str], to_user_id: str) -> None:
         """Their rows outlive the users, so the sweep still finds the bytes once the users are gone."""
         async with self._uow:

@@ -429,21 +429,24 @@ def test_a_removal_and_a_deletion_take_turns_and_the_removal_left_behind_names_n
         assert (leftover.vector_store_id, leftover.created_by) == ("vs_b", None)
 
 
-def test_an_erased_accounts_files_leave_the_stores_they_were_attached_to(
-    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+@pytest.mark.parametrize("created_by", ["a colleague", "the erased account"])
+def test_an_erased_accounts_files_leave_the_stores_they_were_attached_to_naming_no_one_erased(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None, created_by: str
 ) -> None:
     owner = _add_account(db_session_factory, email="owner@example.com")
     account = _add_account(db_session_factory, organization_id=owner.organization_id, role="member")
+    creator = owner if created_by == "a colleague" else account
     with db_session_factory() as session:
         session.add(
             VectorStore(
                 id="vs_team",
                 workspace_id=account.workspace_id,
                 operator_database=operator_identity("qdrant", "http://qdrant.internal:6333"),
+                name="team notes",
                 collection_name="otari_vs_team_v1",
                 collection_created=True,
                 embedding_model="openai:text-embedding-3-small",
-                created_by=str(owner.identity_id),
+                created_by=str(creator.identity_id),
                 visibility="workspace",
             )
         )
@@ -474,7 +477,59 @@ def test_an_erased_accounts_files_leave_the_stores_they_were_attached_to(
         assert session.get(VectorStoreFile, ("vs_team", account.file_id)) is None
         (leftover,) = session.execute(select(VectorStoreLeftover)).scalars()
         assert (leftover.vector_store_id, leftover.file_id) == ("vs_team", account.file_id)
-        assert leftover.created_by == str(owner.identity_id)
+        assert leftover.created_by == (str(owner.identity_id) if creator is owner else None)
+        erased = {str(account.identity_id), account.usage_id, EMAIL}
+        assert erased.isdisjoint(
+            str(value) for value in (leftover.created_by, leftover.vector_store_name, *leftover.collection_names)
+        )
+
+
+def test_a_deletion_locks_the_stores_holding_the_accounts_files_with_the_rest(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+) -> None:
+    """Locked one by one as each file's removal reaches them, two deletions whose files sit in each other's stores
+    would wait on each other; held up front in id order with every other store, they take turns."""
+    owner = _add_account(db_session_factory, email="owner@example.com")
+    account = _add_account(db_session_factory, organization_id=owner.organization_id, role="member")
+    with db_session_factory() as session:
+        session.add(
+            VectorStore(
+                id="vs_colleague",
+                workspace_id=account.workspace_id,
+                collection_name="otari_vs_colleague_v1",
+                embedding_model="openai:text-embedding-3-small",
+                created_by=str(owner.identity_id),
+                visibility="workspace",
+            )
+        )
+        session.flush()
+        session.add(
+            VectorStoreFile(
+                vector_store_id="vs_colleague",
+                file_id=account.file_id,
+                chunking_strategy={},
+                attached_by=str(owner.identity_id),
+            )
+        )
+        session.commit()
+    worker = db_session_factory()
+    deleted: list[int] = []
+    try:
+        shared = select(VectorStore.id).where(VectorStore.id == "vs_colleague")
+        worker.execute(shared.with_for_update(read=True, key_share=True))
+        deletion = threading.Thread(
+            target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+        )
+        deletion.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        worker.commit()
+        deletion.join(30)
+    finally:
+        worker.close()
+
+    assert deleted == [204]
+    with db_session_factory() as session:
+        assert session.get(VectorStoreFile, ("vs_colleague", account.file_id)) is None
 
 
 def test_an_attach_to_a_colleagues_store_that_meets_a_deletion_fails_alone(
@@ -633,8 +688,8 @@ def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_withou
             attach.rollback()
             failures.append(exc)
 
-    async def forget_then_create(self: VectorStoreCreators, user_ids: Any) -> None:
-        await forget_creators(self, user_ids)
+    async def forget_then_create(self: VectorStoreCreators, user_ids: Any, file_ids: Any) -> None:
+        await forget_creators(self, user_ids, file_ids)
         if attached:
             return
         store = VectorStore(
