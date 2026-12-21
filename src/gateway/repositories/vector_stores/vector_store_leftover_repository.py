@@ -192,8 +192,16 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         return None if row is None else Finished(row[0])
 
     async def kept_database_of(self, leftover_id: uuid.UUID) -> uuid.UUID | None:
+        """The kept copy the record names, held FOR SHARE to the end of the transaction: a connection delete or
+        move, which locks the records to point them at a copy, either commits first and is seen, or waits, so the
+        connection read next in this transaction is still the one the record was written for. SQLite has no row
+        locks, so there a write that matches no row takes the engine's one write lock first."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreLeftover).where(false()))
         result = await self.db.execute(
-            select(VectorStoreLeftover.kept_database_id).where(VectorStoreLeftover.id == leftover_id)
+            select(VectorStoreLeftover.kept_database_id)
+            .where(VectorStoreLeftover.id == leftover_id)
+            .with_for_update(read=True)
         )
         return result.scalar_one_or_none()
 

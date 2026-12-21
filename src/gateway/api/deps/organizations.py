@@ -76,11 +76,22 @@ def _organization_workspaces(uow: UnitOfWork) -> Callable[[uuid.UUID], Awaitable
 
 
 def get_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
+    return _membership_listener(uow, VectorStoreMembershipListener(VectorStoreRepositories.on(uow)))
+
+
+def get_organization_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
+    """For the service that deletes whole organizations, one workspace at a time."""
+    return _membership_listener(
+        uow, VectorStoreMembershipListener(VectorStoreRepositories.on(uow), _organization_workspaces(uow))
+    )
+
+
+def _membership_listener(uow: UnitOfWork, vector_stores: VectorStoreMembershipListener) -> MembershipListener:
     return MembershipListeners(
         BudgetMembershipListener(BudgetRepositories.on(uow)),
         ApiKeyMembershipListener(ApiKeyRepositories.on(uow)),
         TraceMembershipListener(TracesRepositories.on(uow)),
-        VectorStoreMembershipListener(VectorStoreRepositories.on(uow), _organization_workspaces(uow)),
+        vector_stores,
         McpGrantMembershipListener(
             uow,
             OrganizationReach(
@@ -104,7 +115,7 @@ OrganizationServiceDep = Annotated[OrganizationService, Depends(get_organization
 def get_membership_organization_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
-    membership_listener: MembershipListenerDep,
+    membership_listener: Annotated[MembershipListener, Depends(get_organization_membership_listener)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> OrganizationService:
     return OrganizationService(

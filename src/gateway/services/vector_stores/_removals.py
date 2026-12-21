@@ -52,6 +52,7 @@ _FIRST_WAIT = timedelta(minutes=1)
 _LONGEST_WAIT = timedelta(hours=1)
 # A claim holds its row past every call it makes, client close included, so no other worker takes it meanwhile.
 _HELD_FOR = timedelta(seconds=2 * (CLEANUP_SECONDS + CLOSE_SECONDS))
+_ORPHANS_EVERY = timedelta(minutes=5)
 # The file records of one store a worker deletes in one call.
 _BATCH = 50
 
@@ -62,7 +63,19 @@ _UNCONFIGURED = "unconfigured"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
-_DATABASE_WIDE = frozenset({"timeout", "network", "authentication", "invalid_header", _UNCONFIGURED, _DATABASE_CHANGED})
+_DATABASE_WIDE = frozenset(
+    {
+        "timeout",
+        "network",
+        "authentication",
+        "invalid_header",
+        "invalid_settings",
+        "rate_limited",
+        "server_error",
+        _UNCONFIGURED,
+        _DATABASE_CHANGED,
+    }
+)
 
 
 REMOVALS = Counter(
@@ -280,6 +293,7 @@ class VectorStoreRemovals:
         self._databases = databases
         self._config = config
         self._clock = clock
+        self._orphans_swept: datetime | None = None
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:
@@ -291,9 +305,11 @@ class VectorStoreRemovals:
         there was one."""
         now = self._clock()
         async with self._tx() as repos:
-            if not await repos.leftovers.any_due(now):
-                # A copy can lose its last record to a race the finish cannot see; none outlives a sweep.
+            # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
+            if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
                 await repos.leftovers.erase_orphaned()
+                self._orphans_swept = now
+            if not await repos.leftovers.any_due(now):
                 return False
         async with self._tx() as repos:
             rows = await repos.leftovers.claim_due(
