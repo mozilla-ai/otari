@@ -9,14 +9,13 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   isManagementRole,
+  listNames,
   membershipLabel,
 } from "@/features/organization/roles"
 import type { InvitationActions } from "@/features/organization/useInvitationActions"
 import { useOrganizationInvitations } from "@/shared/api/organizations"
 import { useWorkspaces } from "@/shared/api/workspaces"
 import { formatDateTime } from "@/shared/helpers/format"
-
-const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
 
 /** The page size the table opens at, which a count read elsewhere can share. */
 export const INVITATIONS_PAGE_SIZE = 25
@@ -142,7 +141,7 @@ export function OrganizationInvitationsTable({
               one.workspaces.length === 0 ? (
                 <span className="text-caption">None</span>
               ) : (
-                workspaceList.format(
+                listNames(
                   one.workspaces.map(
                     (place) =>
                       names.get(place.workspace_id) ?? place.workspace_id,

@@ -13,6 +13,7 @@ import type {
 } from "@/client"
 import {
   isManagementRole,
+  listNames,
   memberLabel,
   membershipLabel,
 } from "@/features/organization/roles"
@@ -357,8 +358,6 @@ export interface InvitationLookup {
   isFailed?: boolean
 }
 
-const listFormat = new Intl.ListFormat("en-US", { type: "conjunction" })
-
 /**
  * What an invitation offers, in words: the organization role, and each
  * workspace with its role. A workspace whose name is unknown is counted.
@@ -385,7 +384,7 @@ export function offerWords(
           unnamed === 1 ? "one other workspace" : `${unnamed} other workspaces`,
         ]),
   ]
-  return `${role}, with ${listFormat.format(places)}`
+  return `${role}, with ${listNames(places)}`
 }
 
 /** Whether an invitation brings someone into this workspace when accepted. */
