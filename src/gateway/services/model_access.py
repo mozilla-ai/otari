@@ -720,15 +720,32 @@ def provider_filtered_refusal(selector: str, refusal: "ProviderFilterRefusal", *
     )
 
 
-def owned_endpoint_refusal(workspace_id: uuid.UUID | None, *, selector: str) -> ModelRefusal | None:
+def owned_endpoint_refusal(
+    workspace_id: uuid.UUID | None,
+    *,
+    selector: str,
+    instance: str,
+    implementation: str,
+    model: str,
+    through_alias: bool,
+) -> ModelRefusal | None:
     """An owned endpoint reaches an account its owner holds, so nothing can declare it zero data
     retention.
     """
     if workspace_id is None:
         return None
     # Imported here because the providers package imports this module through model discovery.
-    from gateway.services.providers import workspace_requires_zero_data_retention
+    from gateway.services.providers import (
+        filter_names_of,
+        provider_filter_refusal,
+        workspace_requires_zero_data_retention,
+    )
 
+    filtered = provider_filter_refusal(
+        workspace_id, names=filter_names_of(instance, implementation), implementation=implementation, model=model
+    )
+    if filtered is not None:
+        return provider_filtered_refusal(selector, filtered, through_alias=through_alias)
     if not workspace_requires_zero_data_retention(workspace_id):
         return None
     return ModelRefusal(
@@ -745,7 +762,15 @@ def workspace_serves_target(config: GatewayConfig, workspace_id: uuid.UUID, targ
         return True
     instance, model = split
     if (
-        organization_key_refusal(config, workspace_id, instance, instance, model, selector=target, through_alias=True)
+        organization_key_refusal(
+            config,
+            workspace_id,
+            instance,
+            config.provider_instance_type(instance),
+            model,
+            selector=target,
+            through_alias=True,
+        )
         is not None
     ):
         return False

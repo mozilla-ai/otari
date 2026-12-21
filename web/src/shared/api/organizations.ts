@@ -813,8 +813,19 @@ export function useSetOrganizationProviderFilters() {
         "/organizations/me/provider-filters",
         { method: "PUT", body: JSON.stringify(body) },
       ),
-    onSuccess: (filters) => {
-      queryClient.setQueryData([ORGANIZATION_PROVIDER_FILTERS], filters)
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+      })
+    },
+    onSuccess: (filters, body) => {
+      queryClient.setQueryData<OrganizationProviderFiltersPublic>(
+        [ORGANIZATION_PROVIDER_FILTERS],
+        (current) =>
+          body.expected_version && current?.version !== body.expected_version
+            ? current
+            : filters,
+      )
       void queryClient.invalidateQueries({
         queryKey: [ORGANIZATION_PROVIDER_FILTERS],
       })

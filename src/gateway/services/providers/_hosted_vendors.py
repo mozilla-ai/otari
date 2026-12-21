@@ -12,7 +12,7 @@ OTHER_VENDOR = "Other"
 """Where a model whose vendor nothing names is listed."""
 
 
-def vendor_of(implementation: str, model: str) -> str:
+def vendor_of(implementation: str, model: str, *, catalog_only: bool = False) -> str:
     """Another Otari names a model ``vendor/model`` under models.dev's own provider key for that
     vendor, so its entry is read there.
     """
@@ -29,6 +29,8 @@ def vendor_of(implementation: str, model: str) -> str:
     inferred = infer_vendor(model, key, canonical)
     if inferred:
         return inferred
+    if catalog_only:
+        return OTHER_VENDOR
     org, separator, _ = model.partition("/")
     if separator and org:
         return org

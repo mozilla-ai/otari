@@ -374,6 +374,9 @@ class WorkspaceHostedProviderNotFoundError(TenancyNotFoundError):
 class WorkspaceHostedModelsInvalidError(TenancyValidationError): ...
 
 
+class ProviderFilterChangedError(TenancyConflictError): ...
+
+
 class WorkspaceProviderFilterInvalidError(TenancyValidationError): ...
 
 

@@ -97,6 +97,20 @@ def test_requiring_zero_data_retention_refuses_a_configured_instance_and_an_unde
     assert narrow_hosted_models({"gemini": None, "openai": None}, WORKSPACE) == {"gemini": None}
 
 
+def test_an_unknown_maker_matches_the_catalog_other_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset(),
+        allowed_vendors=None,
+        blocked_vendors=frozenset({"other"}),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+    refusal = access.provider_filter_refusal(WORKSPACE, names=("alpha",), implementation="alpha", model="newlab/chat")
+    assert refusal == access.ProviderFilterRefusal("vendor", "blocked", "Other")
+
+
 def test_a_workspace_resolves_its_organizations_filter(monkeypatch: pytest.MonkeyPatch) -> None:
     organization = uuid.uuid4()
     stored = StoredProviderFilter(

@@ -42,6 +42,7 @@ export function useCatalog(
   return useQuery({
     ...NO_RETRY,
     queryKey: [CATALOG, "list", params],
+    refetchOnWindowFocus: "always",
     meta: workspaceMeta(params.workspace_id),
     queryFn: ({ signal }) =>
       apiFetch<CatalogResponse>(`/catalog/models?${search}`, { signal }),
@@ -89,10 +90,11 @@ export function readProviderFilterPreview(
   request: ProviderFilterPreviewRequest,
   signal?: AbortSignal,
 ): Promise<ProviderFilterPreview> {
+  const timeout = AbortSignal.timeout(15000)
   return apiFetch<ProviderFilterPreview>("/catalog/provider-filters/preview", {
     method: "POST",
     body: JSON.stringify(request),
-    signal,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
 }
 
@@ -138,6 +140,7 @@ export function useCatalogModel(
     queryFn: () => {
       const search = new URLSearchParams()
       if (workspaceId) search.set("workspace_id", workspaceId)
+      search.set("include_filtered", "true")
       if (includeSpeed) search.set("include_speed", "true")
       const query = search.size > 0 ? `?${search}` : ""
       // Segment by segment: the id carries its vendor, `z-ai/glm-5.3`, and

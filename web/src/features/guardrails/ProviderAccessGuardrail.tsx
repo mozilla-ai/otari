@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
@@ -16,10 +16,11 @@ import {
   filterOptions,
   filterPayload,
   foldName,
+  hasFilters,
   labelOf,
   listField,
   listOf,
-  modeFilters,
+  mixedFilters,
   modeHasItems,
   type RestrictionMode,
   refusesEverything,
@@ -89,28 +90,46 @@ type Removal = {
 
 type OpenList = { kind: FilterKind; side: FilterSide }
 
-/**
- * The organization's provider and model maker lists, edited one side at a
- * time: either everything except the blocked lists, or only the allowed
- * lists. Saving either side clears the other two lists so a name never sits on
- * both sides.
- */
-export function ProviderAccessGuardrail({
+type AccessProps = { organizationName: string; canManage: boolean }
+
+export function ProviderAccessGuardrail(props: AccessProps) {
+  const policy = useOrganizationProviderFilters()
+  const [emptyMode, setEmptyMode] =
+    useState<RestrictionMode>("allow_all_except")
+  // A refreshed list invalidates open drafts and pending confirmations.
+  return (
+    <ProviderAccessEditor
+      key={policy.data?.version ?? JSON.stringify(storedFilters(policy.data))}
+      {...props}
+      policy={policy}
+      emptyMode={emptyMode}
+      setEmptyMode={setEmptyMode}
+    />
+  )
+}
+
+function ProviderAccessEditor({
   organizationName,
   canManage,
-}: {
-  organizationName: string
-  canManage: boolean
+  policy,
+  emptyMode,
+  setEmptyMode,
+}: AccessProps & {
+  policy: ReturnType<typeof useOrganizationProviderFilters>
+  emptyMode: RestrictionMode
+  setEmptyMode: (mode: RestrictionMode) => void
 }) {
-  const policy = useOrganizationProviderFilters()
   const stored = storedFilters(policy.data)
-  const [modeChoice, setModeChoice] = useState<RestrictionMode>()
-  const mode = modeChoice ?? restrictionMode(stored)
-  const activeStored = modeFilters(mode, stored)
+  const mode = hasFilters(stored) ? restrictionMode(stored) : emptyMode
+  const mixed = mixedFilters(stored)
+  const expected_version = policy.data?.version ?? undefined
+  const [checking, setChecking] = useState(false)
+  const removal = useRef<AbortController | null>(null)
+  useEffect(() => () => removal.current?.abort(), [])
   // Names a chip by what the catalog calls it; the stored name stands in
   // until it answers, or where it cannot.
   const preview = useProviderFilterPreview(
-    filterPayload(mode, stored),
+    filterPayload(mode, stored, stored),
     policy.data !== undefined,
   )
   const setFilters = useSetOrganizationProviderFilters()
@@ -120,46 +139,52 @@ export function ProviderAccessGuardrail({
   const [refusing, setRefusing] = useState<Removal>()
   const isLoading = policy.isPending && !policy.data
   const isUnread = !policy.data
-  const isDisabled = isUnread || setFilters.isPending
+  const isDisabled = isUnread || checking || setFilters.isPending
 
   const save = (
     nextStored: StoredFilters,
     field: keyof StoredFilters,
     count: number,
   ) =>
-    setFilters.mutate(filterPayload(mode, nextStored), {
-      onSuccess: () =>
-        recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
-          list: field,
-          count,
-        }),
-    })
+    setFilters.mutate(
+      { ...filterPayload(mode, nextStored, stored), expected_version },
+      {
+        onSuccess: () =>
+          recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
+            list: field,
+            count,
+          }),
+      },
+    )
 
   const changeMode = (value: string) => {
     const next: RestrictionMode =
       value === "only_allow" ? "only_allow" : "allow_all_except"
     if (next === mode) return
     const previous = mode
-    setModeChoice(next)
+    setEmptyMode(next)
     if (!modeHasItems(previous, stored)) return
     const nextCount =
       next === "only_allow"
         ? (stored.allowed_providers?.length ?? 0) +
           (stored.allowed_vendors?.length ?? 0)
         : stored.blocked_providers.length + stored.blocked_vendors.length
-    setFilters.mutate(filterPayload(next, stored), {
-      onSuccess: () =>
-        recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
-          list:
-            next === "only_allow" ? "allowed_providers" : "blocked_providers",
-          count: nextCount,
-        }),
-      onError: () => setModeChoice(previous),
-    })
+    setFilters.mutate(
+      { ...filterPayload(next, stored), expected_version },
+      {
+        onSuccess: () =>
+          recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
+            list:
+              next === "only_allow" ? "allowed_providers" : "blocked_providers",
+            count: nextCount,
+          }),
+        onError: () => setEmptyMode(previous),
+      },
+    )
   }
 
   const row = (kind: FilterKind, side: FilterSide) => {
-    const names = listOf(activeStored, kind, side)
+    const names = listOf(stored, kind, side)
     const options = filterOptions(preview.data, kind, names)
     return (
       <FilterListRow
@@ -180,13 +205,24 @@ export function ProviderAccessGuardrail({
           const next = names.filter(
             (entry) => foldName(entry) !== foldName(name),
           )
-          const nextStored = withList(activeStored, kind, side, next)
+          const nextStored = withList(stored, kind, side, next)
           // Only a shorter allow list can take models away. A failed count
           // saves anyway: the gateway enforces whatever is stored.
           if (side === "allowed" && next.length > 0) {
+            if (removal.current) return
+            const controller = new AbortController()
+            removal.current = controller
+            setChecking(true)
             const answer = await readProviderFilterPreview(
-              filterPayload(mode, nextStored),
-            ).catch(() => undefined)
+              filterPayload(mode, nextStored, stored),
+              controller.signal,
+            )
+              .catch(() => undefined)
+              .finally(() => {
+                removal.current = null
+                setChecking(false)
+              })
+            if (controller.signal.aborted) return
             if (answer && refusesEverything(answer)) {
               setRefusing({
                 kind,
@@ -219,8 +255,14 @@ export function ProviderAccessGuardrail({
       </InfoBanner>
     ) : null
 
-  const activeSides: [FilterKind, FilterSide][] =
-    mode === "only_allow"
+  const activeSides: [FilterKind, FilterSide][] = mixed
+    ? [
+        ["providers", "allowed"],
+        ["vendors", "allowed"],
+        ["providers", "blocked"],
+        ["vendors", "blocked"],
+      ]
+    : mode === "only_allow"
       ? [
           ["providers", "allowed"],
           ["vendors", "allowed"],
@@ -247,20 +289,27 @@ export function ProviderAccessGuardrail({
       {loadFailed}
       <ErrorBanner error={setFilters.error} />
       <SettingsGroup isBounded>
-        <SettingRow
-          label="Restriction mode"
-          help={MODE_HELP[mode]}
-          control={
-            <FilterSelect
-              ariaLabel="Restriction mode"
-              value={mode}
-              onChange={changeMode}
-              options={MODE_OPTIONS}
-              disabled={!canManage || isDisabled || isLoading}
-              fullWidth
-            />
-          }
-        />
+        {mixed ? (
+          <InfoBanner>
+            Both allowed and blocked lists apply. Clear one side to switch
+            modes.
+          </InfoBanner>
+        ) : (
+          <SettingRow
+            label="Restriction mode"
+            help={MODE_HELP[mode]}
+            control={
+              <FilterSelect
+                ariaLabel="Restriction mode"
+                value={mode}
+                onChange={changeMode}
+                options={MODE_OPTIONS}
+                disabled={!canManage || isDisabled || isLoading}
+                fullWidth
+              />
+            }
+          />
+        )}
         {activeSides.map(([kind, side]) => row(kind, side))}
       </SettingsGroup>
       <ConfirmDialog
@@ -275,12 +324,7 @@ export function ProviderAccessGuardrail({
         onConfirm={() => {
           if (refusing) {
             save(
-              withList(
-                activeStored,
-                refusing.kind,
-                refusing.side,
-                refusing.next,
-              ),
+              withList(stored, refusing.kind, refusing.side, refusing.next),
               listField(refusing.kind, refusing.side),
               refusing.next.length,
             )
@@ -294,10 +338,11 @@ export function ProviderAccessGuardrail({
           isOpen
           onClose={() => setOpen(undefined)}
           organizationName={organizationName}
+          version={expected_version}
           mode={mode}
           kind={open.kind}
           side={open.side}
-          stored={activeStored}
+          stored={stored}
         />
       ) : null}
     </section>

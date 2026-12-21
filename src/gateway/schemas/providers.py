@@ -1609,6 +1609,10 @@ class WorkspaceProviderPolicyPublic(SQLModel):
 class OrganizationProviderFiltersRequest(SQLModel):
     """What one organization allows and blocks for every workspace in it."""
 
+    expected_version: str | None = Field(
+        default=None, description="Version of the organization and lists being edited. A stale version returns 409."
+    )
+
     allowed_providers: list[str] | None = Field(
         default=None,
         max_length=MAX_FILTER_NAMES,
@@ -1651,6 +1655,7 @@ class OrganizationProviderFiltersRequest(SQLModel):
 
 
 class OrganizationProviderFiltersPublic(SQLModel):
+    version: str | None = Field(default=None, description="Identifies the organization and the saved list values.")
     allowed_providers: list[str] | None = Field(default=None, description="Null allows every provider.")
     blocked_providers: list[str] = Field(default_factory=list)
     allowed_vendors: list[str] | None = Field(default=None, description="Null allows every model maker.")

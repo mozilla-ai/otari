@@ -245,6 +245,21 @@ def test_a_model_no_allowed_provider_serves_is_refused_before_any_upstream_call(
     provider.assert_not_awaited()
 
 
+def test_admission_reads_a_committed_block_even_without_a_worker_snapshot(
+    client: TestClient, ready: tuple[str, dict[str, str]], master_key_header: dict[str, str]
+) -> None:
+    _, key = ready
+    assert _filters(client, master_key_header, blocked_providers=["alpha"]).status_code == 200
+    with (
+        patch("gateway.services.providers._workspace_hosted_access._org_filters", {}),
+        patch("gateway.services.providers._workspace_hosted_access._workspace_orgs", {}),
+    ):
+        response, provider = _chat(client, key, model=f"alpha:{MODEL}")
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    provider.assert_not_awaited()
+
+
 def test_a_pinned_offering_on_a_blocked_provider_is_refused(
     client: TestClient, ready: tuple[str, dict[str, str]], master_key_header: dict[str, str]
 ) -> None:
@@ -482,7 +497,9 @@ def test_the_organization_catalog_without_a_workspace_applies_the_filter(client:
 def test_model_detail_prices_allowed_offerings_and_marks_the_filtered_ones(client: TestClient, signed_in: str) -> None:
     assert _filters(client, MASTER, blocked_providers=["alpha", "bravo"]).status_code == 200
 
-    response = client.get(f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in})
+    response = client.get(
+        f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in, "include_filtered": True}
+    )
 
     assert response.status_code == 200, response.text
     detail = response.json()
@@ -497,7 +514,9 @@ def test_model_detail_prices_allowed_offerings_and_marks_the_filtered_ones(clien
 def test_model_detail_still_answers_when_every_offering_is_filtered(client: TestClient, signed_in: str) -> None:
     assert _filters(client, MASTER, blocked_providers=list(HOSTS)).status_code == 200
 
-    response = client.get(f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in})
+    response = client.get(
+        f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in, "include_filtered": True}
+    )
 
     assert response.status_code == 200, response.text
     assert response.json()["hidden_by_provider_filters"] is True
@@ -605,3 +624,28 @@ def test_only_organization_managers_may_read_or_write_the_filters(
 
     assert read.status_code == 403, read.text
     assert write.status_code == 403, write.text
+
+
+def test_no_hidden_models_without_filters(client: TestClient, signed_in: str) -> None:
+    response = client.get(
+        f"{API_ROOT}/catalog/models", params={"workspace_id": signed_in, "provider_filters": "hidden"}
+    )
+    assert response.status_code == 200
+    assert response.json()["models"] == []
+
+
+def test_default_detail_excludes_blocked_offerings(client: TestClient, signed_in: str) -> None:
+    assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    path = f"{API_ROOT}/catalog/models/{MODEL}"
+    response = client.get(path, params={"workspace_id": signed_in})
+    assert response.status_code == 200
+    assert "alpha" not in {o["provider"] for o in response.json()["offerings"]}
+    assert _filters(client, MASTER, blocked_providers=list(HOSTS)).status_code == 200
+    assert client.get(path, params={"workspace_id": signed_in}).status_code == 404
+
+
+def test_stale_filter_edit_leaves_new_rules_intact(client: TestClient, signed_in: str) -> None:
+    previous = _stored_filters(client, MASTER)["version"]
+    assert _filters(client, MASTER, blocked_providers=["alpha"], expected_version=previous).status_code == 200
+    assert _filters(client, MASTER, blocked_providers=[], expected_version=previous).status_code == 409
+    assert _stored_filters(client, MASTER)["blocked_providers"] == ["alpha"]

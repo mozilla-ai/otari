@@ -1,6 +1,7 @@
 import type { CatalogOffering } from "@/client"
 import {
   foldName,
+  hostedName,
   providerExclusion,
   type StoredFilters,
 } from "@/features/workspaces/access/providerFilters"
@@ -30,10 +31,15 @@ export function filterRule(
   const side =
     offering.credential === "organization"
       ? providerExclusion(filters, offering.provider, offering.provider_type)
-      : providerExclusion(filters, offering.provider)
+      : providerExclusion(
+          filters,
+          offering.credential === "hosted"
+            ? hostedName(offering.provider)
+            : offering.provider,
+        )
   if (side === "blocked") return "blocked"
   if (side === "allowed") return "not-allowed"
-  const maker = foldName(vendor ?? "")
+  const maker = foldName(vendor ?? "Other")
   if (filters.blocked_vendors.some((entry) => foldName(entry) === maker)) {
     return "maker-blocked"
   }

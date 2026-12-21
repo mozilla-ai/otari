@@ -332,6 +332,9 @@ class ProviderFilterSource(StrEnum):
 
 
 class ProviderFilterOption(BaseModel):
+    provider_type: str | None = Field(
+        default=None, description="Provider type that also matches an organization key by slug."
+    )
     name: str = Field(
         description=(
             "What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type "

@@ -95,3 +95,16 @@ def test_a_price_without_a_live_key_cannot_keep_a_blocked_model_available() -> N
     )
     assert [option.name for option in preview.providers] == ["team"]
     assert preview.kept_models == 0
+
+
+def test_price_only_model_does_not_count_as_an_available_maker() -> None:
+    preview = preview_filters(
+        ProviderFilterPreviewRequest(),
+        [SHARED],
+        {},
+        {},
+        lambda selector: Offering("none", "openai", CatalogCredential.ORGANIZATION),
+        lambda name, _: name,
+    )
+    assert preview.total_models == preview.kept_models == 0
+    assert preview.vendors == []

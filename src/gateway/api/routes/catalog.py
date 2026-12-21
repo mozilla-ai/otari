@@ -56,6 +56,7 @@ from gateway.services.catalog import (
     current_selector_index,
     model_selector_for_slug,
     query_catalog,
+    resolve_catalog_offerings,
     short_selector_for,
 )
 from gateway.services.merged_catalog_service import (
@@ -630,6 +631,7 @@ async def list_catalog(
                 organization_id=grouped.organization_id,
             )
             for identity in grouped.identities.values()
+            if query.provider_filters != "hidden"
         ]
         hidden: list[ModelIdentity] = []
     else:
@@ -674,6 +676,10 @@ async def get_catalog_model(
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the offerings a request billed to this workspace may call."),
     ] = None,
+    include_filtered: Annotated[
+        bool,
+        Query(description="Include blocked offerings to explain organization policy. They cannot serve requests."),
+    ] = False,
     include_speed: Annotated[
         bool,
         Query(description="Fill each offering's `speed_7d`, for a caller that reads usage."),
@@ -706,7 +712,7 @@ async def get_catalog_model(
         workspace_id=workspace_id,
     )
     grouped = await group()
-    unfiltered = await group.without_provider_filters()
+    unfiltered = await group.without_provider_filters() if include_filtered else None
     source = unfiltered or grouped
     shown = catalog_identity(
         model_id, grouped.identities.values(), unfiltered.identities.values() if unfiltered is not None else None
@@ -718,6 +724,9 @@ async def get_catalog_model(
     # The headline is the allowed offerings'; the table lists every offering and marks the filtered ones.
     summary = _summary(shown, allowed or members, organization_id=source.organization_id, described_by=members)
     kept = {member.wire.selector for member in allowed}
+    if summary.resolves_to is not None and summary.resolves_to not in kept:
+        ranked = resolve_catalog_offerings(shown.id, organization_id=source.organization_id)
+        summary.resolves_to = next((selector for selector in ranked if selector in kept), None)
     offerings = sorted(
         (
             offering.model_copy(update={"provider_filtered": unfiltered is not None and offering.selector not in kept})

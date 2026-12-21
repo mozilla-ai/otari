@@ -247,6 +247,7 @@ from gateway.services.traces import (
     resolve_session,
 )
 from gateway.services.workspace_scope import (
+    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
 )
@@ -823,7 +824,9 @@ def _hosted_candidate(
             if ctx.plan is not None and ctx.plan.automatic is not None:
                 ctx.plan.automatic.refuse(attempt)
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
-            raise CandidateCannotServe(_hosted_denial(exc, selector, through_alias=False)) from exc
+            raise CandidateCannotServe(
+                _hosted_denial(exc, selector, through_alias=attempt.display_model is not None)
+            ) from exc
         except CountryNotServedError as exc:
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
             raise CandidateCannotServe(country_not_supported(exc, selector)) from exc
@@ -1949,6 +1952,7 @@ async def resolve_request_context(
     organization_id = await _facade_attr(
         "organization_for_workspace_id", organization_for_workspace_id, _orig_organization_for_workspace_id
     )(db, workspace_id)
+    await load_request_provider_filter(db, organization_id)
     country_gate = await country_gate_for(
         config,
         raw_request,
@@ -2079,11 +2083,17 @@ async def resolve_request_context(
             headers=error_headers(key_refusal.code),
         )
 
-    # The org key may narrow which models it serves; the caller's own endpoint never reaches one and
-    # is held only to zero data retention.
+    # Owned endpoints skip organization-key narrowing but still follow organization and retention rules.
     if gate_instance is not None and gate_impl is not None:
         refusal = (
-            owned_endpoint_refusal(workspace_id, selector=model)
+            owned_endpoint_refusal(
+                workspace_id,
+                selector=model,
+                instance=resolved_provider.instance,
+                implementation=resolved_provider.provider.value,
+                model=resolved_provider.model,
+                through_alias=resolved_provider.alias is not None,
+            )
             if resolved_provider is not None and resolved_provider.owned_endpoint is not None
             else organization_key_refusal(
                 config,

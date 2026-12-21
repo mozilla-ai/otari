@@ -52,12 +52,13 @@ export function clippedList(names: readonly string[], shown: number): string {
   return `${names.slice(0, shown).join(", ")}${more > 0 ? ` +${formatNumber(more)} more` : ""}`
 }
 
-/**
- * The name a filter list matches, as the gateway folds it: lowercased, and a
- * region-pinned hosted name (`bedrock@us-east-2`) ruled by its provider's.
- */
 export function foldName(name: string): string {
-  return name.trim().toLowerCase().split("@")[0]
+  return name.trim().toLowerCase()
+}
+
+// Only hosted offerings use @ to pin a region. Key slugs and maker names are literal.
+export function hostedName(name: string): string {
+  return name.split("@")[0]
 }
 
 /** The organization's four lists, with the gateway's defaults where it sent none. */
@@ -109,6 +110,13 @@ export function modeHasItems(
     : filters.blocked_providers.length > 0 || filters.blocked_vendors.length > 0
 }
 
+export function mixedFilters(filters: StoredFilters): boolean {
+  return (
+    modeHasItems("only_allow", filters) &&
+    modeHasItems("allow_all_except", filters)
+  )
+}
+
 /** The stored lists with the side `mode` does not use cleared. */
 export function modeFilters(
   mode: RestrictionMode,
@@ -126,7 +134,9 @@ export function modeFilters(
 export function filterPayload(
   mode: RestrictionMode,
   filters: StoredFilters,
+  original?: StoredFilters,
 ): ProviderFilterPayload {
+  if (original && mixedFilters(original)) return filters
   if (mode === "only_allow") {
     return {
       allowed_providers: filters.allowed_providers,
@@ -237,6 +247,7 @@ export interface FilterOption {
   name: string
   label: string
   modelCount: number | null
+  providerType?: string | null
   sources: readonly ProviderFilterSource[]
 }
 
@@ -263,6 +274,7 @@ export function filterOptions(
               : providerDisplayName(option.name),
           modelCount: option.model_count,
           sources: option.sources,
+          providerType: option.provider_type,
         }))
       : (preview?.vendors ?? []).map((option) => ({
           name: option.name,
@@ -323,7 +335,9 @@ export function keysTurnedOff(
   return options
     .filter(
       (option) =>
-        option.sources.includes("own_key") && !named.has(foldName(option.name)),
+        option.sources.includes("own_key") &&
+        !named.has(foldName(option.name)) &&
+        !(option.providerType && named.has(foldName(option.providerType))),
     )
     .map((option) => option.label)
 }

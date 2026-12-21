@@ -10,6 +10,7 @@ import {
   filtersSummary,
   foldName,
   hasFilters,
+  hostedName,
   impactLine,
   keysTurnedOff,
   labelOf,
@@ -78,7 +79,8 @@ describe("clippedList", () => {
 
 describe("foldName", () => {
   it("lowercases and folds a region-pinned name to its provider", () => {
-    expect(foldName(" Bedrock@us-east-2 ")).toBe("bedrock")
+    expect(foldName(hostedName(" Bedrock@us-east-2 "))).toBe("bedrock")
+    expect(foldName("Team@Prod")).toBe("team@prod")
     expect(foldName("OpenAI")).toBe("openai")
   })
 })
@@ -102,7 +104,9 @@ describe("storedFilters and hasFilters", () => {
 describe("excludesProvider", () => {
   it("excludes a blocked provider, region-pinned names included", () => {
     const filters = { ...NONE, blocked_providers: ["bedrock"] }
-    expect(excludesProvider(filters, "bedrock@eu-central-1")).toBe(true)
+    expect(excludesProvider(filters, hostedName("bedrock@eu-central-1"))).toBe(
+      true,
+    )
     expect(excludesProvider(filters, "mistral")).toBe(false)
   })
 
@@ -145,12 +149,14 @@ describe("keysTurnedOff", () => {
       name: "openai-team",
       label: "OpenAI · Team",
       modelCount: 3,
+      providerType: "openai",
       sources: ["own_key" as const],
     },
     {
       name: "openai-research",
       label: "OpenAI · Research",
       modelCount: 2,
+      providerType: "openai",
       sources: ["own_key" as const],
     },
     {
@@ -160,6 +166,10 @@ describe("keysTurnedOff", () => {
       sources: ["hosted" as const],
     },
   ]
+
+  it("keeps all keys named by their provider type", () => {
+    expect(keysTurnedOff(options, ["OpenAI"])).toEqual([])
+  })
 
   it("names every key an allow list leaves off", () => {
     expect(keysTurnedOff(options, ["groq-cloud", "OpenAI-Team"])).toEqual([

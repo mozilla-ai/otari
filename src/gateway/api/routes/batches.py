@@ -122,6 +122,7 @@ from gateway.services.providers import (
 )
 from gateway.services.upstream_redaction import stored_error_message
 from gateway.services.workspace_scope import (
+    load_request_provider_filter,
     organization_for_workspace_id,
     resolve_workspace_id,
     workspace_for_key_id,
@@ -372,6 +373,8 @@ async def create_batch(
     rate_limit_info = await check_rate_limit(raw_request, user_id)
 
     workspace_id = await resolve_workspace_id(db, api_key)
+    organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id)
     try:
         resolved = resolve_provider_selector(config, request.model, user_id, workspace_id=workspace_id)
     except (ValueError, AnyLLMError) as exc:
@@ -402,7 +405,6 @@ async def create_batch(
             detail=refusal.detail,
             headers=error_headers(refusal.code),
         )
-    organization_id = await organization_for_workspace_id(db, workspace_id)
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
     try:
         ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)

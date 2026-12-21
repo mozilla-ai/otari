@@ -22452,6 +22452,18 @@
             },
             "title": "Blocked Vendors",
             "type": "array"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Identifies the organization and the saved list values.",
+            "title": "Version"
           }
         },
         "title": "OrganizationProviderFiltersPublic",
@@ -22523,6 +22535,18 @@
             ],
             "description": "Models these makers built never serve the organization, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
             "title": "Blocked Vendors"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version of the organization and lists being edited. A stale version returns 409.",
+            "title": "Expected Version"
           }
         },
         "title": "OrganizationProviderFiltersRequest",
@@ -25255,6 +25279,18 @@
             "description": "What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type also matches it, so a list may hold one key or every key of a type.",
             "title": "Name",
             "type": "string"
+          },
+          "provider_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider type that also matches an organization key by slug.",
+            "title": "Provider Type"
           },
           "sources": {
             "description": "Who pays for it here, sorted.",
@@ -44598,6 +44634,18 @@
               ],
               "description": "For a signed-in caller, only the offerings a request billed to this workspace may call.",
               "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Include blocked offerings to explain organization policy. They cannot serve requests.",
+            "in": "query",
+            "name": "include_filtered",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include blocked offerings to explain organization policy. They cannot serve requests.",
+              "title": "Include Filtered",
+              "type": "boolean"
             }
           },
           {

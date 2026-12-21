@@ -36,6 +36,7 @@ import {
 import {
   exclusionNote,
   type FilterSide,
+  hostedName,
   providerExclusion,
   storedFilters,
 } from "@/features/workspaces/access/providerFilters"
@@ -185,17 +186,12 @@ export function InferenceAccessSection({
     }
   }
 
-  // No dialog without the policy, in another workspace than it was opened in,
-  // or on a source the policy now blocks: each would save where the page says
-  // nothing may be changed.
   const isOpenHere = open?.workspaceId === workspaceId && policy.data
   const isUsable = (row: { zero_data_retention: boolean }) =>
     !requiresZeroRetention || row.zero_data_retention
   const openKey =
     open?.kind === "key" && isOpenHere
-      ? keyRows.find(
-          (row) => row.org_provider_key_id === open.id && isUsable(row),
-        )
+      ? keyRows.find((row) => row.org_provider_key_id === open.id)
       : undefined
   const openKeyRecord = openKey
     ? byId.get(openKey.org_provider_key_id)
@@ -206,17 +202,14 @@ export function InferenceAccessSection({
     refusesProvider(allowedLocations, row.data_locations ?? [])
   const openHosted =
     open?.kind === "hosted" && isOpenHere
-      ? hostedRows.find(
-          (row) =>
-            row.provider === open.provider &&
-            isUsable(row) &&
-            !isLocationRefused(row),
-        )
+      ? hostedRows.find((row) => row.provider === open.provider)
       : undefined
 
   // Held for the policy too: until it answers, no row knows it is blocked, and
   // a key's model dialog would offer what the workspace refuses.
+  const unreadFilters = canManageOrganization && !orgFilters.data
   const isLoading =
+    (unreadFilters && orgFilters.isPending) ||
     (overrides.isPending && !overrides.data) ||
     (hosted.isPending && !hosted.data) ||
     (policy.isPending && !policy.data)
@@ -263,7 +256,7 @@ export function InferenceAccessSection({
           !row.enabled ||
           (requiresZeroRetention && !row.zero_data_retention) ||
           isLocationRefused(row) ||
-          providerExclusion(filters, row.provider) !== null,
+          providerExclusion(filters, hostedName(row.provider)) !== null,
       }),
     ),
   ]
@@ -309,7 +302,7 @@ export function InferenceAccessSection({
         key={entry.id}
         row={entry.row}
         allowedLocations={allowedLocations}
-        exclusion={providerExclusion(filters, entry.row.provider)}
+        exclusion={providerExclusion(filters, hostedName(entry.row.provider))}
         isNested={isNested}
         hasChevronGutter={hasGroups}
         requiresZeroRetention={requiresZeroRetention}
@@ -346,6 +339,7 @@ export function InferenceAccessSection({
           removeModel.error ??
           setHosted.error ??
           resetHosted.error ??
+          orgFilters.error ??
           policy.error ??
           setPolicy.error
         }
@@ -436,6 +430,10 @@ export function InferenceAccessSection({
       <h2 className="text-title">Providers and keys</h2>
       {isLoading ? (
         <span className="text-caption">Loading…</span>
+      ) : unreadFilters ? (
+        <span className="text-caption">
+          Providers are unavailable until organization access can be read.
+        </span>
       ) : !policy.data ? (
         // A failed read is not "not required": no row can say whether it is
         // blocked, so none is offered until the policy can be read.
@@ -524,6 +522,11 @@ export function InferenceAccessSection({
           between writes, which must not remount the dialog mid-save. */}
       {openKey ? (
         <KeyModelsDialog
+          isPolicyBlocked={
+            unreadFilters ||
+            !isUsable(openKey) ||
+            keyExclusion(openKeyRecord) !== null
+          }
           key={`${workspaceId}:${openKey.org_provider_key_id}`}
           workspaceId={workspaceId}
           keyId={openKey.org_provider_key_id}
@@ -542,6 +545,12 @@ export function InferenceAccessSection({
       ) : null}
       {openHosted ? (
         <HostedModelsDialog
+          isPolicyBlocked={
+            unreadFilters ||
+            !isUsable(openHosted) ||
+            isLocationRefused(openHosted) ||
+            providerExclusion(filters, hostedName(openHosted.provider)) !== null
+          }
           key={`${workspaceId}:${openHosted.provider}`}
           workspaceId={workspaceId}
           row={openHosted}

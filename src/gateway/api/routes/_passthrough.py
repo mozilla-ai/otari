@@ -161,7 +161,11 @@ from gateway.services.providers import (
     unpriced_model_refusal,
 )
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL, stored_error_message
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    load_request_provider_filter,
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 ResultT = TypeVar("ResultT")
 
@@ -413,6 +417,7 @@ async def run_passthrough(
     # Derived from the resolved workspace, not organization_for_key_id: a master-key workspace
     # lookup is never memoized, so it would cost twice.
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id)
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
     # A service key's limit is its owner's, shared by every end user it names, so the bucket is

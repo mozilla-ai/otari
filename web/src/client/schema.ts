@@ -21481,6 +21481,11 @@ export interface components {
             blocked_providers?: string[];
             /** Blocked Vendors */
             blocked_vendors?: string[];
+            /**
+             * Version
+             * @description Identifies the organization and the saved list values.
+             */
+            version?: string | null;
         };
         /**
          * OrganizationProviderFiltersRequest
@@ -21507,6 +21512,11 @@ export interface components {
              * @description Models these makers built never serve the organization, on any provider. Null or empty blocks none; omitting the field keeps the stored list.
              */
             blocked_vendors?: string[] | null;
+            /**
+             * Expected Version
+             * @description Version of the organization and lists being edited. A stale version returns 409.
+             */
+            expected_version?: string | null;
         };
         /** OrganizationPublic */
         OrganizationPublic: {
@@ -22810,6 +22820,11 @@ export interface components {
              * @description What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type also matches it, so a list may hold one key or every key of a type.
              */
             name: string;
+            /**
+             * Provider Type
+             * @description Provider type that also matches an organization key by slug.
+             */
+            provider_type?: string | null;
             /**
              * Sources
              * @description Who pays for it here, sorted.
@@ -31548,6 +31563,8 @@ export interface operations {
             query?: {
                 /** @description For a signed-in caller, only the offerings a request billed to this workspace may call. */
                 workspace_id?: string | null;
+                /** @description Include blocked offerings to explain organization policy. They cannot serve requests. */
+                include_filtered?: boolean;
                 /** @description Fill each offering's `speed_7d`, for a caller that reads usage. */
                 include_speed?: boolean;
             };

@@ -93,9 +93,9 @@ export function UseModelDrawer({
         (offering) =>
           offering.selector === choice && offering.provider_filtered,
       )
-  const cheapest = allowed.find(
-    (offering) => offering.selector === model.resolves_to,
-  )
+  const cheapest =
+    allowed.find((offering) => offering.selector === model.resolves_to) ??
+    allowed[0]
   const pinned = allowed.find((offering) => offering.selector === selected)
   const sendAs = pinned
     ? selectorFor(pinned)

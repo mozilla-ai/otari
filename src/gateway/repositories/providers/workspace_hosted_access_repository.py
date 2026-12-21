@@ -5,6 +5,7 @@ from typing import Never
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.providers import (
@@ -171,11 +172,18 @@ def _stored_filter(row: OrganizationProviderFilters) -> StoredProviderFilter:
 
 
 class OrganizationProviderFilterRepository(BaseRepository[OrganizationProviderFilters, Never, Never]):
-    def __init__(self, db: UnitOfWork) -> None:
+    def __init__(self, db: UnitOfWork | AsyncSession) -> None:
         super().__init__(db, OrganizationProviderFilters)
 
     async def get_for(self, organization_id: uuid.UUID) -> OrganizationProviderFilters | None:
-        return await self.db.get(OrganizationProviderFilters, organization_id)
+        return await self.db.get(OrganizationProviderFilters, organization_id, populate_existing=True)
+
+    async def current(self, organization_id: uuid.UUID) -> StoredProviderFilter | None:
+        row = await self.get_for(organization_id)
+        if row is None:
+            return None
+        stored = _stored_filter(row)
+        return None if stored.is_empty else stored
 
     async def all_filters(self) -> dict[uuid.UUID, StoredProviderFilter]:
         rows = (await self.db.execute(select(OrganizationProviderFilters))).scalars().all()

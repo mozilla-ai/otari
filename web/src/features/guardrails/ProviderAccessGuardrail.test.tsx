@@ -78,6 +78,7 @@ function previewOf(
 
 function mockApi(
   opts: {
+    version?: string
     lists?: Partial<Lists>
     providers?: ProviderFilterOption[]
     writeRefusal?: { status: number; detail: string }
@@ -136,12 +137,12 @@ function mockApi(
               ? (next.blocked_vendors ?? [])
               : policy.blocked_vendors,
         }
-        return jsonResponse(policy)
+        return jsonResponse({ ...policy, version: opts.version })
       }
       if (policyRefusal) {
         return jsonResponse({ detail: "Unavailable" }, 503)
       }
-      return jsonResponse(policy)
+      return jsonResponse({ ...policy, version: opts.version })
     }
     return jsonResponse({})
   })
@@ -223,6 +224,30 @@ describe("ProviderAccessGuardrail: the section", () => {
     expect(
       screen.getByRole("button", { name: /Restriction mode/ }),
     ).toHaveTextContent("Only allow…")
+  })
+
+  it("shows both sides of a mixed policy and preserves other restrictions on removal", async () => {
+    const api = mockApi({
+      version: "version-a",
+      lists: { allowed_vendors: ["meta"], blocked_providers: ["bedrock"] },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+    expect(await screen.findByText("Allowed Model Makers")).toBeInTheDocument()
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Amazon Bedrock" }),
+    )
+    await waitFor(() =>
+      expect(api.writes).toEqual([
+        {
+          expected_version: "version-a",
+          allowed_providers: null,
+          allowed_vendors: ["meta"],
+          blocked_providers: [],
+          blocked_vendors: [],
+        },
+      ]),
+    )
   })
 
   it("removes a chip by saving the active list and clearing the opposite side", async () => {

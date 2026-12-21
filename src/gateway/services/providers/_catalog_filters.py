@@ -93,9 +93,10 @@ def preview_filters(
     providers: dict[str, tuple[str, set[ProviderFilterSource], set[str]]] = {}
     vendors: dict[str, set[str]] = {}
     kept = 0
+    total = 0
     for identity in identities:
         vendor = identity.vendor or OTHER_VENDOR
-        vendors.setdefault(vendor, set()).add(identity.id)
+        live = False
         admitted = False
         for selector in identity.selectors:
             offering = offering_for(selector)
@@ -104,6 +105,7 @@ def preview_filters(
             # A price set for a provider type lists it even where no key answers to it.
             if source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names:
                 continue
+            live = True
             key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
             display = key_name or display_name(name, offering.provider_type)
             entry = providers.setdefault(name, (display, set(), set()))
@@ -112,12 +114,21 @@ def preview_filters(
             admitted = admitted or (
                 provider_filter_admits_provider(trial, *names) and provider_filter_admits_vendor(trial, vendor)
             )
+        if live:
+            vendors.setdefault(vendor, set()).add(identity.id)
+            total += 1
         kept += admitted
     return ProviderFilterPreview(
-        total_models=len(identities),
+        total_models=total,
         kept_models=kept,
         providers=[
-            ProviderFilterOption(name=name, display_name=display, sources=sorted(sources), model_count=len(models))
+            ProviderFilterOption(
+                name=name,
+                provider_type=slug_providers.get(name),
+                display_name=display,
+                sources=sorted(sources),
+                model_count=len(models),
+            )
             for name, (display, sources, models) in sorted(providers.items(), key=lambda item: item[1][0].lower())
         ],
         vendors=[

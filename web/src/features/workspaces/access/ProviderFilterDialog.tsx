@@ -126,6 +126,7 @@ export function ProviderFilterDialog({
   onClose,
   organizationName,
   mode,
+  version,
   kind,
   side,
   stored,
@@ -133,6 +134,7 @@ export function ProviderFilterDialog({
   isOpen: boolean
   onClose: () => void
   organizationName: string
+  version?: string
   mode: RestrictionMode
   kind: FilterKind
   side: FilterSide
@@ -154,7 +156,7 @@ export function ProviderFilterDialog({
   const counted = useDebounced(draftKey, 250)
   const countedDraft: string[] = JSON.parse(counted)
   const preview = useProviderFilterPreview(
-    filterPayload(mode, withList(stored, kind, side, countedDraft)),
+    filterPayload(mode, withList(stored, kind, side, countedDraft), stored),
   )
   // The count answers this draft only once the debounce has settled on it and
   // the read for it has landed; until then a fast Save waits rather than
@@ -190,21 +192,28 @@ export function ProviderFilterDialog({
 
   const commit = () => {
     const names = [...new Set(draft.map(foldName))]
-    save.mutate(filterPayload(mode, withList(stored, kind, side, names)), {
-      onSuccess: () => {
-        recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
-          list: field,
-          count: names.length,
-          ...(isCurrent && preview.data
-            ? {
-                kept_models: preview.data.kept_models,
-                total_models: preview.data.total_models,
-              }
-            : {}),
-        })
-        onClose()
+    if (save.isPending) return
+    save.mutate(
+      {
+        ...filterPayload(mode, withList(stored, kind, side, names), stored),
+        expected_version: version,
       },
-    })
+      {
+        onSuccess: () => {
+          recordEvent(TELEMETRY_EVENTS.PROVIDER_FILTERS_SAVED, {
+            list: field,
+            count: names.length,
+            ...(isCurrent && preview.data
+              ? {
+                  kept_models: preview.data.kept_models,
+                  total_models: preview.data.total_models,
+                }
+              : {}),
+          })
+          onClose()
+        },
+      },
+    )
   }
 
   const submitLabel = refusesAll
@@ -268,7 +277,7 @@ export function ProviderFilterDialog({
         {hasNoChoices ? (
           <EmptyMessage>{copy.noneYet}</EmptyMessage>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div inert={save.isPending} className="flex flex-col gap-3">
             <SearchField
               label={`Search ${copy.listLabel.toLowerCase()}`}
               placeholder={`Search ${copy.listLabel.toLowerCase()}`}
@@ -279,7 +288,12 @@ export function ProviderFilterDialog({
               <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
                 {countOf(draft.length, "selected", "selected")}
                 <span aria-hidden="true">·</span>
-                <Button size="sm" variant="ghost" onPress={() => setDraft([])}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isDisabled={save.isPending}
+                  onPress={() => setDraft([])}
+                >
                   Clear
                 </Button>
               </p>
@@ -292,6 +306,7 @@ export function ProviderFilterDialog({
                   <li key={foldName(name)} className="min-w-0 max-w-full">
                     <FilterChip
                       label={labelOf(options, kind, name)}
+                      isDisabled={save.isPending}
                       onRemove={() => toggle(name, false)}
                     />
                   </li>
@@ -339,7 +354,7 @@ export function ProviderFilterDialog({
                           >
                             <Checkbox
                               isSelected={picked.has(foldName(option.name))}
-                              isDisabled={isTaken}
+                              isDisabled={isTaken || save.isPending}
                               ariaLabel={
                                 isTaken
                                   ? `${option.label}, ${alreadyOn.toLowerCase()}`
@@ -376,7 +391,7 @@ export function ProviderFilterDialog({
         heading="Refuse every model?"
         body={`With these filters ${organizationName} keeps none of its ${countOf(preview.data?.total_models ?? 0, "model")}, so every request it sends is refused until the filters change.`}
         confirmLabel="Save and refuse every model"
-        isPending={false}
+        isPending={save.isPending}
         onConfirm={() => {
           setConfirming(false)
           commit()

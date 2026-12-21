@@ -72,6 +72,7 @@ from gateway.services.tenancy.organization_model_access import (
     resolve_workspace_offered_keys,
 )
 from gateway.services.workspace_scope import (
+    load_request_provider_filter,
     lookup_default_workspace_id,
     organization_for_key_id,
     organization_for_workspace_id,
@@ -725,6 +726,7 @@ async def build_merged_catalog(
         include_offered=include_offered,
         workspace_id=workspace_id,
     )
+    await load_request_provider_filter(db, scope.organization_id)
     pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
     # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
     # would otherwise never match their alias.
@@ -893,6 +895,8 @@ async def build_merged_catalog(
 
         def target_admitted(target: str) -> bool:
             normalized = normalize_pricing_key(config, target)
+            if key_allowlist is not None and not is_model_allowed(key_allowlist, normalized):
+                return False
             if narrowing_workspace is not None:
                 return workspace_serves_target(config, narrowing_workspace, normalized)
             return org_filter_admits(normalized)

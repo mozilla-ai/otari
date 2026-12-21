@@ -107,7 +107,11 @@ from gateway.services.providers import (
     serve_on_hosted_provider,
 )
 from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    load_request_provider_filter,
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 from gateway.types.key_scope import KeyScope
 
 router = APIRouter(prefix="/tinfoil", tags=["tinfoil"])
@@ -233,6 +237,7 @@ async def tinfoil_relay(
     budget_exempt = api_key is not None and api_key.exclude_from_budget
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
     # The session travels in plaintext headers beside the model, so a sealed request groups with its
     # session.
