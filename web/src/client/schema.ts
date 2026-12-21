@@ -5021,9 +5021,8 @@ export interface paths {
          * Restore Active Organization Member
          * @description Restore a member an owner or admin removed. Organization owners and admins only.
          *
-         *     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-         *     and for a membership that anything other than a removal by an owner or admin ended. A
-         *     membership that has not ended is returned unchanged.
+         *     Refused with 409 for a membership that anything other than a removal by an owner or admin
+         *     ended. A membership that has not ended, and that the caller may manage, is returned unchanged.
          */
         post: operations["organizations-restore_active_organization_member"];
         delete?: never;
@@ -10855,10 +10854,6 @@ export interface components {
          *     rewritten around a new contract, except that ``email`` is nullable here (a
          *     local operator identity has no sign-in address).
          *
-         *     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-         *     current invitation, which may have expired, so a caller can offer to
-         *     revoke or reissue it.
-         *
          *     ``is_sso_account`` records how the account came about, not whether the
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
@@ -10902,13 +10897,6 @@ export interface components {
             /** Full Name */
             full_name?: string | null;
             /**
-             * Invitation Expires At
-             * @description When the invitation in invitation_id expires, or expired. Null when there is none.
-             */
-            invitation_expires_at?: string | null;
-            /** Invitation Id */
-            invitation_id?: string | null;
-            /**
              * Is Sso Account
              * @description Whether an organization's own OIDC connection provisioned this member's account. Such an account is created with no sign-in address, so email is null until one is set.
              * @default false
@@ -10916,11 +10904,6 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
-            /**
-             * Pending Workspaces
-             * @description The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.
-             */
-            pending_workspaces?: components["schemas"]["MemberPendingWorkspacePublic"][];
             /** Role */
             role: string;
             /** Status */
@@ -12473,9 +12456,9 @@ export interface components {
          *
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
-         *     name and nothing to sign in with but the master key; an invited member has
-         *     no name until they claim the identity and supply one. So a shell has to be
-         *     ready to draw either one alone.
+         *     name and nothing to sign in with but the master key; an account created
+         *     without a name has none until its holder or their sign-in provider supplies
+         *     one. So a shell has to be ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**
@@ -18962,22 +18945,6 @@ export interface components {
             id: string;
             /** Max Budget */
             max_budget: number | null;
-        };
-        /**
-         * MemberPendingWorkspacePublic
-         * @description A workspace an invited member joins on accepting, and the role they get there.
-         *
-         *     Not a placement: the grant is parked on the invitation until it is accepted, so
-         *     there is no workspace membership yet to name.
-         */
-        MemberPendingWorkspacePublic: {
-            /** Role */
-            role: string;
-            /**
-             * Workspace Id
-             * Format: uuid
-             */
-            workspace_id: string;
         };
         /**
          * MemberWorkspacePlacementPublic

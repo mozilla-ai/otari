@@ -26,7 +26,7 @@ from gateway.repositories.tenancy import (
 from gateway.services.budgets import BudgetMembershipListener, BudgetService
 from gateway.services.organizations import InvitationMailLimit, MembershipListener
 from gateway.services.tenancy.authorization import WorkspaceAccess
-from gateway.services.tenancy.organization_service import InvitationClaimSettings, OrganizationService
+from gateway.services.tenancy.organization_service import OrganizationService
 
 
 class MembershipWrites(TypedDict):
@@ -50,9 +50,6 @@ def membership_writes(db: AsyncSession) -> MembershipWrites:
     uow = UnitOfWork(db)
     return {"uow": uow, "membership_listener": membership_listener_on(uow)}
 
-
-# A deployment that publishes no terms, for an accept that does not exercise them.
-NO_TERMS = InvitationClaimSettings(terms_url=None)
 
 # No invitation mail limit, for a test that is not about it.
 NO_MAIL_LIMIT = InvitationMailLimit(None, per_address=None)

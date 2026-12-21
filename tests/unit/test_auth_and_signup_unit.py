@@ -10,25 +10,13 @@ from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.core.addresses import same_address
 from gateway.core.link_urls import normalize_link_url
 from gateway.models.identity import MAX_OIDC_ISSUER_LENGTH
-from gateway.models.tenancy import DOMAIN_PROOF_TTL, InvitationNextStep, OrganizationDomain, SignInMeans
+from gateway.models.tenancy import DOMAIN_PROOF_TTL, OrganizationDomain
 from gateway.schemas.identity import OIDCConnectionRequest
 from gateway.services.organizations import InvitationMailLimit
 from gateway.services.organizations._claimed_domains import ClaimedDomain, proven_domains
-from gateway.services.tenancy.organization_service import InvitationClaimSettings, _invitation_outcome
 from gateway.services.tenancy.verification_email import render_verification_email
 from gateway.types.client_origin import ClientOrigin
 
-_DEPLOYMENTS = [
-    InvitationClaimSettings(terms_url=None, sign_in_providers=providers, can_deliver_links=can_deliver_links)
-    for providers in ((), ("Google",))
-    for can_deliver_links in (False, True)
-]
-_OUTCOMES = [
-    _invitation_outcome(means, may_set_password=may_set_password, settings=settings)
-    for means in SignInMeans
-    for may_set_password in (False, True)
-    for settings in _DEPLOYMENTS
-]
 _NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 _VERIFY_LINK = "https://gw.example.com/verify-email#token=abc"
 
@@ -104,18 +92,6 @@ def test_a_link_refusal_never_repeats_the_value(url: str) -> None:
         normalize_link_url(url, "terms_url")
 
     assert "hunter2" not in str(refused.value)
-
-
-def test_invitation_sweep_reaches_every_step() -> None:
-    assert {step for step, _ in _OUTCOMES} == set(InvitationNextStep)
-
-
-def test_verifying_an_address_is_only_offered_where_the_link_can_be_delivered() -> None:
-    assert all("password_reset" in ways_in for step, ways_in in _OUTCOMES if step is InvitationNextStep.VERIFY_EMAIL)
-
-
-def test_a_step_that_names_no_ways_in_carries_none() -> None:
-    assert all(ways_in == [] for step, ways_in in _OUTCOMES if not step.carries_ways_in)
 
 
 @pytest.mark.parametrize(
