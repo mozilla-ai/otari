@@ -655,7 +655,7 @@ def _one_pass_store_removal(
     store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
     assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
     # Finished by its first delete, so the pass that saw the connection is the one that finishes it.
-    test_db.execute(update(VectorStoreLeftover).values(late_writes_until=None))
+    test_db.execute(update(VectorStoreLeftover).values(late_writes_until=datetime.now(UTC) - timedelta(minutes=1)))
     test_db.commit()
     return store_id
 
@@ -839,6 +839,7 @@ def test_a_connection_change_between_reading_the_copy_and_the_connection_is_seen
     fake_db: FakeDatabases,
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
+    db_session_factory: Callable[[], Session],
     change: str,
 ) -> None:
     store_id = _one_pass_store_removal(client, master_key_header, api_key_header, workspace_id, test_db, fake_db)
@@ -854,7 +855,7 @@ def test_a_connection_change_between_reading_the_copy_and_the_connection_is_seen
                 changed.set()
 
             threading.Thread(target=change_it, daemon=True).start()
-            await asyncio.sleep(1)
+            await until_a_session_waits_on_a_lock(db_session_factory)
         return await original(self, connection_id, owner)
 
     monkeypatch.setattr(VectorDatabaseConnectionRepository, "in_workspace", changed_meanwhile)
@@ -1146,6 +1147,11 @@ def test_a_removal_an_older_instance_writes_is_carried_out_at_its_connection(
 
     assert run_removals(client, fake_db) == 1
     assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    # It records no window for late writes, so it is kept for the window counted from its removal.
+    (waiting,) = _leftovers(test_db)
+    assert waiting.deleted_once
+
+    run_removals_to_the_end(client, fake_db)
     assert _leftovers(test_db) == []
     assert _given_up(test_db) == []
 
@@ -1224,3 +1230,29 @@ def test_a_removal_an_older_instance_wrote_is_given_up_once_an_older_instance_mo
     assert [(record.vector_store_id, record.reason) for record in _given_up(test_db)] == [
         (store_id, "database_changed")
     ]
+
+
+def test_a_removal_for_an_address_its_connection_had_already_left_is_not_given_its_next_address(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # An older instance moved it, keeping nothing; this version then deletes it.
+    test_db.execute(
+        update(VectorDatabaseConnection)
+        .where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+        .values(api_base="https://8.8.8.8:6333")
+    )
+    test_db.commit()
+    assert client.delete(_connection_url(workspace_id), headers=master_key_header).status_code in (200, 204)
+    opened = len(fake_db.state.opened)
+
+    run_removals(client, fake_db)
+    assert fake_db.state.opened[opened:] == []
+    assert [record.vector_store_id for record in _given_up(test_db)] == [store_id]

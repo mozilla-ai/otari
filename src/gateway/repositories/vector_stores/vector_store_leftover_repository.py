@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, case, delete, false, or_, select, update
+from sqlalchemy import ColumnElement, and_, case, delete, false, or_, select, true, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -46,6 +46,21 @@ def _on(database: RemovalDatabase) -> ColumnElement[bool]:
         )
     return and_(
         VectorStoreLeftover.connection_id.is_(None), VectorStoreLeftover.operator_database == database.operator_database
+    )
+
+
+def _made_for(connection: VectorDatabaseConnection, address: str) -> ColumnElement[bool]:
+    """Records made at the connection's address as it is now. One the earlier version wrote, with none recorded,
+    counts unless the connection may have moved since: a move or a new key bumps ``revision`` and clears the last
+    test, which a test or a model change does not."""
+    unmoved: list[ColumnElement[bool]] = [VectorStoreLeftover.removed_at >= connection.updated_at]
+    if connection.revision == 0:
+        unmoved.append(true())
+    if connection.last_probe_at is not None:
+        unmoved.append(VectorStoreLeftover.removed_at >= connection.last_probe_at)
+    return or_(
+        and_(VectorStoreLeftover.api_base == address, VectorStoreLeftover.provider == connection.provider),
+        and_(VectorStoreLeftover.api_base.is_(None), or_(*unmoved)),
     )
 
 
@@ -212,7 +227,9 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         row = result.first()
         return None if row is None else Held(row[0], row[1])
 
-    async def keep_database(self, connection: VectorDatabaseConnection, organization_id: uuid.UUID) -> None:
+    async def keep_database(
+        self, connection: VectorDatabaseConnection, organization_id: uuid.UUID, *, address: str
+    ) -> None:
         """Copy what reaching the connection's database takes onto a kept record for the removals still waiting
         on it there, if any, and point them at it; the connection may then go or move.
 
@@ -221,7 +238,11 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         """
         waiting = (
             select(VectorStoreLeftover.id)
-            .where(VectorStoreLeftover.connection_id == connection.id, VectorStoreLeftover.kept_database_id.is_(None))
+            .where(
+                VectorStoreLeftover.connection_id == connection.id,
+                VectorStoreLeftover.kept_database_id.is_(None),
+                _made_for(connection, address),
+            )
             .order_by(VectorStoreLeftover.id)
             .with_for_update()
         )

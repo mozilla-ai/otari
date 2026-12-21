@@ -448,8 +448,10 @@ class VectorStoreRemovals:
     ) -> None:
         now = self._clock()
         if tag is None:
+            # The earlier version records no window, so one is counted from the removal.
+            late_until = claimed.late_until or claimed.removed_at + late_writes_window(self._config)
             # A delete that started past the window found every late write already landed.
-            if claimed.late_until is None or started >= claimed.late_until or claimed.deleted_once:
+            if started >= late_until or claimed.deleted_once:
                 if await _finish(repos, claimed, freed) is not None:
                     REMOVALS.labels(outcome="deleted").inc()
                     logger.info("Deleted what %s left in its vector database", claimed.what)
@@ -457,7 +459,7 @@ class VectorStoreRemovals:
             await repos.leftovers.settle(
                 claimed.id,
                 claimed.attempt,
-                {"deleted_once": True, "failures": 0, "last_error": None, "run_after": claimed.late_until},
+                {"deleted_once": True, "failures": 0, "last_error": None, "run_after": late_until},
             )
             return
         if now - claimed.removed_at >= GIVE_UP_AFTER:
@@ -546,7 +548,7 @@ async def keep_for_removals(
 ) -> None:
     """Keep the connection's database, as it is now, for the removals still waiting on it there: it is about to be
     deleted or moved."""
-    await repos.leftovers.keep_database(connection, organization_id)
+    await repos.leftovers.keep_database(connection, organization_id, address=without_secrets(connection.api_base))
 
 
 async def _record_given_up(

@@ -229,7 +229,10 @@ reaches.
 
 A deleted vector database connection's address and encrypted key are kept, in
 `vector_store_removal_databases`, while removals of its deleted stores' data
-still wait: up to 24 hours, then erased. Nothing reads them but the removal
+still wait, then erased. A removal ends once its second delete runs after the
+window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
+minute), or once it has failed for 24 hours; a worker running late adds to
+either. Nothing reads them but the removal
 workers, and it is a worker that erases them, so with
 `vector_store_ingestion_enabled` off in every process they stay until one runs.
 
@@ -255,8 +258,9 @@ Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
 background, is refused before anything changes while `vector_store_leftovers`
 holds a removal still waiting, since the earlier version never carries one out.
 Let the ingestion workers empty it (at least one process with
-`vector_store_ingestion_enabled`), which takes about half an hour after the
-last delete while the database answers.
+`vector_store_ingestion_enabled`), which takes the window for late writes after
+the last delete while the database answers: `vector_store_ingestion_job_timeout_sec`
+plus about a minute, so about half an hour with the default timeout.
 
 It is refused as well while `forgotten_vector_stores` holds a record of one
 file's chunks given up (`file_id` set): the earlier schema would read it as a
