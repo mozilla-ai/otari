@@ -52,6 +52,18 @@ from gateway.services.tools._direct_tool_call import (
     DirectToolUsage,
     WorkspaceWebPolicies,
 )
+from gateway.services.tools._file_search_admission import AdmittedFileSearch, FileSearchAdmission
+from gateway.services.tools._file_search_backend import FileSearchBackend
+from gateway.services.tools._file_search_responses import ResponsesFileSearchRendering
+from gateway.services.tools._file_search_seam import (
+    FileSearchFailedError,
+    FileSearchHit,
+    FileSearchOptions,
+    FileSearchPort,
+    FileSearchResult,
+    FileSearchSource,
+)
+from gateway.services.tools._file_search_stores import VectorStoreFileSearch
 from gateway.services.tools._legacy_search_settings import LegacySearchValues, warn_about_legacy_search_settings
 from gateway.services.tools._loop_limits import MAX_TOOL_ITERATIONS_CAP
 from gateway.services.tools._mcp_admission import (
@@ -243,6 +255,17 @@ __all__ = [
     "WorkspaceCodeExecutionPolicyService",
     "WorkspaceCodeExecutionPolicyUpdate",
     "BUILTIN_TOOLS",
+    "AdmittedFileSearch",
+    "FileSearchAdmission",
+    "FileSearchBackend",
+    "FileSearchFailedError",
+    "FileSearchHit",
+    "FileSearchOptions",
+    "FileSearchPort",
+    "FileSearchResult",
+    "FileSearchSource",
+    "ResponsesFileSearchRendering",
+    "VectorStoreFileSearch",
     "CODE_EXECUTION_HEADER",
     "CODE_EXECUTION_TOOL",
     "CODE_INTERPRETER_CALL_ID_PREFIX",

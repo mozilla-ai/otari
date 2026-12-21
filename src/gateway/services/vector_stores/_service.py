@@ -4,7 +4,7 @@ before Otari's rows go.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -106,6 +106,7 @@ from gateway.services.vector_stores._database import (
     SECRET_LABEL,
     ResolvedDatabase,
     VectorDatabaseOpener,
+    database_of_store,
     failure_reason,
     failure_tag,
     opened,
@@ -571,6 +572,14 @@ class VectorStoreService:
             last_id=data[-1].id if data else None,
             has_more=has_more,
         )
+
+    async def reachable_store_ids(self, caller: StoreCaller, store_ids: Collection[str]) -> dict[str, bool]:
+        """Which of ``store_ids`` name a store the caller reaches, each with whether a delete of it has started.
+
+        A private store of another member is not reached.
+        """
+        async with self._uow:
+            return await self._repos.stores.reachable_among(store_ids, caller.audience)
 
     async def get_store(self, caller: StoreCaller, store_id: str) -> VectorStoreObject:
         async with self._uow:
@@ -1115,25 +1124,10 @@ class VectorStoreService:
         return self._operator_database()
 
     async def _database_of_store(self, store: VectorStore) -> ResolvedDatabase:
-        if store.connection_id is None:
-            try:
-                database = self._operator_database()
-            except NoVectorDatabaseError:
-                raise VectorDatabaseUnavailableError(
-                    "the deployment's vector database is no longer configured"
-                ) from None
-            if store.operator_database in (database.operator_identity, database.operator_address_identity):
-                return database
-            raise VectorDatabaseUnavailableError(
-                "the deployment's vector database has changed since this store was created"
-            )
-        connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
-        if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
-            raise NoVectorDatabaseError
-        try:
-            return self._tenant_database(connection, use_recorded_capabilities=True)
-        except SecretBoxUnavailableTenancyError:
-            raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
+        connection = None
+        if store.connection_id is not None:
+            connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
+        return database_of_store(self._config, store, connection)
 
     def _operator_database(self) -> ResolvedDatabase:
         return operator_database(self._config)

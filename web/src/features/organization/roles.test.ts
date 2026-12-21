@@ -135,20 +135,17 @@ describe("membershipChangeBlockedReason", () => {
     ).toBeUndefined()
   })
 
-  it("refuses a row that has no membership behind it yet", () => {
-    // An invitation is a roster row with no organization_member_id; the
-    // endpoints that change a membership have nothing to address.
+  it("refuses a row that has no membership behind it", () => {
     expect(
       membershipChangeBlockedReason({
         member: organizationMember({
           organization_member_id: null,
-          invitation_id: "pending",
           role: "member",
         }),
         context: organizationContext({ role: "owner" }),
         members: [owner],
       }),
-    ).toMatch(/pending invitation/)
+    ).toBe("This row has no membership to change.")
   })
 })
 
@@ -214,15 +211,6 @@ describe("restoreBlockedReason", () => {
         context: organizationContext({ role: "owner" }),
       }),
     ).toMatch(/inviting them again/)
-  })
-
-  it("refuses an invited membership, which its holder accepts", () => {
-    expect(
-      restoreBlockedReason({
-        member: organizationMember({ ...removed, status: "invited" }),
-        context: organizationContext({ role: "owner" }),
-      }),
-    ).toMatch(/theirs to answer/)
   })
 
   it("refuses a membership that has not ended", () => {

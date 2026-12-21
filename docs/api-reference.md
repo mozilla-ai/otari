@@ -206,7 +206,10 @@ carries neither.
   - Responses: `response.completed`.
 
 The amount is the one the gateway wrote to its own usage
-record, including any gateway-run tool charges, and `pricing_source` names the
+record, including any gateway-run tool charges. A Responses request's file
+search embeddings are billed as usage rows of their own, so they are not in it:
+[`GET /api/v1/usage/requests/{request_id}`](#cost-of-a-failed-or-interrupted-request) gives the
+request's total with them. `pricing_source` names the
 rate that priced the model: `organization` (an organization's override),
 `deployment` (a rate stored on this gateway), `defaults` (the bundled or
 accepted models.dev snapshot), or `reported` (the charge the provider stated,
@@ -775,8 +778,13 @@ for it works against Otari with its base URL changed. `include_raw` and
 - A call that names no tool runs on the workspace's
   [organization search key](tools.md#organization-search-keys) when it has a
   usable one; a named call runs on that tool with its own key. Either way the
-  tool decides the access check, the `rate_limits` rules, the timeout and the
-  usage row's model and provider.
+  tool decides the access check, the `rate_limits` rules and the timeout.
+- A search the organization key serves is reported as the tool `web_search` on
+  the key's provider: `web_search` is the response's `search_tool` and the
+  usage row's model, and the key's provider is the usage row's provider, also
+  when that provider fails the search. When Otari refuses a search after
+  picking a configured tool and writes a usage row for the refusal, that row
+  carries that tool's own name and provider.
 - Where there is no tool to pick (none configured, or several and no default),
   a call that names none still runs on the organization key, as the tool
   `web_search` on the key's provider, with a 30 second timeout.
@@ -939,9 +947,14 @@ instead.
 names no tool runs on the workspace's
 [organization fetch key](tools.md#organization-search-keys) when it has a usable
 one; a named call runs on that tool with its own key. Either way the tool decides
-the access check, the `rate_limits` rules, the timeout and the usage row's model
-and provider. The access check reads the key's `allowed_tools`, else its user's,
-for the tool's name or `*`, as a search does
+the access check, the `rate_limits` rules and the timeout. A fetch the
+organization key serves is reported as the tool `web_fetch` on the key's
+provider: `web_fetch` is the response's `fetch_tool` and the usage row's model,
+and the key's provider is the usage row's provider, also when that provider
+fails the fetch. When Otari refuses a fetch after picking the tool and writes a
+usage row for the refusal, that row carries the tool's own name and provider.
+The access check reads the key's `allowed_tools`, else its user's, for the
+tool's name or `*`, as a search does
 ([Model and search tool access](api-keys.md#model-and-search-tool-access)).
 
 **Which URLs.** The workspace's web-access policy applies in full: its switch, and

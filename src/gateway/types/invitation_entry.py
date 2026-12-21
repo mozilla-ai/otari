@@ -28,6 +28,8 @@ class ResendRefusal(StrEnum):
     """
 
     LIMIT_SPENT = "limit_spent"
+    # The caller reads the invitation as a manager of one of its workspaces, which grants no say over it.
+    ORGANIZATION_ADMINS_ONLY = "organization_admins_only"
     OWNER_ROLE = "owner_role"
     SSO_ENFORCED = "sso_enforced"
     TOO_SOON = "too_soon"

@@ -17,14 +17,8 @@ import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink } from "@/shared/helpers/appLocation"
 import { formatNumber } from "@/shared/helpers/format"
 
-// Every provider the deployment serves, one card each: its mark and name, how
-// many models it offers, and the operator's links to its terms. A card opens the
-// provider's own page.
-//
-// Rendered ahead of a session (`PublicProvidersPage`), where links are plain
-// anchors because there is no router and the page lives in component state.
-
 function modelCountLabel(count: number): string {
+  if (count === 0) return "No models visible"
   return `${formatNumber(count)} ${count === 1 ? "model" : "models"}`
 }
 
@@ -79,7 +73,7 @@ export function ProvidersView({
           <PageLoading label="Loading providers…" />
         )
       ) : rows.length === 0 ? (
-        <EmptyMessage>No provider serves models here yet.</EmptyMessage>
+        <EmptyMessage>No providers to show.</EmptyMessage>
       ) : (
         <ul
           aria-label="Providers"

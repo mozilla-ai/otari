@@ -429,6 +429,41 @@ describe("FormDialog", () => {
       expect(onOpenChange).toHaveBeenCalledWith(false)
     })
 
+    it("refuses Discard while the owner blocks closing, and allows it after", async () => {
+      // Work started from the body, not the submit, can still be in flight
+      // after the guard took the footer.
+      const onOpenChange = vi.fn()
+      const user = userEvent.setup()
+      const { rerender } = render(
+        <FormDialog {...base} isOpen isDirty onOpenChange={onOpenChange}>
+          {withField}
+        </FormDialog>,
+      )
+      await user.click(screen.getByRole("button", { name: "Close" }))
+      rerender(
+        <FormDialog
+          {...base}
+          isOpen
+          isDirty
+          isCloseBlocked
+          onOpenChange={onOpenChange}
+        >
+          {withField}
+        </FormDialog>,
+      )
+      const discard = screen.getByRole("button", { name: "Discard" })
+      expect(discard).toBeDisabled()
+      expect(onOpenChange).not.toHaveBeenCalled()
+
+      rerender(
+        <FormDialog {...base} isOpen isDirty onOpenChange={onOpenChange}>
+          {withField}
+        </FormDialog>,
+      )
+      await user.click(screen.getByRole("button", { name: "Discard" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
     it("does not submit the form it discards", async () => {
       // Discard sits where the submit sits, and React reuses that button. If
       // the footer swapped back before the press finished, the click that

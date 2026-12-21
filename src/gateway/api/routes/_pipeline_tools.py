@@ -178,6 +178,7 @@ from gateway.services.tools import (
     CombinedToolBackend,
     DeclaredCodeExecution,
     DeclaredWebTools,
+    FileSearchAdmission,
     McpConnectionService,
     McpSignInBackend,
     McpSignInNeeded,
@@ -499,6 +500,10 @@ async def prepare_gateway_tools(
     web_policy = _RequestWebPolicy(backends.ports.web_search_policy, ctx.workspace_id)
     unpriced_tool: PricedTool | None = None
     try:
+        file_search, tools = await FileSearchAdmission.admit(
+            declared.tools, api_key=ctx.api_key, source=backends.file_search, config=ctx.config
+        )
+        declared = replace(declared, tools=tools)
         web_candidates = await _admit_web_declarations(adapter, ctx, declared, web_policy)
         guardrails = await _facade_attr("_admit_guardrails", _admit_guardrails, _orig__admit_guardrails)(
             adapter, ctx, response, declared
@@ -535,9 +540,9 @@ async def prepare_gateway_tools(
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
         raise
-    except asyncio.CancelledError:
-        # A cancelled admission step leaves the session unusable, so it is rolled back before the
-        # release, as for a database failure.
+    except (asyncio.CancelledError, Exception):
+        # A cancelled admission step, or a fault no step expected, may leave the session unusable,
+        # so it is rolled back before the release, as for a database failure.
         await ctx.uow.abandon()
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
@@ -563,7 +568,7 @@ async def prepare_gateway_tools(
         )
     )
     shared = SharedToolUse(
-        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search),
         web_call_cap=web_call_cap,
     )
     shared.tally.spend_gate = ReservationToolGate(ctx)
@@ -598,6 +603,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
+            file_search=file_search,
             output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
@@ -1325,6 +1331,8 @@ async def _open_tool_backends(
     if tool_ctx.use_sandbox:
         sandbox = await stack.enter_async_context(tool_ctx.build_sandbox_backend())
         backends.append(sandbox)
+    if tool_ctx.file_search is not None:
+        backends.append(tool_ctx.file_search.backend(tally=tool_ctx.tally, trace=tool_ctx.trace))
     if mcp is not None:
         backends.append(mcp)
     signed_out = [

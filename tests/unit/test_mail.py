@@ -41,7 +41,6 @@ from gateway.services.mail import (
 )
 from gateway.services.mail.templates import FONT_FILES, MARK_PATH, _load
 from gateway.services.mail.transports import build_mime
-from gateway.services.tenancy.invitation_email import render_invitation_email
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.verification_email import render_verification_email
 
@@ -717,15 +716,6 @@ def test_every_body_template_is_a_run_of_card_rows() -> None:
 @pytest.mark.parametrize(
     "render",
     [
-        lambda root: render_invitation_email(
-            organization_name="Acme",
-            inviter_name="Ada",
-            inviter_email="ada@example.com",
-            role="member",
-            accept_link="https://otari.example.com/accept-invitation#token=t",
-            expiry_hours=168,
-            asset_root=root,
-        ),
         lambda root: render_verification_email(
             verify_link="https://otari.example.com/v", expiry_hours=24, asset_root=root
         ),
@@ -736,7 +726,7 @@ def test_every_body_template_is_a_run_of_card_rows() -> None:
             sign_in_link="https://otari.example.com/", has_password=True, provider=None, asset_root=root
         ),
     ],
-    ids=["invitation", "verify_email", "password_reset", "account_exists"],
+    ids=["verify_email", "password_reset", "account_exists"],
 )
 def test_every_message_loads_its_mark_and_fonts_from_the_asset_root(render: Callable[[str], MailMessage]) -> None:
     html = render("https://otari.example.com/ui").html

@@ -1524,10 +1524,9 @@ export interface paths {
         };
         /**
          * List Catalog Providers
-         * @description The provider instances offering a model this caller may use, with each one's policy links.
+         * @description List all hosted providers and any other providers with models visible to the caller.
          *
-         *     Read from the same grouped catalog as ``GET /catalog/models``, so a provider
-         *     is listed exactly when that listing shows one of its models.
+         *     Model counts include only models visible in ``GET /catalog/models`` and may be zero.
          */
         get: operations["catalog-list_catalog_providers"];
         put?: never;
@@ -1549,8 +1548,7 @@ export interface paths {
          * Get Catalog Provider
          * @description One provider instance and a page of the models it offers this caller, at the caller's rates.
          *
-         *     An instance offering the caller nothing answers 404, the same as one that
-         *     does not exist, so the route cannot be used to probe for a restricted provider.
+         *     A hosted provider with no visible models returns an empty list.
          */
         get: operations["catalog-get_catalog_provider"];
         put?: never;
@@ -4853,9 +4851,12 @@ export interface paths {
          * List Active Organization Member Invitations
          * @description List the unanswered invitations of the caller's active organization, oldest first.
          *
-         *     Organization owners and admins only. An invitation stays listed once its
-         *     deadline has passed, so an admin can see what lapsed and give it a fresh
-         *     link.
+         *     Organization owners and admins read every invitation. An owner or admin of
+         *     a workspace who does not manage the organization may read those to their
+         *     workspace by passing ``workspace_id``: each shows that workspace's placement
+         *     alone, and ``resend`` refuses them with ``organization_admins_only``. An
+         *     invitation stays listed once its deadline has passed, so an admin can see
+         *     what lapsed and give it a fresh link.
          *
          *     ``resend`` answers this caller rather than the organization: the owner-only
          *     rule reads the caller's role, so one answer does not serve two callers.
@@ -5020,9 +5021,8 @@ export interface paths {
          * Restore Active Organization Member
          * @description Restore a member an owner or admin removed. Organization owners and admins only.
          *
-         *     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-         *     and for a membership that anything other than a removal by an owner or admin ended. A
-         *     membership that has not ended is returned unchanged.
+         *     Refused with 409 for a membership that anything other than a removal by an owner or admin
+         *     ended. A membership that has not ended, and that the caller may manage, is returned unchanged.
          */
         post: operations["organizations-restore_active_organization_member"];
         delete?: never;
@@ -7230,8 +7230,8 @@ export interface paths {
          * Create Response
          * @description OpenAI-compatible Responses endpoint.
          *
-         *     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-         *     web_search.
+         *     Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+         *     over the vector stores the calling key reaches (``file_search`` or ``otari_file_search``).
          */
         post: operations["responses-create_response"];
         delete?: never;
@@ -8225,7 +8225,9 @@ export interface paths {
          *     unavailable, and so is a tool that runs on the deployment's account while
          *     the key's organization has no funds. Every other `tools[]` entry, including
          *     provider-native keywords not listed here, is forwarded to the upstream
-         *     provider untouched. Web search and web fetch also say whether their direct
+         *     provider untouched, except file search (`otari_file_search`, and OpenAI's
+         *     `file_search` naming the caller's vector stores), which the Responses API
+         *     runs here without listing it. Web search and web fetch also say whether their direct
          *     endpoints would run a call from this caller.
          */
         get: operations["tools-list_tools"];
@@ -8959,6 +8961,37 @@ export interface paths {
          *     The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/{vector_store_id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Vector Store
+         * @description Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
+         *
+         *     The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
+         *     and the query is embedded with the model the store is pinned to and billed as the key's own embeddings call,
+         *     under the same budgets and model rules. A key that reaches the store reads the text of every
+         *     file attached to it, whoever attached it, as long as the Files API still serves the file (a deleted or
+         *     expired file is not searched). Hybrid search runs
+         *     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
+         *     ``eq`` and ``in``, joined by ``and`` and ``or``, on the
+         *     attributes each file has now; other operators answer 400. Only chunks of completed files
+         *     are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
+         *     answer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.
+         */
+        post: operations["vector-stores-search_vector_store"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -10821,10 +10854,6 @@ export interface components {
          *     rewritten around a new contract, except that ``email`` is nullable here (a
          *     local operator identity has no sign-in address).
          *
-         *     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-         *     current invitation, which may have expired, so a caller can offer to
-         *     revoke or reissue it.
-         *
          *     ``is_sso_account`` records how the account came about, not whether the
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
@@ -10868,13 +10897,6 @@ export interface components {
             /** Full Name */
             full_name?: string | null;
             /**
-             * Invitation Expires At
-             * @description When the invitation in invitation_id expires, or expired. Null when there is none.
-             */
-            invitation_expires_at?: string | null;
-            /** Invitation Id */
-            invitation_id?: string | null;
-            /**
              * Is Sso Account
              * @description Whether an organization's own OIDC connection provisioned this member's account. Such an account is created with no sign-in address, so email is null until one is set.
              * @default false
@@ -10882,11 +10904,6 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
-            /**
-             * Pending Workspaces
-             * @description The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.
-             */
-            pending_workspaces?: components["schemas"]["MemberPendingWorkspacePublic"][];
             /** Role */
             role: string;
             /** Status */
@@ -12439,9 +12456,9 @@ export interface components {
          *
          *     ``email`` and ``full_name`` are nullable for opposite reasons. A local
          *     operator identity has no address, because first boot provisions it with a
-         *     name and nothing to sign in with but the master key; an invited member has
-         *     no name until they claim the identity and supply one. So a shell has to be
-         *     ready to draw either one alone.
+         *     name and nothing to sign in with but the master key; an account created
+         *     without a name has none until its holder or their sign-in provider supplies
+         *     one. So a shell has to be ready to draw either one alone.
          */
         CallerIdentityPublic: {
             /**
@@ -13057,7 +13074,7 @@ export interface components {
         };
         /**
          * CatalogProviderSummary
-         * @description One provider instance offering at least one model the caller may see.
+         * @description One provider instance and its count of models visible to the caller.
          */
         CatalogProviderSummary: {
             /**
@@ -13498,6 +13515,39 @@ export interface components {
          * @enum {string}
          */
         CodeExecutor: "auto" | "otari" | "provider";
+        /**
+         * ComparisonFilter
+         * @description OpenAI's comparison filter: one attribute ``key`` compared with ``value`` by ``type``.
+         */
+        ComparisonFilter: {
+            /**
+             * Key
+             * @description The file attribute to compare.
+             */
+            key: string;
+            /**
+             * Type
+             * @description Only eq and in are supported; the others are refused with 400.
+             * @default eq
+             * @enum {string}
+             */
+            type: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "nin";
+            /** Value */
+            value: string | boolean | number | (string | number)[];
+        };
+        /**
+         * CompoundFilter
+         * @description OpenAI's compound filter: ``filters`` joined by ``and`` or ``or``, each a comparison or another compound.
+         */
+        CompoundFilter: {
+            /** Filters */
+            filters: (components["schemas"]["ComparisonFilter"] | components["schemas"]["CompoundFilter"])[];
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "and" | "or";
+        };
         /**
          * ConfigField
          * @description One effective config value surfaced to the dashboard's config viewer.
@@ -15555,7 +15605,7 @@ export interface components {
             content_type: string;
             /**
              * Fetch Tool
-             * @description The configured fetch tool that served the request
+             * @description The configured fetch tool that served the request, or web_fetch when the workspace's organization fetch key served it
              */
             fetch_tool: string;
             /**
@@ -17334,6 +17384,28 @@ export interface components {
             refusal: components["schemas"]["ResendRefusal"] | null;
         };
         /**
+         * InvitationSenderPublic
+         * @description The account that last sent an invitation. It is named even after leaving the organization.
+         */
+        InvitationSenderPublic: {
+            /**
+             * Email
+             * @description The sender's address.
+             */
+            email: string | null;
+            /**
+             * Full Name
+             * @description The sender's name, where they gave one.
+             */
+            full_name: string | null;
+            /**
+             * User Id
+             * Format: uuid
+             * @description The sender's account.
+             */
+            user_id: string;
+        };
+        /**
          * InvitationState
          * @description The state an invitation is shown in, to the organization's own admin.
          *
@@ -18873,22 +18945,6 @@ export interface components {
             id: string;
             /** Max Budget */
             max_budget: number | null;
-        };
-        /**
-         * MemberPendingWorkspacePublic
-         * @description A workspace an invited member joins on accepting, and the role they get there.
-         *
-         *     Not a placement: the grant is parked on the invitation until it is accepted, so
-         *     there is no workspace membership yet to name.
-         */
-        MemberPendingWorkspacePublic: {
-            /** Role */
-            role: string;
-            /**
-             * Workspace Id
-             * Format: uuid
-             */
-            workspace_id: string;
         };
         /**
          * MemberWorkspacePlacementPublic
@@ -20808,6 +20864,8 @@ export interface components {
              * @description The invitation, for canceling or resending it.
              */
             id: string;
+            /** @description Who last sent the invitation, or null once their account no longer exists. */
+            invited_by: components["schemas"]["InvitationSenderPublic"] | null;
             /** @description Whether this caller may resend this invitation. */
             resend: components["schemas"]["InvitationResendPublic"];
             /**
@@ -20820,7 +20878,7 @@ export interface components {
             state: components["schemas"]["InvitationState"];
             /**
              * Workspaces
-             * @description The workspaces the invitation offers.
+             * @description The workspaces the invitation offers. A caller reading as a manager of one workspace sees that workspace's placement alone.
              */
             workspaces: components["schemas"]["InvitationWorkspacePublic"][];
         };
@@ -22566,6 +22624,23 @@ export interface components {
             providers: components["schemas"]["ProviderInfoSchema"][];
         };
         /**
+         * RankingOptions
+         * @description OpenAI's ranking options. Otari has no re-ranker, so every ``ranker`` means the database's own order.
+         */
+        RankingOptions: {
+            /**
+             * Ranker
+             * @default auto
+             * @enum {string}
+             */
+            ranker: "auto" | "none" | "default-2024-11-15";
+            /**
+             * Score Threshold
+             * @default 0
+             */
+            score_threshold: number;
+        };
+        /**
          * RateLimitRuleCreate
          * @description A rule to add. The same fields, limits and validation as a ``rate_limits`` entry in config.yml.
          * @example {
@@ -23044,14 +23119,17 @@ export interface components {
          *     A routed request writes a row per attempt and a vision-normalized one a row for
          *     the describe call, all sharing the ``Otari-Request-ID`` the caller was sent as
          *     their ``request_group_id``, so this is the request's whole bill rather than one
-         *     attempt's. ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
+         *     attempt's. A Responses request's file search embeddings write rows of their
+         *     own in the group too; their cost is added in, and their status is not read.
+         *     ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
          *     when no row was priced. ``tool_cost_usd`` is the part of it that is per-call
          *     tool charges, in the same format, for a completion (Chat Completions,
          *     Messages, Responses); it is null where ``cost_usd`` is, for any other kind
          *     of request, and where a priced row does not record it (written before the
          *     gateway did, or where looking up its tools' prices failed). ``status`` is
-         *     ``error`` if any row is an error, and ``incomplete`` for a stream the client
-         *     abandoned before the provider reported any usage.
+         *     ``error`` if any of the request's own rows is an error (a failed file search
+         *     embedding does not make a successful request read as one), and ``incomplete``
+         *     for a stream the client abandoned before the provider reported any usage.
          */
         RequestSettlement: {
             /** Completion Tokens */
@@ -23218,7 +23296,7 @@ export interface components {
          *     NOTE: Every member is the organization's own data, so a list of invitations may carry one.
          * @enum {string}
          */
-        ResendRefusal: "limit_spent" | "owner_role" | "sso_enforced" | "too_soon";
+        ResendRefusal: "limit_spent" | "organization_admins_only" | "owner_role" | "sso_enforced" | "too_soon";
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
             /**
@@ -24012,7 +24090,7 @@ export interface components {
             results: components["schemas"]["SearchResultItem"][];
             /**
              * Search Tool
-             * @description The configured search tool that served the request
+             * @description The configured search tool that served the request, or web_search when the workspace's organization search key served it
              */
             search_tool: string;
         };
@@ -27108,6 +27186,104 @@ export interface components {
              * @enum {string}
              */
             visibility: "private" | "workspace";
+        };
+        /** VectorStoreSearchContent */
+        VectorStoreSearchContent: {
+            /** Text */
+            text: string;
+            /**
+             * Type
+             * @default text
+             * @constant
+             */
+            type: "text";
+        };
+        /**
+         * VectorStoreSearchRequest
+         * @description OpenAI's vector store search request, with Otari's ``search_mode``.
+         */
+        VectorStoreSearchRequest: {
+            /**
+             * Filters
+             * @description A filter on the files' attributes, as they are now.
+             */
+            filters?: components["schemas"]["ComparisonFilter"] | components["schemas"]["CompoundFilter"] | null;
+            /**
+             * Max Num Results
+             * @default 10
+             */
+            max_num_results: number;
+            /**
+             * Query
+             * @description The text to search for, at most 8000 characters. A list may hold one string only.
+             */
+            query: string | string[];
+            ranking_options?: components["schemas"]["RankingOptions"] | null;
+            /**
+             * Rewrite Query
+             * @description Not supported: true is refused with 400.
+             * @default false
+             */
+            rewrite_query: boolean;
+            /**
+             * Search Mode
+             * @description Otari's own. auto runs hybrid search where the database supports it and no positive score_threshold is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the database cannot run it or a positive score_threshold is set.
+             * @default auto
+             * @enum {string}
+             */
+            search_mode: "auto" | "hybrid" | "vector";
+        };
+        /**
+         * VectorStoreSearchResult
+         * @description One matching chunk. A file with several matching chunks appears once per chunk.
+         */
+        VectorStoreSearchResult: {
+            /** Attributes */
+            attributes: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /** Content */
+            content: components["schemas"]["VectorStoreSearchContent"][];
+            /** File Id */
+            file_id: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Score
+             * @description Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.
+             */
+            score: number;
+        };
+        /** VectorStoreSearchResultsPage */
+        VectorStoreSearchResultsPage: {
+            /** Data */
+            data: components["schemas"]["VectorStoreSearchResult"][];
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Incomplete
+             * @description Otari's own: true when more chunks may match than are returned, because the search reached the 200 chunks it looks at before finding max_num_results, a file the filter still selects was ingested again while it ran (except in a store past the file limits, where the files are not named to the database), or checking the hits reached its one-second limit before max_num_results were found while the database could have had more.
+             * @default false
+             */
+            incomplete: boolean;
+            /** Next Page */
+            next_page?: string | null;
+            /**
+             * Object
+             * @default vector_store.search_results.page
+             * @constant
+             */
+            object: "vector_store.search_results.page";
+            /**
+             * Search Mode
+             * @description Otari's own: the search that ran, or null where none ran because the store had nothing to search.
+             */
+            search_mode: ("hybrid" | "vector") | null;
+            /** Search Query */
+            search_query: string[];
         };
         /**
          * VectorStoreUpdateRequest
@@ -30756,7 +30932,7 @@ export interface operations {
     "catalog-list_catalog_providers": {
         parameters: {
             query?: {
-                /** @description For a signed-in caller, only the providers a request billed to this workspace may call. */
+                /** @description For a signed-in caller, only count models a request billed to this workspace may call. */
                 workspace_id?: string | null;
                 /** @description Number of providers to skip. */
                 skip?: number;
@@ -36614,6 +36790,10 @@ export interface operations {
                 skip?: number;
                 /** @description Maximum number of records to return */
                 limit?: number;
+                /** @description Only the invitations whose invitee will be in this workspace once they join: those that offer it, and those that offer the organization's owner or admin role. */
+                workspace_id?: string | null;
+                /** @description Only the invitations to these addresses. Repeat the parameter for several. */
+                email?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -43667,6 +43847,90 @@ export interface operations {
             };
             /** @description The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did. */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-search_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreSearchResultsPage"];
+                };
+            };
+            /** @description An option or filter Otari does not serve, or a query it refuses. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, or the embeddings call was refused. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key reaches no such vector store. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The store is being deleted, its embedding model no longer resolves, or its collection or the query's vector cannot serve this search (dimension or keyword index). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The vector database is no longer configured or has changed, refused the request, could not be reached or has lost the collection; or the embedding model returned no vector. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The vector database part of the search ran past its deadline. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

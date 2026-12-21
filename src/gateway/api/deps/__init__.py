@@ -97,7 +97,6 @@ from gateway.api.deps.invitations import (
     get_invitations,
 )
 from gateway.api.deps.organizations import (
-    InvitationClaimSettingsDep,
     InvitationMailLimitDep,
     MembershipListenerDep,
     MembershipOrganizationServiceDep,
@@ -108,7 +107,6 @@ from gateway.api.deps.organizations import (
     WorkspaceServiceDep,
     build_invitation_cleanup,
     build_invitation_delivery,
-    get_invitation_claim_settings,
     get_invitation_mail_limit,
     get_membership_listener,
     get_membership_organization_service,
@@ -233,10 +231,13 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_service,
 )
 from gateway.api.deps.vector_stores import (
+    VectorStoreSearchDep,
     VectorStoreServiceDep,
+    build_file_search,
     build_vector_store_ingestion,
     created_vector_stores,
     get_vector_database_opener,
+    get_vector_store_search,
     get_vector_store_service,
     vector_database_secrets,
 )
@@ -1025,6 +1026,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreSearchDep",
     "VectorStoreServiceDep",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
@@ -1062,7 +1064,6 @@ __all__ = [
     "IdentityServiceDep",
     "InferenceServiceDep",
     "InvitationAcceptanceDep",
-    "InvitationClaimSettingsDep",
     "InvitationLinkDep",
     "InvitationMailLimitDep",
     "InvitationsDep",
@@ -1179,7 +1180,6 @@ __all__ = [
     "get_identity_provider_port",
     "get_identity_service",
     "get_invitation_acceptance",
-    "get_invitation_claim_settings",
     "get_invitation_link",
     "get_invitation_mail_limit",
     "get_invitations",
@@ -1217,6 +1217,8 @@ __all__ = [
     "get_usage_row_builder",
     "get_vector_database_opener",
     "build_vector_store_ingestion",
+    "build_file_search",
+    "get_vector_store_search",
     "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",

@@ -26,7 +26,7 @@ from gateway.exceptions.tools_exceptions import (
     WebSearchPolicyResolutionFailedError,
     WebSearchPolicyResolutionFailure,
 )
-from gateway.models.tools import ResolvedWebSearchConfig
+from gateway.models.tools import ResolvedWebSearchConfig, WebSearchCredential, WebToolCredentialSource
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, ToolUse
 from gateway.schemas.tools import FetchRequest, SearchRequest, SearchResponse
 from gateway.services.tools import (
@@ -48,6 +48,7 @@ class _Accounts:
     def __init__(self, *, refusal: str | None = None) -> None:
         self.refusal = refusal
         self.kinds: list[str] = []
+        self.checked: list[tuple[str, str]] = []
 
     def names_end_user(self, caller: DirectCaller) -> bool:
         return False
@@ -60,6 +61,7 @@ class _Accounts:
 
     async def tool_refusal(self, api_key: Any, *, kind: str, provider: str, tool: str) -> str | None:
         self.kinds.append(kind)
+        self.checked.append((provider, tool))
         return self.refusal
 
 
@@ -73,6 +75,7 @@ class _Ledger:
         self.admits = admits
         self.committed = True
         self.steps: list[Any] = []
+        self.held_on: list[str] = []
 
     async def workspace_of(self, api_key_id: str | None) -> uuid.UUID:
         return WORKSPACE
@@ -83,8 +86,9 @@ class _Ledger:
     async def unit_rate(self, call: DirectToolCall[Any], *, organization_id: uuid.UUID | None) -> DirectToolRate | None:
         return DirectToolRate(self.rate, "deployment") if self.rate is not None else None
 
-    async def hold(self, user_id: str, amount: Decimal, **_: Any) -> str:
+    async def hold(self, user_id: str, amount: Decimal, *, provider: str, **_: Any) -> str:
         self.steps.append(("hold", user_id, amount))
+        self.held_on.append(provider)
         return "hold"
 
     async def refund(self, hold: object) -> None:
@@ -114,12 +118,13 @@ class _Gates:
         self.failing_writer = failing_writer
         self.rows: list[DirectToolUsage] = []
         self.tracked: list[str] = []
+        self.admitted: list[tuple[str, str]] = []
 
     async def check_rate_limit(self, user_id: str) -> dict[str, str]:
         return dict(RATE_LIMIT)
 
-    async def admit_rules(self, **_: Any) -> None:
-        return None
+    async def admit_rules(self, *, provider: str, tool: str, **_: Any) -> None:
+        self.admitted.append((provider, tool))
 
     def track(self, *, model: str, **_: Any) -> None:
         self.tracked.append(model)
@@ -441,6 +446,84 @@ async def test_a_served_call_settles_its_hold_at_the_reported_cost() -> None:
     assert (row.status, row.cost, row.total_tokens, row.request_group_id) == ("success", Decimal("0.007"), 0, "r1")
     assert (row.workspace_id, row.model, row.provider, row.endpoint) == (WORKSPACE, "fake-search", "fake", "/v1/search")
     assert row.deployment_paid is True
+
+
+def _served_by_the_organizations_key() -> _Policies:
+    """A workspace whose organization brought a Tavily key, which serves its unnamed searches."""
+    key = WebSearchCredential(provider="tavily", source=WebToolCredentialSource.ORG, api_key="tvly-ours")
+    return _Policies(
+        ResolvedWebSearchConfig(
+            enabled=True,
+            max_results=None,
+            purpose_hint=None,
+            allowed_domains=None,
+            blocked_domains=None,
+            provider_options=None,
+            authorized_tools=None,
+            credential=key,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_search_the_organizations_key_serves_is_admitted_as_the_picked_tool_and_recorded_as_web_search() -> (
+    None
+):
+    accounts, ledger, gates = _Accounts(), _Ledger(), _Gates()
+
+    async def run() -> _Result:
+        return _Result(_RESPONSE, None)
+
+    await _search(
+        tool=None,
+        accounts=accounts,
+        ledger=ledger,
+        gates=gates,
+        policies=_served_by_the_organizations_key(),
+        run=run,
+        web_search_default_tool="fake-search",
+    )
+
+    assert accounts.checked == [("fake", "fake-search")]
+    assert gates.admitted == [("fake", "fake-search")]
+    assert ledger.held_on == ["fake"]
+    assert gates.tracked == ["web_search"]
+    (row,) = gates.rows
+    assert (row.status, row.model, row.provider, row.deployment_paid) == ("success", "web_search", "tavily", False)
+    # The organization's own account ran the search, so its funds are not asked for.
+    assert ("admit_funding",) not in ledger.steps
+
+
+@pytest.mark.asyncio
+async def test_a_refused_search_is_recorded_as_the_picked_tool_though_the_organizations_key_would_serve_it() -> None:
+    ledger, gates = _Ledger(rate=None), _Gates()
+
+    with pytest.raises(DirectToolCallError) as refused:
+        await _search(
+            tool=None,
+            ledger=ledger,
+            gates=gates,
+            policies=_served_by_the_organizations_key(),
+            web_search_default_tool="fake-search",
+            require_pricing=True,
+        )
+
+    assert refused.value.status_code == 402
+    assert gates.tracked == []
+    (row,) = gates.rows
+    assert (row.status_code, row.model, row.provider) == (402, "fake-search", "fake")
+
+
+@pytest.mark.asyncio
+async def test_a_named_search_is_recorded_as_its_tool_though_the_organization_has_a_key() -> None:
+    gates = _Gates()
+
+    outcome = await _search(gates=gates, policies=_served_by_the_organizations_key())
+
+    assert outcome.response.search_tool == "fake-search"
+    assert gates.tracked == ["fake-search"]
+    (row,) = gates.rows
+    assert (row.model, row.provider, row.deployment_paid) == ("fake-search", "fake", True)
 
 
 @pytest.mark.asyncio

@@ -141,9 +141,6 @@ HOLDS_NOTHING_ON_SQLITE = {
     "repositories/routing/subagent_decision_repository.py::SubagentDecisionRepository.get_for_caller": (
         "Reads one decision for its caller, which is the module that writes it."
     ),
-    "repositories/tenancy/invitation_repository.py::InvitationRepository.lock_live_pending_for_user": (
-        "Reads whether a live invitation exists and leaves the membership write to its caller."
-    ),
     "repositories/tenancy/organization_guardrail_definition_repository.py"
     "::OrganizationGuardrailDefinitionRepository.get_in_organization": (
         "Reads one definition for a caller that updates or deletes it."

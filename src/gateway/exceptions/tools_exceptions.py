@@ -620,6 +620,9 @@ __all__ = [
     "DirectSearchFailedError",
     "DirectToolCallError",
     "DirectToolFailedError",
+    "FileSearchDeclarationError",
+    "FileSearchStoreNotFoundError",
+    "FileSearchUnavailableError",
     "FundsCheckFailedError",
     "McpSessionsInterruptedError",
     "SandboxCredentialRefusedError",
@@ -656,3 +659,24 @@ class McpLogoInvalidError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__("The logo must be a PNG of at most 512 KB, and the tile auto, always or never")
+
+
+class FileSearchDeclarationError(TenancyValidationError):
+    """A request's file search declaration is malformed or asks for something the tool does not serve."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"Invalid file search tool: {detail}")
+
+
+class FileSearchUnavailableError(TenancyValidationError):
+    """A request declared file search where it cannot run: on a surface that does not serve it, or with no key."""
+
+
+class FileSearchStoreNotFoundError(TenancyNotFoundError):
+    """A declared vector store is not in the calling key's workspace: unknown, or another workspace's.
+
+    One answer for both, so the refusal says nothing about stores the caller cannot see.
+    """
+
+    def __init__(self, store_id: str) -> None:
+        super().__init__(f"Vector store {store_id!r} not found")

@@ -9,6 +9,11 @@ from contextlib import aclosing
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from openai.types.responses import (
+    ResponseFileSearchCallCompletedEvent,
+    ResponseFileSearchCallInProgressEvent,
+    ResponseFileSearchCallSearchingEvent,
+)
 from openai.types.responses.response_output_item_added_event import ResponseOutputItemAddedEvent
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
@@ -685,20 +690,31 @@ class _ResponsesToolLoopStrategy:
             acc["next_output_index"] += 1
             acc["shown_items"][output_index] = item
             acc["rewritten"] = True
-            for event_cls, event_type in (
-                (ResponseOutputItemAddedEvent, "response.output_item.added"),
-                (ResponseOutputItemDoneEvent, "response.output_item.done"),
-            ):
-                sequence = acc["next_sequence"]
-                acc["next_sequence"] = sequence + 1
+            events.append(
+                ResponseOutputItemAddedEvent(
+                    type="response.output_item.added",
+                    item=_as_started(item),
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
+            for event_cls, event_type in _progress_events(item):
                 events.append(
                     event_cls(
-                        type=event_type,  # type: ignore[arg-type]
-                        item=item,
+                        type=event_type,
+                        item_id=item.id,
                         output_index=output_index,
-                        sequence_number=sequence,
+                        sequence_number=_take_sequence(acc),
                     )
                 )
+            events.append(
+                ResponseOutputItemDoneEvent(
+                    type="response.output_item.done",
+                    item=item,
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
         return events
 
     async def advance_stream_transcript(
@@ -731,6 +747,35 @@ class _ResponsesToolLoopStrategy:
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
         return
         yield  # pragma: no cover - makes this a no-event async iterator
+
+
+def _take_sequence(acc: dict[str, Any]) -> int:
+    sequence: int = acc["next_sequence"]
+    acc["next_sequence"] = sequence + 1
+    return sequence
+
+
+# The events a native item's own type announces between its added and done events, as OpenAI streams them.
+_FILE_SEARCH_PROGRESS: tuple[tuple[Any, str], ...] = (
+    (ResponseFileSearchCallInProgressEvent, "response.file_search_call.in_progress"),
+    (ResponseFileSearchCallSearchingEvent, "response.file_search_call.searching"),
+)
+
+
+def _as_started(item: Any) -> Any:
+    """``item`` as ``output_item.added`` carries it: a file search still in progress, with no results yet."""
+    if getattr(item, "type", None) != "file_search_call":
+        return item
+    return item.model_copy(update={"status": "in_progress", "results": None})
+
+
+def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:
+    """The progress events ``item`` is streamed with: a file search's, ending in completed where it completed."""
+    if getattr(item, "type", None) != "file_search_call":
+        return ()
+    if getattr(item, "status", None) != "completed":
+        return _FILE_SEARCH_PROGRESS
+    return (*_FILE_SEARCH_PROGRESS, (ResponseFileSearchCallCompletedEvent, "response.file_search_call.completed"))
 
 
 _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()

@@ -25,6 +25,12 @@ PLAYGROUND_USAGE_ENDPOINT = "/v1/playground/chat/completions"
 
 DECISIONS_ENDPOINT = "/v1/decisions"
 
+# The endpoint label on the embedding the file search tool makes for the request it
+# serves. The row joins that request's group and carries its cost, but it is a side
+# call: whether the request has settled is for the request's own rows to say.
+FILE_SEARCH_EMBEDDING_ENDPOINT = "/v1/embeddings/file_search"
+SIDE_CALL_ENDPOINTS = (FILE_SEARCH_EMBEDDING_ENDPOINT,)
+
 
 class UsageLog(Base):
     __tablename__ = "usage_logs"

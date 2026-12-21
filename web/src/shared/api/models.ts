@@ -135,11 +135,8 @@ function catalogPageQuery({ skip, limit }: CatalogPage, workspaceId: string) {
 }
 
 /**
- * A page of the providers this deployment serves, each with how many models it
- * offers. Readable by any session, and by a visitor where the catalog is
- * public. `workspaceId` narrows to what a request billed to that workspace may
- * call; empty is the caller's whole reach. Keyed under CATALOG so a hosted
- * provider or pricing write refreshes it.
+ * All hosted providers plus other providers with visible models.
+ * `workspaceId` limits the models counted for each provider.
  */
 export function useCatalogProviders(
   page: CatalogPage,

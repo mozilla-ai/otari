@@ -221,12 +221,6 @@ describe("personRows", () => {
       expect(
         rows.map((row) => [row.name, row.workspaceRole, row.isOutsideView]),
       ).toEqual([["Ada", undefined, false]])
-      expect(
-        personRows([{ ...ada, status: "invited" }], {
-          ...EMPTY,
-          workspaceId: MOBILE,
-        }),
-      ).toEqual([])
     },
   )
 
@@ -302,33 +296,9 @@ describe("personRows", () => {
     })
   })
 
-  it("counts an invitation to one of the caller's workspaces as inside their view", () => {
-    const invited = (name: string, workspaceId: string) =>
-      member(name, {
-        status: "invited",
-        workspaces: [],
-        pending_workspaces: [{ workspace_id: workspaceId, role: "member" }],
-      })
-    const rows = personRows([invited("li", PLATFORM), invited("mo", MOBILE)], {
-      ...EMPTY,
-      managedWorkspaceIds: new Set([PLATFORM]),
-    })
-    expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
-      ["Li", false],
-      ["Mo", true],
-    ])
-  })
-
-  it("keeps active and invited people, invitations last, and drops the rest", () => {
+  it("keeps active people and drops the rest", () => {
     const rows = personRows(
       [
-        member("ana", {
-          status: "invited",
-          organization_member_id: null,
-          invitation_id: "inv-ana",
-          user_id: null,
-          attribution_user_id: null,
-        }),
         member("gone", { status: "suspended" }),
         member("wei"),
         member("zainab"),
@@ -338,11 +308,7 @@ describe("personRows", () => {
         spendRows: [spendRow("zainab", 24.42), spendRow("wei", 13.16)],
       },
     )
-    expect(rows.map((row) => [row.id, row.isInvited])).toEqual([
-      ["om-zainab", false],
-      ["om-wei", false],
-      ["inv-ana", true],
-    ])
+    expect(rows.map((row) => row.id)).toEqual(["om-zainab", "om-wei"])
   })
 })
 
@@ -405,25 +371,5 @@ describe("rosterLimits", () => {
     expect(rosterLimits(blocked)).toEqual([
       { workspaceId: PLATFORM, team: "Platform", amount: 0 },
     ])
-  })
-})
-
-describe("an invitation's expiry", () => {
-  const invited = member("li", {
-    status: "invited",
-    workspaces: [],
-    invitation_id: "inv-li",
-    invitation_expires_at: "2026-11-18T00:00:00Z",
-    pending_workspaces: [{ workspace_id: PLATFORM, role: "member" }],
-  })
-
-  it("is judged when the roster was read, not by the month's clock", () => {
-    // The page opened before the invitation lapsed; the roster was read after.
-    const [row] = personRows([invited], {
-      ...EMPTY,
-      rosterReadAt: Date.parse("2026-11-18T06:00:00Z"),
-    })
-    expect(row.isInvitationExpired).toBe(true)
-    expect(personRows([invited], EMPTY)[0].isInvitationExpired).toBe(false)
   })
 })

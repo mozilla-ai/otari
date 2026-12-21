@@ -452,6 +452,24 @@ class ToolSettings(BaseModel):
             "model can recover from. When unset: 10."
         ),
     )
+    file_search_call_timeout: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=60.0,
+        gt=0,
+        le=600,
+        description=(
+            "How many seconds one file search tool call may take over all the vector stores it "
+            "searches. When it runs out, the model gets what the stores already searched found."
+        ),
+    )
+    file_search_max_calls: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=10,
+        ge=1,
+        description=(
+            "How many file search tool calls one request may make, counted apart from "
+            "web_search_max_calls. Once reached, later rounds no longer offer the tool, and a call "
+            "past it gets a tool error the model can recover from."
+        ),
+    )
 
     _search_tool_baseline: dict[str, dict[str, Any]] | None = PrivateAttr(default=None)
     _fetch_tool_baseline: dict[str, dict[str, Any]] | None = PrivateAttr(default=None)

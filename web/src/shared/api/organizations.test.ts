@@ -14,6 +14,7 @@ import {
   untilNextResend,
   useDeploymentOperator,
   useOrganizationContext,
+  useOrganizationInvitationsTo,
   useSwitchOrganization,
 } from "@/shared/api/organizations"
 import { ORGANIZATION_CONTEXT, workspaceMeta } from "@/shared/api/queryKeys"
@@ -310,5 +311,47 @@ describe("when the invited list is read again", () => {
   it("reads again once shortly after a deadline already past", () => {
     const past = new Date(Date.now() - 60_000).toISOString()
     expect(untilNextResend(page([row(past)]) as never)).toBe(5_000)
+  })
+})
+
+describe("useOrganizationInvitationsTo", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it("reads again once a refused resend becomes available", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    let reads = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      reads += 1
+      return Response.json({
+        data: [
+          {
+            email: "lee@example.com",
+            resend: {
+              refusal: "too_soon",
+              available_at: new Date(Date.now() + 1_000).toISOString(),
+            },
+          },
+        ],
+        count: 1,
+      })
+    })
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children)
+    renderHook(() => useOrganizationInvitationsTo(["lee@example.com"]), {
+      wrapper,
+    })
+    await waitFor(() => expect(reads).toBe(1))
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    await waitFor(() => expect(reads).toBe(2))
   })
 })
