@@ -89,6 +89,14 @@ them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
 
+## Investigate a fallback or error
+
+Open **Traces**, select a session, and look under **Where the gateway stepped in**. One request can include several attempts. A recovered failure means another attempt answered. You do not need to resend that request.
+
+Select a request to compare the first choice with the provider that answered. A grouped price can show both the cost per request and the total. If any requests are unpriced, the known costs cover only part of the group.
+
+Use **Copy for your agent** to copy the error and suggested next step. Review the text before sharing it. It can include the provider’s message and a link to the trace.
+
 ## Find one request
 
 To find one request, open `/requests?request=<id>` with the `Otari-Request-ID`
