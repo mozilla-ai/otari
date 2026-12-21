@@ -200,7 +200,7 @@ async def test_stores_are_merged_by_rank_and_cut_to_the_declared_count() -> None
 
 
 @pytest.mark.asyncio
-async def test_a_chunk_found_in_two_stores_is_shown_once_with_its_better_score() -> None:
+async def test_a_chunk_found_in_two_stores_is_shown_once_as_first_found() -> None:
     shared_low = FileSearchHit(file_id="f1", filename="f1.txt", score=0.2, text="same", chunk_index=3)
     shared_high = FileSearchHit(file_id="f1", filename="f1.txt", score=0.7, text="same", chunk_index=3)
     other_chunk = FileSearchHit(file_id="f1", filename="f1.txt", score=0.1, text="next", chunk_index=4)
@@ -212,7 +212,7 @@ async def test_a_chunk_found_in_two_stores_is_shown_once_with_its_better_score()
     last = backend.take_last_call()
     assert last is not None
     assert [(hit.file_id, hit.chunk_index, hit.score) for hit in last.hits] == [
-        ("f1", 3, 0.7),
+        ("f1", 3, 0.2),
         ("f1", 4, 0.1),
         ("b2", 0, 0.5),
     ]

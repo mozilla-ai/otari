@@ -252,19 +252,16 @@ class FileSearchBackend:
 def _merged(per_store: list[list[FileSearchHit]], limit: int) -> list[FileSearchHit]:
     """Each store's hits taken in turn, best first, up to ``limit``.
 
-    A chunk found in several stores is kept once, at its first place, with its better score. Chunking is
-    chosen per attachment, so the same file's chunk of the same index is the same passage only with the same text.
+    A chunk found in several stores is kept once, as first found. Chunking is chosen per attachment,
+    so the same file's chunk of the same index is the same passage only with the same text.
     """
     merged: list[FileSearchHit] = []
-    places: dict[tuple[str, int | None, str], int] = {}
+    seen: set[tuple[str, int | None, str]] = set()
     for hit in (hit for rank in itertools.zip_longest(*per_store) for hit in rank if hit is not None):
         key = (hit.file_id, hit.chunk_index, hit.text)
-        place = places.get(key)
-        if place is None:
-            places[key] = len(merged)
+        if key not in seen:
+            seen.add(key)
             merged.append(hit)
-        elif hit.score > merged[place].score:
-            merged[place] = hit
     return merged[:limit]
 
 
