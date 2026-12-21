@@ -390,6 +390,11 @@ class VectorStoreRemovals:
         connection = await repos.connections.in_workspace(claimed.connection_id, claimed.workspace_id)
         if connection is None:
             raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
+        # Moved by an instance that keeps no copy, the earlier version during a rolling upgrade.
+        if claimed.api_base is not None and (
+            without_secrets(connection.api_base) != claimed.api_base or connection.provider != claimed.provider
+        ):
+            raise _GiveUp(RemovalGivenUp.DATABASE_CHANGED)
         try:
             return tenant_database(connection, use_recorded_capabilities=True), None
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):

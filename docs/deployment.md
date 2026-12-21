@@ -205,10 +205,11 @@ a copy of the table.
 
 ### Upgrading to retried vector store removals
 
-Stop every instance of the older version before the first new one starts. An
-older instance still serving writes removal records with no address, and moves
-a connection without keeping its old address for the removals waiting on it,
-so a new worker could carry them out at the wrong database.
+Rolling upgrades stay supported. While instances of both versions run, a
+connection moved or deleted through an older instance does not keep its old
+address, so the removals waiting on it are given up and listed with the
+forgotten stores rather than carried out. Avoid moving or deleting vector
+database connections until the rollout is complete.
 
 Before this version a delete that could not reach the vector database answered
 502 and left the store or file marked as being deleted. Such a store or file

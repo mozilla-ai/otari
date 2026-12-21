@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, select, update
+from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -1106,3 +1106,66 @@ def test_an_account_erased_while_a_removal_is_being_given_up_leaves_no_creator_o
     (record,) = _given_up(test_db)
     test_db.refresh(record)
     assert record.created_by is None
+
+
+def test_a_removal_an_older_instance_writes_is_carried_out_at_its_connection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    connection_id = test_db.execute(
+        select(VectorDatabaseConnection.id).where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+    ).scalar_one()
+    # The columns the earlier version writes, and nothing else.
+    test_db.execute(
+        text(
+            "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, connection_id, "
+            "collection_names, generations) VALUES (:id, :workspace, :store, :connection, :names, '[]')"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "workspace": uuid.UUID(workspace_id),
+            "store": store_id,
+            "connection": connection_id,
+            "names": f'["otari_{store_id}_v1"]',
+        },
+    )
+    test_db.commit()
+    assert f"otari_{store_id}_v1" in fake_db.state.collections
+
+    assert run_removals(client, fake_db) == 1
+    assert f"otari_{store_id}_v1" not in fake_db.state.collections
+    assert _leftovers(test_db) == []
+    assert _given_up(test_db) == []
+
+
+def test_a_connection_an_older_instance_moved_gives_up_the_removals_made_for_its_old_address(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # The earlier version moves a connection without keeping its old address for the removals waiting on it.
+    test_db.execute(
+        update(VectorDatabaseConnection)
+        .where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+        .values(api_base="https://8.8.8.8:6333")
+    )
+    test_db.commit()
+    opened = len(fake_db.state.opened)
+
+    run_removals(client, fake_db)
+    assert fake_db.state.opened[opened:] == []
+    assert [(record.vector_store_id, record.reason, record.api_base) for record in _given_up(test_db)] == [
+        (store_id, "database_changed", "https://1.1.1.1:6333")
+    ]
