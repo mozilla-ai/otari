@@ -122,6 +122,7 @@ from google.oauth2 import id_token
 AUDIENCE = "https://otari.example.com"
 TOKEN_FILE = "/var/run/otari/identity-token"
 REFRESH_SECONDS = 30 * 60
+RETRY_SECONDS = 5 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -139,16 +140,22 @@ def write_token() -> None:
 
 def refresh_forever() -> None:
     stop = threading.Event()
-    while not stop.wait(REFRESH_SECONDS):
+    delay = REFRESH_SECONDS
+    while not stop.wait(delay):
         try:
             write_token()
+            delay = REFRESH_SECONDS
         except Exception:
-            logger.exception("refreshing the identity token failed; retrying")
+            logger.exception("refreshing the identity token failed")
+            delay = RETRY_SECONDS
 
 
 write_token()  # before the workload starts
-threading.Thread(target=refresh_forever, daemon=True).start()
+refresh_forever()  # on the main thread, so a standalone refresher stays up
 ```
+
+To run the refresher inside the workload's process instead, replace the last line
+with `threading.Thread(target=refresh_forever, daemon=True).start()`.
 
 On GKE, a projected service account token volume can write the file instead,
 with its own refresh. The cluster's OIDC issuer signs that token rather than
