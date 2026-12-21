@@ -352,6 +352,10 @@ def test_cli_migrate_check_foreign_database_fails_without_claiming_a_wait(monkey
     [
         (["--check", "--timeout", "-1"], "--timeout"),
         (["--check", "--interval", "0"], "--interval"),
+        # Click reads both of these as floats, and neither bound rejects them.
+        (["--check", "--timeout", "nan"], "--timeout"),
+        (["--check", "--timeout", "inf"], "--timeout"),
+        (["--check", "--interval", "nan"], "--interval"),
     ],
 )
 def test_cli_migrate_check_rejects_invalid_timing_flags(

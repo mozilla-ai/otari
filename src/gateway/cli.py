@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import re
 import shutil
@@ -252,10 +253,11 @@ def migrate(
                 raise click.UsageError(f"--{name} only applies with --check")
 
     if check:
-        if timeout < 0:
-            raise click.BadParameter("must be >= 0", param_hint="'--timeout'")
-        if interval <= 0:
-            raise click.BadParameter("must be > 0", param_hint="'--interval'")
+        # Click parses "nan" and "inf" as floats; neither survives the bounds below.
+        if not math.isfinite(timeout) or timeout < 0:
+            raise click.BadParameter("must be a finite number >= 0", param_hint="'--timeout'")
+        if not math.isfinite(interval) or interval <= 0:
+            raise click.BadParameter("must be a finite number > 0", param_hint="'--interval'")
 
         from alembic.util import CommandError
 

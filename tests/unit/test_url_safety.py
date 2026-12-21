@@ -348,6 +348,9 @@ async def test_provider_api_base_on_keeps_allow_all(monkeypatch: pytest.MonkeyPa
         ("https://svc:token@example.com:bad/mcp", "https://svc:***@example.com:bad/mcp"),
         # Nothing to mask is returned untouched, not rebuilt.
         ("https://example.com/mcp", "https://example.com/mcp"),
+        # urlsplit refuses an unbalanced "[", which leaves no way to tell where
+        # the password is, so the whole URL goes rather than being echoed.
+        ("postgresql://user:pa[ss@db/otari", "<redacted>"),
     ],
 )
 def test_redact_url_secrets_masks_credentials_without_raising(raw: str, expected: str) -> None:

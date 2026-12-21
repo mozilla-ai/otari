@@ -82,7 +82,10 @@ def redact_url_secrets(value: str) -> str:
     try:
         parts = urlsplit(value)
     except ValueError:
-        return value
+        # urlsplit refuses e.g. an unbalanced "[" anywhere in the netloc, so a URL
+        # it cannot split may still hold a password. Returning it whole would print
+        # that password wherever this is echoed.
+        return "<redacted>"
 
     netloc = parts.netloc
     if parts.username is not None or parts.password is not None:
