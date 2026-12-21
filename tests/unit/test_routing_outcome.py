@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from any_llm import LLMProvider
@@ -13,6 +14,7 @@ from gateway.models.usage import UsageLog
 from gateway.schemas.usage_and_telemetry import RoutingPlanRecord, read_routing_plan
 from gateway.services.log_writer import _llm_call
 from gateway.services.pricing import routing_outcome
+from gateway.services.pricing_service import RequestPrices
 from gateway.services.routing import CompiledPlan, PlanRanking
 from gateway.services.traces import RequestTrace
 from gateway.types.attempt import Attempt
@@ -165,6 +167,33 @@ def test_a_ranked_plan_is_written_with_its_first_choice_reasons_and_rates() -> N
         ("deepseek:deepseek-v3", "behind_pin"),
     ]
     assert record.attempts[0].rates is not None and record.attempts[0].rates.output_per_million == 1.68
+
+
+def test_late_rates_fill_only_missing_prices_using_each_attempts_payer() -> None:
+    first = Attempt(1, "deepseek", LLMProvider.DEEPSEEK, "deepseek-v3", deployment_paid=True)
+    served = Attempt(2, "fireworks", LLMProvider.FIREWORKS, "deepseek-v3")
+    plan = CompiledPlan(
+        policy_name="catalog",
+        attempts=[first, served],
+        ranking=PlanRanking(
+            first_choice=first.selector,
+            same_model=True,
+            rates={first.selector: None, served.selector: OfferingRates(Decimal("0.56"), Decimal("1.68"))},
+        ),
+    )
+    prices = Mock(spec=RequestPrices)
+    prices.known_rates.return_value = {
+        first.selector: OfferingRates(Decimal("0.28"), Decimal("0.42")),
+        served.selector: OfferingRates(Decimal("9"), Decimal("10")),
+    }
+
+    record = read_routing_plan(_routing_plan_record(plan, served, prices))
+
+    prices.known_rates.assert_called_once_with([("deepseek", "deepseek-v3", True), ("fireworks", "deepseek-v3", False)])
+    assert record is not None and record.first_choice_rates is not None
+    assert record.first_choice_rates.input_per_million == 0.28
+    assert record.attempts[0].rates == record.first_choice_rates
+    assert record.attempts[1].rates is not None and record.attempts[1].rates.input_per_million == 0.56
 
 
 def test_a_row_its_first_choice_served_carries_no_plan() -> None:
