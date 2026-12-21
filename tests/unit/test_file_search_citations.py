@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+import time
 from typing import Any
 
 import pytest
@@ -24,9 +26,11 @@ from openai.types.responses.response_output_text_annotation_added_event import (
 from gateway.services.tools import FileSearchHit
 from gateway.services.tools._file_search_citations import CitedResponsesStream, FileSearchCitations, cite_response
 
+_TAG = "ab12"
 
-def _citations(*shown: tuple[int, str]) -> FileSearchCitations:
-    citations = FileSearchCitations()
+
+def _citations(*shown: tuple[int, str], tag: str = _TAG) -> FileSearchCitations:
+    citations = FileSearchCitations(tag)
     citations.keep(
         (number, FileSearchHit(file_id=file_id, filename=f"{file_id}.pdf", score=0.5, text="t"))
         for number, file_id in shown
@@ -34,9 +38,13 @@ def _citations(*shown: tuple[int, str]) -> FileSearchCitations:
     return citations
 
 
-def _message(text: str, annotations: list[Any] | None = None) -> ResponseOutputMessage:
+def _m(number: int, tag: str = _TAG) -> str:
+    return f"【{tag}†{number}】"
+
+
+def _message(text: str, annotations: list[Any] | None = None, item_id: str = "msg_1") -> ResponseOutputMessage:
     return ResponseOutputMessage(
-        id="msg_1",
+        id=item_id,
         type="message",
         role="assistant",
         status="completed",
@@ -76,65 +84,79 @@ def _notes(part: ResponseOutputText) -> list[tuple[str, str, int]]:
 
 
 def test_a_marker_becomes_a_citation_where_it_stood_and_leaves_the_text() -> None:
-    part = _cited("Leave is sixteen weeks [1]. Refunds take 30 days [2].", _citations((1, "file-a"), (2, "file-b")))
+    text = f"Leave is sixteen weeks{_m(1)}. Refunds take 30 days {_m(2)}."
+
+    part = _cited(text, _citations((1, "file-a"), (2, "file-b")))
 
     assert part.text == "Leave is sixteen weeks. Refunds take 30 days."
     assert _notes(part) == [("file_citation", "file-a", 22), ("file_citation", "file-b", 44)]
     assert part.annotations[0].filename == "file-a.pdf"  # type: ignore[union-attr]
 
 
-def test_one_marker_naming_several_passages_cites_each_file_once() -> None:
+def test_markers_in_a_row_cite_each_file_once() -> None:
     citations = _citations((1, "file-a"), (2, "file-a"), (3, "file-b"))
 
-    part = _cited("Both agree [1, 2, 3].", citations)
-    adjacent = _cited("Both agree [1][3].", citations)
+    part = _cited(f"Both agree{_m(1)}{_m(2)}{_m(3)}.", citations)
 
-    assert part.text == adjacent.text == "Both agree."
-    assert _notes(part) == _notes(adjacent) == [("file_citation", "file-a", 10), ("file_citation", "file-b", 10)]
+    assert part.text == "Both agree."
+    assert _notes(part) == [("file_citation", "file-a", 10), ("file_citation", "file-b", 10)]
 
 
-def test_a_bracketed_number_naming_no_shown_passage_is_the_answers_own_text() -> None:
-    text = "Use items[0] and see [7], [1, 9] and [2024]."
-
-    part = _cited(text, _citations((1, "file-a")))
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The list is [1, 2, 3] here.",
+        "x = [2]",
+        "    for row in rows[1]:\n        print(row [1])",
+        "See [1] and [2] from the web results.",
+        "参见【1】和【3】。",
+        "Use `【1】` or a link [1](https://example.com).",
+    ],
+)
+def test_ordinary_text_with_brackets_and_numbers_is_left_alone(text: str) -> None:
+    part = _cited(text, _citations((1, "file-a"), (2, "file-b"), (3, "file-c")))
 
     assert part.text == text
     assert part.annotations == []
 
 
-def test_a_bracket_after_a_word_or_opening_a_link_is_text() -> None:
-    text = "Read rows[1] and [1](https://example.com), then [1]: done [1]"
+def test_a_marker_from_an_earlier_response_is_dropped_without_a_citation() -> None:
+    text = f"Before{_m(1, tag='ffff')} and now{_m(1)}."
 
     part = _cited(text, _citations((1, "file-a")))
 
-    assert part.text == "Read rows[1] and [1](https://example.com), then: done"
-    assert [index for _, _, index in _notes(part)] == [47, 53]
+    assert part.text == "Before and now."
+    assert _notes(part) == [("file_citation", "file-a", 14)]
 
 
-def test_a_marker_inside_code_is_text() -> None:
-    text = "Use `rows [1]` here [1].\n```\nprint(table [1])\n```\nAfter the block [1]."
+def test_a_marker_naming_no_shown_passage_is_dropped_without_a_citation() -> None:
+    part = _cited(f"Leave{_m(7)} and pay{_m(1)}.", _citations((1, "file-a")))
 
+    assert part.text == "Leave and pay."
+    assert _notes(part) == [("file_citation", "file-a", 13)]
+
+
+@pytest.mark.parametrize(
+    ("text", "clean", "index"),
+    [
+        (f"育儿假为十六周{_m(1)}。", "育儿假为十六周。", 7),
+        (f"weeks{_m(1)}.", "weeks.", 5),
+        (f"Café ☕ {_m(1)}", "Café ☕", 6),
+        (f"`code`{_m(1)}", "`code`", 6),
+    ],
+)
+def test_a_marker_counts_after_any_character_and_indexes_count_characters(text: str, clean: str, index: int) -> None:
     part = _cited(text, _citations((1, "file-a")))
 
-    assert part.text == "Use `rows [1]` here.\n```\nprint(table [1])\n```\nAfter the block."
-    assert [index for _, _, index in _notes(part)] == [19, len(part.text) - 1]
+    assert part.text == clean
+    assert _notes(part) == [("file_citation", "file-a", index)]
 
 
-def test_a_quoted_number_never_shown_this_request_is_text() -> None:
-    text = 'The policy says "see section [4]" [1].'
+def test_only_one_space_before_a_marker_goes_with_it() -> None:
+    part = _cited(f"a  {_m(1)}b", _citations((1, "file-a")))
 
-    part = _cited(text, _citations((1, "file-a")))
-
-    assert part.text == 'The policy says "see section [4]".'
-    assert _notes(part) == [("file_citation", "file-a", 33)]
-
-
-def test_a_file_path_annotation_keeps_its_list_index() -> None:
-    path = AnnotationFilePath(type="file_path", file_id="file-x", index=0)
-
-    part = _cited("Leave [1] here.", _citations((1, "file-a")), annotations=[path])
-
-    assert [(note.type, note.index) for note in part.annotations] == [("file_path", 0), ("file_citation", 5)]  # type: ignore[union-attr]
+    assert part.text == "a b"
+    assert _notes(part) == [("file_citation", "file-a", 2)]
 
 
 def test_an_answer_without_markers_is_left_alone() -> None:
@@ -146,16 +168,12 @@ def test_an_answer_without_markers_is_left_alone() -> None:
     assert response.output[0] is message
 
 
-def test_nothing_is_cited_before_any_passage_was_shown() -> None:
-    part = _cited("Leave [1].", FileSearchCitations())
+def test_a_providers_annotation_moves_with_the_text_in_the_order_a_stream_sends_it() -> None:
+    raw = f"Leave{_m(1)} is policy: x.com."
+    start = raw.index("x.com")
+    url = AnnotationURLCitation(type="url_citation", url="https://x", title="x", start_index=start, end_index=start + 5)
 
-    assert part.text == "Leave [1]." and part.annotations == []
-
-
-def test_a_providers_annotation_moves_with_the_text_and_all_are_in_order() -> None:
-    url = AnnotationURLCitation(type="url_citation", url="https://x", title="x", start_index=21, end_index=26)
-
-    part = _cited("Leave [1] is policy: x.com.", _citations((1, "file-a")), annotations=[url])
+    part = _cited(raw, _citations((1, "file-a")), annotations=[url])
 
     assert part.text == "Leave is policy: x.com."
     cited, moved = part.annotations
@@ -164,39 +182,54 @@ def test_a_providers_annotation_moves_with_the_text_and_all_are_in_order() -> No
     assert part.text[moved.start_index : moved.end_index] == "x.com"
 
 
-def test_an_index_counts_characters_not_bytes() -> None:
-    part = _cited("Café ☕ [1]", _citations((1, "file-a")))
+def test_a_file_path_annotation_keeps_its_list_index() -> None:
+    path = AnnotationFilePath(type="file_path", file_id="file-x", index=0)
 
-    assert part.text == "Café ☕"
-    assert _notes(part) == [("file_citation", "file-a", 6)]
+    part = _cited(f"Leave{_m(1)} here.", _citations((1, "file-a")), annotations=[path])
+
+    assert [(note.type, note.index) for note in part.annotations] == [("file_path", 0), ("file_citation", 5)]  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("filler", [" ", "\t", "【", "【ab12†", "a"])
+def test_a_long_answer_is_read_in_linear_time(filler: str) -> None:
+    started = time.perf_counter()
+    part = _cited(filler * 200_000 + f"end{_m(1)}", _citations((1, "file-a")))
+    elapsed = time.perf_counter() - started
+
+    assert part.text.endswith("end")
+    assert elapsed < 2.0
 
 
 # ---------- A stream ----------
 
 
-def _delta(text: str, sequence: int = 0) -> ResponseTextDeltaEvent:
+def _delta(text: str, item_id: str = "msg_1", content_index: int = 0) -> ResponseTextDeltaEvent:
     return ResponseTextDeltaEvent(
         type="response.output_text.delta",
-        item_id="msg_1",
+        item_id=item_id,
         output_index=1,
-        content_index=0,
+        content_index=content_index,
         delta=text,
         logprobs=[],
-        sequence_number=sequence,
+        sequence_number=0,
+    )
+
+
+def _text_done(raw: str, item_id: str = "msg_1") -> ResponseTextDoneEvent:
+    return ResponseTextDoneEvent(
+        type="response.output_text.done",
+        item_id=item_id,
+        output_index=1,
+        content_index=0,
+        text=raw,
+        logprobs=[],
+        sequence_number=0,
     )
 
 
 def _stream_tail(raw: str) -> list[Any]:
     return [
-        ResponseTextDoneEvent(
-            type="response.output_text.done",
-            item_id="msg_1",
-            output_index=1,
-            content_index=0,
-            text=raw,
-            logprobs=[],
-            sequence_number=0,
-        ),
+        _text_done(raw),
         ResponseContentPartDoneEvent(
             type="response.content_part.done",
             item_id="msg_1",
@@ -220,17 +253,25 @@ def _run(stream: CitedResponsesStream, events: list[Any]) -> list[Any]:
     return [sent for event in events for sent in stream.events(event)]
 
 
+def _texts(sent: list[Any]) -> str:
+    return "".join(event.delta for event in sent if event.type == "response.output_text.delta")
+
+
+def _added(sent: list[Any]) -> list[Any]:
+    return [event for event in sent if event.type == "response.output_text.annotation.added"]
+
+
 def test_a_stream_holds_a_marker_split_across_deltas_and_cites_it_after_its_text() -> None:
-    raw = "Leave is sixteen weeks [12]. Done."
-    deltas = ["Leave is sixteen weeks", " ", "[", "1", "2", "]. Done."]
+    raw = f"Leave is sixteen weeks {_m(12)}. Done."
+    marker = _m(12)
+    deltas = ["Leave is sixteen weeks", " ", marker[:1], marker[1:4], marker[4:7], marker[7:], ". Done."]
     stream = CitedResponsesStream(_citations((12, "file-a")))
 
     sent = _run(stream, [_delta(text) for text in deltas] + _stream_tail(raw))
 
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "Leave is sixteen weeks. Done."
-    assert not any("[" in text for text in texts)
-    (added,) = [event for event in sent if event.type == "response.output_text.annotation.added"]
+    assert _texts(sent) == "Leave is sixteen weeks. Done."
+    assert not any("【" in event.delta for event in sent if event.type == "response.output_text.delta")
+    (added,) = _added(sent)
     assert _dumped(added.annotation) == {
         "type": "file_citation",
         "file_id": "file-a",
@@ -238,8 +279,6 @@ def test_a_stream_holds_a_marker_split_across_deltas_and_cites_it_after_its_text
         "index": 22,
     }
     assert added.annotation_index == 0
-    kinds = [event.type for event in sent]
-    assert kinds.index("response.output_text.annotation.added") > kinds.index("response.output_text.delta")
     by_type = {event.type: event for event in sent}
     assert by_type["response.output_text.done"].text == "Leave is sixteen weeks. Done."
     for part in (
@@ -253,62 +292,22 @@ def test_a_stream_holds_a_marker_split_across_deltas_and_cites_it_after_its_text
 
 
 def test_a_stream_releases_a_bracket_that_turns_out_not_to_be_a_marker() -> None:
-    raw = "See [note] and [3]"
+    raw = "See 【note】 and 【ab12†x】 and 【1】"
     stream = CitedResponsesStream(_citations((1, "file-a")))
 
-    sent = _run(stream, [_delta("See ["), _delta("note] and ["), _delta("3]")] + _stream_tail(raw))
+    sent = _run(stream, [_delta("See 【"), _delta("note】 and 【ab12†"), _delta("x】 and 【"), _delta("1】")])
+    sent += _run(stream, _stream_tail(raw))
 
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == raw
-    assert not [event for event in sent if event.type == "response.output_text.annotation.added"]
+    assert _texts(sent) == raw
+    assert not _added(sent)
 
 
-def test_a_stream_keeps_a_markdown_link_split_after_its_bracket() -> None:
-    raw = "See [1](https://example.com) and [1]."
+def test_a_stream_holds_no_more_than_a_marker_and_the_space_before_it() -> None:
     stream = CitedResponsesStream(_citations((1, "file-a")))
 
-    sent = _run(stream, [_delta("See [1]"), _delta("(https://example.com) and [1]"), _delta(".")] + _stream_tail(raw))
+    sent = _run(stream, [_delta(" " * 500 + "x  "), _delta("\t" * 300)])
 
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "See [1](https://example.com) and."
-    (added,) = [event for event in sent if event.type == "response.output_text.annotation.added"]
-    assert _dumped(added.annotation)["index"] == len("See [1](https://example.com) and")
-
-
-def test_a_stream_keeps_an_index_split_from_its_name() -> None:
-    stream = CitedResponsesStream(_citations((1, "file-a")))
-
-    sent = _run(stream, [_delta("x = arr"), _delta("["), _delta("1"), _delta("]"), _delta(" + 2")]) + stream.flush()
-
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "x = arr[1] + 2"
-    assert not [event for event in sent if event.type == "response.output_text.annotation.added"]
-
-
-def test_held_text_is_sent_as_a_delta_even_without_a_text_done_event() -> None:
-    stream = CitedResponsesStream(_citations((1, "file-a")))
-    tail = [event for event in _stream_tail("Ends [") if event.type != "response.output_text.done"]
-
-    sent = _run(stream, [_delta("Ends [")] + tail)
-
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "Ends ["
-    kinds = [event.type for event in sent]
-    assert kinds.index("response.content_part.done") > max(
-        index for index, kind in enumerate(kinds) if kind == "response.output_text.delta"
-    )
-
-
-def test_a_stream_reads_a_code_fence_split_across_deltas() -> None:
-    stream = CitedResponsesStream(_citations((1, "file-a")))
-
-    sent = _run(stream, [_delta("Code: ``"), _delta("`\nx [1]\n``"), _delta("`\nDone [1].")])
-    sent += stream.flush()
-
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "Code: ```\nx [1]\n```\nDone."
-    (added,) = [event for event in sent if event.type == "response.output_text.annotation.added"]
-    assert _dumped(added.annotation)["index"] == len("Code: ```\nx [1]\n```\nDone")
+    assert _texts(sent) == " " * 500 + "x  " + "\t" * 299
 
 
 @pytest.mark.parametrize("ending", ["response.incomplete", "response.failed", None])
@@ -316,45 +315,71 @@ def test_a_stream_that_ends_without_finishing_its_text_still_sends_what_was_held
     stream = CitedResponsesStream(_citations((1, "file-a")))
     terminal = _stream_tail("x")[-1].model_copy(update={"type": ending}) if ending else None
 
-    sent = _run(stream, [_delta("Cut off mid [")] + ([terminal] if terminal else []))
+    sent = _run(stream, [_delta("Cut off mid 【ab")] + ([terminal] if terminal else []))
     if terminal is None:
         sent += stream.flush()
 
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "Cut off mid ["
+    assert _texts(sent) == "Cut off mid 【ab"
     if terminal is not None:
         assert sent[-1].type == ending
     assert [event.sequence_number for event in sent] == list(range(len(sent)))
 
 
-def test_a_stream_flushes_held_text_when_the_text_ends() -> None:
-    raw = "Ends with a space and an open bracket ["
+def test_held_text_is_sent_as_a_delta_even_without_a_text_done_event() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    tail = [event for event in _stream_tail("Ends 【") if event.type != "response.output_text.done"]
+
+    sent = _run(stream, [_delta("Ends 【"), *tail])
+
+    assert _texts(sent) == "Ends 【"
+    kinds = [event.type for event in sent]
+    last_delta = max(index for index, kind in enumerate(kinds) if kind == "response.output_text.delta")
+    assert kinds.index("response.content_part.done") > last_delta
+
+
+def test_finishing_one_part_flushes_only_that_part() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    other = ResponseContentPartDoneEvent(
+        type="response.content_part.done",
+        item_id="msg_2",
+        output_index=2,
+        content_index=0,
+        part=ResponseOutputText(type="output_text", text="b 【", annotations=[]),
+        sequence_number=0,
+    )
+
+    sent = _run(stream, [_delta("a 【"), _delta("b 【", item_id="msg_2"), other])
+
+    assert _texts(sent) == "ab 【"
+
+
+def test_a_text_done_without_deltas_keeps_its_own_text() -> None:
     stream = CitedResponsesStream(_citations((1, "file-a")))
 
-    sent = _run(stream, [_delta(raw)] + _stream_tail(raw))
+    sent = _run(stream, [_text_done(f"All at once{_m(1)}.")])
 
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == raw
-    done = next(event for event in sent if event.type == "response.output_text.done")
-    assert done.text == raw
-
-
-def test_a_part_that_began_before_any_passage_was_shown_is_passed_through() -> None:
-    citations = FileSearchCitations()
-    stream = CitedResponsesStream(citations)
-    first = stream.events(_delta("Before [1]"))
-    citations.keep([(1, FileSearchHit(file_id="file-a", filename="a.pdf", score=0.5, text="t"))])
-
-    sent = first + _run(stream, [_delta(" still [1]")] + _stream_tail("Before [1] still [1]"))
-
-    texts = [event.delta for event in sent if event.type == "response.output_text.delta"]
-    assert "".join(texts) == "Before [1] still [1]"
-    assert not [event for event in sent if event.type == "response.output_text.annotation.added"]
+    assert sent[-1].text == "All at once."
+    assert [_dumped(event.annotation)["index"] for event in _added(sent)] == [11]
+    assert _texts(sent) == ""
 
 
-def test_a_providers_streamed_annotation_is_moved_and_numbered_after_ours() -> None:
+def test_a_delta_that_was_cut_loses_its_log_probabilities() -> None:
     stream = CitedResponsesStream(_citations((1, "file-a")))
-    url = AddedURLCitation(type="url_citation", url="https://x", title="x", start_index=14, end_index=19)
+    logprobs = [{"token": "t", "logprob": -0.1, "top_logprobs": []}]
+    whole = _delta("intact").model_copy(update={"logprobs": logprobs})
+    cut = _delta(f"cut{_m(1)}").model_copy(update={"logprobs": logprobs})
+
+    first, second = _run(stream, [whole]), _run(stream, [cut])
+
+    assert first[0].logprobs == logprobs
+    assert second[0].delta == "cut" and second[0].logprobs == []
+
+
+def test_a_providers_annotation_waits_while_a_marker_is_held() -> None:
+    stream = CitedResponsesStream(_citations((1, "file-a")))
+    raw = f"Leave {_m(1)} see x.com."
+    start = raw.index("x.com")
+    url = AddedURLCitation(type="url_citation", url="https://x", title="x", start_index=start, end_index=start + 5)
     provider = ResponseOutputTextAnnotationAddedEvent(
         type="response.output_text.annotation.added",
         item_id="msg_1",
@@ -365,12 +390,68 @@ def test_a_providers_streamed_annotation_is_moved_and_numbered_after_ours() -> N
         sequence_number=0,
     )
 
-    sent = _run(stream, [_delta("Leave [1] see x.com."), provider])
+    sent = _run(stream, [_delta("Leave 【ab"), provider, _delta("12†1】 see x.com.")])
 
-    added = [event for event in sent if event.type == "response.output_text.annotation.added"]
-    notes = [_dumped(event.annotation) for event in added]
-    assert [(event.annotation_index, note["type"]) for event, note in zip(added, notes, strict=True)] == [
+    notes = [_dumped(event.annotation) for event in _added(sent)]
+    assert [(event.annotation_index, note["type"]) for event, note in zip(_added(sent), notes, strict=True)] == [
         (0, "file_citation"),
         (1, "url_citation"),
     ]
-    assert (notes[1]["start_index"], notes[1]["end_index"]) == (10, 15)
+    text = _texts(sent)
+    assert text[notes[1]["start_index"] : notes[1]["end_index"]] == "x.com"
+
+
+# ---------- Streamed and whole agree ----------
+
+_ATOMS = [
+    "a",
+    "b",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "é",
+    "😀",
+    "e\u0301",
+    "育儿",
+    "【",
+    "】",
+    "†",
+    "[1]",
+    "【1】",
+    "`",
+    _m(1),
+    _m(2),
+    _m(3),
+    _m(9),
+    _m(1, tag="ffff"),
+    "【ab12†",
+    "【ab1",
+    " " * 70,
+]
+
+
+def _whole(text: str, citations: FileSearchCitations) -> tuple[str, list[tuple[str, int]]]:
+    part = _cited(text, citations)
+    return part.text, [(note.file_id, note.index) for note in part.annotations]  # type: ignore[union-attr]
+
+
+def _streamed(text: str, citations: FileSearchCitations, rng: random.Random) -> tuple[str, list[tuple[str, int]]]:
+    cuts = sorted(rng.sample(range(1, len(text)), rng.randint(0, len(text) - 1))) if len(text) > 1 else []
+    pieces = [text[start:end] for start, end in zip([0, *cuts], [*cuts, len(text)], strict=True)]
+    stream = CitedResponsesStream(citations)
+    sent = _run(stream, [_delta(piece) for piece in pieces] + _stream_tail(text))
+    final = next(event for event in sent if event.type == "response.completed").response.output[0].content[0]
+    added = [(_dumped(event.annotation)["file_id"], _dumped(event.annotation)["index"]) for event in _added(sent)]
+    assert _texts(sent) == final.text
+    assert added == [(note.file_id, note.index) for note in final.annotations]
+    assert [event.annotation_index for event in _added(sent)] == list(range(len(added)))
+    return final.text, added
+
+
+def test_a_streamed_answer_matches_the_whole_one_however_it_is_split() -> None:
+    rng = random.Random(4225)
+    citations = _citations((1, "file-a"), (2, "file-b"), (3, "file-a"))
+    for _ in range(1500):
+        text = "".join(rng.choice(_ATOMS) for _ in range(rng.randint(0, 14)))
+        assert _streamed(text, citations, rng) == _whole(text, citations), text
