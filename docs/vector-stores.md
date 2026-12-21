@@ -411,9 +411,10 @@ Deleting a file through the Files API, or deleting the account that uploaded
 it, removes it from every store it is attached to, as if each had been removed
 by hand (see [Deleting](#deleting)). A file that expires is removed the same
 way when the Files API's sweep takes it, within `files_sweep_interval_sec` (an
-hour by default). Until then it stays in its stores and search still returns
-it; with the sweep turned off (`0`), expired files stay in their stores until
-removed by hand.
+hour by default). Search stops returning it as soon as it expires, but it stays
+attached, and its chunks stay in the vector database, until the sweep takes
+it; with the sweep turned off (`0`), expired files stay attached until removed
+by hand.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -480,11 +481,11 @@ The workers that do this are the ingestion workers below, so a process with
 `vector_store_ingestion_enabled` off never runs a removal. With it off in every
 process, removals wait in the gateway's database until one is turned on. A
 worker with no file to ingest works through due removals without pause. One
-busy ingesting looks for them between files, about once a minute, and spends
-at most 10 seconds on them (20 calls, each of up to 50 files of one store),
-apart from the 10 seconds it spends on kept chunks. So with the default 2
-workers a process deletes at least the files of 2 stores a minute however busy
-it is, and up to 2,000 files a minute when they share stores.
+busy ingesting looks for them between files, at most once a minute, so a long
+file holds them back until it is done. Each look spends about 10 seconds on
+them (up to 20 calls, each of up to 50 files of one store), apart from the 10
+seconds it spends on kept chunks; the budget is checked between calls, so one
+slow call can run past it.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up

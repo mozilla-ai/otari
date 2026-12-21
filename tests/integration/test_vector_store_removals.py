@@ -941,3 +941,124 @@ def test_deleting_a_workspace_does_not_wait_on_another_workspace_s_stores(
         engine.dispose()
     assert finished_in_time
     assert answered == [200]
+
+
+def test_a_claim_another_worker_retired_never_reaches_any_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _one_pass_store_removal(client, master_key_header, api_key_header, workspace_id, test_db, fake_db)
+    original = _removals_module.VectorStoreRemovals._database
+
+    async def retired_then_repointed(self: Any, repos: Any, claimed: Any) -> Any:
+        # Another worker finished the record, and the connection then moved with nothing waiting on it.
+        test_db.execute(delete(VectorStoreLeftover).where(VectorStoreLeftover.id == claimed.id))
+        test_db.execute(
+            update(VectorDatabaseConnection)
+            .where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+            .values(api_base="https://8.8.8.8:6333")
+        )
+        test_db.commit()
+        return await original(self, repos, claimed)
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_database", retired_then_repointed)
+    opened = len(fake_db.state.opened)
+    run_removals(client, fake_db)
+    assert fake_db.state.opened[opened:] == []
+    assert _given_up(test_db) == []
+
+
+def test_a_record_another_worker_holds_is_not_given_up_by_a_failure_beside_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    held, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    failing, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    for store_id in (held, failing):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    now = datetime.now(UTC)
+    # Old and failing, and claimed by another worker that is still deleting it.
+    test_db.execute(
+        update(VectorStoreLeftover)
+        .where(VectorStoreLeftover.vector_store_id == held)
+        .values(removed_at=now - GIVE_UP_AFTER - timedelta(hours=1), failures=1, run_after=now + timedelta(minutes=2))
+    )
+    test_db.commit()
+    fake_db.state.unreachable = True
+
+    assert run_removals(client, fake_db) == 1
+    assert [row.vector_store_id for row in _leftovers(test_db) if row.vector_store_id == held] == [held]
+    assert _given_up(test_db) == []
+
+
+def test_a_creator_erased_while_a_removal_runs_is_not_written_back_when_it_is_given_up(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    test_db.execute(update(VectorStoreLeftover).values(created_by="ada", removed_at=datetime.now(UTC) - GIVE_UP_AFTER))
+    test_db.commit()
+
+    async def erased_meanwhile(self: Any, database: Any, claims: Any) -> str:
+        test_db.execute(update(VectorStoreLeftover).values(created_by=None))
+        test_db.commit()
+        return "network"
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", erased_meanwhile)
+    run_removals(client, fake_db, later=timedelta(minutes=1))
+    (record,) = _given_up(test_db)
+    assert record.created_by is None
+
+
+def test_a_failure_on_a_connection_s_old_address_does_not_hold_back_removals_at_its_new_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    failing, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    healthy, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    for store_id in (failing, healthy):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # Made after the connection moved, while a worker was still deleting at the old address.
+    test_db.execute(
+        update(VectorStoreLeftover)
+        .where(VectorStoreLeftover.vector_store_id == healthy)
+        .values(api_base="https://8.8.8.8:6333", run_after=datetime.now(UTC) + timedelta(seconds=30))
+    )
+    test_db.execute(
+        update(VectorStoreLeftover)
+        .where(VectorStoreLeftover.vector_store_id == failing)
+        .values(run_after=datetime.now(UTC) - timedelta(minutes=5))
+    )
+    test_db.commit()
+
+    async def old_address_down(self: Any, database: Any, claims: Any) -> str:
+        return "network"
+
+    monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", old_address_down)
+    run_removals(client, fake_db)
+    (other,) = [row for row in _leftovers(test_db) if row.vector_store_id == healthy]
+    assert other.failures == 0
+    assert other.run_after.replace(tzinfo=other.run_after.tzinfo or UTC) < datetime.now(UTC) + timedelta(minutes=1)

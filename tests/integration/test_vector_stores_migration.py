@@ -420,6 +420,15 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 ),
                 {"id": uuid.uuid4(), "workspace": workspace_id, "connection": connection_id},
             )
+            # Left before the connection last changed: where its data is, the connection no longer says.
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                    "generations, connection_id, removed_at) VALUES (:id, :workspace, 'vs_moved', "
+                    "'[\"otari_vs_moved_v1\"]', '[]', :connection, '2000-01-01T00:00:00+00:00')"
+                ),
+                {"id": uuid.uuid4(), "workspace": workspace_id, "connection": connection_id},
+            )
             for store_id in ("vs_shared", "vs_mine", "vs_gone"):
                 connection.execute(
                     text(
@@ -442,6 +451,22 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 text("SELECT provider, api_base FROM vector_store_leftovers WHERE vector_store_id = 'vs_tenant'")
             ).one()
         assert tuple(tenant) == ("qdrant", "https://1.1.1.1:6333/base")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT 1 FROM vector_store_leftovers WHERE vector_store_id = 'vs_moved'")
+                ).first()
+                is None
+            )
+            moved = connection.execute(
+                text(
+                    "SELECT provider, api_base, reason, forgotten_by, collection_names FROM forgotten_vector_stores "
+                    "WHERE vector_store_id = 'vs_moved'"
+                )
+            ).one()
+        assert tuple(moved[:4]) == ("unknown", None, "database_changed", "otari")
+        assert "otari_vs_moved_v1" in str(moved[4])
+        rows = [row for row in rows if row[0] != "vs_moved"]
         rows = [row for row in rows if row[0] != "vs_tenant"]
         assert {row[0]: tuple(row[1:]) for row in rows} == {
             "vs_shared": ("workspace", "ada", "vs_shared", 0, False, "qdrant"),

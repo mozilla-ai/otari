@@ -15,16 +15,38 @@ from gateway.repositories.base_repository import BaseRepository
 @dataclass(frozen=True)
 class Finished:
     kept_database_id: uuid.UUID | None
+    created_by: str | None
 
 
-def _on(
-    connection_id: uuid.UUID | None, operator_database: str | None, kept_database_id: uuid.UUID | None
-) -> ColumnElement[bool]:
-    if kept_database_id is not None:
-        return VectorStoreLeftover.kept_database_id == kept_database_id
-    if connection_id is not None:
-        return and_(VectorStoreLeftover.connection_id == connection_id, VectorStoreLeftover.kept_database_id.is_(None))
-    return and_(VectorStoreLeftover.connection_id.is_(None), VectorStoreLeftover.operator_database == operator_database)
+@dataclass(frozen=True)
+class Held:
+    attempts: int
+    kept_database_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class RemovalDatabase:
+    """Where a removal's chunks are: its kept copy, its connection at the address recorded, or the deployment's."""
+
+    connection_id: uuid.UUID | None
+    operator_database: str | None
+    kept_database_id: uuid.UUID | None
+    api_base: str | None
+
+
+def _on(database: RemovalDatabase) -> ColumnElement[bool]:
+    if database.kept_database_id is not None:
+        return VectorStoreLeftover.kept_database_id == database.kept_database_id
+    if database.connection_id is not None:
+        # A connection moved since keeps its records' copy; records made after the move name the new address.
+        return and_(
+            VectorStoreLeftover.connection_id == database.connection_id,
+            VectorStoreLeftover.kept_database_id.is_(None),
+            VectorStoreLeftover.api_base.is_not_distinct_from(database.api_base),
+        )
+    return and_(
+        VectorStoreLeftover.connection_id.is_(None), VectorStoreLeftover.operator_database == database.operator_database
+    )
 
 
 class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, Never]):
@@ -109,68 +131,51 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         await self.db.refresh(row)
         return True
 
+    async def overdue_on(
+        self, database: RemovalDatabase, *, now: datetime, removed_before: datetime, excluding: Collection[uuid.UUID]
+    ) -> Sequence[VectorStoreLeftover]:
+        """The records on that database removed before ``removed_before`` that have failed or been held back and
+        are due, so no worker holds a claim on them; none another transaction holds."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreLeftover).where(false()))
+        result = await self.db.execute(
+            select(VectorStoreLeftover)
+            .where(
+                _on(database),
+                VectorStoreLeftover.id.not_in(list(excluding)),
+                VectorStoreLeftover.removed_at <= removed_before,
+                VectorStoreLeftover.failures > 0,
+                VectorStoreLeftover.run_after <= now,
+            )
+            .order_by(VectorStoreLeftover.id)
+            .with_for_update(skip_locked=True)
+        )
+        return result.scalars().all()
+
     async def hold_back(
-        self,
-        *,
-        connection_id: uuid.UUID | None,
-        operator_database: str | None,
-        kept_database_id: uuid.UUID | None,
-        excluding: Collection[uuid.UUID],
-        until: datetime,
-        failures: int,
+        self, database: RemovalDatabase, *, excluding: Collection[uuid.UUID], until: datetime, failures: int
     ) -> None:
         """Push every other record on that database to ``until`` at the earliest, sharing ``failures``; one another
         transaction holds is left as it is rather than waited for."""
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStoreLeftover).where(false()))
         free = (
             select(VectorStoreLeftover.id)
             .where(
-                _on(connection_id, operator_database, kept_database_id),
+                _on(database),
                 VectorStoreLeftover.id.not_in(list(excluding)),
                 VectorStoreLeftover.run_after < until,
             )
             .order_by(VectorStoreLeftover.id)
             .with_for_update(skip_locked=True)
         )
-        ids = list((await self.db.execute(free)).scalars().all())
-        if not ids:
-            return
         await self.db.execute(
             update(VectorStoreLeftover)
-            .where(VectorStoreLeftover.id.in_(ids))
+            .where(VectorStoreLeftover.id.in_(free.scalar_subquery()))
             .values(
                 run_after=until,
                 failures=case((VectorStoreLeftover.failures < failures, failures), else_=VectorStoreLeftover.failures),
             )
             .execution_options(synchronize_session=False)
         )
-
-    async def overdue_on(
-        self,
-        *,
-        connection_id: uuid.UUID | None,
-        operator_database: str | None,
-        kept_database_id: uuid.UUID | None,
-        removed_before: datetime,
-        excluding: Collection[uuid.UUID],
-    ) -> Sequence[VectorStoreLeftover]:
-        """The records on that database removed before ``removed_before`` that have failed or been held back, but
-        none another transaction holds."""
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStoreLeftover).where(false()))
-        result = await self.db.execute(
-            select(VectorStoreLeftover)
-            .where(
-                _on(connection_id, operator_database, kept_database_id),
-                VectorStoreLeftover.id.not_in(list(excluding)),
-                VectorStoreLeftover.removed_at <= removed_before,
-                VectorStoreLeftover.failures > 0,
-            )
-            .order_by(VectorStoreLeftover.id)
-            .with_for_update(skip_locked=True)
-        )
-        return result.scalars().all()
 
     async def settle(self, leftover_id: uuid.UUID, attempt: int, values: dict[str, Any]) -> bool:
         result = await self.db.execute(
@@ -182,28 +187,30 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         return getattr(result, "rowcount", 0) == 1
 
     async def finish(self, leftover_id: uuid.UUID, attempt: int) -> Finished | None:
-        """None if another claim took the record since; otherwise the kept copy it named as it went."""
+        """None if another claim took the record since; otherwise the kept copy and creator it had as it went,
+        which an account erasure may have cleared since the claim."""
         result = await self.db.execute(
             delete(VectorStoreLeftover)
             .where(VectorStoreLeftover.id == leftover_id, VectorStoreLeftover.attempts == attempt)
-            .returning(VectorStoreLeftover.kept_database_id)
+            .returning(VectorStoreLeftover.kept_database_id, VectorStoreLeftover.created_by)
         )
         row = result.first()
-        return None if row is None else Finished(row[0])
+        return None if row is None else Finished(row[0], row[1])
 
-    async def kept_database_of(self, leftover_id: uuid.UUID) -> uuid.UUID | None:
-        """The kept copy the record names, held FOR SHARE to the end of the transaction: a connection delete or
-        move, which locks the records to point them at a copy, either commits first and is seen, or waits, so the
-        connection read next in this transaction is still the one the record was written for. SQLite has no row
-        locks, so there a write that matches no row takes the engine's one write lock first."""
+    async def held(self, leftover_id: uuid.UUID) -> Held | None:
+        """The record's claim count and kept copy, held FOR SHARE to the end of the transaction: a connection
+        delete or move, which locks the records to point them at a copy, either commits first and is seen, or
+        waits, so the connection read next in this transaction is still the one the record was written for. SQLite
+        has no row locks, so there a write that matches no row takes the engine's one write lock first."""
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreLeftover).where(false()))
         result = await self.db.execute(
-            select(VectorStoreLeftover.kept_database_id)
+            select(VectorStoreLeftover.attempts, VectorStoreLeftover.kept_database_id)
             .where(VectorStoreLeftover.id == leftover_id)
             .with_for_update(read=True)
         )
-        return result.scalar_one_or_none()
+        row = result.first()
+        return None if row is None else Held(row[0], row[1])
 
     async def keep_database(self, connection: VectorDatabaseConnection) -> None:
         """Copy what reaching the connection's database takes onto a kept record for the removals still waiting
@@ -212,26 +219,21 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         The records are locked in id order, as a worker records its claims, and the copy is written only once
         some record names it.
         """
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStoreLeftover).where(false()))
         waiting = (
             select(VectorStoreLeftover.id)
             .where(VectorStoreLeftover.connection_id == connection.id, VectorStoreLeftover.kept_database_id.is_(None))
             .order_by(VectorStoreLeftover.id)
             .with_for_update()
         )
-        ids = list((await self.db.execute(waiting)).scalars().all())
-        if not ids:
-            return
         kept_id = uuid.uuid4()
         named = await self.db.execute(
             update(VectorStoreLeftover)
-            .where(VectorStoreLeftover.id.in_(ids))
+            .where(VectorStoreLeftover.id.in_(waiting.scalar_subquery()))
             .values(kept_database_id=kept_id)
             .returning(VectorStoreLeftover.id)
             .execution_options(synchronize_session=False)
         )
-        if not named.all():
+        if named.first() is None:
             return
         self.db.add(
             VectorStoreRemovalDatabase(

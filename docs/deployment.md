@@ -227,6 +227,12 @@ still wait: up to 24 hours, then erased. Nothing reads them but the removal
 workers, and it is a worker that erases them, so with
 `vector_store_ingestion_enabled` off in every process they stay until one runs.
 
+A removal record left before the upgrade whose connection changed since (its
+`updated_at` is later than the record's `removed_at`) may name a database the
+connection no longer reaches. The upgrade does not carry it out: it lists it
+with the forgotten stores, reason `database_changed`, with no address. Check
+where those collections are and delete them by hand.
+
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
@@ -238,12 +244,16 @@ last delete while the database answers.
 
 It is refused as well while `forgotten_vector_stores` holds a record of one
 file's chunks given up (`file_id` set): the earlier schema would read it as a
-whole store left behind. Delete those chunks from the vector database first
-(the points whose `file_id` and `ingestion_id` match the record, in the
-collections it names), then:
+whole store left behind. Stop every gateway process first, so no worker gives
+up another removal while you work. Then, for each such record, delete its
+chunks from the vector database (the points whose `file_id` and
+`ingestion_id` match the record, in the collections it names), and delete that
+record alone once they are gone:
 
 ```sql
-DELETE FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+SELECT id, workspace_id, collection_names, file_id, generations
+FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+DELETE FROM forgotten_vector_stores WHERE id = '<record id>';
 ```
 
 ## Upgrading to the file search tool
