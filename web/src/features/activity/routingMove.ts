@@ -208,12 +208,12 @@ export function describeMoveBanner(
   if (move === "fallback") {
     // The attempt that failed, which is not the first choice when a pin or a
     // cooldown put another offering first.
-    const from = failed ? attemptName(entry, failed) : firstChoice
+    const from = failed ? attemptName(entry, failed) : null
     return {
       tone: "warning",
       title: from
         ? `${from} failed, so ${served} answered`
-        : `${served} answered after a failure`,
+        : `${served} answered after routing moved on`,
       body: failed ? `${describeFailure(entry, failed)} ${cost}` : cost,
     }
   }

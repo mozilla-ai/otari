@@ -224,6 +224,36 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
       (e) => e.word === "Fallback",
     )
 
+  it("keeps a disconnect after an unsuccessful attempt", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          call("b", "req-1", 2, {
+            outcome: "cancelled",
+            error_class: "client_disconnected",
+          }),
+        ],
+      }),
+    )
+    expect(events.map((e) => e.word)).toContain("Disconnected")
+  })
+  it("distinguishes a new destination from a return", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          call("b", "req-1", 2, { provider: "fireworks" }),
+          step("req-2", 3),
+          call("c", "req-2", 4, { provider: "deepseek" }),
+        ],
+      }),
+    )
+    expect(events.map((e) => e.word)).toContain("Switched")
+    expect(events[0].detail).not.toContain("went back")
+  })
   it("says the next candidate answered when one did", () => {
     const [event] = fallbacks([
       failed("a", 1, "status_400", "gpt-5"),

@@ -27,7 +27,9 @@ export interface FailureFacts {
 export type FailureKind =
   | "out_of_funds"
   | "plan_used_up"
-  | "out_of_credits"
+  | "payment_required"
+  | "pricing_required"
+  | "forbidden"
   | "rate_limited"
   | "otari_rate_limited"
   | "disconnected"
@@ -131,9 +133,11 @@ function answered(
     origin: `${by} answered the request`,
     copy: `${capitalized(providerName(facts.provider))} ${what} this attempt${what === "rejected" && facts.statusCode !== null ? ` with HTTP ${facts.statusCode}` : ""}. ${by} answered instead${cost}.`,
     charge:
-      facts.cost === 0 || facts.cost === undefined || facts.cost === null
-        ? `${RECOVERED} This attempt was not charged.`
-        : `${RECOVERED} This attempt cost ${formatMoney(facts.cost)}.`,
+      facts.cost == null
+        ? RECOVERED
+        : facts.cost === 0
+          ? `${RECOVERED} This attempt was not charged.`
+          : `${RECOVERED} This attempt cost ${formatMoney(facts.cost)}.`,
   }
 }
 
@@ -142,9 +146,20 @@ export function classifyFailure(
   hasMessage: boolean,
 ): Failure {
   const failure = classify(facts, hasMessage)
-  return facts.answer && failure.tone === "danger"
-    ? { ...failure, tone: "warning" }
-    : failure
+  if (!facts.answer) return failure
+  if (failure.isCatalogued) return { ...failure, tone: "warning" }
+  const recovery = answered(facts, "failed on")
+  if (!recovery) return failure
+  const by = capitalized(providerName(facts.answer.provider))
+  const cost =
+    facts.answer.cost == null ? "" : ` for ${formatMoney(facts.answer.cost)}`
+  return {
+    ...failure,
+    tone: "warning",
+    origin: recovery.origin,
+    charge: recovery.charge,
+    copy: `${failure.copy} ${by} answered instead${cost}.`,
+  }
 }
 
 function classify(facts: FailureFacts, hasMessage: boolean): Failure {
@@ -205,17 +220,43 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
       action: { label: "Add funds", to: "billing" },
     }
   }
-  if (status === 402) {
+  if (facts.errorCode === "pricing_required" || status === 402) {
+    const missing = facts.errorCode === "pricing_required"
+    const title = missing ? "Model price missing" : "Payment required"
     return {
       ...base,
-      kind: "out_of_credits",
-      title: "Out of credits",
-      short: "Out of credits",
+      kind: missing ? "pricing_required" : "payment_required",
+      title,
+      short: title,
       tone: "danger",
-      origin: facts.provider ? fromProvider : "No reason recorded",
-      copy: "This request was refused for insufficient credits. Add funds in Billing, then try again.",
-      action: { label: "Add funds", to: "billing" },
-      isMessageOpen: true,
+      isOtariRefusal: missing,
+      origin: missing ? "Refused by Otari" : "No reason recorded",
+      copy: missing
+        ? "Otari requires a price for this model. Configure its price before trying again."
+        : "Check the payment requirement in the error details before trying again.",
+      isMessageOpen: !missing,
+    }
+  }
+  if (status === 403 && facts.errorCode !== "provider_credential_rejected") {
+    const policy = [
+      "country_not_supported",
+      "user_blocked",
+      "provider_filtered",
+      "model_not_allowed",
+    ].includes(facts.errorCode ?? "")
+    const title = policy ? "Blocked by policy" : "Access denied"
+    return {
+      ...base,
+      kind: "forbidden",
+      title,
+      short: title,
+      tone: "danger",
+      isOtariRefusal: policy,
+      origin: policy ? "Refused by Otari" : "No reason recorded",
+      copy: policy
+        ? "Otari blocked this request. Check the organization’s access rules."
+        : "Check the access restrictions for this request.",
+      isMessageOpen: !policy,
     }
   }
   if (facts.errorCode === "rate_limited") {
@@ -264,11 +305,7 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
       copy: PROVIDER_ACCOUNT_COPY,
     }
   }
-  if (
-    status === 401 ||
-    status === 403 ||
-    facts.errorCode === "provider_credential_rejected"
-  ) {
+  if (status === 401 || facts.errorCode === "provider_credential_rejected") {
     return {
       ...base,
       kind: "credential",

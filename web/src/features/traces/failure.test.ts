@@ -51,13 +51,13 @@ describe("classifyFailure", () => {
     expect(failure.action?.label).toBe("Open Billing")
   })
 
-  it("reads a 402 with no code as out of credits", () => {
+  it("reads a 402 with no code as payment required", () => {
     const failure = classifyFailure(facts({ statusCode: 402 }), true)
     expect(failure).toMatchObject({
-      kind: "out_of_credits",
-      title: "Out of credits",
+      kind: "payment_required",
+      title: "Payment required",
       code: "402 · no code recorded",
-      action: { label: "Add funds", to: "billing" },
+      action: null,
       isMessageOpen: true,
     })
   })
@@ -185,17 +185,17 @@ describe("classifyFailure", () => {
     })
   })
 
-  it("treats a 402 with no code as out of credits, with Add funds", () => {
+  it("treats a 402 with no code as payment required", () => {
     const failure = classifyFailure(
       facts({ statusCode: 402, provider: "openrouter" }),
       true,
     )
     expect(failure).toMatchObject({
-      kind: "out_of_credits",
-      title: "Out of credits",
-      action: { label: "Add funds", to: "billing" },
+      kind: "payment_required",
+      title: "Payment required",
+      action: null,
     })
-    expect(failure.copy).toMatch(/Add funds in Billing/)
+    expect(failure.copy).not.toMatch(/Add funds in Billing/)
   })
 
   it("says a call with no provider and no status never reached one", () => {
@@ -257,3 +257,33 @@ describe("htmlPageTitle", () => {
     expect(htmlPageTitle("plain text")).toBeNull()
   })
 })
+
+it.each([
+  [402, "pricing_required", "Model price missing"],
+  [403, "user_blocked", "Blocked by policy"],
+  [403, null, "Access denied"],
+  [403, "provider_credential_rejected", "Key rejected"],
+] as const)(
+  "uses the recorded cause for HTTP %i with %s",
+  (statusCode, errorCode, title) => {
+    expect(classifyFailure(facts({ statusCode, errorCode }), true).title).toBe(
+      title,
+    )
+  },
+)
+
+it.each([401, 402, 403, 412])(
+  "names the answering provider without assuming a free attempt after %i",
+  (statusCode) => {
+    const failure = classifyFailure(
+      facts({
+        statusCode,
+        cost: null,
+        answer: { provider: "fireworks", cost: 0.01 },
+      }),
+      true,
+    )
+    expect(failure.copy).toContain("Fireworks AI answered instead")
+    expect(failure.charge).toBe("Already recovered, no retry needed.")
+  },
+)

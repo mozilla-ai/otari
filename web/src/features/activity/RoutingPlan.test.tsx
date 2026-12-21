@@ -267,7 +267,7 @@ describe("RoutingPlan", () => {
           .map((cell) => cell.textContent),
       ).toEqual(["#", "Provider", "Outcome", "Per 1M", "Cost"])
       expect(rows.map(cells)).toEqual([
-        ["1", "DeepSeek", "failed, HTTP 503", "$0.28$0.42", "no charge"],
+        ["1", "DeepSeek", "failed, HTTP 503", "$0.28$0.42", "no price"],
         ["2", "Fireworks AI", "served", "$0.56$1.68", "$0.017"],
         ["3", "DeepInfra", "not needed", "no price", ""],
       ])
@@ -379,6 +379,15 @@ describe("RoutingPlan", () => {
       ).toBeInTheDocument()
     })
 
+    it("shows a charge retained on an interrupted attempt", async () => {
+      const partial = entry({ ...ranked, status: "incomplete", cost: 0.02 })
+      mockApi({ groupRows: [firstChoice, partial] })
+      renderPage(<RoutingPlan entry={partial} />)
+      await flushRouter()
+      expect(await screen.findByText("interrupted")).toBeInTheDocument()
+      expect(within(rankedTable()).getByText("$0.020")).toBeInTheDocument()
+    })
+
     it("reads the plan off the served row when the first choice's row is open", async () => {
       mockApi({ groupRows: [firstChoice, ranked] })
       renderPage(<RoutingPlan entry={firstChoice} />)
@@ -391,7 +400,7 @@ describe("RoutingPlan", () => {
         "DeepSeekthis row",
         "failed, HTTP 503",
         "$0.28$0.42",
-        "no charge",
+        "no price",
       ])
     })
 

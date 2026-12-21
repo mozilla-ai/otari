@@ -137,7 +137,7 @@ describe("servedBy", () => {
     expect(summary?.extra).toBeCloseTo(0.009 + 0.0093 + 0.0105)
   })
 
-  it("counts a request nothing answered as failed, never as served", () => {
+  it("leaves a truncated retry without a terminal result unclassified", () => {
     const tally = servedBy(
       traceDetail({ spans: [failed("a", "req-1", 0)] }),
     )?.tally
@@ -145,7 +145,7 @@ describe("servedBy", () => {
       requests: 1,
       attempts: 1,
       served: 0,
-      failed: 1,
+      failed: 0,
       answeredBy: [],
     })
   })
@@ -157,6 +157,7 @@ describe("servedBy", () => {
       served: 5,
       refused: 0,
       failed: 0,
+      cancelled: 0,
       unservedCharged: false,
       recovered: 1,
       answeredBy: [
@@ -264,7 +265,10 @@ describe("ServedBy", () => {
   it("distinguishes upstream failures from refusals", () => {
     const summary = servedBy(
       traceDetail({
-        spans: [failed("a", "req-1", 0), failed("b", "req-1", 2)],
+        spans: [
+          failed("a", "req-1", 0),
+          { ...failed("b", "req-1", 2), recovered: false },
+        ],
       }),
     )
     if (!summary) throw new Error("expected a summary")
@@ -279,8 +283,16 @@ describe("ServedBy", () => {
       traceDetail({
         spans: [
           served("1", 0, "deepseek", 0.0001),
-          { ...failed("2", "req-2", 5), error_class: "status_402" },
-          { ...failed("3", "req-3", 9), error_class: "status_402" },
+          {
+            ...failed("2", "req-2", 5),
+            recovered: false,
+            error_class: "status_402",
+          },
+          {
+            ...failed("3", "req-3", 9),
+            recovered: false,
+            error_class: "status_402",
+          },
         ],
       }),
     )
@@ -297,8 +309,12 @@ describe("ServedBy", () => {
     const summary = servedBy(
       traceDetail({
         spans: [
-          failed("a", "req-1", 0),
-          { ...failed("b", "req-2", 5), error_class: "status_402" },
+          { ...failed("a", "req-1", 0), recovered: false },
+          {
+            ...failed("b", "req-2", 5),
+            recovered: false,
+            error_class: "status_402",
+          },
         ],
       }),
     )
@@ -360,4 +376,43 @@ describe("ServedBy", () => {
       screen.getByText(/: 1 went elsewhere with nothing failing\.$/),
     ).toBeInTheDocument()
   })
+})
+
+it("never labels an interrupted request as failed", () => {
+  const interrupted = {
+    ...failed("a", "r", 0),
+    recovered: false,
+    outcome: "cancelled" as const,
+  }
+  expect(servedBy(traceDetail({ spans: [interrupted] }))?.tally.failed).toBe(0)
+})
+it("does not compare a full bill against a partial baseline", () => {
+  const summary = servedBy(
+    traceDetail({
+      spans: [
+        served("1", 0, "fireworks", 0.02, {
+          ...DEEPSEEK,
+          "otari.routing.move": "fallback",
+          "otari.routing.first_choice_cost": 0.01,
+        }),
+        served("2", 1, "fireworks", 0.04, {
+          "otari.routing.first_choice": "openai:gpt-5",
+          "otari.routing.move": "routed",
+        }),
+      ],
+    }),
+  )
+  expect(summary?.firstChoice).toBeNull()
+  expect(summary?.rows[0].atFirstChoice).toBeNull()
+})
+
+it("compares the plan's first choice even if the pinned provider failed", () => {
+  const detail = caseA()
+  const attempt = detail.spans.find((span) => span.span_id === "3a")
+  if (!attempt) throw new Error("Missing failed attempt")
+  attempt.provider = "openai"
+  const [event] = gatewayEvents(detail)
+  expect(event.title).toContain("OpenAI failed")
+  expect(event.rates?.[0].provider).toBe("DeepSeek")
+  expect(event.ratesNote).toContain("DeepSeek")
 })

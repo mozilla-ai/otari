@@ -449,15 +449,7 @@ function Time({ stats, time }: { stats: SessionStats; time: TimeBreakdown }) {
   )
 }
 
-function Cost({
-  stats,
-  total,
-  served,
-}: {
-  stats: SessionStats
-  total: number
-  served?: ServedBySummary | null
-}) {
+function Cost({ stats, total }: { stats: SessionStats; total: number }) {
   const { by, parts } = costParts(stats)
   // Priced at any rate: a request priced at $0 was priced, not missing a price.
   const isPriced =
@@ -481,8 +473,8 @@ function Cost({
         }
         isMissing={!isPriced}
         counts={[
-          served?.unpriced
-            ? `${plural(served.tally.served - served.unpriced, "priced request")} · ${formatNumber(served.unpriced)} unpriced`
+          stats.recordedPrices?.unpriced
+            ? `${plural(stats.recordedPrices.priced, "priced request")} · ${formatNumber(stats.recordedPrices.unpriced)} unpriced`
             : plural(stats.requests, "request"),
           stats.privateRequests > 0
             ? `${formatNumber(stats.privateRequests)} in a TEE`
@@ -613,7 +605,7 @@ export function SessionAtAGlance({
       <h3 className="text-overline">At a glance</h3>
       <div className="flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
-        <Cost stats={stats} total={cost} served={servedBy} />
+        <Cost stats={stats} total={cost} />
         {servedBy ? <ServedBy served={servedBy} /> : null}
         {context ? <Context requests={context} /> : null}
         <Gates gates={stats.gates} />

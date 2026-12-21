@@ -302,7 +302,10 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
   const fellBack = new Set<string>()
   // The fallback that answered each request, so a session that goes back to its
   // first choice says so there rather than as a switch of its own.
-  const fallbackAnswers = new Map<string, GatewayEvent>()
+  const fallbackAnswers = new Map<
+    string,
+    { event: GatewayEvent; first: TraceSpan }
+  >()
   const recoveredByRequest = new Map<string, TraceSpan[]>()
   for (const span of calls) {
     if (!span.recovered) continue
@@ -351,7 +354,7 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
         event.title = `${from} ${failedVerb(first, calls)}, ${to} answered`
       }
       events.push(event)
-      fallbackAnswers.set(answer.span_id, event)
+      fallbackAnswers.set(answer.span_id, { event, first })
       continue
     }
     for (const span of group) {
@@ -387,7 +390,12 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
   >()
   for (const span of calls) {
     if (span.recovered) continue
-    if (span.request_id && fellBack.has(span.request_id)) continue
+    if (
+      span.outcome !== "cancelled" &&
+      span.request_id &&
+      fellBack.has(span.request_id)
+    )
+      continue
     const facts = failureFactsOf(span, calls)
     if (!facts) continue
     const failure = classifyFailure(facts, true)
@@ -428,9 +436,11 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
     if (
       previous?.model &&
       (previous.model !== span.model || previous.provider !== span.provider) &&
-      returned
+      returned &&
+      returned.first.provider === span.provider &&
+      returned.first.model === span.model
     ) {
-      returned.detail += ` The next request went back to ${previous.model === span.model ? (providerOf(span) ?? span.model) : span.model}.`
+      returned.event.detail += ` The next request went back to ${previous.model === span.model ? (providerOf(span) ?? span.model) : span.model}.`
     } else if (
       previous?.model &&
       !moved &&
@@ -547,7 +557,7 @@ function fallbackEvent(
   const firstChoice = firstChoiceOf(answer)
   const rows = [
     rateRow(
-      from,
+      firstChoice ?? from,
       firstChoiceRates(answer),
       sameModel ? firstChoiceCostOf(answer) : null,
       true,
@@ -578,7 +588,7 @@ function fallbackEvent(
     rates: rows.length ? rows : undefined,
     ratesNote: rows.length
       ? sameModel
-        ? `The ${from} figure is this request's tokens at ${from}'s rates. It answered nothing, so it was not charged.`
+        ? `The ${firstChoice ?? from} figure estimates the same request at ${firstChoice ?? from}'s rates, keeping any tool charges fixed.`
         : 'Different models tokenize and answer differently, so there is no "would have cost" figure. Only the rates are compared.'
       : undefined,
   }

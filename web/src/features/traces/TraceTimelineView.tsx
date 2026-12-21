@@ -422,7 +422,7 @@ export function TraceTimelineView({
     const el = scrollRef.current
     if (el) {
       centerRatio.current =
-        (el.scrollLeft + (el.clientWidth - gutter) / 2) / lanePx
+        (el.scrollLeft + (el.clientWidth - gutter - chipLanePx) / 2) / lanePx
     }
     setZoom((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z * factor)))
   }
@@ -433,10 +433,10 @@ export function TraceTimelineView({
     if (!el || centerRatio.current === null) return
     el.scrollLeft = Math.max(
       0,
-      centerRatio.current * lanePx - (el.clientWidth - gutter) / 2,
+      centerRatio.current * lanePx - (el.clientWidth - gutter - chipLanePx) / 2,
     )
     centerRatio.current = null
-  }, [lanePx, gutter])
+  }, [lanePx, gutter, chipLanePx])
 
   // The idle stretches wide enough to hold their own label. The labels take a
   // line of their own under the ticks, which would otherwise run through them.

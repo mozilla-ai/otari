@@ -90,7 +90,8 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
   },
   {
     id: "thinking-budget-over-max-tokens",
-    message: /budget_tokens/i,
+    message:
+      /budget_tokens.{0,80}(?:less than|smaller than|below|must be <|exceeds?|greater than|>=?).{0,30}max_tokens/i,
     explanation: "The thinking budget has to be smaller than max_tokens.",
     next: "Lower the thinking budget below max_tokens.",
   },
@@ -426,6 +427,13 @@ export function lookUpError(input: CatalogInput): CatalogMatch | null {
     const found = matches(entry, input)
     if (!found) continue
     const groups = found === true ? {} : { ...found.groups }
+    // Provider prose must stay in the untrusted message, never in an instruction.
+    if (
+      Object.values(groups).some(
+        (value) => !/^[a-zA-Z_][\w.[\]-]{0,95}$/.test(value),
+      )
+    )
+      continue
     return {
       id: entry.id,
       explanation: fill(entry.explanation, input, groups),

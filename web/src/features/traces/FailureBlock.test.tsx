@@ -75,7 +75,7 @@ describe("FailureBlock", () => {
     expect(screen.getByText(message)).toBeInTheDocument()
   })
 
-  it("offers Add funds on a 402 that carried no code", async () => {
+  it("keeps an unexplained 402 neutral", async () => {
     mockApi({})
     renderBlock(
       {
@@ -88,8 +88,10 @@ describe("FailureBlock", () => {
       "This request requires more credits, or fewer max_tokens.",
     )
 
-    expect(await screen.findByText("Out of credits")).toBeInTheDocument()
-    expect(screen.getByText(/Add funds in Billing/)).toBeInTheDocument()
+    expect(await screen.findByText("Payment required")).toBeInTheDocument()
+    expect(
+      screen.getByText(/Check the payment requirement/),
+    ).toBeInTheDocument()
   })
 
   it("gives a call that never reached a provider a next step, not an empty message", async () => {

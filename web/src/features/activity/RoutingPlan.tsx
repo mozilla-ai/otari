@@ -168,7 +168,7 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
       )}
       <span className="text-caption">
         {isRanked
-          ? "Each provider's price per million tokens when this request was routed, input above output. Only the provider that answered charged anything."
+          ? "Each provider's price per million tokens when this request was routed, input above output. Charges reflect recorded usage for each attempt."
           : "Cost and tool charges settle on the attempt that served, so a failed attempt carries its tokens and no charge."}
       </span>
       {/* What never became an attempt: no row exists for these, so this list is the

@@ -117,7 +117,7 @@ describe("describeMoveBanner", () => {
       }),
       undefined,
     )
-    expect(banner?.title).toBe("OpenAI failed, so Azure OpenAI answered")
+    expect(banner?.title).toBe("Azure OpenAI answered after routing moved on")
     expect(banner?.body).toBe("It cost $0.017.")
   })
 

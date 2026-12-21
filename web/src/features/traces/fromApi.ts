@@ -383,8 +383,14 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
     const movedRequests = new Map<string, TraceSpan>()
     for (const span of detail.spans) {
       const routing = span.kind === "llm" ? spanRouting(span) : null
+      if (
+        span.origin === "gateway" &&
+        span.kind === "llm" &&
+        span.outcome === "ok" &&
+        span.cost == null
+      )
+        unpriced.add(span)
       if (!routing) continue
-      if (span.cost == null) unpriced.add(span)
       if (routing.move === "fallback" && span.request_id) {
         movedRequests.set(span.request_id, span)
       }
@@ -599,6 +605,7 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
 
   return {
     id: summary.trace_id,
+    workspaceId: summary.workspace_id,
     name: sessionName(summary),
     harness: summary.harness,
     clientLanguage: summary.client_language,

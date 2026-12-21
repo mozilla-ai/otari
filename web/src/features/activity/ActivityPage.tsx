@@ -306,13 +306,17 @@ function ActivityPageContent({
   // Any change to the filter set returns to the first page, but not on mount,
   // so a shared URL keeps its page.
   const filtersKey = JSON.stringify(filters)
+  const requestId = url.get("request")
+  const previousRequest = useRef(requestId)
   const prevFiltersKey = useRef(filtersKey)
   useEffect(() => {
     if (prevFiltersKey.current !== filtersKey) {
       prevFiltersKey.current = filtersKey
-      url.patch({ page: 0, request: "" })
+      const linked = requestId && requestId !== previousRequest.current
+      url.patch({ page: 0, request: linked ? requestId : "" })
     }
-  }, [filtersKey, url])
+    previousRequest.current = requestId
+  }, [filtersKey, requestId, url])
 
   const usage = useUsageLogs(filters, page, pageSize)
   const count = useUsageCount(filters)
@@ -690,7 +694,6 @@ function ActivityPageContent({
   // The open request lives in the URL, so it is linkable. Opening one from the
   // list is a history entry, so Back closes it; walking and closing replace it.
   const navigate = useNavigate()
-  const requestId = url.get("request")
   // Answered for this view: a query still disabled (its scope unresolved) is
   // neither loading nor fetching, and has answered nothing.
   const pageSettled = usage.isSuccess && !usage.isPlaceholderData

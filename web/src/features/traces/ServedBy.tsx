@@ -33,13 +33,22 @@ function tallySentences(served: ServedBySummary, moves: number): string[] {
     tally.attempts > tally.requests
       ? `, ${formatNumber(tally.attempts)} attempts`
       : ""
-  const charge = tally.unservedCharged ? "" : " at no charge"
+  const unknown =
+    tally.requests -
+    tally.served -
+    tally.failed -
+    tally.refused -
+    tally.cancelled
+  const charge =
+    tally.unservedCharged || unknown || tally.cancelled ? "" : " at no charge"
   const unserved = [
+    tally.cancelled ? `${formatNumber(tally.cancelled)} disconnected` : null,
+    unknown ? `${formatNumber(unknown)} without a recorded result` : null,
     tally.failed ? `${formatNumber(tally.failed)} failed` : null,
     tally.refused ? `${formatNumber(tally.refused)} refused` : null,
   ].filter((part) => part !== null)
   const sentences = [
-    tally.served === 0 && unserved.length === 1
+    !unknown && !tally.cancelled && tally.served === 0 && unserved.length === 1
       ? `${plural(tally.requests, "request")}${attempts}, ${count(
           tally.requests,
           tally.refused ? "refused" : "failed",
@@ -198,8 +207,11 @@ function Sentence({ served }: { served: ServedBySummary }) {
     return (
       <p className="text-body text-pretty">
         <span className="text-warning">{formatMoney(served.extra)}</span> of the{" "}
-        {formatMoney(total)} is above {firstChoice}'s rates for the same tokens:{" "}
-        {movesPhrase(served)}.
+        {formatMoney(total)} is above{" "}
+        {served.firstChoice
+          ? `${firstChoice}'s rates`
+          : "the respective first-choice rates"}{" "}
+        for the same tokens: {movesPhrase(served)}.
       </p>
     )
   }

@@ -84,3 +84,15 @@ describe("the error catalog", () => {
     ).toBeNull()
   })
 })
+
+it("only recommends lowering a thinking budget above the output limit", () => {
+  expect(
+    lookUpError(
+      call({ message: "thinking.budget_tokens must be at least 1024" }),
+    )?.id,
+  ).not.toBe("thinking-budget-over-max-tokens")
+  expect(
+    lookUpError(call({ message: "budget_tokens must be less than max_tokens" }))
+      ?.id,
+  ).toBe("thinking-budget-over-max-tokens")
+})

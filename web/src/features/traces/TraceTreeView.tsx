@@ -218,7 +218,15 @@ function useArrivals(
 
 /** What a screen reader announces for a span's row, in the tree and in search. */
 function rowLabel(obs: Observation) {
-  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
+  const state = [
+    obs.chip?.label,
+    obs.recoveredLabel,
+    obs.fellBack ? "Fallback" : obs.routing?.move,
+    obs.noPrice ? "no price" : null,
+  ]
+    .filter(Boolean)
+    .join(", ")
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${state ? `, ${state}` : ""}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
 }
 
 function DropLine() {

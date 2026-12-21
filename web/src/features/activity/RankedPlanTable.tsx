@@ -33,6 +33,7 @@ function describeOutcome(
 ): string {
   if (row) {
     if (row.status === "success") return "served"
+    if (row.status === "incomplete") return "interrupted"
     if (isSkippedAttempt(row)) return `skipped: ${describeSkip(row)}`
     return row.status_code === null
       ? "failed"
@@ -47,9 +48,7 @@ function describeCost(
   isComplete: boolean,
 ): string {
   if (row)
-    return row.status === "success"
-      ? formatCostOrNoPrice(row.cost)
-      : "no charge"
+    return isSkippedAttempt(row) ? "no charge" : formatCostOrNoPrice(row.cost)
   if (!isComplete) return "—"
   return isNotNeeded ? "" : "not tried"
 }

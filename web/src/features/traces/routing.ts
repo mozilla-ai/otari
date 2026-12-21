@@ -137,9 +137,10 @@ export interface RequestTally {
   attempts: number
   /** Requests a provider answered. */
   served: number
-  /** Unanswered requests whose every attempt was turned away (HTTP 402 or 403). */
+  /** Requests ending in a refusal (HTTP 402 or 403). */
   refused: number
-  /** Unanswered requests where an attempt failed. */
+  cancelled: number
+  /** Requests ending in a failure. */
   failed: number
   /** Whether an unanswered request was charged anything. */
   unservedCharged: boolean
@@ -162,6 +163,8 @@ export function requestTally(detail: TraceDetail): RequestTally {
   }
   const answered = new Map<string, number>()
   let attempts = 0
+  let cancelled = 0
+  let failed = 0
   let served = 0
   let refused = 0
   let unservedCharged = false
@@ -172,8 +175,17 @@ export function requestTally(detail: TraceDetail): RequestTally {
     if (!ok) {
       if (attemptsOf.some((span) => (span.cost ?? 0) > 0))
         unservedCharged = true
-      if (attemptsOf.every((span) => REFUSALS.has(span.error_class ?? "")))
-        refused += 1
+      if (attemptsOf.some((span) => span.outcome === "cancelled")) {
+        cancelled += 1
+        continue
+      }
+      const terminal = attemptsOf.find(
+        (span) => !span.recovered && span.outcome === "error",
+      )
+      if (terminal) {
+        if (REFUSALS.has(terminal.error_class ?? "")) refused += 1
+        else failed += 1
+      }
       continue
     }
     served += 1
@@ -186,7 +198,8 @@ export function requestTally(detail: TraceDetail): RequestTally {
     attempts,
     served,
     refused,
-    failed: groups.size - served - refused,
+    failed,
+    cancelled,
     unservedCharged,
     recovered,
     answeredBy: [...answered]
@@ -217,8 +230,13 @@ export function servedBy(detail: TraceDetail): ServedBy | null {
   const tally = requestTally(detail)
   if (tally.requests === 0) return null
   const calls = servedCalls(detail)
-  const selector = calls.map(firstChoiceOf).find((value) => value !== null)
-  const firstChoice = selector ? offeringProvider(selector) : null
+  const choices = new Set(
+    calls.flatMap((span) => {
+      const selector = firstChoiceOf(span)
+      return selector ? [offeringProvider(selector)] : []
+    }),
+  )
+  const firstChoice = choices.size === 1 ? [...choices][0] : null
   const rows = new Map<string, ServedByRow>()
   const counts: Record<RoutingMove, number> = {
     fallback: 0,
@@ -247,8 +265,14 @@ export function servedBy(detail: TraceDetail): ServedBy | null {
       row.cost += span.cost
     }
     const atFirst = firstChoiceCostOf(span)
-    if (atFirst !== null && !row.isFirstChoice) {
+    if (
+      atFirst !== null &&
+      !row.isFirstChoice &&
+      (row.requests === 1 || row.atFirstChoice !== null)
+    ) {
       row.atFirstChoice = (row.atFirstChoice ?? 0) + atFirst
+    } else {
+      row.atFirstChoice = null
     }
     rows.set(provider, row)
     const routing = spanRouting(span)

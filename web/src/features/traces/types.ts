@@ -128,6 +128,7 @@ export interface JudgeCalls {
 }
 
 export interface Trace {
+  workspaceId?: string
   id: string
   name: string
   /** The agent that ran it, where the gateway recognized one. */

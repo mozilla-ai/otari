@@ -48,7 +48,7 @@ describe("RoutingMoveBanner", () => {
     await flushRouter()
 
     expect(
-      screen.getByText("DeepSeek failed, so Fireworks AI answered"),
+      await screen.findByText("DeepSeek failed, so Fireworks AI answered"),
     ).toBeInTheDocument()
     const link = await screen.findByRole("link", {
       name: "See DeepSeek's attempt",
@@ -62,14 +62,14 @@ describe("RoutingMoveBanner", () => {
     expect(href.searchParams.get("start_date")).toBe("2026-12-17T13:45:32.000Z")
   })
 
-  it("keeps the title and prices, with no link, when the lookup fails", async () => {
+  it("avoids blaming the first provider and keeps prices, with no link, when the lookup fails", async () => {
     const { mock } = mockApi({ groupRows: [] })
     mock.mockImplementation(async () => new Response("boom", { status: 500 }))
     renderPage(<RoutingMoveBanner entry={served} />)
     await flushRouter()
 
     expect(
-      screen.getByText("DeepSeek failed, so Fireworks AI answered"),
+      screen.getByText("Fireworks AI answered after routing moved on"),
     ).toBeInTheDocument()
     expect(
       screen.getByText(

@@ -276,7 +276,7 @@ export function formatMoney(value: number): string {
   if (value === 0) return "$0.00"
   const size = Math.abs(value)
   if (size < MONEY_FLOOR) return `${value < 0 ? "-" : ""}under $0.0001`
-  return Math.abs(Number(value.toPrecision(2))) >= 1
+  return size >= 0.995
     ? usdCompact.format(value)
     : usdTwoSignificant.format(value)
 }

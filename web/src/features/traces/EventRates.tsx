@@ -67,7 +67,7 @@ export function EventRates({ rows }: { rows: RateRow[] }) {
               {row.cacheRead !== null
                 ? ` · ${formatRate(row.cacheRead)} cached`
                 : ""}{" "}
-              · {formatRate(row.output)} out
+              · {formatRate(row.output)} out per 1M tokens
             </span>
           </li>
         ))}

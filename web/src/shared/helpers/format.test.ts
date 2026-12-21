@@ -393,6 +393,8 @@ describe("formatMoney", () => {
   })
 
   it("shows cents from a dollar up, including a charge that rounds to one", () => {
+    expect(formatMoney(0.995)).toBe("$1.00")
+    expect(formatMoney(-0.995)).toBe("-$1.00")
     expect(formatMoney(0.996)).toBe("$1.00")
     expect(formatMoney(1.9711)).toBe("$1.97")
   })

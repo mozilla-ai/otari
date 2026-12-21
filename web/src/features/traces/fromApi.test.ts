@@ -1162,3 +1162,19 @@ describe("toTrace", () => {
     })
   })
 })
+
+it("marks an unpriced first choice without requiring a routing move", () => {
+  const call = traceSpan({
+    kind: "llm",
+    origin: "gateway",
+    outcome: "ok",
+    cost: null,
+    attributes: {},
+    span_id: "first",
+  })
+  expect(
+    toTrace(traceSummary(), traceDetail({ spans: [call] })).observations.find(
+      (o) => o.id === "first",
+    )?.noPrice,
+  ).toBe(true)
+})

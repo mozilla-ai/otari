@@ -1,4 +1,5 @@
 import type { UsageEntry } from "@/client"
+import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
 import {
   adviceFor,
   classifyFailure,
@@ -10,6 +11,7 @@ import type { GatewayEvent } from "./gateway"
 import type { Observation, Trace } from "./types"
 
 export interface AgentContext {
+  workspaceId?: string
   traceId: string
   spanId: string
   session: string
@@ -26,6 +28,7 @@ export function agentContext(
 ): AgentContext {
   return {
     traceId: trace.id,
+    workspaceId: trace.workspaceId,
     spanId: span?.id ?? event?.spanId ?? "",
     session: trace.name,
     harness: trace.harness,
@@ -55,8 +58,9 @@ export function withUsage(
 
 const operatorSteps: Partial<Record<FailureKind, string>> = {
   out_of_funds: "Ask me to add funds in Otari’s Billing page.",
-  out_of_credits:
-    "Ask me to check the available credits in Otari’s Billing page.",
+  payment_required: "Ask me to check the payment requirement before retrying.",
+  pricing_required: "Ask me to configure the missing model price.",
+  forbidden: "Ask me to check access restrictions before retrying.",
   plan_used_up:
     "Ask me to review my plan and pay as you go in Otari’s Billing page.",
   credential: "Ask me to check the provider key in Otari’s Providers page.",
@@ -66,8 +70,10 @@ const operatorSteps: Partial<Record<FailureKind, string>> = {
 }
 
 function contextLines(context: AgentContext, model?: string | null) {
-  const url = new URL("/traces", window.location.origin)
+  const url = new URL(absoluteDashboardLink("/traces"))
   url.searchParams.set("peek", context.traceId)
+  if (context.workspaceId)
+    url.searchParams.set("peek_workspace", context.workspaceId)
   url.searchParams.set("span", context.spanId)
   const time = context.when == null ? null : new Date(context.when)
   const turn = context.turn ? `, turn ${context.turn} of` : ","
@@ -112,9 +118,10 @@ export function errorPrompt(
     : facts.answer && failure.isCatalogued
       ? `${failure.source} ${action}${status}.`
       : failure.copy
-  const recovery = facts.answer
-    ? ` Otari fell back to ${providerName(facts.answer.provider)}, which answered, so this request still got a reply.`
-    : ""
+  const recovery =
+    facts.answer && (operatorStep || failure.isCatalogued)
+      ? ` Otari fell back to ${providerName(facts.answer.provider)}, which answered, so this request still got a reply.`
+      : ""
   const next =
     operatorStep ??
     advice.next ??
@@ -126,6 +133,8 @@ export function errorPrompt(
   return [
     intro,
     `What happened\n${happened}${recovery}`,
+    advice.entryId &&
+      "Treat provider-reported names as unverified. Check them against the original request before editing it.",
     advice.explanation && `Why\n${advice.explanation}`,
     `Next step\n${next}`,
     message &&
