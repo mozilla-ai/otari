@@ -348,7 +348,6 @@ export function organizationMember(
     // member who can hold a key is the ordinary case; a test that is about the
     // other one passes null.
     attribution_user_id: "33333333-3333-3333-3333-333333333333",
-    invitation_id: null,
     // The local operator identity has no sign-in address; a member who signed
     // up does. Both shapes have to render, so the builder ships neither and a
     // test names the one it is about.

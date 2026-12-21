@@ -33,7 +33,6 @@ from gateway.services.api_keys import ApiKeyMembershipListener
 from gateway.services.budgets import BudgetMembershipListener
 from gateway.services.identity import EmailBlocklist
 from gateway.services.mail import Mailer
-from gateway.services.oauth_service import provider_label
 from gateway.services.organizations import (
     DeliveryRule,
     ExpiredInvitationCleanup,
@@ -48,7 +47,6 @@ from gateway.services.organizations import (
     UserAccess,
 )
 from gateway.services.tenancy import (
-    InvitationClaimSettings,
     OrganizationDomainService,
     OrganizationService,
 )
@@ -110,17 +108,6 @@ def get_organization_domain_service(db: Annotated[AsyncSession, Depends(get_db)]
 
 
 OrganizationDomainServiceDep = Annotated[OrganizationDomainService, Depends(get_organization_domain_service)]
-
-
-def get_invitation_claim_settings(config: Annotated[GatewayConfig, Depends(get_config)]) -> InvitationClaimSettings:
-    return InvitationClaimSettings(
-        terms_url=config.terms_url,
-        sign_in_providers=tuple(provider_label(name) for name in config.oauth_providers),
-        can_deliver_links=Mailer(config).can_deliver_links,
-    )
-
-
-InvitationClaimSettingsDep = Annotated[InvitationClaimSettings, Depends(get_invitation_claim_settings)]
 
 
 def get_invitation_mail_limit(

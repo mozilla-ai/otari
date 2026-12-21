@@ -1,10 +1,8 @@
 """What a membership records about why it ended, and what grants it.
 
 The recorded reason decides whether an admin may put a membership back, so these
-tests cover the four acts that end one, what each records, and what
-happens when several of them land on one membership in turn. The last part is the
-point: an invitation offered after a removal must not erase the removal, or the
-member it was meant to reach stops being one an admin can restore.
+tests cover what a removal records, and what happens when a removal lands on a
+membership that has already ended, including one ended by the retired invitation flow.
 """
 
 import uuid
@@ -15,10 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from gateway.core.config import GatewayConfig
-from gateway.exceptions.organizations_exceptions import (
-    InvitedMembershipNeedsAcceptanceError,
-    SuspendedMembershipNeedsInvitationError,
-)
+from gateway.exceptions.organizations_exceptions import SuspendedMembershipNeedsInvitationError
 from gateway.models.tenancy import (
     MEMBERSHIP_GRANT_UNKNOWN,
     MEMBERSHIP_GRANTED_BY_DOMAIN,
@@ -27,8 +22,7 @@ from gateway.models.tenancy import (
     MEMBERSHIP_INVITATION_DECLINED,
     MEMBERSHIP_INVITATION_REVOKED,
     MEMBERSHIP_REMOVED_BY_ADMIN,
-    InviteOrganizationMemberRequest,
-    InviteOrganizationMemberResultPublic,
+    MembershipEndedReason,
     Organization,
     OrganizationCreateRequest,
     OrganizationMember,
@@ -38,8 +32,6 @@ from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepos
 from gateway.services.tenancy import OrganizationService
 
 from .tenancy_helpers import (
-    NO_BLOCKED_ADDRESSES,
-    NO_MAIL_LIMIT,
     NO_SSO_ENFORCEMENT,
     create_member,
     create_organization,
@@ -79,16 +71,19 @@ async def _membership_id(db: AsyncSession, organization: Organization, user: Use
     return membership.id
 
 
-async def _invite(
-    service: OrganizationService, owner: User, address: str = "ada@example.com"
-) -> InviteOrganizationMemberResultPublic:
-    return await service.invite_active_organization_member_for_user(
-        user=owner,
-        request=InviteOrganizationMemberRequest(email=address),
-        config=_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
+async def _ended_member(
+    db: AsyncSession, organization: Organization, address: str, reason: MembershipEndedReason
+) -> uuid.UUID:
+    """A membership that ended for one reason, as rows from the retired invitation flow still carry."""
+    member = await _joined_member(db, organization, address)
+    membership_id = await _membership_id(db, organization, member)
+    await db.execute(
+        update(OrganizationMember)
+        .where(col(OrganizationMember.id) == membership_id)
+        .values(status="suspended", ended_reason=reason)
     )
+    await db.flush()
+    return membership_id
 
 
 async def _state(db: AsyncSession, membership_id: uuid.UUID) -> tuple[str, str | None, str]:
@@ -124,79 +119,17 @@ async def test_removing_a_member_records_that_an_admin_did_it(async_db: AsyncSes
     )
 
 
-async def test_withdrawing_an_unanswered_offer_records_a_withdrawal(async_db: AsyncSession) -> None:
-    _, owner = await _organization_with_owner(async_db)
-    service = _service(async_db)
-    invited = await _invite(service, owner)
-
-    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
-
-    assert await _state(async_db, invited.organization_member_id) == (
-        "suspended",
-        MEMBERSHIP_INVITATION_REVOKED,
-        MEMBERSHIP_GRANTED_BY_INVITATION,
-    )
-
-
-async def test_removing_an_invited_member_records_a_withdrawal_rather_than_a_removal(
-    async_db: AsyncSession,
-) -> None:
-    """Nothing was taken from somebody who never held the membership."""
-    _, owner = await _organization_with_owner(async_db)
-    service = _service(async_db)
-    invited = await _invite(service, owner)
-
-    await service.remove_active_organization_member_for_user(
-        user=owner, organization_member_id=invited.organization_member_id
-    )
-
-    status, reason, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
-
-
-async def test_an_offer_withdrawn_after_a_removal_leaves_the_removal_on_record(
-    async_db: AsyncSession,
-) -> None:
-    """A removed member stays one an admin can restore, however many offers follow.
-
-    This is the refusal the change lifts. The row holds one cancelled invitation
-    and no accepted one, so the rule that read the invitation history answered
-    that nobody had agreed, for a member who had held the membership all along.
-
-    Clearing the reason whenever the status changed would record the withdrawal
-    over the removal here and give the same wrong answer by a new route.
-    """
-    organization, owner = await _organization_with_owner(async_db)
-    member = await _joined_member(async_db, organization, "ada@example.com")
-    membership_id = await _membership_id(async_db, organization, member)
-    service = _service(async_db)
-    await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
-
-    invited = await _invite(service, owner, address="ada@example.com")
-    assert invited.organization_member_id == membership_id
-    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
-
-    status, reason, _ = await _state(async_db, membership_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
-    await _make_active(service, owner, membership_id)
-    status, reason, _ = await _state(async_db, membership_id)
-    assert (status, reason) == ("active", None)
-
-
 async def test_removing_a_member_who_is_already_ended_changes_nothing(
     async_db: AsyncSession,
 ) -> None:
     """A second act on a membership that has already ended does not restate why."""
-    _, owner = await _organization_with_owner(async_db)
+    organization, owner = await _organization_with_owner(async_db)
     service = _service(async_db)
-    invited = await _invite(service, owner)
-    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
+    membership_id = await _ended_member(async_db, organization, "ada@example.com", MEMBERSHIP_INVITATION_REVOKED)
 
-    await service.remove_active_organization_member_for_user(
-        user=owner, organization_member_id=invited.organization_member_id
-    )
+    await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
 
-    status, reason, _ = await _state(async_db, invited.organization_member_id)
+    status, reason, _ = await _state(async_db, membership_id)
     assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
 
 
@@ -230,52 +163,6 @@ async def test_founding_an_organization_records_what_granted_the_membership(
     membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(created.id, owner.id)
     assert membership is not None
     assert membership.granted_through == MEMBERSHIP_GRANTED_BY_FOUNDING
-
-
-async def test_an_invitation_records_itself_as_what_granted_the_membership(
-    async_db: AsyncSession,
-) -> None:
-    _, owner = await _organization_with_owner(async_db)
-    service = _service(async_db)
-    invited = await _invite(service, owner)
-
-    _, _, granted = await _state(async_db, invited.organization_member_id)
-    assert granted == MEMBERSHIP_GRANTED_BY_INVITATION
-
-
-async def test_an_invitation_to_a_member_who_joined_otherwise_records_the_invitation(
-    async_db: AsyncSession,
-) -> None:
-    """An invitation grants the membership anew, so it replaces what granted it before."""
-    organization, owner = await _organization_with_owner(async_db)
-    member = await _joined_member(async_db, organization, "ada@example.com")
-    membership_id = await _membership_id(async_db, organization, member)
-    service = _service(async_db)
-    await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
-
-    await _invite(service, owner, address="ada@example.com")
-
-    _, _, granted = await _state(async_db, membership_id)
-    assert granted == MEMBERSHIP_GRANTED_BY_INVITATION
-
-
-async def test_a_refusal_replaces_a_removal_on_record(async_db: AsyncSession) -> None:
-    """A holder's own refusal outranks an admin's bookkeeping, whatever came before."""
-    organization, owner = await _organization_with_owner(async_db)
-    member = await _joined_member(async_db, organization, "ada@example.com")
-    membership_id = await _membership_id(async_db, organization, member)
-    service = _service(async_db)
-    await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
-    invited = await _invite(service, owner, address="ada@example.com")
-
-    await service.decline_pending_membership_for_user(
-        user=member, organization_member_id=invited.organization_member_id
-    )
-
-    status, reason, _ = await _state(async_db, membership_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
-    with pytest.raises(SuspendedMembershipNeedsInvitationError):
-        await _make_active(service, owner, membership_id)
 
 
 async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
@@ -320,85 +207,16 @@ async def test_removing_a_member_already_ended_leaves_the_record_alone(
 
 async def test_an_admin_cannot_turn_a_refusal_into_a_removal(async_db: AsyncSession) -> None:
     """A refusal outlives any act an admin makes on the membership afterwards."""
-    _, owner = await _organization_with_owner(async_db)
-    service = _service(async_db)
-    invited = await _invite(service, owner)
-    invitee = await UserRepository(async_db).get_by_email("ada@example.com")
-    assert invitee is not None
-    await service.decline_pending_membership_for_user(
-        user=invitee, organization_member_id=invited.organization_member_id
-    )
-
-    await service.remove_active_organization_member_for_user(
-        user=owner, organization_member_id=invited.organization_member_id
-    )
-
-    status, reason, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
-    with pytest.raises(SuspendedMembershipNeedsInvitationError):
-        await _make_active(service, owner, invited.organization_member_id)
-
-
-async def test_an_admin_cannot_put_back_a_member_who_refused_an_offer_after_joining(
-    async_db: AsyncSession,
-) -> None:
-    """The refusal the change adds, and the only history it newly refuses.
-
-    The holder accepted an invitation, joined, was removed, was offered a place
-    again and refused it. Their row holds both an accepted and a cancelled
-    invitation, so the rule that read the invitation history found the
-    acceptance and let an admin set the membership active over the refusal.
-    """
     organization, owner = await _organization_with_owner(async_db)
     service = _service(async_db)
-    invited = await _invite(service, owner)
-    invitee = await UserRepository(async_db).get_by_email("ada@example.com")
-    assert invitee is not None
-    await service.accept_pending_membership_for_user(
-        user=invitee,
-        organization_member_id=invited.organization_member_id,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-    assert (await _state(async_db, invited.organization_member_id))[0] == "active"
-    await service.remove_active_organization_member_for_user(
-        user=owner, organization_member_id=invited.organization_member_id
-    )
-    reoffered = await _invite(service, owner)
-    assert reoffered.organization_member_id == invited.organization_member_id
+    membership_id = await _ended_member(async_db, organization, "ada@example.com", MEMBERSHIP_INVITATION_DECLINED)
 
-    await service.decline_pending_membership_for_user(
-        user=invitee, organization_member_id=invited.organization_member_id
-    )
-
-    status, reason, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
-    with pytest.raises(SuspendedMembershipNeedsInvitationError):
-        await _make_active(service, owner, invited.organization_member_id)
-
-
-async def test_a_removed_member_with_a_pending_offer_is_refused_until_it_is_withdrawn(
-    async_db: AsyncSession,
-) -> None:
-    """While an offer stands the membership is invited, so accepting it is the only way in.
-
-    The recorded removal is still there and is read again once the offer goes,
-    so the refusal is about the pending offer rather than about the reason.
-    """
-    organization, owner = await _organization_with_owner(async_db)
-    member = await _joined_member(async_db, organization, "ada@example.com")
-    membership_id = await _membership_id(async_db, organization, member)
-    service = _service(async_db)
     await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
-    offered = await _invite(service, owner)
-    assert offered.organization_member_id == membership_id
-    assert (await _state(async_db, membership_id))[0] == "invited"
 
-    with pytest.raises(InvitedMembershipNeedsAcceptanceError):
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
+    with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await _make_active(service, owner, membership_id)
-
-    await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=offered.invitation_id)
-    await _make_active(service, owner, membership_id)
-    assert (await _state(async_db, membership_id))[:2] == ("active", None)
 
 
 async def test_admitting_a_member_records_the_invitation_that_granted_their_place(

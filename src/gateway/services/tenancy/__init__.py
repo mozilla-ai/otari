@@ -10,7 +10,6 @@ from gateway.services.tenancy.organization_domain_service import (
     VerifiedDomainLookup,
 )
 from gateway.services.tenancy.organization_service import (
-    InvitationClaimSettings,
     OrganizationService,
     sso_blocks_membership,
     sso_would_block_membership,
@@ -32,7 +31,6 @@ from gateway.services.tenancy.workspace_service import WorkspaceService
 
 __all__ = [
     "DomainAutoJoinListener",
-    "InvitationClaimSettings",
     "OrgProviderKeyService",
     "OrganizationDomainService",
     "OrganizationService",

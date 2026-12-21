@@ -1036,7 +1036,6 @@ DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
     ),
     "gateway/repositories/tenancy/": (
         "__init__.py",
-        "invitation_repository.py",
         "org_provider_key_repository.py",
         "organization_domain_repository.py",
         "organization_guardrail_definition_repository.py",
@@ -1062,7 +1061,6 @@ DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
         "authorization.py",
         "domain_verification.py",
         "email_address.py",
-        "invitation_email.py",
         "org_provider_key_service.py",
         "organization_domain_service.py",
         "organization_guardrail_definition_service.py",
@@ -1891,7 +1889,7 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "baseline": (),
     },
     "gateway.models.tenancy.Invitation": {
-        "repository": "gateway/repositories/tenancy/invitation_repository.py",
+        "repository": None,
         "baseline": (),
     },
     "gateway.models.tenancy.OAuthPendingState": {
@@ -1901,7 +1899,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.Organization": {
         "repository": "gateway/repositories/tenancy/organization_repository.py",
         "baseline": (
-            "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/tenancy/provisioning_service.py",
             "gateway/services/workspace_scope.py",
@@ -1914,7 +1911,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.OrganizationMember": {
         "repository": "gateway/repositories/tenancy/organization_member_repository.py",
         "baseline": (
-            "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/users_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
         ),

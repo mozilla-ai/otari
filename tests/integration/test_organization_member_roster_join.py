@@ -7,7 +7,6 @@ work, and doing them there is also what lets the page ask for one row at a time.
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -29,7 +28,6 @@ from gateway.models.tenancy import (
 )
 from gateway.models.users import User as ApiUser
 from gateway.repositories.tenancy import (
-    InvitationRepository,
     OrganizationMemberRepository,
     OrganizationRepository,
     UserRepository,
@@ -107,46 +105,6 @@ async def test_a_member_of_no_workspace_carries_an_empty_list(async_db: AsyncSes
     row = _row_for(await _roster(async_db, owner), outsider)
 
     assert row.workspaces == []
-
-
-@pytest.mark.asyncio
-async def test_an_invited_row_carries_the_workspaces_its_invitation_grants(async_db: AsyncSession) -> None:
-    """Parked on the invitation, so not a placement: there is no workspace membership
-    until they accept, and a workspace's people list would otherwise leave them out."""
-
-    organization = await _organization(async_db, slug="acme-join-pending")
-    owner = await _member(async_db, organization, full_name="Owner", role="owner")
-    workspace = await _workspace(async_db, organization, name="Engineering", owner=owner)
-    invitee = await UserRepository(async_db).create_local_identity(
-        full_name="Invitee",
-        active_organization_id=organization.id,
-        is_superuser=False,
-    )
-    membership = await OrganizationMemberRepository(async_db).create_membership(
-        organization_id=organization.id,
-        user_id=invitee.id,
-        role="member",
-        status="invited",
-    )
-    await InvitationRepository(async_db).create_invitation(
-        organization_id=organization.id,
-        organization_member_id=membership.id,
-        email="invitee@example.com",
-        invited_by_user_id=owner.id,
-        token_hash=uuid.uuid4().hex,
-        workspace_assignments=[
-            {"workspace_id": str(workspace.id), "role": "admin"},
-            {"workspace_id": "not-a-uuid", "role": "member"},
-        ],
-        expires_at=datetime.now(UTC) + timedelta(days=7),
-    )
-
-    page = await _roster(async_db, owner)
-
-    row = _row_for(page, invitee)
-    assert row.workspaces == []
-    assert [(pending.workspace_id, pending.role) for pending in row.pending_workspaces] == [(workspace.id, "admin")]
-    assert _row_for(page, owner).pending_workspaces == []
 
 
 @pytest.mark.asyncio

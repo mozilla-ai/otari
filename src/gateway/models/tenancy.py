@@ -28,7 +28,7 @@ from sqlmodel import Field, SQLModel
 from gateway.models.base import Base, CreatedAtMixin, PrimaryKeyMixin, UpdatedAtMixin, UtcDateTime, _timestamp_field
 
 ORGANIZATION_MEMBER_ROLES = {"owner", "admin", "member", "viewer"}
-ORGANIZATION_MEMBER_STATUSES = {"active", "invited", "suspended"}
+ORGANIZATION_MEMBER_STATUSES = {"active", "suspended"}
 WORKSPACE_MEMBER_ROLES = {"owner", "admin", "member", "viewer"}
 WORKSPACE_MEMBER_STATUSES = {"active", "invited", "suspended"}
 
@@ -378,9 +378,9 @@ class CallerIdentityPublic(SQLModel):
 
     ``email`` and ``full_name`` are nullable for opposite reasons. A local
     operator identity has no address, because first boot provisions it with a
-    name and nothing to sign in with but the master key; an invited member has
-    no name until they claim the identity and supply one. So a shell has to be
-    ready to draw either one alone.
+    name and nothing to sign in with but the master key; an account created
+    without a name has none until its holder or their sign-in provider supplies
+    one. So a shell has to be ready to draw either one alone.
     """
 
     user_id: uuid.UUID
@@ -615,17 +615,6 @@ class MemberWorkspacePlacementPublic(SQLModel):
     ceiling: MemberCeilingPublic | None = None
 
 
-class MemberPendingWorkspacePublic(SQLModel):
-    """A workspace an invited member joins on accepting, and the role they get there.
-
-    Not a placement: the grant is parked on the invitation until it is accepted, so
-    there is no workspace membership yet to name.
-    """
-
-    workspace_id: uuid.UUID
-    role: str
-
-
 class MemberAttributionPublic(SQLModel):
     """What the gateway identity behind a membership has spent, and may reach.
 
@@ -647,10 +636,6 @@ class ActiveOrganizationMemberPublic(SQLModel):
     Field-for-field the platform's shape, so the ported member page is not
     rewritten around a new contract, except that ``email`` is nullable here (a
     local operator identity has no sign-in address).
-
-    ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-    current invitation, which may have expired, so a caller can offer to
-    revoke or reissue it.
 
     ``is_sso_account`` records how the account came about, not whether the
     connection still admits it: an organization that repoints or drops its
@@ -675,11 +660,6 @@ class ActiveOrganizationMemberPublic(SQLModel):
     organization_member_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
     attribution_user_id: str | None = None
-    invitation_id: uuid.UUID | None = None
-    invitation_expires_at: datetime | None = Field(
-        default=None,
-        description="When the invitation in invitation_id expires, or expired. Null when there is none.",
-    )
     email: str | None = None
     is_sso_account: bool = Field(
         default=False,
@@ -705,13 +685,6 @@ class ActiveOrganizationMemberPublic(SQLModel):
     created_at: datetime
     updated_at: datetime | None = None
     workspaces: list[MemberWorkspacePlacementPublic] = Field(default_factory=list)
-    pending_workspaces: list[MemberPendingWorkspacePublic] = Field(
-        default_factory=list,
-        description=(
-            "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. "
-            "Empty when there is no invitation."
-        ),
-    )
     attribution: MemberAttributionPublic | None = None
 
 
@@ -1076,72 +1049,6 @@ class InvitationBase(SQLModel):
         return _validate_membership(value, allowed=INVITATION_STATUSES, kind="invitation status")
 
 
-class InvitationCreate(InvitationBase):
-    pass
-
-
-class InvitationUpdate(SQLModel):
-    status: str | None = Field(default=None, max_length=32)
-
-
-InvitationWayIn = Literal["provider", "password_reset"]
-
-
-class InvitationNextStep(StrEnum):
-    """What an invitee does to get in, as Otari decides it.
-
-    The members are exclusive and cover every pending invitation.
-    ``set_password`` means accepting may choose this address's first password.
-    ``sign_in`` means the address's credentials open a session.
-    ``verify_email`` means a password chosen at signup is waiting on a verification link this deployment can deliver.
-    ``use_another_way_in`` means none of those hold, and ``ways_in`` says what this deployment offers instead.
-
-    NOTE: ``ways_in`` is filled only for ``use_another_way_in`` and ``verify_email``.
-    The other two leave it empty.
-    """
-
-    SET_PASSWORD = ("set_password", False)
-    SIGN_IN = ("sign_in", False)
-    USE_ANOTHER_WAY_IN = ("use_another_way_in", True)
-    VERIFY_EMAIL = ("verify_email", True)
-
-    carries_ways_in: bool
-
-    def __new__(cls, value: str, carries_ways_in: bool) -> "InvitationNextStep":
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.carries_ways_in = carries_ways_in
-        return member
-
-
-class InvitationPreviewPublic(SQLModel):
-    """What an unauthenticated visitor sees before committing to accept.
-
-    Deliberately narrow: the address it was sent to, the organization's name,
-    the role on offer, and what to do next.
-    The token is the caller's only credential here, not a session, so this
-    carries nothing that identifies who sent it or any other member.
-    """
-
-    email: str
-    organization_name: str
-    role: str
-    expires_at: datetime
-    next_step: InvitationNextStep = Field(
-        description=(
-            "What the invited address does to get in. Accept refuses a password unless this is 'set_password'."
-        )
-    )
-    ways_in: list[InvitationWayIn] = Field(
-        description=(
-            "What this deployment offers instead, where next_step names them: 'provider' (sign in with Google "
-            "or GitHub) and 'password_reset' (choose a password with \"Forgot your password?\"). Empty for the "
-            "other steps, and empty where the deployment offers neither, in which case whoever administers it "
-            "has to help."
-        )
-    )
-
-
 class InviteOrganizationMemberRequest(SQLModel):
     # Not ``EmailStr`` (avoids email-validator for one field); SQLModel's ``schema_extra`` drops
     # unrecognized keys, so the format hint goes under ``json_schema_extra``.
@@ -1155,41 +1062,6 @@ class InviteOrganizationMemberRequest(SQLModel):
     )
 
 
-class InviteOrganizationMemberResultPublic(SQLModel):
-    """What issuing an invitation produces, and whether the email actually went out."""
-
-    invitation_id: uuid.UUID
-    organization_member_id: uuid.UUID
-    email: str
-    role: str
-    status: Literal["invited"] = "invited"
-    mail_sent: bool = Field(
-        description=(
-            "Whether the invitation email was actually dispatched. False when mail is not "
-            "configured, the send itself failed, or mail_limited."
-        )
-    )
-    mail_limited: bool = Field(
-        default=False,
-        description=(
-            "Whether the email was held back because the organization or the address reached its invitation "
-            "mail limit for the day. Share the link yourself, or reissue the invitation later to email a new one."
-        ),
-    )
-    accept_link: str | None = Field(
-        default=None,
-        description=(
-            "The link to share with the invitee yourself, set only when mail_sent is false. A "
-            "delivered link goes to the invitee's mailbox alone, so the inviter cannot open it as them. "
-            "Where open_signup is on it is never set for an inviter who is not a deployment operator: the "
-            "invitee accepts from their pending invitations once signed in, and one who has no way to "
-            "sign in yet can get a password link from a deployment operator."
-        ),
-    )
-    expires_at: datetime
-    created_at: datetime
-
-
 class BulkInviteOrganizationMembersRequest(SQLModel):
     """Invite several addresses at once, all with the same role and workspace assignments."""
 
@@ -1201,115 +1073,9 @@ class BulkInviteOrganizationMembersRequest(SQLModel):
     )
 
 
-class BulkInvitationFailurePublic(SQLModel):
-    """An address the bulk invite could not invite, and why."""
-
-    email: str
-    detail: str
-    # The refusal's stable code, where it carries one, so a client maps it rather than matching ``detail``.
-    # The same value the single invite answers as the body's ``code`` and as ``Otari-Error-Code``.
-    code: str | None = None
-
-
-class BulkInviteOrganizationMembersResultPublic(SQLModel):
-    """What a bulk invite produced: one entry per submitted address, repeats included, in one of the two lists."""
-
-    invited: list[InviteOrganizationMemberResultPublic]
-    failed: list[BulkInvitationFailurePublic]
-
-
-class ValidateInvitationRequest(SQLModel):
-    """The preview lookup's body.
-
-    A ``POST`` with the token in the body rather than a ``GET`` with it in the
-    URL, matching ``AcceptInvitationRequest``: the token is a bearer-style
-    credential (see ``Invitation.token_hash``'s docstring), and a URL is one a
-    proxy or an access log routinely retains, which a request body is not.
-    """
-
-    token: str
-
-
-# The same sanity ceiling signup and the password routes use; the policy is
-# ``validate_new_password``'s, so its readable refusal survives rather than a 422.
-_MAX_SUBMITTED_PASSWORD = 1024
-
-
-class AcceptInvitationRequest(SQLModel):
-    token: str
-    password: str | None = Field(
-        default=None,
-        max_length=_MAX_SUBMITTED_PASSWORD,
-        description=(
-            "Sets the invited identity's password in the same step, where the preview answered "
-            "a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was "
-            "emailed or an admin handed it over."
-        ),
-    )
-    full_name: str | None = Field(
-        default=None, max_length=MAX_FULL_NAME_LENGTH, description="Filled in only if not already set."
-    )
-    terms_accepted: bool = Field(default=False, description="Whether the caller accepted this deployment's terms.")
-    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
-
-
-class AcceptedMembershipPublic(SQLModel):
-    """The membership an accepted invitation produced."""
-
-    organization_name: str
-    role: str
-
-
-class AcceptInvitationResultPublic(AcceptedMembershipPublic):
-    """What accepting through the link produced, and what it leaves the invitee to do.
-
-    No session and no token: ``next_step`` is the whole of what comes next.
-    """
-
-    next_step: InvitationNextStep = Field(description="What the invited address does now that it has accepted.")
-    ways_in: list[InvitationWayIn] = Field(
-        description="What this deployment offers instead, where next_step names them, as the preview's ways_in says."
-    )
-
-
-class PendingOrganizationInvitationPublic(SQLModel):
-    """One invitation waiting on the caller, as their own inbox lists it.
-
-    The authenticated counterpart to ``InvitationPreviewPublic``, and wider
-    than it on purpose: that one answers a visitor whose only credential is
-    the token, so it carries nothing it does not strictly need, while this one
-    answers the addressee's own session and can name the ids its accept and
-    decline calls take.
-
-    ``organization_member_id`` is what those two calls address, not
-    ``invitation_id``: the membership is the row that outlives a revoke and a
-    re-invite (each round mints a fresh ``Invitation`` against the same
-    membership), so a client holding a list from a moment ago names something
-    still resolvable rather than a token-shaped id that has since been
-    superseded. ``invitation_id`` rides along for the roster's sake, since
-    ``ActiveOrganizationMemberPublic`` carries the same field.
-    """
-
-    organization_member_id: uuid.UUID
-    invitation_id: uuid.UUID
-    organization_id: uuid.UUID
-    organization_name: str
-    # Read off the invitation, not the caller's identity: it records where the link was mailed and
-    # does not follow a later change of the identity's address.
-    email: str
-    role: str
-    expires_at: datetime
-    created_at: datetime
-
-
-class PendingOrganizationInvitationsPublic(SQLModel):
-    data: list[PendingOrganizationInvitationPublic]
-    count: int
-
-
 class Invitation(InvitationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """``workspace_assignments`` are parked until ``accept_invitation`` applies them; only the token
-    hash is stored.
+    """The old invitation flow's table. Nothing reads or writes it; it stays mapped until a migration
+    drops it, so the schema and the models agree.
     """
 
     __tablename__ = "invitation"
@@ -1574,9 +1340,6 @@ __all__ = [
     "WEBAUTHN_CEREMONIES",
     "WEBAUTHN_CHALLENGE_TTL_SECONDS",
     "WORKSPACE_MEMBER_STATUSES",
-    "AcceptInvitationRequest",
-    "AcceptInvitationResultPublic",
-    "AcceptedMembershipPublic",
     "ActiveOrganizationMemberPublic",
     "ActiveOrganizationMemberUpdateRequest",
     "ActiveOrganizationMembersPublic",
@@ -1587,13 +1350,8 @@ __all__ = [
     "CallerWorkspaceMembershipPublic",
     "DashboardSession",
     "Invitation",
-    "InvitationCreate",
-    "InvitationNextStep",
-    "InvitationPreviewPublic",
     "InvitationStatus",
-    "InvitationUpdate",
     "InviteOrganizationMemberRequest",
-    "InviteOrganizationMemberResultPublic",
     "OAuthPendingState",
     "Organization",
     "OrganizationCreate",
@@ -1616,13 +1374,10 @@ __all__ = [
     "OrganizationPublic",
     "OrganizationUpdate",
     "OrganizationsPublic",
-    "PendingOrganizationInvitationPublic",
-    "PendingOrganizationInvitationsPublic",
     "SignInMeans",
     "SwitchActiveOrganizationRequest",
     "User",
     "UserCreate",
-    "ValidateInvitationRequest",
     "WebAuthnCeremony",
     "WebAuthnChallenge",
     "WebAuthnCredential",

@@ -2,7 +2,6 @@
 static type is the annotation and mypy rejects it.
 """
 
-from gateway.repositories.tenancy.invitation_repository import InvitationRepository
 from gateway.repositories.tenancy.org_provider_key_repository import (
     Candidate,
     KeyCiphertexts,
@@ -26,7 +25,6 @@ from gateway.repositories.tenancy.workspace_repository import (
 
 __all__ = [
     "Candidate",
-    "InvitationRepository",
     "KeyCiphertexts",
     "OrgProviderKeyRepository",
     "OrganizationDomainRepository",
