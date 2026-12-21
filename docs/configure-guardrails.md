@@ -16,6 +16,12 @@ Keep that service on a private address that only the gateway reaches. It runs on
 
 The catalog's guardrails each need a vendor key. With none, [host your own guardrail](host-your-own-guardrail.md) on an open-weight safety model: a small service you run, which an organization or a single request names by `url`, on otari.ai or on a deployment you run.
 
+## Limit model and provider access
+
+An organization owner or admin can open **Guardrails** and find **Model & provider access**. A provider runs a model. A model maker publishes it. Block a provider to exclude its routes, or block a maker to exclude its models across providers.
+
+Choose **Allow all except** to block the names you select, or **Only allow** to restrict access to the selected names. Review the model count before saving. The change applies across the organization. Workspace location and zero data retention rules still apply. Open **Models** to check which routes remain available.
+
 ## Configure a guardrail
 
 Only organization owners and admins can add, edit, or delete guardrails.
