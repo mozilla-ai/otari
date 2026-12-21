@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -45,6 +45,7 @@ from gateway.services.vector_stores import VectorStoreCreators, VectorStoreRemov
 from gateway.services.vector_stores import _removals as _removals_module
 from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
+from ._lock_waits import until_a_session_waits_on_a_lock
 from ._vector_database_fake import FakeDatabases, run_removals, run_removals_to_the_end
 from .conftest import ALL_KEY_SCOPES
 
@@ -623,6 +624,7 @@ def _keep_and_drop_the_connection(test_db: Session, workspace_id: str) -> uuid.U
         select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
     ).scalar_one()
     kept = VectorStoreRemovalDatabase(
+        organization_id=uuid.uuid4(),
         workspace_id=connection.workspace_id,
         connection_id=connection.id,
         provider=connection.provider,
@@ -711,6 +713,7 @@ def test_a_kept_copy_no_removal_names_is_erased_by_the_next_sweep(
 ) -> None:
     test_db.add(
         VectorStoreRemovalDatabase(
+            organization_id=uuid.uuid4(),
             workspace_id=uuid.UUID(workspace_id),
             connection_id=uuid.uuid4(),
             provider="qdrant",
@@ -809,6 +812,7 @@ def _repoint_the_connection(test_db: Session, workspace_id: str) -> None:
         select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
     ).scalar_one()
     kept = VectorStoreRemovalDatabase(
+        organization_id=uuid.uuid4(),
         workspace_id=connection.workspace_id,
         connection_id=connection.id,
         provider=connection.provider,
@@ -889,6 +893,7 @@ def test_orphaned_copies_are_swept_every_few_minutes_while_removals_keep_coming(
     def orphan() -> None:
         test_db.add(
             VectorStoreRemovalDatabase(
+                organization_id=uuid.uuid4(),
                 workspace_id=uuid.UUID(workspace_id),
                 connection_id=uuid.uuid4(),
                 provider="qdrant",
@@ -1072,6 +1077,7 @@ def test_an_account_erased_while_a_removal_is_being_given_up_leaves_no_creator_o
     fake_db: FakeDatabases,
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
+    db_session_factory: Callable[[], Session],
 ) -> None:
     _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
     store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
@@ -1096,7 +1102,7 @@ def test_an_account_erased_while_a_removal_is_being_given_up_leaves_no_creator_o
         # The removal is deleted and its record written, neither committed, when the erasure starts.
         erasing.append(threading.Thread(target=lambda: portal.call(erase), daemon=True))
         erasing[0].start()
-        await asyncio.sleep(1)
+        await until_a_session_waits_on_a_lock(db_session_factory)
 
     monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", down)
     monkeypatch.setattr(_removals_module, "_record_given_up", erased_before_the_commit)
@@ -1168,4 +1174,53 @@ def test_a_connection_an_older_instance_moved_gives_up_the_removals_made_for_its
     assert fake_db.state.opened[opened:] == []
     assert [(record.vector_store_id, record.reason, record.api_base) for record in _given_up(test_db)] == [
         (store_id, "database_changed", "https://1.1.1.1:6333")
+    ]
+
+
+def test_a_removal_an_older_instance_wrote_is_given_up_once_an_older_instance_moves_its_connection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    connection_id = test_db.execute(
+        select(VectorDatabaseConnection.id).where(VectorDatabaseConnection.workspace_id == uuid.UUID(workspace_id))
+    ).scalar_one()
+    test_db.execute(
+        text(
+            "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, connection_id, "
+            "collection_names, generations, removed_at) VALUES (:id, :workspace, :store, :connection, :names, '[]', "
+            ":removed_at)"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "workspace": uuid.UUID(workspace_id),
+            "store": store_id,
+            "connection": connection_id,
+            "names": f'["otari_{store_id}_v1"]',
+            "removed_at": datetime.now(UTC) - timedelta(minutes=5),
+        },
+    )
+    # What the earlier version's move commits: a new address, a new revision, no test result.
+    test_db.execute(
+        update(VectorDatabaseConnection)
+        .where(VectorDatabaseConnection.id == connection_id)
+        .values(
+            api_base="https://8.8.8.8:6333",
+            revision=VectorDatabaseConnection.revision + 1,
+            last_probe_at=None,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    test_db.commit()
+    opened = len(fake_db.state.opened)
+
+    run_removals(client, fake_db)
+    assert fake_db.state.opened[opened:] == []
+    assert [(record.vector_store_id, record.reason) for record in _given_up(test_db)] == [
+        (store_id, "database_changed")
     ]

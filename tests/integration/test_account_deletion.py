@@ -1037,9 +1037,19 @@ def _add_secrets(session_factory: Callable[[], Session], account: Account) -> No
                 # A deleted connection's key, kept for removals still waiting.
                 VectorStoreRemovalDatabase(
                     workspace_id=account.workspace_id,
+                    organization_id=account.organization_id,
                     connection_id=uuid.uuid4(),
                     provider="qdrant",
                     api_base="https://qdrant-old.example.com",
+                    encrypted_api_key="encrypted",
+                ),
+                # One kept for a workspace deleted before the account, which no lookup of its workspaces returns.
+                VectorStoreRemovalDatabase(
+                    workspace_id=uuid.uuid4(),
+                    organization_id=account.organization_id,
+                    connection_id=uuid.uuid4(),
+                    provider="qdrant",
+                    api_base="https://qdrant-gone.example.com",
                     encrypted_api_key="encrypted",
                 ),
             ]
@@ -1103,7 +1113,7 @@ def _stored_secrets(session_factory: Callable[[], Session], account: Account) ->
             .filter(col(Workspace.organization_id) == account.organization_id)
             .all(),
             *session.query(VectorStoreRemovalDatabase.encrypted_api_key)
-            .filter(VectorStoreRemovalDatabase.workspace_id == account.workspace_id)
+            .filter(VectorStoreRemovalDatabase.organization_id == account.organization_id)
             .all(),
         ]
     finally:
@@ -1122,7 +1132,7 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
 
     assert all(value is None for row in _stored_secrets(db_session_factory, account) for value in row)
     unrelated_secrets = _stored_secrets(db_session_factory, unrelated)
-    assert len(unrelated_secrets) == 11
+    assert len(unrelated_secrets) == 12
     assert all(row[0] is not None for row in unrelated_secrets)
     session = db_session_factory()
     try:
@@ -1265,7 +1275,7 @@ def test_an_organization_others_use_keeps_its_stored_credentials(
     assert _delete(client, account, current_password=PASSWORD).status_code == 204
 
     secrets = _stored_secrets(db_session_factory, owner)
-    assert len(secrets) == 11
+    assert len(secrets) == 12
     assert all(row[0] is not None for row in secrets)
 
 

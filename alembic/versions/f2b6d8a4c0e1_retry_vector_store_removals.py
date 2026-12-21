@@ -77,6 +77,7 @@ def upgrade() -> None:
         _KEPT,
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("workspace_id", sa.Uuid(), nullable=False),
+        sa.Column("organization_id", sa.Uuid(), nullable=False),
         sa.Column("connection_id", sa.Uuid(), nullable=False),
         sa.Column("provider", sa.String(length=64), nullable=False),
         sa.Column("api_base", sa.String(length=1024), nullable=False),

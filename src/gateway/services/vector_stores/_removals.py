@@ -395,6 +395,8 @@ class VectorStoreRemovals:
             without_secrets(connection.api_base) != claimed.api_base or connection.provider != claimed.provider
         ):
             raise _GiveUp(RemovalGivenUp.DATABASE_CHANGED)
+        if claimed.api_base is None and _may_have_moved_since(connection, claimed.removed_at):
+            raise _GiveUp(RemovalGivenUp.DATABASE_CHANGED)
         try:
             return tenant_database(connection, use_recorded_capabilities=True), None
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
@@ -517,6 +519,16 @@ async def _finish(repos: VectorStoreRepositories, claimed: _Claimed, freed: set[
     return finished
 
 
+def _may_have_moved_since(connection: VectorDatabaseConnection, removed_at: datetime) -> bool:
+    """For a removal the earlier version wrote, with no address: a move or a new key bumps ``revision`` and clears
+    the last test, which a test or a model change does not, so one kept from before the removal rules a move out."""
+    return (
+        connection.revision > 0
+        and _as_utc(connection.updated_at) > removed_at
+        and (connection.last_probe_at is None or _as_utc(connection.last_probe_at) > removed_at)
+    )
+
+
 def _by_id(claimed: _Claimed) -> uuid.UUID:
     return claimed.id
 
@@ -529,10 +541,12 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-async def keep_for_removals(repos: VectorStoreRepositories, connection: VectorDatabaseConnection) -> None:
+async def keep_for_removals(
+    repos: VectorStoreRepositories, connection: VectorDatabaseConnection, organization_id: uuid.UUID
+) -> None:
     """Keep the connection's database, as it is now, for the removals still waiting on it there: it is about to be
     deleted or moved."""
-    await repos.leftovers.keep_database(connection)
+    await repos.leftovers.keep_database(connection, organization_id)
 
 
 async def _record_given_up(

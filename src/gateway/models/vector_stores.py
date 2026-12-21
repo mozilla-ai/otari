@@ -417,6 +417,8 @@ class VectorStoreRemovalDatabase(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # The workspace may be gone: an account erasure releasing the organization still finds the key by it.
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     connection_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base: Mapped[str] = mapped_column(String(1024), nullable=False)

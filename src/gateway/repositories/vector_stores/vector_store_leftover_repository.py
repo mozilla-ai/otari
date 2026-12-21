@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, case, delete, false, select, update
+from sqlalchemy import ColumnElement, and_, case, delete, false, or_, select, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -212,7 +212,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         row = result.first()
         return None if row is None else Held(row[0], row[1])
 
-    async def keep_database(self, connection: VectorDatabaseConnection) -> None:
+    async def keep_database(self, connection: VectorDatabaseConnection, organization_id: uuid.UUID) -> None:
         """Copy what reaching the connection's database takes onto a kept record for the removals still waiting
         on it there, if any, and point them at it; the connection may then go or move.
 
@@ -239,6 +239,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
             VectorStoreRemovalDatabase(
                 id=kept_id,
                 workspace_id=connection.workspace_id,
+                organization_id=organization_id,
                 connection_id=connection.id,
                 provider=connection.provider,
                 api_base=connection.api_base,
@@ -282,12 +283,18 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
-        """A deleted connection's key kept for its removals goes as the workspace's live keys do."""
-        if not workspace_ids:
+        """A deleted connection's key kept for its removals goes as the workspace's live keys do, or with its
+        organization once the workspace is gone."""
+        if not organization_ids and not workspace_ids:
             return
         await self.db.execute(
             update(VectorStoreRemovalDatabase)
-            .where(VectorStoreRemovalDatabase.workspace_id.in_(list(workspace_ids)))
+            .where(
+                or_(
+                    VectorStoreRemovalDatabase.organization_id.in_(list(organization_ids)),
+                    VectorStoreRemovalDatabase.workspace_id.in_(list(workspace_ids)),
+                )
+            )
             .values(encrypted_api_key=None)
             .execution_options(synchronize_session=False)
         )

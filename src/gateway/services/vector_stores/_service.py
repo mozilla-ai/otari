@@ -347,7 +347,7 @@ class VectorStoreService:
                     raise WorkspaceNotFoundError(manager.workspace_id) from None
             else:
                 if (row.provider, row.api_base) != (request.provider, request.api_base):
-                    await self._refuse_move_in_use(row)
+                    await self._refuse_move_in_use(row, manager.organization_id)
                 row = await self._repos.connections.change(row, {**values, **_no_probe(row)})
             return VectorDatabaseConnectionPublic.of(row)
 
@@ -375,7 +375,7 @@ class VectorStoreService:
                 "api_base" in sent and request.api_base != row.api_base
             )
             if moves:
-                await self._refuse_move_in_use(row)
+                await self._refuse_move_in_use(row, manager.organization_id)
                 if row.encrypted_api_key is not None and "api_key" not in sent:
                     raise VectorDatabaseSettingRefusedError(
                         "api_key", "must be sent again with a new api_base, since the next call sends it there"
@@ -416,7 +416,7 @@ class VectorStoreService:
             in_use = await self._repos.stores.count_on_connection(row.id)
             if in_use:
                 raise ConnectionInUseError(in_use)
-            await keep_for_removals(self._repos, row)
+            await keep_for_removals(self._repos, row, manager.organization_id)
             await self._repos.connections.remove(row)
 
     async def test_connection(self, *, user: User, workspace_id: uuid.UUID) -> VectorDatabaseConnectionPublic:
@@ -879,11 +879,11 @@ class VectorStoreService:
         except TimeoutError:
             raise VectorDatabaseSettingRefusedError("api_base", "could not be resolved in time") from None
 
-    async def _refuse_move_in_use(self, row: VectorDatabaseConnection) -> None:
+    async def _refuse_move_in_use(self, row: VectorDatabaseConnection, organization_id: uuid.UUID) -> None:
         """A removal still waiting on the connection keeps the database it leaves, where its chunks are."""
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
-        await keep_for_removals(self._repos, row)
+        await keep_for_removals(self._repos, row, organization_id)
 
     async def _store(
         self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
