@@ -171,8 +171,9 @@ export function CellPlaceholder({
 /**
  * A header label with its description. The tooltip is held open from the
  * column's own focus ring because grid navigation focuses the `th`, never the
- * label. React Aria's Column drops `aria-describedby`, so the description is
- * also in the header's text for assistive tech.
+ * label, so the label drops the trigger's role and tab stop. React Aria's
+ * Column drops `aria-describedby`, so the description is also in the header's
+ * text for assistive tech.
  */
 function DescribedHeader({
   label,
@@ -191,7 +192,7 @@ function DescribedHeader({
       isOpen={isHovered || isFocusVisible}
       onOpenChange={setHovered}
     >
-      {({ ref, role: _role, ...trigger }) => (
+      {({ ref, role: _role, tabIndex: _tabIndex, ...trigger }) => (
         <span
           {...(trigger as HTMLAttributes<HTMLSpanElement>)}
           ref={ref as Ref<HTMLSpanElement>}

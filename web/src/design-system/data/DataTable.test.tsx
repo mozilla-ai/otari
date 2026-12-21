@@ -742,10 +742,11 @@ describe("DataTable", () => {
     ]
     render(<DataTable {...base({ columns })} />)
 
-    expect(
-      screen.getByRole("columnheader", { name: "Cost, What it cost." }),
-    ).toBeInTheDocument()
+    const header = screen.getByRole("columnheader", {
+      name: "Cost, What it cost.",
+    })
     expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    expect(header.querySelector("[tabindex]")).toBeNull()
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
   })
 })
