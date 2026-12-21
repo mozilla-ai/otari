@@ -4,6 +4,23 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.81.0](https://github.com/mozilla-ai/otari/releases/tag/v0.81.0) - 2026-12-21
+
+
+
+### Bug Fixes
+
+- **web:** Ignore aborted chunk loads while the page is unloading in [#4244](https://github.com/mozilla-ai/otari/pull/4244) by [@otari-bot[bot]](https://github.com/otari-bot[bot]) ([`d0bd659`](https://github.com/mozilla-ai/otari/commit/d0bd6590c6dc498c19bb3462ce5993bc70ac0f16))
+- Preserve tool images in the Responses to Chat Completions bridge in [#4252](https://github.com/mozilla-ai/otari/pull/4252) by [@tbille](https://github.com/tbille) ([`b90791c`](https://github.com/mozilla-ai/otari/commit/b90791c7d7e8c18d3157bf28f6e213623ccdb82a))
+
+
+### Features
+
+- **BREAKING:** **organizations:** Remove the old invitation flow from the server in [#4228](https://github.com/mozilla-ai/otari/pull/4228) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`1c9ca14`](https://github.com/mozilla-ai/otari/commit/1c9ca1483c97a96682a2a950bead75d3a56de6a0))
+- **tools:** File search citations and follow-ups in [#4245](https://github.com/mozilla-ai/otari/pull/4245) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`e5e6277`](https://github.com/mozilla-ai/otari/commit/e5e6277ab36b1903832cc28cb90630dd80f6a43b))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.80.0...v0.81.0
 ## [0.80.0](https://github.com/mozilla-ai/otari/releases/tag/v0.80.0) - 2026-12-19
 
 
