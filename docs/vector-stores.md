@@ -1004,8 +1004,8 @@ every vector store route does.
 model's query and merges their hits by rank, taking one from each store in turn. A passage
 found in two stores (one file attached to both, chunked the same way) is read once,
 as the first store in turn found it, and counts once toward `max_num_results`. The model
-reads numbered passages under a notice that the text is untrusted data, and is
-asked to cite them by number (see **Citations** below). Each
+reads passages labeled with citation markers under a notice that the text is
+untrusted data, and is asked to cite them (see **Citations** below). Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start
 of another; a file name loses any angle brackets and is cut at 200 characters.
@@ -1074,27 +1074,29 @@ model was kept from. A stream announces each call with `response.output_item.add
 `response.output_item.done` (the finished item, whatever its status), once the
 search has run.
 
-**Citations.** The model is asked to cite a passage it uses by writing the
-passage's number in square brackets right after the claim, such as `[3]`. Otari
-takes each such marker out of the answer's text, with the spaces before it, and
-puts a `file_citation` annotation (`file_id`, `filename`, `index`) on the
-`output_text` where the marker stood, as OpenAI's file search does: `index` is
-where the citation goes in the text the client receives, counted in characters
-(Unicode code points). A marker naming passages of one file gives one annotation
-for that file. Only a marker whose every number names a passage the model was
-shown in this request counts; any other bracketed number, such as `[2024]`,
-stays in the text, and so does one inside code (inline backticks or a fenced
-block), one written straight after a letter or digit (`rows[1]`), or one opening
-a Markdown link (`[1](https://...)`). A marker the model copies from a passage's
-own text counts like one it wrote, when its number names a shown passage. A passage a guardrail withheld from the model is never cited.
-So only the files the answer cites are annotated, and a model that writes no
-markers gets none. Annotations the provider added are kept, their positions
+**Citations.** Each passage the model reads is labeled with a marker such as
+`【3f2a†3】`: a tag drawn fresh for each request, then the passage's number. The
+model is asked to copy a passage's marker right after a claim it took from that
+passage. Otari takes every marker of this shape out of the answer's text, with
+one space or tab before it, and for each one that carries this request's tag and
+names a passage the model was shown, puts a `file_citation` annotation
+(`file_id`, `filename`, `index`) on the `output_text` where the marker stood, as
+OpenAI's file search does: `index` is where the citation goes in the text the
+client receives, counted in characters (Unicode code points). Two markers of one
+file side by side give one annotation. A marker with another tag, such as one
+copied from an earlier answer, or with a number no passage had, is removed
+without an annotation. The shape was chosen so that ordinary text, code,
+Markdown, CJK punctuation and web search's own `[1]` markers never match it, and
+they stay as written. A passage a guardrail withheld from the model is never
+cited. So only the files the answer cites are annotated, and a model that writes
+no markers gets none. Annotations the provider added are kept, their positions
 moved to match the text. A stream holds back the end of a text delta that could
-still become a marker until the next delta settles it, so no marker reaches the
-client, and sends each citation as `response.output_text.annotation.added` after
-the delta it lands in; the finished part, item and response carry the same text
-and annotations. Text still held when the stream ends or fails is sent before
-the end.
+still become a marker (at most 14 characters, a space included) until the next delta settles it,
+so no marker reaches the client, and sends each citation as
+`response.output_text.annotation.added` after the delta it lands in; a streamed
+answer ends with the same text and annotations as one that is not streamed.
+Text still held when a content part, the stream, or the request ends or fails is
+sent before that end.
 
 **Billing.** A call embeds the query at most once per embedding model and
 requested dimensions among the stores it searches (a call whose stores are all
