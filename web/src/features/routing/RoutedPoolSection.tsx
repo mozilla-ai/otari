@@ -274,6 +274,12 @@ export function RoutedPoolSection({
             before any backup. Each request is drawn independently, so the
             shares hold over traffic rather than over any ten requests.
           </>
+        ) : backend === CHEAPEST_BACKEND ? (
+          <>
+            If a model fails before responding, Otari tries the remaining models
+            in order of increasing estimated cost before any backup. The marked
+            model serves a caller who sends <code>Otari-Router: off</code>.
+          </>
         ) : (
           <>
             Only a model with a per-model limit ever fills; set one under{" "}

@@ -448,6 +448,11 @@ describe("Creating a routing policy", () => {
     renderPage(<RoutingPage />)
 
     await startCreate(user, "Cheapest model")
+    expect(
+      dialog().getByText(
+        /in order of increasing estimated cost before any backup/,
+      ),
+    ).toBeInTheDocument()
     await user.type(screen.getByRole("textbox", { name: /^name$/i }), "cheap")
     await typeModel(user, /model 1/i, "openai:gpt-5")
     await typeModel(user, /model 2/i, "openai:gpt-5-mini")
