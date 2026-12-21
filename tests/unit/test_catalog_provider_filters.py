@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from gateway.schemas.catalog import CatalogCredential, ProviderFilterPreviewRequest
 from gateway.schemas.providers import MAX_FILTER_NAME_LENGTH, OrganizationProviderFiltersRequest
 from gateway.services.model_identity import ModelIdentity
-from gateway.services.providers import preview_filters, split_by_filters, widest_identity
+from gateway.services.providers import catalog_identity, preview_filters, split_by_filters
 
 
 @dataclass
@@ -25,8 +25,11 @@ def test_a_model_keeps_its_page_when_filters_change_its_group_name() -> None:
     kept, hidden = split_by_filters(narrowed.selectors, [LOCAL, SHARED])
     assert kept == [SHARED]
     assert hidden == [LOCAL]
-    assert widest_identity([LOCAL, SHARED], narrowed) == SHARED
-    assert widest_identity([LOCAL], narrowed) is None
+    assert catalog_identity(narrowed.id, [narrowed], [LOCAL, SHARED]) == SHARED
+    assert catalog_identity(narrowed.id, [narrowed], [LOCAL]) is None
+    assert catalog_identity(narrowed.id, [narrowed], None) == narrowed
+    assert catalog_identity(LOCAL.id, [narrowed], [LOCAL, SHARED]) == LOCAL
+    assert catalog_identity("absent", [narrowed], [LOCAL, SHARED]) is None
 
 
 @pytest.mark.parametrize(

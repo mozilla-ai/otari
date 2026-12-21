@@ -1,6 +1,7 @@
 """Project organization access rules onto the grouped model catalog."""
 
-from collections.abc import Callable, Collection, Container, Iterable
+import uuid
+from collections.abc import Awaitable, Callable, Collection, Container, Iterable
 from typing import Protocol
 
 from gateway.schemas.catalog import (
@@ -15,9 +16,12 @@ from gateway.services.model_identity import ModelIdentity
 from gateway.services.providers._hosted_vendors import OTHER_VENDOR
 from gateway.services.providers._workspace_hosted_access import (
     filter_names_of,
+    org_provider_filter,
     provider_filter_admits_provider,
     provider_filter_admits_vendor,
+    provider_filters_suspended,
     trial_provider_filter,
+    workspace_provider_filter,
 )
 
 
@@ -25,6 +29,36 @@ class FilterOffering(Protocol):
     provider: str
     provider_type: str
     credential: CatalogCredential
+
+
+async def unfiltered_catalog[T](load: Callable[[], Awaitable[T]]) -> T:
+    with provider_filters_suspended():
+        return await load()
+
+
+async def catalog_before_filters[T](
+    load: Callable[[], Awaitable[T]],
+    workspace_id: uuid.UUID | None,
+    organization_id: Callable[[], Awaitable[uuid.UUID]],
+) -> T | None:
+    if workspace_provider_filter(workspace_id) is None and org_provider_filter(await organization_id()) is None:
+        return None
+    return await unfiltered_catalog(load)
+
+
+def catalog_identity(
+    model_id: str, visible: Collection[ModelIdentity], all_models: Collection[ModelIdentity] | None
+) -> ModelIdentity | None:
+    if all_models is not None:
+        original = next((model for model in all_models if model.id == model_id), None)
+        if original is not None:
+            return original
+    named = next((model for model in visible if model.id == model_id), None)
+    if named is None or all_models is None:
+        return named
+    # Removing offerings can change the name under which a model groups.
+    selectors = set(named.selectors)
+    return next((model for model in all_models if selectors.intersection(model.selectors)), None)
 
 
 def split_by_filters(
@@ -40,11 +74,6 @@ def split_by_filters(
     for identity in identities:
         (kept if any(selector in available for selector in identity.selectors) else hidden).append(identity)
     return kept, hidden
-
-
-def widest_identity(identities: Iterable[ModelIdentity], identity: ModelIdentity) -> ModelIdentity | None:
-    selectors = set(identity.selectors)
-    return next((wide for wide in identities if selectors & set(wide.selectors)), None)
 
 
 def preview_filters(

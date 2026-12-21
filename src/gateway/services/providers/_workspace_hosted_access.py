@@ -32,7 +32,6 @@ from gateway.repositories.providers import (
     WorkspaceHostedAccessRepository,
     WorkspaceProviderPolicyRepository,
 )
-from gateway.repositories.tenancy import OrganizationRepository, WorkspaceRepository
 from gateway.schemas.providers import (
     OrganizationProviderFiltersPublic,
     OrganizationProviderFiltersRequest,
@@ -49,7 +48,7 @@ from gateway.services.providers._hosted_name_index import (
     hosted_zero_data_retention,
 )
 from gateway.services.providers._hosted_vendors import vendor_of
-from gateway.services.tenancy.authorization import WorkspaceAccess
+from gateway.services.tenancy.authorization import WorkspaceAccess, lock_organization_settings, workspace_organizations
 from gateway.services.workspace_scope import cached_workspace_organization
 
 WORKSPACE_HOSTED_ACCESS_CACHE_TTL_SECONDS = 30.0
@@ -334,7 +333,7 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
         # One read, so every requirement of a workspace comes from the same version of its row.
         requirements = await WorkspaceProviderPolicyRepository(uow).requirements()
         org_filters = await OrganizationProviderFilterRepository(uow).all_filters()
-        workspace_orgs = await WorkspaceRepository(uow).list_workspace_organizations()
+        workspace_orgs = await workspace_organizations(uow)
     if number < _applied_refresh:
         return
     rules: dict[uuid.UUID, dict[str, WorkspaceHostedRule]] = {}
@@ -507,7 +506,7 @@ class WorkspaceHostedAccessService:
         }
         async with self.uow:
             # Concurrent edits to opposite lists must validate against the preceding write.
-            await OrganizationRepository(self.uow).lock_settings(organization.id)
+            await lock_organization_settings(self.uow, organization.id)
             stored = await self.filters.get_for(organization.id)
             merged = {
                 column: sent[column] if column in sent else getattr(stored, column, None) for column in FILTER_COLUMNS

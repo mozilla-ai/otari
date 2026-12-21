@@ -9,15 +9,25 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.sql import UsageScope
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.models.tenancy import MANAGEMENT_ROLES, Organization, User, Workspace
 from gateway.repositories.tenancy import (
+    OrganizationRepository,
     UserRepository,
     WorkspaceMemberRepository,
     WorkspaceRepository,
     ids_in_organization,
 )
 from gateway.services.tenancy.organization_service import OrganizationService
+
+
+async def workspace_organizations(db: AsyncSession | UnitOfWork) -> dict[uuid.UUID, uuid.UUID]:
+    return await WorkspaceRepository(db).list_workspace_organizations()
+
+
+async def lock_organization_settings(uow: UnitOfWork, organization_id: uuid.UUID) -> None:
+    await OrganizationRepository(uow).lock_settings(organization_id)
 
 
 async def resolve_visible_workspace(
@@ -267,6 +277,8 @@ async def resolve_visible_workspace_scope(
 
 
 __all__ = [
+    "workspace_organizations",
+    "lock_organization_settings",
     "VisibleWorkspaceScope",
     "WorkspaceAccess",
     "has_workspace_management_access",

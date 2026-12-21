@@ -86,12 +86,11 @@ from gateway.services.pricing_service import (
 )
 from gateway.services.providers import (
     HostedProviderService,
-    org_provider_filter,
+    catalog_before_filters,
+    catalog_identity,
     preview_filters,
-    provider_filters_suspended,
     split_by_filters,
-    widest_identity,
-    workspace_provider_filter,
+    unfiltered_catalog,
 )
 from gateway.services.selector_index_service import (
     offering_implementation,
@@ -709,11 +708,9 @@ async def get_catalog_model(
     grouped = await group()
     unfiltered = await group.without_provider_filters()
     source = unfiltered or grouped
-    shown = _identity_named(source, model_id)
-    if shown is None and unfiltered is not None:
-        # A filtered catalog may name the model by an id only its remaining offerings give it.
-        named = _identity_named(grouped, model_id)
-        shown = widest_identity(unfiltered.identities.values(), named) if named is not None else None
+    shown = catalog_identity(
+        model_id, grouped.identities.values(), unfiltered.identities.values() if unfiltered is not None else None
+    )
     if shown is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
     members = [source.offerings[selector] for selector in shown.selectors]
@@ -785,21 +782,16 @@ class _Grouper:
 
     async def without_provider_filters(self) -> _Grouped | None:
         """None unless a signed-in caller's organization sets a filter."""
-        if self.session_identity is None:
+        identity = self.session_identity
+        if identity is None:
             return None
-        if workspace_provider_filter(self.workspace_id) is None:
-            organization_id = self.session_identity.active_organization_id
-            if organization_id is None:
-                organization = await self.organizations.get_active_organization_for_user(self.session_identity)
-                organization_id = organization.id
-            if org_provider_filter(organization_id) is None:
-                return None
-        with provider_filters_suspended():
-            return await self()
 
+        async def organization_id() -> uuid.UUID:
+            if identity.active_organization_id is not None:
+                return identity.active_organization_id
+            return (await self.organizations.get_active_organization_for_user(identity)).id
 
-def _identity_named(grouped: _Grouped, model_id: str) -> ModelIdentity | None:
-    return next((identity for identity in grouped.identities.values() if identity.id == model_id), None)
+        return await catalog_before_filters(self, self.workspace_id, organization_id)
 
 
 @dataclass
@@ -883,8 +875,7 @@ async def preview_provider_filters(
         organizations=organizations,
         workspace_id=None,
     )
-    with provider_filters_suspended():
-        grouped = await group()
+    grouped = await unfiltered_catalog(group)
     key_names = await org_provider_keys.key_names(organization.id)
     slug_providers = await org_provider_keys.slug_providers(organization.id)
     return preview_filters(
