@@ -205,6 +205,11 @@ a copy of the table.
 
 ### Upgrading to retried vector store removals
 
+Stop every instance of the older version before the first new one starts. An
+older instance still serving writes removal records with no address, and moves
+a connection without keeping its old address for the removals waiting on it,
+so a new worker could carry them out at the wrong database.
+
 Before this version a delete that could not reach the vector database answered
 502 and left the store or file marked as being deleted. Such a store or file
 still answers 409 to a change of visibility and to attaching the file again,
@@ -232,10 +237,14 @@ removal record left before the upgrade is carried out at its connection's
 current address, unless that connection may have been moved or given a new key
 since: it has been moved or re-keyed at some point (`revision` above 0), it
 changed after the removal, and its last connection test is not one from before
-the removal (a move or a new key clears it). Such a record may name a database the connection no longer reaches,
-so the upgrade lists it with the forgotten stores, reason `database_changed`,
-with no address, instead of carrying it out. Check where those collections are
-and delete them by hand.
+the removal (a move or a new key clears it). Such a record may name a database
+the connection no longer reaches, so the upgrade lists it with the forgotten
+stores, reason `database_changed`, with no address, instead of carrying it out.
+Find which database holds its collections, then delete by hand what it names: a
+record without `file_id` names whole collections, which you drop; a record with
+`file_id` names one file's chunks, so delete only the points whose `file_id` and
+`ingestion_id` match the record's file and generations, and keep the
+collections, which hold other files.
 
 ### Downgrading below retried vector store removals
 
