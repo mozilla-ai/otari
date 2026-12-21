@@ -8868,15 +8868,11 @@ export interface paths {
         post: operations["vector-stores-modify_vector_store"];
         /**
          * Delete Vector Store
-         * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
+         * @description Delete a vector store. Answers without reaching the vector database.
          *
-         *     The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
-         *     A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
-         *     database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
-         *     store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
-         *     A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
-         *     collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
-         *     stay in the Files API.
+         *     Otari's records of the store go at once, which stops its ingestion. A worker then drops its collections in the
+         *     vector database, once more after any write already sent could have landed, and retries a failed drop for a
+         *     day before listing it under the workspace's forgotten stores. The files themselves stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
         options?: never;
@@ -8952,13 +8948,12 @@ export interface paths {
         post: operations["vector-stores-update_vector_store_file"];
         /**
          * Delete Vector Store File
-         * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
+         * @description Remove a file from a vector store. Answers without reaching the vector database.
          *
-         *     The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
-         *     write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
-         *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-         *     attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
-         *     The file itself stays in the Files API.
+         *     The attachment goes at once, which stops its ingestion, and the file can be attached again straight away. A
+         *     worker then deletes the chunks it wrote, once more after any write already sent could have landed, and retries
+         *     a failed delete for a day before listing it under the workspace's forgotten stores. A file attached again is
+         *     written under a new generation, which that delete never touches. The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
         options?: never;
@@ -10428,8 +10423,8 @@ export interface paths {
          * Delete Managed Vector Store
          * @description Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
          *
-         *     The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
-         *     records, and a 502 that keeps the records when the database does not confirm the drop.
+         *     The same delete as ``DELETE /vector_stores/{id}``: Otari's records go at once, and a worker drops the
+         *     collections afterwards.
          */
         delete: operations["vector-stores-delete_managed_vector_store"];
         options?: never;
@@ -10450,8 +10445,8 @@ export interface paths {
          * Forget Vector Store
          * @description Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
          *
-         *     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
-         *     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+         *     For a store whose database is gone for good, without the day a delete spends retrying it. The store, its
+         *     files, chunk ids and jobs are removed.
          *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
          *     where chunks may remain and the connection with its address, or, for a store on a former deployment database,
          *     only the provider. A store on the deployment's database while that is still configured is refused (409).
@@ -15697,7 +15692,15 @@ export interface components {
         };
         /**
          * ForgottenVectorStorePublic
-         * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+         * @description What Otari left in a vector database and no longer tries to delete: where the chunks may still be, and who
+         *     forgot them when.
+         *
+         *     A workspace manager forgetting a store leaves a record with ``reason`` null and ``forgotten_by`` the manager.
+         *     A removal Otari gave up on leaves one with ``forgotten_by`` ``otari`` and ``reason`` saying why:
+         *     ``connection_removed`` (the workspace's connection was gone with nothing kept of it), ``database_changed`` (the
+         *     deployment's database is no longer the store's) or ``unreachable`` (the database could not be reached for a
+         *     day). With ``file_id`` set, the record is of that file's chunks in the
+         *     listed collections, those whose ``ingestion_id`` is one of ``generations``; without, of the collections whole.
          *
          *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
          *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
@@ -15714,6 +15717,8 @@ export interface components {
             connection_id: string | null;
             /** Created By */
             created_by: string | null;
+            /** File Id */
+            file_id?: string | null;
             /**
              * Forgotten At
              * Format: date-time
@@ -15721,6 +15726,8 @@ export interface components {
             forgotten_at: string;
             /** Forgotten By */
             forgotten_by: string;
+            /** Generations */
+            generations?: string[] | null;
             /**
              * Id
              * Format: uuid
@@ -15728,6 +15735,7 @@ export interface components {
             id: string;
             /** Provider */
             provider: string;
+            reason?: components["schemas"]["RemovalGivenUp"] | null;
             /** Vector Store Id */
             vector_store_id: string;
             /** Vector Store Name */
@@ -23096,6 +23104,12 @@ export interface components {
              */
             name?: string | null;
         };
+        /**
+         * RemovalGivenUp
+         * @description Why a removal from a vector database was given up and listed with the forgotten stores.
+         * @enum {string}
+         */
+        RemovalGivenUp: "connection_removed" | "database_changed" | "unreachable";
         /** RequestPasswordResetRequest */
         RequestPasswordResetRequest: {
             /**
@@ -43661,13 +43675,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
         };
     };
     "vector-stores-list_vector_store_files": {
@@ -43844,13 +43851,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
-            };
-            /** @description The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -46701,13 +46701,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
-            };
-            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

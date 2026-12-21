@@ -111,6 +111,7 @@ from gateway.api.deps.organizations import (
     get_membership_listener,
     get_membership_organization_service,
     get_organization_domain_service,
+    get_organization_membership_listener,
     get_organization_service,
     get_user_access,
     get_workspace_access,
@@ -236,9 +237,11 @@ from gateway.api.deps.vector_stores import (
     build_file_search,
     build_vector_store_ingestion,
     created_vector_stores,
+    file_removal_listener,
     get_vector_database_opener,
     get_vector_store_search,
     get_vector_store_service,
+    kept_database_secrets,
     vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
@@ -376,7 +379,9 @@ def build_file_service(uow: UnitOfWork, backends: FileBackends, config: GatewayC
     async def reject_unscoped_upload() -> uuid.UUID:
         raise RuntimeError("Unscoped uploads are not supported in this context; specify a workspace.")
 
-    return FileService(uow, FileRepositories.on(uow), backends, config, reject_unscoped_upload)
+    return FileService(
+        uow, FileRepositories.on(uow), backends, config, reject_unscoped_upload, file_removal_listener(uow, config)
+    )
 
 
 def _file_backends(request: Request) -> FileBackends | None:
@@ -935,7 +940,14 @@ def get_file_service(
     backends = _file_backends(request)
     if backends is None:
         raise RuntimeError("Files are served only where this build binds a file store")
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        file_removal_listener(uow, config),
+    )
 
 
 FileServiceDep = Annotated[FileService, Depends(get_file_service)]
@@ -950,7 +962,14 @@ async def get_optional_file_service(
     backends = _file_backends(request)
     if backends is None:
         return None
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        file_removal_listener(uow, config),
+    )
 
 
 OptionalFileServiceDep = Annotated[FileService | None, Depends(get_optional_file_service)]
@@ -990,6 +1009,7 @@ async def get_account_deletion_service(
             guardrails,
             identities.connections,
             vector_database_secrets(uow),
+            kept_database_secrets(uow),
         ),
         created=created_vector_stores(uow),
     )
@@ -1185,6 +1205,7 @@ __all__ = [
     "get_invitations",
     "get_log_writer",
     "get_membership_listener",
+    "get_organization_membership_listener",
     "get_membership_organization_service",
     "get_model_provider_port",
     "get_oauth_app_service",

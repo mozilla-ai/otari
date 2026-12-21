@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
+from gateway.api.deps.vector_stores import file_removal_listener
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import FileNotServedError, FileStorageError, UploadTooLargeError
@@ -97,7 +98,9 @@ def _service(db: AsyncSession, store: _LeakyStore, config: GatewayConfig) -> Fil
         raise AssertionError("This upload names its own workspace")
 
     backends = FileBackends(storage=store, provider_files=AnyLlmProviderFiles())
-    return FileService(uow, FileRepositories.on(uow), backends, config, no_default_workspace)
+    return FileService(
+        uow, FileRepositories.on(uow), backends, config, no_default_workspace, file_removal_listener(uow, config)
+    )
 
 
 @pytest_asyncio.fixture

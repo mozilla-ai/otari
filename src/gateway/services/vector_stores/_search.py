@@ -74,6 +74,8 @@ from gateway.repositories.vector_stores import PublishedFile, VectorStoreReposit
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.vector_stores._database import (
     CLOSE_SECONDS,
+    FILE_ID_KEY,
+    GENERATION_KEY,
     ResolvedDatabase,
     VectorDatabaseOpener,
     database_of_store,
@@ -81,8 +83,8 @@ from gateway.services.vector_stores._database import (
     failure_tag,
 )
 from gateway.services.vector_stores._filters import check_filter
-from gateway.services.vector_stores._ingestion import GENERATION_KEY, EmbeddingTargetMovedError
-from gateway.services.vector_stores._service import FILE_ID_KEY, StoreCaller, could_be_an_id
+from gateway.services.vector_stores._ingestion import EmbeddingTargetMovedError
+from gateway.services.vector_stores._service import StoreCaller, could_be_an_id
 
 # The chunk metadata keys ingestion writes, which search reads back.
 _FILENAME_KEY = "filename"

@@ -26,12 +26,16 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
 from gateway.log_config import logger
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreRemovalDatabase
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
 from gateway.services.web_retrieval_network import NoCookieJar
 
 SECRET_LABEL = "vector database keys"
+
+# The chunk metadata keys Otari writes and filters on: the file, and the generation that wrote the chunk.
+FILE_ID_KEY = "file_id"
+GENERATION_KEY = "ingestion_id"
 
 # httpx applies this to each phase of a request separately, and any-vector sends it as each
 # request's timeout, so it bounds no request whole.
@@ -123,6 +127,12 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
 
 
+def without_secrets(api_base: str) -> str:
+    parts = urlsplit(api_base)
+    netloc = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
 def operator_database(config: GatewayConfig) -> ResolvedDatabase:
     if config.vector_store_database_provider is None or not config.vector_store_database_url:
         raise NoVectorDatabaseError
@@ -137,15 +147,31 @@ def operator_database(config: GatewayConfig) -> ResolvedDatabase:
     )
 
 
+def _decrypted(encrypted_api_key: str | None) -> str | None:
+    if encrypted_api_key is None:
+        return None
+    try:
+        return decrypt_secret(encrypted_api_key)
+    except SecretBoxUnavailableError:
+        raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
+    except SecretDecryptionError:
+        raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+
+
+def kept_database(kept: VectorStoreRemovalDatabase) -> ResolvedDatabase:
+    """A deleted or re-pointed connection's database, dialed as the connection was."""
+    return ResolvedDatabase(
+        provider=kept.provider,
+        api_base=kept.api_base,
+        api_key=_decrypted(kept.encrypted_api_key),
+        tenant_chosen=True,
+        connection_id=kept.connection_id,
+        capabilities=None if kept.capabilities is None else tuple(kept.capabilities),
+    )
+
+
 def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool) -> ResolvedDatabase:
-    api_key = None
-    if connection.encrypted_api_key is not None:
-        try:
-            api_key = decrypt_secret(connection.encrypted_api_key)
-        except SecretBoxUnavailableError:
-            raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
-        except SecretDecryptionError:
-            raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+    api_key = _decrypted(connection.encrypted_api_key)
     capabilities = None
     if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
         capabilities = tuple(connection.capabilities)

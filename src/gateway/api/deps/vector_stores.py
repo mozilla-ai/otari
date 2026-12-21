@@ -20,7 +20,8 @@ from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
-from gateway.services.files import FileBackends, FileService, LiveFiles
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
+from gateway.services.files import FileBackends, FileRemovalListener, FileService, LiveFiles
 from gateway.services.tools import VectorStoreFileSearch
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
@@ -30,6 +31,7 @@ from gateway.services.vector_stores import (
     StoreCaller,
     VectorDatabaseOpener,
     VectorStoreCreators,
+    VectorStoreFileRemovals,
     VectorStoreIngestion,
     VectorStoreSearch,
     VectorStoreService,
@@ -54,6 +56,15 @@ async def _optional_files(
 
 def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
     return VectorStoreRepositories.on(uow).connections
+
+
+def kept_database_secrets(uow: UnitOfWork) -> VectorStoreLeftoverRepository:
+    return VectorStoreRepositories.on(uow).leftovers
+
+
+def file_removal_listener(uow: UnitOfWork, config: GatewayConfig) -> FileRemovalListener:
+    """What removes a file's chunks from every vector store it is attached to once the file stops being served."""
+    return VectorStoreFileRemovals(VectorStoreRepositories.on(uow), config)
 
 
 def created_vector_stores(uow: UnitOfWork) -> VectorStoreCreators:

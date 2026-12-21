@@ -188,19 +188,93 @@ refused as well while a store's deletion is unfinished, since the earlier
 schema would bring the store back: repeat the delete until it succeeds.
 
 It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](vector-stores.md#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
+a file a worker had started on, or a store one had written to, leaves until the
+ingestion workers have deleted what it names (see
+[Deleting](vector-stores.md#deleting)). Wait for the table to empty, with
+`vector_store_ingestion_enabled` on in at least one process, or empty it by
+hand:
 
 ```sql
 DELETE FROM vector_store_leftovers;
 ```
 
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+That gives up the only list of chunks and collections still waiting to be
+deleted from a vector database. Anything that was there stays with nothing in
+Otari pointing at it, so check the collections the records name first, or keep
+a copy of the table.
+
+### Upgrading to retried vector store removals
+
+Rolling upgrades stay supported. While instances of both versions run, a
+connection moved or deleted through an older instance does not keep its old
+address, so the removals waiting on it are given up and listed with the
+forgotten stores rather than carried out. Avoid moving or deleting vector
+database connections until the rollout is complete.
+
+Before this version a delete that could not reach the vector database answered
+502 and left the store or file marked as being deleted. Such a store or file
+still answers 409 to a change of visibility and to attaching the file again,
+until its delete is made once more, which now answers at once and leaves the
+rest to the workers. Find any left after the upgrade with:
+
+```sql
+SELECT workspace_id, id FROM vector_stores WHERE removing_at IS NOT NULL;
+SELECT vector_store_id, file_id FROM vector_store_files WHERE removing_at IS NOT NULL;
+```
+
+and repeat `DELETE /api/v1/vector_stores/{id}` or
+`DELETE /api/v1/vector_stores/{id}/files/{file_id}` for each, or the managers'
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
+reaches.
+
+A deleted vector database connection's address and encrypted key are kept, in
+`vector_store_removal_databases`, while removals of its deleted stores' data
+still wait, then erased. A removal ends once its second delete runs after the
+window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
+minute), or once it still fails 24 hours after it was made; a worker running late adds to
+either. Nothing reads them but the removal
+workers, and it is a worker that erases them, so with
+`vector_store_ingestion_enabled` off in every process they stay until one runs.
+
+The earlier version did not record which address a removal was made for. A
+removal record left before the upgrade is carried out at its connection's
+current address, unless that connection may have been moved or given a new key
+since: it has been moved or re-keyed at some point (`revision` above 0), it
+changed after the removal, and its last connection test is not one from before
+the removal (a move or a new key clears it). Such a record may name a database
+the connection no longer reaches, so the upgrade lists it with the forgotten
+stores, reason `database_changed`, with no address, instead of carrying it out.
+The rule can list a removal whose connection did not move after all, such as
+one moved earlier and only tested since; nothing records more than that.
+Find which database holds its collections, then delete by hand what it names: a
+record without `file_id` names whole collections, which you drop; a record with
+`file_id` names one file's chunks, so delete only the points whose `file_id` and
+`ingestion_id` match the record's file and generations, and keep the
+collections, which hold other files.
+
+### Downgrading below retried vector store removals
+
+Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
+background, is refused before anything changes while `vector_store_leftovers`
+holds a removal still waiting, since the earlier version never carries one out.
+Let the ingestion workers empty it (at least one process with
+`vector_store_ingestion_enabled`), which takes the window for late writes after
+the last delete while the database answers: `vector_store_ingestion_job_timeout_sec`
+plus about a minute, so about half an hour with the default timeout.
+
+It is refused as well while `forgotten_vector_stores` holds a record of one
+file's chunks given up (`file_id` set): the earlier schema would read it as a
+whole store left behind. Stop every gateway process first, so no worker gives
+up another removal while you work. Then, for each such record, delete its
+chunks from the vector database (the points whose `file_id` and
+`ingestion_id` match the record, in the collections it names), and delete that
+record alone once they are gone:
+
+```sql
+SELECT id, workspace_id, collection_names, file_id, generations
+FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+DELETE FROM forgotten_vector_stores WHERE id = '<record id>';
+```
 
 ## Upgrading to the file search tool
 

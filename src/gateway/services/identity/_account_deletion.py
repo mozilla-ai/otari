@@ -43,7 +43,7 @@ class OrganizationSecrets(Protocol):
 
 
 class CreatedRecords(Protocol):
-    async def forget_creators(self, user_ids: Collection[str]) -> None: ...
+    async def forget_creators(self, user_ids: Collection[str], file_ids: Collection[str]) -> None: ...
 
     async def has_creator(self, user_ids: Collection[str]) -> bool: ...
 
@@ -147,7 +147,8 @@ class AccountDeletionService:
             await self._organizations.withdraw_invitations(email)
             # Before the user is locked, so a write holding one of these records cannot take the two
             # locks in the other order.
-            await self._created.forget_creators(erased)
+            owned = await self._files.lock_owned(erased) if self._files is not None else []
+            await self._created.forget_creators(erased, owned)
             locked_ids = await self._users.lock_with_end_users(str(identity_id))
             if not erased.issuperset(locked_ids):
                 raise _LateEndUsersError(locked_ids)

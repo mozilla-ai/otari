@@ -72,8 +72,9 @@ class VectorStoreSettings(BaseModel):
     vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
         default=True,
         description=(
-            "Whether this process runs the worker that ingests files attached to vector stores. Jobs are claimed "
-            "safely across processes, so every process may run it; turn it off where only some should."
+            "Whether this process runs the worker that ingests files attached to vector stores and deletes the "
+            "chunks of removed files and deleted stores. Work is claimed safely across processes, so every process "
+            "may run it; turn it off where only some should."
         ),
     )
     vector_store_ingestion_concurrency: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
