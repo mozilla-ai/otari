@@ -22,6 +22,7 @@ from gateway.repositories.base_repository import BaseRepository
 # The owner a key falls back to without a user_id: one shared, budgetable user so the operator can
 # cap all such keys with a single budget.
 DEFAULT_USER_ID = "default"
+_ALIASES_BATCH = 1000
 
 
 async def get_active_user(db: AsyncSession, user_id: str, *, for_update: bool = False) -> User | None:
@@ -358,8 +359,16 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
     async def aliases(self, user_ids: Collection[str]) -> dict[str, str | None]:
         if not user_ids:
             return {}
-        rows = (await self.db.execute(select(User.user_id, User.alias).where(User.user_id.in_(sorted(user_ids))))).all()
-        return {user_id: alias for user_id, alias in rows}
+        ids = sorted(user_ids)
+        aliases: dict[str, str | None] = {}
+        for start in range(0, len(ids), _ALIASES_BATCH):
+            rows = (
+                await self.db.execute(
+                    select(User.user_id, User.alias).where(User.user_id.in_(ids[start : start + _ALIASES_BATCH]))
+                )
+            ).all()
+            aliases.update({user_id: alias for user_id, alias in rows})
+        return aliases
 
 
 def live_end_user_conditions(owner_user_id: str) -> list[ColumnElement[bool]]:

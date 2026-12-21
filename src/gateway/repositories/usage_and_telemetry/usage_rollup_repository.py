@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, Float, Select, Table, case, delete, func, select, union_all
+from sqlalchemy import ColumnElement, Float, Select, Table, and_, case, delete, func, or_, select, tuple_, union_all
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -36,6 +36,7 @@ from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     CELL_KEY,
     HOUR_S,
+    SummaryAggregates,
     UsageFilters,
     UsageScope,
     totals_from_mapping,
@@ -89,14 +90,22 @@ CELL_DIMENSIONS: dict[str, str] = {
 }
 
 
+# Dimensions whose deleted ids must be folded into the absent group before capping.
+_FOLDED_DIMENSIONS = frozenset({"user", "api_key"})
+
+
 def reads_cells(filters: UsageFilters) -> bool:
-    """Whether every filter set is one a cell is keyed by."""
+    """Whether every filter set is one a cell is keyed by and does not collide with null sentinels."""
     return not (
         filters.tags
         or filters.source_label is not None
         or filters.priced is not None
         or filters.tool is not None
         or filters.request_group_id
+        or filters.provider == ROLLUP_NONE
+        or filters.status_code == ROLLUP_NO_STATUS_CODE
+        or filters.endpoint == ROLLUP_NONE
+        or (filters.model is not None and ROLLUP_NONE in filters.model)
     )
 
 
@@ -157,6 +166,30 @@ def _sum(expr: Any, zero: Any = 0) -> Any:
 
 def _key(value: Any) -> Any:
     return None if value in (ROLLUP_NONE, ROLLUP_NO_STATUS_CODE) else value
+
+
+def _totals_aggregates(cells: Any, status_filter: str | None) -> list[Any]:
+    c = cells.c
+    served = c.status != "absorbed"
+    latency_sum = sa_cast(_sum(case((served, c.latency_ms_sum), else_=0)), Float)
+    latency_count = _sum(case((served, c.latency_ms_count), else_=0))
+    return [
+        _sum(c.cost, 0.0).label("cost"),
+        _sum(c.prompt_tokens).label("prompt_tokens"),
+        _sum(c.completion_tokens).label("completion_tokens"),
+        _sum(c.total_tokens).label("total_tokens"),
+        _sum(c.cache_read_tokens).label("cache_read_tokens"),
+        _sum(c.cache_write_tokens).label("cache_write_tokens"),
+        _sum(c.cache_write_1h_tokens).label("cache_write_1h_tokens"),
+        _sum(_counted(cells, status_filter)).label("request_count"),
+        _sum(case((c.status == "error", c.rows), else_=0)).label("error_count"),
+        (latency_sum / func.nullif(latency_count, 0)).label("avg_latency_ms"),
+        _sum(case((c.status == "success", c.needs_pricing), else_=0)).label("unpriced_requests"),
+        _sum(c.billed_input_tokens).label("billed_input_tokens"),
+        _sum(c.billed_output_tokens).label("billed_output_tokens"),
+        _sum(c.reasoning_tokens).label("reasoning_tokens"),
+        _sum(c.deployment_paid_cost, 0.0).label("deployment_paid_cost"),
+    ]
 
 
 def _hour_runs(hours: Iterable[int]) -> list[tuple[int, int]]:
@@ -247,56 +280,101 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
                 edge = replace(window.filters, start_date=start, end_date=end)
                 conditions = usage_conditions(edge, window.scope, dialect)
                 parts.append(usage_cells(dialect, conditions=conditions, keyed=False).order_by(None))
-        cells = union_all(*parts).subquery("cells")
+        cells = parts[0].subquery("cells") if len(parts) == 1 else union_all(*parts).subquery("cells")
         self._window_cells = (window, cells)
         return cells
 
     async def totals(self, window: CellWindow) -> UsageTotals:
         cells = self._cells(window)
-        c = cells.c
-        served = c.status != "absorbed"
-        latency_sum = sa_cast(_sum(case((served, c.latency_ms_sum), else_=0)), Float)
-        latency_count = _sum(case((served, c.latency_ms_count), else_=0))
-        row = (
-            await self.db.execute(
-                select(
-                    _sum(c.cost, 0.0).label("cost"),
-                    _sum(c.prompt_tokens).label("prompt_tokens"),
-                    _sum(c.completion_tokens).label("completion_tokens"),
-                    _sum(c.total_tokens).label("total_tokens"),
-                    _sum(c.cache_read_tokens).label("cache_read_tokens"),
-                    _sum(c.cache_write_tokens).label("cache_write_tokens"),
-                    _sum(c.cache_write_1h_tokens).label("cache_write_1h_tokens"),
-                    _sum(_counted(cells, window.filters.status)).label("request_count"),
-                    _sum(case((c.status == "error", c.rows), else_=0)).label("error_count"),
-                    (latency_sum / func.nullif(latency_count, 0)).label("avg_latency_ms"),
-                    _sum(case((c.status == "success", c.needs_pricing), else_=0)).label("unpriced_requests"),
-                    _sum(c.billed_input_tokens).label("billed_input_tokens"),
-                    _sum(c.billed_output_tokens).label("billed_output_tokens"),
-                    _sum(c.reasoning_tokens).label("reasoning_tokens"),
-                    _sum(c.deployment_paid_cost, 0.0).label("deployment_paid_cost"),
-                )
-            )
-        ).one()
+        row = (await self.db.execute(select(*_totals_aggregates(cells, window.filters.status)))).one()
         return totals_from_mapping(row._mapping)
 
-    async def groups(self, window: CellWindow, *, dimension: str) -> list[UsageGroupRow]:
-        """Every group of one dimension, by spend; an absent key reads as None."""
+    async def summary_aggregates(self, window: CellWindow, *, dimensions: Mapping[str, int]) -> SummaryAggregates:
+        """A dialect without GROUPING SETS (SQLite) keeps one query per dimension."""
+        if not dimensions or dialect_name(self.db) != "postgresql":
+            totals = await self.totals(window)
+            return SummaryAggregates(
+                totals=totals,
+                groups={
+                    name: await self.groups(window, dimension=name, limit=None if name in _FOLDED_DIMENSIONS else limit)
+                    for name, limit in dimensions.items()
+                },
+            )
+        return await self._single_pass_aggregates(window, dimensions)
+
+    async def _single_pass_aggregates(self, window: CellWindow, dimensions: Mapping[str, int]) -> SummaryAggregates:
+        cells = self._cells(window)
+        c = cells.c
+        names = list(dimensions)
+        columns = [c[CELL_DIMENSIONS[name]] for name in names]
+        indicators = [func.grouping(column).label(f"grouping_{i}") for i, column in enumerate(columns)]
+        values = [column.label(f"value_{i}") for i, column in enumerate(columns)]
+        grouped = (
+            select(*indicators, *values, *_totals_aggregates(cells, window.filters.status))
+            .group_by(func.grouping_sets(*[tuple_(column) for column in columns], tuple_()))
+            .subquery()
+        )
+        indicator_columns = [grouped.c[f"grouping_{i}"] for i in range(len(names))]
+        ranked = select(
+            grouped,
+            func.row_number().over(partition_by=indicator_columns, order_by=grouped.c.cost.desc()).label("rank"),
+        ).subquery()
+        cap = case(
+            *[
+                (ranked.c[f"grouping_{i}"] == 0, dimensions[name])
+                for i, name in enumerate(names)
+                if name not in _FOLDED_DIMENSIONS
+            ],
+            (and_(*(ranked.c[f"grouping_{i}"] == 1 for i in range(len(names)))), 1),
+            else_=None,
+        )
+        rows = (
+            await self.db.execute(
+                select(ranked)
+                .where(or_(cap.is_(None), ranked.c.rank <= cap))
+                .order_by(*[ranked.c[f"grouping_{i}"] for i in range(len(names))], ranked.c.rank)
+            )
+        ).all()
+
+        totals: UsageTotals | None = None
+        groups: dict[str, list[UsageGroupRow]] = {name: [] for name in names}
+        for row in rows:
+            mapping = row._mapping
+            grouped_away = [mapping[f"grouping_{i}"] for i in range(len(names))]
+            if all(one == 1 for one in grouped_away):
+                totals = totals_from_mapping(mapping)
+                continue
+            index = grouped_away.index(0)
+            groups[names[index]].append(
+                UsageGroupRow(
+                    key=_key(mapping[f"value_{index}"]),
+                    cost=float(mapping["cost"]),
+                    tokens=int(mapping["billed_input_tokens"]) + int(mapping["billed_output_tokens"]),
+                    requests=int(mapping["request_count"]),
+                )
+            )
+        if totals is None:
+            totals = await self.totals(window)
+        return SummaryAggregates(totals=totals, groups=groups)
+
+    async def groups(self, window: CellWindow, *, dimension: str, limit: int | None = None) -> list[UsageGroupRow]:
+        """Groups of one dimension, by spend; an absent key reads as None."""
         cells = self._cells(window)
         column = cells.c[CELL_DIMENSIONS[dimension]]
         cost = _sum(cells.c.cost, 0.0)
-        rows = (
-            await self.db.execute(
-                select(
-                    column,
-                    cost,
-                    _sum(cells.c.billed_input_tokens + cells.c.billed_output_tokens),
-                    _sum(_counted(cells, window.filters.status)),
-                )
-                .group_by(column)
-                .order_by(cost.desc())
+        stmt = (
+            select(
+                column,
+                cost,
+                _sum(cells.c.billed_input_tokens + cells.c.billed_output_tokens),
+                _sum(_counted(cells, window.filters.status)),
             )
-        ).all()
+            .group_by(column)
+            .order_by(cost.desc())
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        rows = (await self.db.execute(stmt)).all()
         return [
             UsageGroupRow(key=_key(row[0]), cost=float(row[1]), tokens=int(row[2]), requests=int(row[3]))
             for row in rows
@@ -322,7 +400,8 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
         # Epoch hours and days both start on a UTC hour or midnight, the grid the
         # usage log's own series buckets on.
         hours = 1 if bucket == "hour" else 24
-        slot = c.hour // hours if hours > 1 else c.hour
+        # SQL integer division truncates toward zero, so pre-1970 negative hours are floored.
+        slot = (c.hour - (c.hour % hours + hours) % hours) // hours if hours > 1 else c.hour
         rows = (
             await self.db.execute(
                 select(

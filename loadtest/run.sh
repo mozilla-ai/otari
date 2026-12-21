@@ -50,7 +50,11 @@ image_of() { if [[ $1 == base ]]; then echo "$base"; else echo "$head"; fi; }
 for variant in base head; do
   { use "$variant" "$(image_of "$variant")" \
     && tool -- python ab.py seed --dir "$dir" --variant "$variant" \
-    && dc exec -T otari python - <build_rollup.py; } || echo "!!! seeding $variant failed"
+    && dc exec -T otari python - <build_rollup.py \
+    && if [[ $(dc exec -T postgres psql -U otari -d "ab_$variant" -v ON_ERROR_STOP=1 -tAc \
+      "SELECT to_regclass('usage_hourly') IS NOT NULL") == t ]]; then
+      dc exec -T postgres psql -U otari -d "ab_$variant" -v ON_ERROR_STOP=1 -q -c "VACUUM ANALYZE usage_hourly"
+    fi; } || { echo "!!! seeding $variant failed"; exit 1; }
 done
 turn=0
 for variant in $order; do

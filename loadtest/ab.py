@@ -441,7 +441,7 @@ def _read_paths(directory: Path, variant: str) -> dict[str, str]:
         save(
             path,
             {
-                name: httpx.URL(read.path.format(model=model), params=dict(read.params)).raw_path.decode()
+                name: httpx.URL(read.path.format(model=model), params=read.params).raw_path.decode()
                 for name, read in READS.items()
             },
         )
