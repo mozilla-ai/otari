@@ -79,15 +79,19 @@ def test_unconfigured_tools_are_listed_as_unavailable(tmp_path: Path) -> None:
     assert "enum" not in tools["otari_code_execution"]["input_schema"]["properties"]["language"]
 
 
-@pytest.mark.parametrize(("files_api_enabled", "reason"), [(True, None), (False, "not_configured")])
+@pytest.mark.parametrize(
+    ("files_api_enabled", "reason", "accepted"),
+    [(True, None, ["otari_file_search", "file_search"]), (False, "not_configured", ["otari_file_search"])],
+)
 def test_file_search_is_listed_with_the_function_the_model_is_given(
-    tmp_path: Path, files_api_enabled: bool, reason: str | None
+    tmp_path: Path, files_api_enabled: bool, reason: str | None, accepted: list[str]
 ) -> None:
     with _client(tmp_path, files_api_enabled=files_api_enabled) as client:
         file_search = _tools(client)["otari_file_search"]
 
     assert (file_search["available"], file_search["reason"]) == (reason is None, reason)
-    assert file_search["accepted_types"] == ["otari_file_search", "file_search"]
+    # With Files off, OpenAI's file_search goes to the provider untouched.
+    assert file_search["accepted_types"] == accepted
     assert file_search["input_schema"]["required"] == ["query"]
     assert set(file_search["input_schema"]["properties"]) == {"query"}
     assert file_search["example"]["type"] == "otari_file_search"
