@@ -40,9 +40,10 @@ OTARI_SEARCH_TRACE_FIELD = "otari_search_trace"
 
 _RUN_BY = "otari"
 # A URL stops at whitespace, at a bracket, double quote or backtick that closes what holds it, and
-# at CJK punctuation; it keeps one level of its own parentheses.
+# at CJK punctuation; it keeps one level of its own parentheses, and the brackets of an IPv6 host.
 _NOT_IN_A_URL = '\\s()<>"`{}\\]“”‘’«»…、。，：；！？「」『』（）【】《》'
-_URL = "https?://(?:[^" + _NOT_IN_A_URL + "]|\\([^" + _NOT_IN_A_URL + "]*\\))+"
+_IN_A_URL = "(?:[^" + _NOT_IN_A_URL + "]|\\([^" + _NOT_IN_A_URL + "]*\\))"
+_URL = "https?://(?:\\[[0-9A-Fa-f:.]+\\]" + _IN_A_URL + "*|" + _IN_A_URL + "+)"
 # A label holds no bracket and is bounded, so a search over any text takes time in proportion to its length.
 _MARKDOWN_LINK = re.compile(r"\[[^\[\]\n]{0,300}\]\((" + _URL + r")\)")
 _BARE_URL = re.compile(_URL)
@@ -50,6 +51,8 @@ _BARE_URL = re.compile(_URL)
 # An address may end in one of these too, so a bare URL is read both with and without them.
 _TRAILING_PUNCTUATION = ".,;:!?*_~'|"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# The escapes of a path separator and of a percent sign.
+_KEPT_ESCAPE = re.compile("%(2[Ff]|25)")
 
 
 def page_reads(pool: ToolBackend) -> Mapping[str, PageRead]:
@@ -143,7 +146,8 @@ def _same_page_key(url: str) -> tuple[str, str]:
     """What two addresses of one page share: the host with the path in its own letter case, and the query string.
 
     The scheme, a leading ``www.``, a default port, a trailing slash and the fragment are left out,
-    and a non-ASCII host or path equals its encoded form. An address that cannot be parsed is its own key.
+    and a non-ASCII host or path equals its encoded form. An IPv6 host keeps its brackets, which tell
+    it from its port. An address that cannot be parsed is its own key.
     """
     try:
         parts = urlsplit(url)
@@ -153,9 +157,21 @@ def _same_page_key(url: str) -> tuple[str, str]:
     if not host.isascii():
         with suppress(ValueError):
             host = canonicalize_host(host).value
+    if ":" in host:
+        host = f"[{host}]"
     if port is not None and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
         host = f"{host}:{port}"
-    return host + unquote(parts.path).rstrip("/"), parts.query
+    return host + _decoded(parts.path).rstrip("/"), parts.query
+
+
+def _decoded(path: str) -> str:
+    """A path with each escape as the character it stands for. The escape of a slash or of a percent
+    sign is kept, since the path it is in is another path once decoded: ``/a%2Fb`` is not ``/a/b``.
+    Escaped bytes that are no UTF-8 text stay apart from each other.
+    """
+    # ``unquote`` turns the doubled escape back into the one that is kept.
+    kept = _KEPT_ESCAPE.sub(lambda escape: "%25" + escape.group(1).upper(), path)
+    return unquote(kept, errors="surrogateescape")
 
 
 class _Filed[T]:

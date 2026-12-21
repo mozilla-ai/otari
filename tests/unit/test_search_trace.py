@@ -551,11 +551,60 @@ def test_calls_that_have_not_ended_and_other_tools_calls_are_left_out() -> None:
     assert search_trace(entries, {}, "https://blog.example/python") == {"searches": [], "pages": [], "citations": []}
 
 
+@pytest.mark.parametrize(
+    ("returned", "written"),
+    [
+        ("https://example.com/a%2Fb", "https://example.com/a/b"),
+        ("https://example.com/a/b", "https://example.com/a%2fb"),
+        ("https://example.com/100%25", "https://example.com/100%"),
+        ("https://example.com/a%252Fb", "https://example.com/a%2Fb"),
+        ("https://example.com/caf%E9", "https://example.com/caf%E8"),
+        ("https://[2001:db8::1]:8080/a", "https://[2001:db8::1:8080]/a"),
+        ("https://[2001:db8::1]/a", "https://[2001:db8::2]/a"),
+    ],
+)
+def test_a_link_to_another_address_with_the_same_decoded_spelling_is_not_a_citation(
+    returned: str, written: str
+) -> None:
+    assert _written(f"See {written} and [it]({written}).", returned) == []
+
+
+@pytest.mark.parametrize(
+    ("returned", "written"),
+    [
+        ("https://example.com/a%2Fb", "https://example.com/a%2fb/"),
+        ("https://example.com/100%25", "http://example.com/100%25"),
+        ("https://en.wikipedia.org/wiki/Python_(language)", "https://en.wikipedia.org/wiki/Python_%28language%29"),
+        ("https://example.com/%7Euser", "https://example.com/~user"),
+        ("https://example.com/caf%E9", "https://www.example.com/caf%e9"),
+        ("https://[2001:db8::1]:8080/a", "http://[2001:DB8::1]:8080/a/"),
+        ("https://[2001:db8::1]/a", "https://[2001:db8::1]:443/a"),
+        ("http://[::1]", "http://[::1]/"),
+        ("http://[::1]/", "http://[::1]"),
+    ],
+)
+def test_a_link_cites_the_same_address_in_another_spelling(returned: str, written: str) -> None:
+    link = f"[it]({written})"
+
+    assert _written(f"See {written} and {link}.", returned) == [written, link]
+
+
 def test_an_address_with_no_host_is_no_page() -> None:
     assert _written("See https://. and https://?", "https:///", "https://?x=1") == []
 
 
-@pytest.mark.parametrize("answer", ["http://[::1", "https://", "[x](https://[bad)", "https://blog.example/%zz"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "http://[::1",
+        "https://",
+        "[x](https://[bad)",
+        "https://blog.example/%zz",
+        "https://[::1]",
+        "https://[not:an:address]/a",
+        "https://blog.example/\ud800 https://blog.example/%ED%A0%80",
+    ],
+)
 def test_an_address_that_is_not_a_url_is_read_without_failing(answer: str) -> None:
     assert _citations(answer) == []
 
