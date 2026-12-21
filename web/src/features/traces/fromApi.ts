@@ -28,7 +28,7 @@ import {
   laterCalls,
   mcpServer,
 } from "./gateway"
-import { servedBy, spanRouting } from "./routing"
+import { gatewayOutcome, servedBy, spanRouting } from "./routing"
 import { inSubagentOf, sessionStats } from "./sessionStats"
 import { toolCostBreakdown } from "./toolCostBreakdown"
 import {
@@ -165,7 +165,15 @@ function spanStatus(
   const error = failureLabel(span.error_class)
   if (!span.recovered) return error
   const { answer, terminalOutcome } = laterCalls(span, siblings)
-  if (answer) return `${error}, recovered by a fallback`
+  if (answer) {
+    const outcome = gatewayOutcome(siblings, span.request_id)
+    if (outcome === "ok") return `${error}, recovered by a fallback`
+    if (outcome === "unknown")
+      return `${error}, fallback answered, gateway completion unknown`
+    if (outcome === "cancelled")
+      return `${error}, fallback answered, client disconnected`
+    return `${error}, fallback answered, gateway request failed`
+  }
   if (terminalOutcome === "cancelled")
     return `${error}, the client disconnected during the retry`
   return terminalOutcome === "error"
@@ -586,9 +594,10 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
     for (const o of observations) {
       if (!o.failure || !o.chip) continue
       if (tree.turns.length === 1) o.turnNumber = tree.turns[0].turn.index + 1
-      const chip = o.failure.answer
-        ? { label: "Fell back", tone: "warning" as const }
-        : o.chip
+      const chip =
+        o.failure.answer && !o.failure.gatewayOutcome
+          ? { label: "Fell back", tone: "warning" as const }
+          : o.chip
       let above = rows.get(o.parentObservationId ?? "")
       while (above) {
         if (above.isRollup) {

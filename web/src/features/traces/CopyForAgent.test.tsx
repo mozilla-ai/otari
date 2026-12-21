@@ -1,9 +1,11 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { traceSpan } from "@/tests/traceFixtures"
 import { errorPrompt, eventPrompt } from "./agentPrompt"
 import { CopyForAgent } from "./CopyForAgent"
-import type { FailureFacts } from "./failure"
+import { classifyFailure, type FailureFacts } from "./failure"
+import { failureFactsOf } from "./gateway"
 
 const facts: FailureFacts = {
   statusCode: 400,
@@ -56,6 +58,53 @@ describe("Agent prompts", () => {
     )
     expect(prompt).not.toMatch(/private|\$|0\.009|0\.001/)
   })
+  it.each(["error", "unknown"] as const)(
+    "keeps a provider answer separate from a %s gateway result",
+    (outcome) => {
+      const first = traceSpan({
+        kind: "llm",
+        span_id: "a",
+        request_id: "r",
+        outcome: "error",
+        error_class: "status_503",
+        recovered: true,
+      })
+      const second = traceSpan({
+        kind: "llm",
+        span_id: "b",
+        request_id: "r",
+        outcome: "ok",
+        provider: "fireworks",
+      })
+      const spans = [
+        first,
+        second,
+        traceSpan({
+          span_id: "external",
+          origin: "otlp",
+          request_id: "r",
+          outcome: "ok",
+        }),
+      ]
+      if (outcome === "error")
+        spans.push(traceSpan({ span_id: "r", request_id: "r", outcome }))
+      const recorded = failureFactsOf(first, spans)!
+      const failure = classifyFailure(recorded, false)
+      expect(failure.isRecovered).toBe(false)
+      expect(failure.title).toBe(
+        outcome === "error"
+          ? "Gateway request failed"
+          : "Gateway completion unknown",
+      )
+      const text = errorPrompt(recorded, null)
+      expect(text).toContain("Fireworks AI answered the fallback attempt")
+      expect(text).toContain("Check the client and gateway logs")
+      expect(text).not.toMatch(
+        /got a reply|no retry needed|recorded the request as complete/,
+      )
+    },
+  )
+
   it("reports a recorded disconnect after an unsuccessful attempt", () => {
     const text = errorPrompt(
       {

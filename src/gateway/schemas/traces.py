@@ -111,7 +111,9 @@ class SessionErrorsPublic(BaseModel):
     error_code: str | None = Field(description="The `Otari-Error-Code` the failures carried, where recorded.")
     error_reason: str | None = Field(description="The `Otari-Error-Reason` narrowing `error_code`, where recorded.")
     count: int = Field(description="How many failures of this kind, each request counted once.")
-    recovered: bool = Field(description="Whether another attempt answered the requests these failures were part of.")
+    recovered: bool = Field(
+        description="Whether a fallback answered and the gateway recorded successful request completion."
+    )
 
 
 class TraceListItemPublic(TraceSummaryPublic):

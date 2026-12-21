@@ -104,12 +104,14 @@ export function errorPrompt(
     !!message,
   )
   const advice = adviceFor(failure, facts, message ?? "")
-  const operatorStep = facts.retryOutcome
-    ? undefined
-    : operatorSteps[failure.kind]
+  const operatorStep =
+    facts.retryOutcome || facts.gatewayOutcome
+      ? undefined
+      : operatorSteps[failure.kind]
   const disconnected = facts.isCancelled || facts.retryOutcome === "cancelled"
-  const intro =
-    facts.retryOutcome === "unknown"
+  const intro = facts.gatewayOutcome
+    ? "Help me check the gateway request and what my client received. Do not retry automatically."
+    : facts.retryOutcome === "unknown"
       ? "An attempt failed and the retry outcome is unknown. Help me verify the result before retrying."
       : operatorStep
         ? `${failure.title}. Stop and tell me about this Otari error. Do not retry the request.`
@@ -131,7 +133,7 @@ export function errorPrompt(
       : failure.copy
   const recovery =
     facts.answer && (operatorStep || failure.isCatalogued)
-      ? ` Otari fell back to ${providerName(facts.answer.provider)}, which answered, so this request still got a reply.`
+      ? ` Otari fell back to ${providerName(facts.answer.provider)}, which answered. Otari recorded the request as complete.`
       : ""
   const next =
     facts.retryOutcome === "unknown"

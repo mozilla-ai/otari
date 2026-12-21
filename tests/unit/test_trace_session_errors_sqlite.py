@@ -212,3 +212,21 @@ async def test_a_failed_tool_cannot_hide_a_failed_request_step() -> None:
     spans = _request("r", _call("c", "r", kind="tool", name="MCP"))
     assert _growth((_WORKSPACE, "s"), list(spans), _T0).failing_errors == 1
     assert _growth((_WORKSPACE, "s"), [spans[1]], _T0).failing_errors == 0
+
+
+async def test_an_answer_without_gateway_completion_never_proves_recovery(store: TraceService) -> None:
+    def attempts(request_id: str) -> tuple[SpanRecord, ...]:
+        return (
+            _call(f"{request_id}-1", request_id, error_class="status_503", recovered=True),
+            _call(f"{request_id}-2", request_id, outcome="ok"),
+        )
+
+    await store.write(
+        (
+            _session("failed", *_request("a", *attempts("a"))),
+            _session("missing", *attempts("b")),
+        )
+    )
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+    assert [(item.kind, item.recovered) for item in page.errors[(_WORKSPACE, "failed")]] == [("step", False)]
+    assert not page.errors.get((_WORKSPACE, "missing"))

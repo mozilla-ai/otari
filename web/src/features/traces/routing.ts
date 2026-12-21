@@ -152,8 +152,22 @@ export interface RequestTally {
 
 const REFUSALS = new Set(["status_402", "status_403"])
 
-// The session's requests as the tree groups them: one per request id, however
-// many providers it tried, answered when any attempt succeeded.
+// A successful provider call can precede a failure in settlement or response handling.
+export function gatewayOutcome(
+  spans: readonly TraceSpan[],
+  requestId: string | null,
+) {
+  if (!requestId) return "unknown"
+  return (
+    spans.find(
+      (span) =>
+        span.origin === "gateway" &&
+        span.kind === "step" &&
+        (span.request_id ?? span.span_id) === requestId,
+    )?.outcome ?? "unknown"
+  )
+}
+
 export function requestTally(detail: TraceDetail): RequestTally {
   const groups = new Map<string, TraceSpan[]>()
   for (const span of detail.spans) {
@@ -169,7 +183,12 @@ export function requestTally(detail: TraceDetail): RequestTally {
   let refused = 0
   let unservedCharged = false
   let recovered = 0
-  for (const attemptsOf of groups.values()) {
+  const outcomes = new Map(
+    detail.spans
+      .filter((span) => span.origin === "gateway" && span.kind === "step")
+      .map((span) => [span.request_id ?? span.span_id, span.outcome]),
+  )
+  for (const [id, attemptsOf] of groups) {
     attempts += attemptsOf.length
     const ok = attemptsOf.find((span) => span.outcome === "ok")
     if (!ok) {
@@ -188,8 +207,17 @@ export function requestTally(detail: TraceDetail): RequestTally {
       }
       continue
     }
+    const retried = attemptsOf.some((span) => span.recovered)
+    const outcome = outcomes.get(id)
+    if ((retried || outcome) && outcome !== "ok") {
+      if (attemptsOf.some((span) => (span.cost ?? 0) > 0))
+        unservedCharged = true
+      if (outcome === "cancelled") cancelled++
+      else if (outcome === "error" || outcome === "blocked") failed++
+      continue
+    }
     served += 1
-    if (attemptsOf.some((span) => span.outcome === "error")) recovered += 1
+    if (retried) recovered += 1
     const provider = providerOf(ok) ?? "Unknown provider"
     answered.set(provider, (answered.get(provider) ?? 0) + 1)
   }

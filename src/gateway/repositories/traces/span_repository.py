@@ -146,7 +146,14 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         other = aliased(TraceSpan)
         same_trace = (other.workspace_id == TraceSpan.workspace_id) & (other.trace_id == TraceSpan.trace_id)
         same_request = other.request_id == TraceSpan.request_id
-        answered = exists().where(same_trace, same_request, other.kind == "llm", other.outcome == "ok")
+
+        # A provider may answer before settlement or response handling fails.
+        def successful(kind: str) -> ColumnElement[bool]:
+            return exists().where(
+                same_trace, same_request, other.origin == "gateway", other.kind == kind, other.outcome == "ok"
+            )
+
+        recovered = successful("llm") & successful("step")
         child_failed = exists().where(
             same_trace,
             (same_request | (other.parent_span_id == TraceSpan.span_id)),
@@ -154,7 +161,6 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
             other.outcome == "error",
             other.recovered.is_not(True),
         )
-        # A retry proves recovery only when an answer was recorded for that request.
         continued = (TraceSpan.kind == "llm") & TraceSpan.recovered.is_(True)
         failures = (
             select(
@@ -164,7 +170,7 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 TraceSpan.error_class,
                 TraceSpan.error_code,
                 TraceSpan.error_reason,
-                (continued & answered).label("recovered"),
+                (continued & recovered).label("recovered"),
                 case(
                     (TraceSpan.kind == "llm", func.coalesce(TraceSpan.request_id, TraceSpan.span_id)),
                     else_=TraceSpan.span_id,
@@ -174,7 +180,7 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
                 TraceSpan.outcome == "error",
                 (TraceSpan.kind != "step") | ~child_failed,
-                ~continued | answered,
+                ~continued | recovered,
             )
             .subquery()
         )

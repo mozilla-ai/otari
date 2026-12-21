@@ -24595,7 +24595,7 @@ export interface components {
             kind: string;
             /**
              * Recovered
-             * @description Whether another attempt answered the requests these failures were part of.
+             * @description Whether a fallback answered and the gateway recorded successful request completion.
              */
             recovered: boolean;
         };

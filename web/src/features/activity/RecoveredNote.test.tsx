@@ -31,16 +31,18 @@ const served = entry({
 })
 
 describe("RecoveredNote", () => {
-  it("says which provider answered and that there is nothing to resend", async () => {
+  it("says which provider answered without assuming delivery", async () => {
     mockApi({ groupRows: [limited, served] })
     renderPage(<RecoveredNote entry={limited} />)
     await flushRouter()
 
     expect(
-      await screen.findByText("Recovered: Fireworks AI answered for $0.00043"),
+      await screen.findByText(
+        "Fireworks AI answered the fallback attempt for $0.00043",
+      ),
     ).toBeInTheDocument()
     expect(
-      screen.getByText("No need to resend. This attempt was not charged."),
+      screen.getByText("Check what your client received before retrying."),
     ).toBeInTheDocument()
   })
 
@@ -49,7 +51,9 @@ describe("RecoveredNote", () => {
     renderPage(<RecoveredNote entry={limited} />)
     await flushRouter()
 
-    expect(screen.queryByText(/^Recovered/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/answered the fallback attempt/),
+    ).not.toBeInTheDocument()
   })
 
   it("says nothing when the request's rows cannot be read", async () => {
@@ -58,6 +62,8 @@ describe("RecoveredNote", () => {
     renderPage(<RecoveredNote entry={limited} />)
     await flushRouter()
 
-    expect(screen.queryByText(/^Recovered/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/answered the fallback attempt/),
+    ).not.toBeInTheDocument()
   })
 })

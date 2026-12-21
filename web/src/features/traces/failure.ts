@@ -18,6 +18,7 @@ export interface FailureFacts {
   model?: string | null
   /** The client ended the stream: nothing failed. */
   isCancelled: boolean
+  gatewayOutcome?: "unknown" | "error" | "blocked" | "cancelled"
   retryOutcome?: "unknown" | "cancelled"
   /** Another candidate of the same request answered, and what that cost. */
   answer?: { provider: string | null; cost: number | null }
@@ -147,6 +148,33 @@ export function classifyFailure(
   hasMessage: boolean,
 ): Failure {
   const failure = classify(facts, hasMessage)
+  if (facts.answer && facts.gatewayOutcome) {
+    const unknown = facts.gatewayOutcome === "unknown"
+    const cancelled = facts.gatewayOutcome === "cancelled"
+    const by = capitalized(providerName(facts.answer.provider))
+    const result = unknown
+      ? "the trace does not show whether Otari completed the request"
+      : cancelled
+        ? "the client disconnected before the response finished"
+        : "Otari recorded a failed request"
+    return {
+      ...failure,
+      title: unknown
+        ? "Gateway completion unknown"
+        : cancelled
+          ? "Client disconnected"
+          : "Gateway request failed",
+      short: "Fallback",
+      tone: "warning",
+      origin: failure.source,
+      copy: `${by} answered the fallback attempt, but ${result}.`,
+      next: "Check the client and gateway logs before retrying.",
+      charge: null,
+      action: null,
+      isRecovered: false,
+      isCatalogued: false,
+    }
+  }
   if (facts.retryOutcome)
     return {
       ...failure,

@@ -451,6 +451,7 @@ describe("gatewayEvents, failures read from what Otari recorded", () => {
     [null, null, "no price on file"],
   ] as const)("groups fallback costs %s and %s", (a, b, price) => {
     const limited = (id: string, start: number) => [
+      step(`req-${id}`, start),
       call(`${id}-1`, `req-${id}`, start, {
         request_id: `req-${id}`,
         provider: "verda",
@@ -478,6 +479,7 @@ describe("gatewayEvents, failures read from what Otari recorded", () => {
 
   it("names every attempt that failed before one answered", () => {
     const spans = [
+      step("req-1", 0),
       call("a", "req-1", 1, {
         request_id: "req-1",
         provider: "verda",

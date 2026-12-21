@@ -91,7 +91,7 @@ workspace in the dashboard's switcher goes back to following it.
 
 ## Investigate a fallback or error
 
-Open **Traces**, select a session, and look under **Where the gateway stepped in**. One request can include several attempts. A recovered failure means another attempt answered. You do not need to resend that request.
+Open **Traces**, select a session, and look under **Where the gateway stepped in**. One request can include several attempts. A recovered failure means another provider attempt answered and Otari recorded the request as complete. A provider can answer before the Gateway fails. If the Gateway result is missing or your client did not receive a response, check the client and Gateway logs before retrying.
 
 Select a request to compare the first choice with the provider that answered. A grouped price can show both the cost per request and the total. If any requests are unpriced, the known costs cover only part of the group.
 

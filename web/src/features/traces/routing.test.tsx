@@ -84,6 +84,7 @@ function caseA() {
         "otari.routing.move": "pinned",
         "otari.routing.first_choice_cost": 0.0026,
       }),
+      traceSpan({ span_id: "req-3", request_id: "req-3" }),
     ].map((span) =>
       span.span_id === "3" ? { ...span, request_id: "req-3" } : span,
     ),
@@ -149,6 +150,37 @@ describe("servedBy", () => {
       answeredBy: [],
     })
   })
+
+  it.each(["error", "cancelled", "unknown"] as const)(
+    "does not count a provider answer as recovery for a %s gateway result",
+    (outcome) => {
+      const detail = traceDetail({
+        spans: [
+          ...(outcome === "unknown"
+            ? []
+            : [traceSpan({ span_id: "req-1", request_id: "req-1", outcome })]),
+          failed("a", "req-1", 0),
+          served("1", 1, "fireworks", 0.009),
+        ],
+      })
+      expect(servedBy(detail)?.tally).toMatchObject({
+        recovered: 0,
+        served: 0,
+        failed: outcome === "error" ? 1 : 0,
+        cancelled: outcome === "cancelled" ? 1 : 0,
+        unservedCharged: true,
+      })
+      expect(
+        gatewayEvents(detail).find((event) => event.word === "Fallback")?.title,
+      ).toContain(
+        outcome === "error"
+          ? "Gateway request failed"
+          : outcome === "cancelled"
+            ? "Client disconnected"
+            : "Gateway completion unknown",
+      )
+    },
+  )
 
   it("counts requests by id and the attempts each took", () => {
     expect(servedBy(caseA())?.tally).toEqual({
@@ -216,6 +248,7 @@ describe("ServedBy", () => {
 
   it("says every request was recovered when each one's first attempt failed", () => {
     const spans = [0, 1, 2].flatMap((n) => [
+      traceSpan({ span_id: `req-${n}`, request_id: `req-${n}` }),
       failed(`${n}a`, `req-${n}`, n * 10),
       {
         ...served(`${n}`, n * 10 + 1, "fireworks", 0.0004),
@@ -234,6 +267,7 @@ describe("ServedBy", () => {
 
   it("does not apply the first price to every recovered request", () => {
     const spans = [0.0004, 0.0006].flatMap((cost, n) => [
+      traceSpan({ span_id: `req-${n}`, request_id: `req-${n}` }),
       failed(`${n}a`, `req-${n}`, n * 10),
       served(String(n), n * 10 + 1, "fireworks", cost),
     ])

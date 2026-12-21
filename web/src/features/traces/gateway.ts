@@ -13,6 +13,7 @@ import {
 import {
   firstChoiceCostOf,
   firstChoiceRates,
+  gatewayOutcome,
   type OfferingRates,
   offeringProvider,
   type RoutingMove,
@@ -256,7 +257,9 @@ export function failureFactsOf(
   if (span.outcome !== "error" && span.outcome !== "cancelled") return undefined
   const later = span.recovered ? laterCalls(span, spans) : undefined
   const answer = later?.answer
+  const outcome = answer ? gatewayOutcome(spans, span.request_id) : undefined
   return {
+    ...(outcome && outcome !== "ok" ? { gatewayOutcome: outcome } : {}),
     ...(later && !answer && later.terminalOutcome !== "error"
       ? { retryOutcome: later.terminalOutcome ?? "unknown" }
       : {}),
@@ -369,6 +372,18 @@ export function gatewayEvents(detail: TraceDetail): GatewayEvent[] {
           first.error_class,
         ])
         event.title = `${from} ${failedVerb(first, calls)}, ${to} answered`
+      }
+      const outcome = gatewayOutcome(spans, first.request_id)
+      if (outcome !== "ok") {
+        event.groupKey = undefined
+        event.tone =
+          outcome === "error" || outcome === "blocked" ? "danger" : "warning"
+        event.title +=
+          outcome === "unknown"
+            ? ". Gateway completion unknown"
+            : outcome === "cancelled"
+              ? ". Client disconnected"
+              : ". Gateway request failed"
       }
       events.push(event)
       fallbackAnswers.set(answer.span_id, { event, first })
