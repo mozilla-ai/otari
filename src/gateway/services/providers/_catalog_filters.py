@@ -73,13 +73,13 @@ def preview_filters(
             names, source = _filter_names_of(offering, slug_providers)
             name = names[0]
             # A price set for a provider type lists it even where no key answers to it.
-            is_keyless = source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names
-            if not is_keyless:
-                key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
-                display = key_name or display_name(name, offering.provider_type)
-                entry = providers.setdefault(name, (display, set(), set()))
-                entry[1].add(source)
-                entry[2].add(identity.id)
+            if source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names:
+                continue
+            key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
+            display = key_name or display_name(name, offering.provider_type)
+            entry = providers.setdefault(name, (display, set(), set()))
+            entry[1].add(source)
+            entry[2].add(identity.id)
             admitted = admitted or (
                 provider_filter_admits_provider(trial, *names) and provider_filter_admits_vendor(trial, vendor)
             )

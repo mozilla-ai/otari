@@ -6,7 +6,7 @@ import pytest
 
 from gateway.core.config import GatewayConfig
 from gateway.repositories.providers import StoredProviderFilter
-from gateway.services.model_access import organization_key_refusal
+from gateway.services.model_access import ModelRefusal, organization_key_refusal
 from gateway.services.providers import WorkspaceHostedAccessDeniedError, narrow_hosted_models
 from gateway.services.providers import _hosted_name_index as hosted_name_index
 from gateway.services.providers import _workspace_hosted_access as access
@@ -112,3 +112,35 @@ def test_a_workspace_resolves_its_organizations_filter(monkeypatch: pytest.Monke
     assert workspace_provider_filter(WORKSPACE) == stored
     assert workspace_provider_filter(OTHER) is None
     assert org_provider_filter(None) is None
+
+
+def test_a_failed_preview_restores_the_organization_rule_and_keeps_alias_targets_private(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"private-route"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+    config = GatewayConfig(master_key="test")
+
+    def refusal() -> ModelRefusal | None:
+        return organization_key_refusal(
+            config, WORKSPACE, "private-route", "openai", "gpt-4o", selector="chat", through_alias=True
+        )
+
+    with pytest.raises(RuntimeError, match="catalog unavailable"), access.provider_filters_suspended():
+        assert refusal() is None
+        assert org_provider_filter(organization) is None
+        raise RuntimeError("catalog unavailable")
+
+    denied = refusal()
+    assert denied is not None
+    assert denied.status_code == 403
+    assert "chat" in denied.detail
+    assert "private-route" not in denied.detail
+    assert org_provider_filter(organization) == stored

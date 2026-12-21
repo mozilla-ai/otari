@@ -544,6 +544,10 @@ def test_the_preview_lists_each_own_key_by_its_name(client: TestClient, signed_i
     # The hosted model is no longer reachable; the key's model is.
     assert (only_team["total_models"], only_team["kept_models"]) == (2, 1)
 
+    blocked = client.post(preview, json={"blocked_providers": [*HOSTS, *slugs.values()]})
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json()["kept_models"] == 0
+
 
 def test_an_allowed_model_is_listed_and_described_as_it_is_unfiltered(client: TestClient, signed_in: str) -> None:
     unfiltered = {model["id"]: model for model in _catalog(client, signed_in)["models"]}
