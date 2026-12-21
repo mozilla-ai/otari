@@ -1615,10 +1615,16 @@ _ANSWER = f"Refunds are accepted within 30 days 【{_TAG}†1】. Keep the recei
 _CLEAN_ANSWER = "Refunds are accepted within 30 days. Keep the receipt."
 
 
+@contextmanager
+def _tagged(tag: str) -> Iterator[None]:
+    """Draws ``tag`` as each request's citation tag, so a scripted answer can carry the request's markers."""
+    with patch.object(_file_search_citations, "secrets", SimpleNamespace(token_hex=lambda _nbytes: tag)):
+        yield
+
+
 @pytest.fixture
 def fixed_tag() -> Iterator[None]:
-    """Draws ``_TAG`` as each request's citation tag, so a scripted answer can carry the request's markers."""
-    with patch.object(_file_search_citations, "secrets", SimpleNamespace(token_hex=lambda _nbytes: _TAG)):
+    with _tagged(_TAG):
         yield
 
 
@@ -1787,14 +1793,14 @@ def test_a_marker_from_an_earlier_request_is_dropped_uncited(
     client: TestClient, api_key_header: dict[str, str], store_id: str, stream: bool
 ) -> None:
     with (
+        _tagged("aaaa"),
         _searching(_FakeSearch(hits={store_id: [_hit()]})),
         _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
     ):
         first = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
     assert first.status_code == 200, first.text
-    found = re.search(r"【([0-9a-f]{4})†1】", _outputs(sent)[0])
-    assert found is not None
-    earlier = found.group(0)
+    earlier = "【aaaa†1】"
+    assert earlier in _outputs(sent)[0]
 
     answer = f"As before, refunds take 30 days {earlier}."
     rounds = (
@@ -1803,7 +1809,7 @@ def test_a_marker_from_an_earlier_request_is_dropped_uncited(
         else [_response([_call({"query": _QUERY})]), _response([_message(answer)])]
     )
     with (
-        patch.object(_file_search_citations, "secrets", SimpleNamespace(token_hex=lambda _nbytes: "ffff")),
+        _tagged("ffff"),
         _searching(_FakeSearch(hits={store_id: [_hit()]})),
         _scripted(rounds),
     ):
