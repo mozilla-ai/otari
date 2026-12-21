@@ -1,7 +1,6 @@
 """Retry the removal of vector store chunks, and list the removals given up.
 
-Deleting a store or an attachment now answers at once: the request drops Otari's
-rows and writes a ``vector_store_leftovers`` record, which a worker works through.
+Adds what a worker needs to carry out a ``vector_store_leftovers`` record:
 ``attempts`` fences a worker's claim, ``failures`` counts failed tries since the
 last delete that worked and sets the wait, ``run_after`` says when the record is next
 due, ``deleted_once`` and ``late_writes_until`` drive the second delete that
