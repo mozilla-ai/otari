@@ -32,10 +32,12 @@ from gateway.repositories.usage_and_telemetry import (
     UsageLogRepository,
     UsageRollupRepository,
     UsageScope,
+    usage_rollup_repository,
 )
 from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, hour_of
 from gateway.schemas.usage_and_telemetry import SummaryDimension, UsageSummary
 from gateway.services.usage_and_telemetry import UsageService
+from gateway.services.usage_and_telemetry import _service as usage_service_module
 
 pytestmark = pytest.mark.asyncio
 
@@ -339,7 +341,8 @@ async def test_what_cells_cannot_answer_reads_the_rows(
 
 
 async def test_a_source_label_breakdown_reads_the_rows(async_db: AsyncSession, world: World) -> None:
-    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    rng = random.Random(0)
+    async_db.add_all(random_row(rng, number, world.workspaces) for number in range(100))
     await async_db.commit()
     await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=_HOURS + 1))
 
@@ -348,11 +351,15 @@ async def test_a_source_label_breakdown_reads_the_rows(async_db: AsyncSession, w
         async_db, filters, UsageScope(workspaces=set(world.workspaces)), dimensions=["model", "source_label"]
     )
     assert not cells
+    assert served["totals"]["request_count"] > 0
     assert served == rows
 
 
 async def test_a_deleted_reader_scope_reads_the_rows(async_db: AsyncSession, world: World) -> None:
-    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    rng = random.Random(0)
+    rows_to_add = [random_row(rng, number, world.workspaces) for number in range(100)]
+    assert any(row.user_id == "user-gone" for row in rows_to_add)
+    async_db.add_all(rows_to_add)
     await async_db.commit()
     await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=_HOURS + 1))
     await async_db.delete(await async_db.get(User, "user-gone"))
@@ -367,7 +374,8 @@ async def test_a_deleted_reader_scope_reads_the_rows(async_db: AsyncSession, wor
 
 
 async def test_a_stale_coverage_tail_reads_the_rows(async_db: AsyncSession, world: World) -> None:
-    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    rng = random.Random(0)
+    async_db.add_all(random_row(rng, number, world.workspaces) for number in range(300))
     await async_db.commit()
     rollup = UsageRollupRepository(async_db)
     await rollup.rebuild(_FIRST, _FIRST + 3)
@@ -377,6 +385,7 @@ async def test_a_stale_coverage_tail_reads_the_rows(async_db: AsyncSession, worl
     filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=10))
     served, rows, cells = await both(async_db, filters, UsageScope(workspaces=set(world.workspaces)))
     assert not cells
+    assert served["totals"]["request_count"] > 0
     assert served == rows
 
 
@@ -401,7 +410,8 @@ async def test_a_future_end_date_still_reads_cells(async_db: AsyncSession, world
 
 
 async def test_a_window_starting_before_the_coverage_reads_the_rows(async_db: AsyncSession, world: World) -> None:
-    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(100))
+    rng = random.Random(0)
+    async_db.add_all(random_row(rng, number, world.workspaces) for number in range(300))
     await async_db.commit()
     rollup = UsageRollupRepository(async_db)
     await rollup.rebuild(_FIRST + 2, _FIRST + 10)
@@ -411,20 +421,93 @@ async def test_a_window_starting_before_the_coverage_reads_the_rows(async_db: As
     filters = UsageFilters(start_date=_HOUR + timedelta(hours=1), end_date=_HOUR + timedelta(hours=8))
     served, rows, cells = await both(async_db, filters, UsageScope(workspaces=set(world.workspaces)))
     assert not cells
+    assert served["totals"]["request_count"] > 0
     assert served == rows
 
 
 async def test_cells_past_the_coverage_are_not_read(async_db: AsyncSession, world: World) -> None:
-    async_db.add_all(random_row(random.Random(0), number, world.workspaces) for number in range(300))
+    rng = random.Random(0)
+    async_db.add_all(random_row(rng, number, world.workspaces) for number in range(300))
     await async_db.commit()
     rollup = UsageRollupRepository(async_db)
     await rollup.rebuild(_FIRST, _FIRST + 10)
     await rollup.set_coverage(Coverage(_FIRST, _FIRST + 5))
     # Whatever a cell past the coverage holds, the rows answer for its hour.
-    await async_db.execute(update(UsageHourly).where(UsageHourly.hour >= _FIRST + 5).values(cost=999))
+    updated = await async_db.execute(update(UsageHourly).where(UsageHourly.hour >= _FIRST + 5).values(cost=999))
+    assert (updated.rowcount or 0) > 0  # type: ignore[attr-defined]
     await async_db.commit()
 
     filters = UsageFilters(start_date=_HOUR + timedelta(minutes=30), end_date=_HOUR + timedelta(hours=9))
     served, rows, cells = await both(async_db, filters, UsageScope(workspaces=set(world.workspaces)))
     assert cells
+    assert served["totals"]["request_count"] > 0
     assert served == rows
+
+
+async def test_over_cap_user_breakdown_falls_back_to_rows(
+    async_db: AsyncSession, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(usage_rollup_repository, "FOLD_GROUP_CAP", 2)
+    monkeypatch.setattr(usage_service_module, "FOLD_GROUP_CAP", 2)
+    async_db.add_all(
+        UsageLog(
+            id=f"user-{index}",
+            timestamp=_HOUR + timedelta(hours=1, minutes=index),
+            workspace_id=world.workspaces[0],
+            user_id=user_id,
+            model=_MODELS[0],
+            endpoint=_ENDPOINTS[0],
+            status="success",
+            counts_toward_budget=True,
+            request_group_id=f"group-user-{index}",
+            cost=Decimal(index + 1) / Decimal(100),
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+        )
+        for index, user_id in enumerate(_USERS)
+    )
+    await async_db.commit()
+    await refresh_until_covered(async_db, now=_HOUR + timedelta(hours=4))
+    await async_db.delete(await async_db.get(User, "user-gone"))
+    await async_db.commit()
+
+    filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=3))
+    served, rows, cells = await both(
+        async_db, filters, UsageScope(workspaces={world.workspaces[0]}), dimensions=["model", "user"]
+    )
+    assert cells
+    assert served["totals"]["request_count"] > 0
+    assert served == rows
+
+
+async def test_empty_model_string_is_not_decoded_as_none(async_db: AsyncSession, world: World) -> None:
+    async_db.add(
+        UsageLog(
+            id="empty-model",
+            timestamp=_HOUR + timedelta(hours=1),
+            workspace_id=world.workspaces[0],
+            model="",
+            endpoint=_ENDPOINTS[0],
+            status="success",
+            counts_toward_budget=True,
+            request_group_id="empty-model",
+            cost=Decimal("0.01"),
+            prompt_tokens=1,
+            completion_tokens=1,
+            total_tokens=2,
+        )
+    )
+    await async_db.commit()
+    rollup = UsageRollupRepository(async_db)
+    await rollup.rebuild(_FIRST, _FIRST + 4)
+    await rollup.set_coverage(Coverage(_FIRST, _FIRST + 4))
+    await async_db.commit()
+
+    filters = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=3))
+    served, rows, cells = await both(
+        async_db, filters, UsageScope(workspaces={world.workspaces[0]}), dimensions=["model"]
+    )
+    assert cells
+    assert served == rows
+    assert [row["key"] for row in served["by_model"]] == [""]

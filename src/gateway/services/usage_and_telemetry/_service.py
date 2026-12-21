@@ -1,4 +1,3 @@
-import math
 import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -11,6 +10,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
     CELL_DIMENSIONS,
+    FOLD_GROUP_CAP,
     HOUR_S,
     CellWindow,
     Coverage,
@@ -586,6 +586,11 @@ class UsageService:
         for name, cap in caps.items():
             rows = aggregates.groups.get(name, [])
             if name in ("user", "api_key"):
+                if len(rows) > FOLD_GROUP_CAP:
+                    groups[name] = await self._usage_logs.groups(
+                        window.filters, window.scope, dimension=name, limit=cap
+                    )
+                    continue
                 rows, labels[name] = await self._gone_as_none(rows, dimension=name)
             groups[name] = rows[:cap]
         return _SummaryParts(
@@ -610,8 +615,9 @@ class UsageService:
         if start is None or end is None or not reads_cells(filters) or not caps.keys() <= CELL_DIMENSIONS.keys():
             return None
         coverage = await self._rollup.coverage()
-        first_hour = math.ceil(start.timestamp() / HOUR_S)
-        end_hour = math.floor(end.timestamp() / HOUR_S)
+        start_hour = hour_of(start)
+        first_hour = start_hour if start == datetime.fromtimestamp(start_hour * HOUR_S, UTC) else start_hour + 1
+        end_hour = hour_of(end)
         # The hours the rollup has not built yet are summed from the rows, as the partial hours are.
         last_hour = min(end_hour, coverage.through_hour if coverage else 0)
         # Uncovered hours past now hold no rows, so only elapsed uncovered hours count as lag.
@@ -661,7 +667,7 @@ class UsageService:
         """Points are sparse, so the bucket grid is what is bounded; an hourly bucket over the
         widest window would be about 8.8k per group.
         """
-        start, end = _utc_window(filters.start_date, filters.end_date)
+        start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
         step = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
         if (end - start) / step > MAX_SERIES_POINTS:
