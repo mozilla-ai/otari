@@ -24,9 +24,9 @@ The following table summarizes the retention classifications of providers suppor
 | Mistral AI     | Zero retention | No             | France                          |[Privacy](https://legal.mistral.ai/terms/get-started/#privacy-policy) | [Terms](https://legal.mistral.ai/terms/eu-consumers-terms-of-service/?lang=en)     | 40 |
 | Nebius         | Zero retention | No             | United States, Europe           |[Privacy](https://docs.nebius.com/legal/privacy)                      | [Terms](https://docs.nebius.com/legal/service-terms)     | 25 |
 | OVH Cloud      | Zero retention | No             | France                          |[Privacy](https://us.ovhcloud.com/legal/privacy-policy/)              | [Terms](https://us.ovhcloud.com/legal/terms-of-service/)     | 27 |
-| TokenHub       | Zero retention | No             | United States, Singapore, China |[Privacy](https://tokenhub.com/privacy-policy)                        | [Terms](https://www.tencentcloud.com/en/document/product/301/78869)     | 65 |
 | Tinfoil        | Zero retention | No             | Secure Enclave Processing       |[Privacy](https://tinfoil.sh/privacy)                        | [Terms](https://tinfoil.sh/terms)     | 12 |
 | Together AI    | Zero retention | No             | United States                   |[Privacy](https://www.together.ai/privacy)                            | [Terms](https://www.together.ai/terms-of-service)     | 85 |
+| TokenHub       | Zero retention | No             | United States, Singapore, China |[Privacy](https://tokenhub.com/privacy-policy)                        | [Terms](https://www.tencentcloud.com/en/document/product/301/78869)     | 65 |
 | Verda          | Zero retention | No             | Europe                          |[Privacy](https://verda.com/privacy-policy)                        | [Terms](https://verda.com/terms-and-conditions)         | 4 |
 
 
