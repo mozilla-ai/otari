@@ -272,3 +272,24 @@ def test_of_two_workers_taking_one_removal_one_wins_and_a_stalled_one_records_no
     assert leftover.attempts == third[1]
     assert portal.call(finish, *third) is True
     assert _leftovers(test_db) == []
+
+
+def test_the_attachments_of_more_files_than_one_statement_can_name_are_all_found(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    file_ids = [f"file-{n}" for n in range(40_000)] + [file_id]
+
+    async def found() -> list[tuple[str, str]]:
+        async with create_unit_of_work() as uow, uow:
+            return await VectorStoreRepositories.on(uow).files.attachments_of(file_ids)
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(found) == [(store_id, file_id)]

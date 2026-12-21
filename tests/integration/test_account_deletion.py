@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from sqlmodel import col
@@ -530,6 +530,56 @@ def test_a_deletion_locks_the_stores_holding_the_accounts_files_with_the_rest(
     assert deleted == [204]
     with db_session_factory() as session:
         assert session.get(VectorStoreFile, ("vs_colleague", account.file_id)) is None
+
+
+def test_a_deletion_takes_the_accounts_files_before_the_stores_holding_them(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+) -> None:
+    """A file delete or the sweep holds the file, then the stores holding it. A deletion holding those stores while
+    it waited on the file would wait on them in turn."""
+    owner = _add_account(db_session_factory, email="owner@example.com")
+    account = _add_account(db_session_factory, organization_id=owner.organization_id, role="member")
+    with db_session_factory() as session:
+        session.add(
+            VectorStore(
+                id="vs_colleague",
+                workspace_id=account.workspace_id,
+                collection_name="otari_vs_colleague_v1",
+                embedding_model="openai:text-embedding-3-small",
+                created_by=str(owner.identity_id),
+                visibility="workspace",
+            )
+        )
+        session.flush()
+        session.add(
+            VectorStoreFile(
+                vector_store_id="vs_colleague",
+                file_id=account.file_id,
+                chunking_strategy={},
+                attached_by=str(owner.identity_id),
+            )
+        )
+        session.commit()
+    file_delete = db_session_factory()
+    deleted: list[int] = []
+    try:
+        file_delete.execute(select(FileObject).where(FileObject.id == account.file_id).with_for_update())
+        deletion = threading.Thread(
+            target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+        )
+        deletion.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        # The deletion waits on the file while holding no store, so the file delete gets its store at once.
+        file_delete.execute(text("SET LOCAL lock_timeout = '2s'"))
+        file_delete.execute(
+            select(VectorStore.id).where(VectorStore.id == "vs_colleague").with_for_update(read=True, key_share=True)
+        )
+        file_delete.commit()
+        deletion.join(30)
+    finally:
+        file_delete.close()
+
+    assert deleted == [204]
 
 
 def test_an_attach_to_a_colleagues_store_that_meets_a_deletion_fails_alone(

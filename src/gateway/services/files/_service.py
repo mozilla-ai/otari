@@ -161,9 +161,13 @@ class FileService:
         self._default_workspace = default_workspace
         self._provider_copies = ProviderCopies(uow, repositories.provider_copies, backends, config)
 
-    async def owned_ids(self, user_ids: Collection[str]) -> list[str]:
-        """The ids of the files these users own, deleted ones included. Takes no lock."""
-        return await self._files.owned_ids(user_ids)
+    async def lock_owned(self, user_ids: Collection[str]) -> list[str]:
+        """Lock the files these users own, deleted ones included, and return their ids.
+
+        A delete or the sweep locks a file before the vector stores holding it, so a caller that goes on to lock
+        those stores takes the files first too.
+        """
+        return await self._files.lock_owned(user_ids)
 
     async def release_owned(self, user_ids: Collection[str], to_user_id: str) -> None:
         """Their rows outlive the users, so the sweep still finds the bytes once the users are gone."""
