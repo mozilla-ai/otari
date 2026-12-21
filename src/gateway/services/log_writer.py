@@ -15,7 +15,8 @@ from gateway.metrics import REGISTRY, Counter, Gauge, Histogram
 from gateway.models.money import to_usd_or_none
 from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, SERVED_HERE_SLUG, UsageLog
 from gateway.ports.usage_signal_port import RecordedUsage, UsageSignalPort
-from gateway.schemas.usage_and_telemetry import OfferingRatesRecord, read_routing_plan, routing_outcome
+from gateway.schemas.usage_and_telemetry import OfferingRatesRecord, read_routing_plan
+from gateway.services.pricing import routing_outcome
 from gateway.services.traces import LlmCall, RequestTraces
 
 QUEUE_DEPTH = Gauge(

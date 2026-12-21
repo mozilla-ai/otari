@@ -25,12 +25,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from gateway.core.metered_pricing import COST_QUANTUM, calculate_token_cost
+from gateway.core.metered_pricing import COST_QUANTUM
 from gateway.core.sql import utc_iso
 from gateway.core.usage import output_tokens_per_second
 from gateway.models.money import as_float
@@ -282,41 +281,6 @@ class RoutingOutcome:
     first_choice_cost: Decimal | None = None
 
 
-def routing_outcome(log: UsageLog, plan: RoutingPlanRecord | None) -> RoutingOutcome:
-    if plan is None or plan.first_choice is None or log.status != "success":
-        return RoutingOutcome()
-    if f"{log.provider}:{log.model}" == plan.first_choice:
-        return RoutingOutcome()
-    rates = plan.first_choice_rates
-    first_choice_cost = (
-        calculate_token_cost(
-            SimpleNamespace(
-                input_price_per_million=Decimal(str(rates.input_per_million)),
-                output_price_per_million=Decimal(str(rates.output_per_million)),
-                cache_read_price_per_million=_rate(rates.cache_read_per_million),
-                cache_write_price_per_million=_rate(rates.cache_write_per_million),
-            ),
-            input_tokens=log.prompt_tokens or 0,
-            output_tokens=log.completion_tokens or 0,
-            cache_tokens_included=bool(log.cache_tokens_in_prompt),
-            cache_read_tokens=log.cache_read_tokens or 0,
-            cache_write_tokens=log.cache_write_tokens or 0,
-        )
-        if plan.same_model and rates is not None
-        else None
-    )
-    cost = log.cost if isinstance(log.cost, Decimal) else None
-    if first_choice_cost is not None and cost is not None and cost <= first_choice_cost:
-        return RoutingOutcome(first_choice_cost=first_choice_cost)
-    position = log.attempt_position or 1
-    move: RoutingMove = "fallback" if position > 1 else "pinned" if plan.pinned else "routed"
-    return RoutingOutcome(move=move, first_choice_cost=first_choice_cost)
-
-
-def _rate(value: float | None) -> Decimal | None:
-    return None if value is None else Decimal(str(value))
-
-
 def read_routing_plan(stored: dict[str, Any] | None) -> RoutingPlanRecord | None:
     """The stored plan, or None when there is none or it cannot be read.
 
@@ -469,11 +433,11 @@ class UsageEntry(BaseModel):
         cls,
         log: UsageLog,
         *,
+        plan: RoutingPlanRecord | None,
+        outcome: RoutingOutcome,
         user_alias: str | None = None,
         api_key_name: str | None = None,
     ) -> "UsageEntry":
-        plan = read_routing_plan(log.routing_plan)
-        outcome = routing_outcome(log, plan)
         return cls(
             id=log.id,
             user_id=log.user_id,

@@ -10,8 +10,9 @@ from any_llm import LLMProvider
 
 from gateway.api.routes._pipeline_types import _routing_plan_record
 from gateway.models.usage import UsageLog
-from gateway.schemas.usage_and_telemetry import RoutingPlanRecord, read_routing_plan, routing_outcome
+from gateway.schemas.usage_and_telemetry import RoutingPlanRecord, read_routing_plan
 from gateway.services.log_writer import _llm_call
+from gateway.services.pricing import routing_outcome
 from gateway.services.routing import CompiledPlan, PlanRanking
 from gateway.services.traces import RequestTrace
 from gateway.types.attempt import Attempt
