@@ -374,12 +374,14 @@ def _seed(directory: Path, variant: str, tenant: Tenant) -> None:
     ranges = [(first, min(first + chunk - 1, SEED_ROWS)) for first in range(1, SEED_ROWS + 1, chunk)]
     with ThreadPoolExecutor(len(ranges)) as pool:
         list(pool.map(lambda r: _insert_usage(variant, tenant, *r), ranges))
-    with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
-        # Written past the hourly rollup, into hours its worker may already have built; emptied,
-        # the rollup is built again from them.
+    with psycopg.connect(dsn(f"ab_{variant}")) as conn:
+        # Written past the hourly rollup, into hours its worker may already have built; hold the
+        # worker's lock so deleting cells and coverage cannot interleave with a refresh pass.
         if conn.execute("SELECT to_regclass('usage_hourly')").fetchone()[0] is not None:
+            conn.execute("SELECT pg_advisory_xact_lock(7394211603)")
             conn.execute("DELETE FROM usage_hourly")
             conn.execute("DELETE FROM usage_hourly_coverage")
+    with psycopg.connect(dsn(f"ab_{variant}"), autocommit=True) as conn:
         conn.execute("VACUUM ANALYZE usage_logs")
         size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))").fetchone()[0]
     marker.touch()

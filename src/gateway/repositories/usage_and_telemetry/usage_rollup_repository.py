@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Never, cast
 
-from sqlalchemy import ColumnElement, Float, Select, Table, and_, case, delete, func, or_, select, tuple_, union_all
+from sqlalchemy import ColumnElement, Float, Select, Table, case, delete, func, select, tuple_, union_all
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -92,6 +92,10 @@ CELL_DIMENSIONS: dict[str, str] = {
 
 # Dimensions whose deleted ids must be folded into the absent group before capping.
 _FOLDED_DIMENSIONS = frozenset({"user", "api_key"})
+# Bounds folded-dimension attribution work; past this, the summary reads that dimension from usage_logs.
+FOLD_GROUP_CAP = 1000
+# Only nullable columns encode SQL NULL as ROLLUP_NONE; non-nullable columns keep empty strings verbatim.
+_NULLABLE_DIMENSIONS = frozenset({"provider", "user", "api_key"})
 
 
 def reads_cells(filters: UsageFilters) -> bool:
@@ -164,8 +168,12 @@ def _sum(expr: Any, zero: Any = 0) -> Any:
     return func.coalesce(func.sum(expr), zero)
 
 
-def _key(value: Any) -> Any:
-    return None if value in (ROLLUP_NONE, ROLLUP_NO_STATUS_CODE) else value
+def _dimension_key(dimension: str, value: Any) -> Any:
+    return None if dimension in _NULLABLE_DIMENSIONS and value == ROLLUP_NONE else value
+
+
+def _status_code_key(value: Any) -> int | None:
+    return None if value == ROLLUP_NO_STATUS_CODE else int(value)
 
 
 def _totals_aggregates(cells: Any, status_filter: str | None) -> list[Any]:
@@ -296,7 +304,11 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
             return SummaryAggregates(
                 totals=totals,
                 groups={
-                    name: await self.groups(window, dimension=name, limit=None if name in _FOLDED_DIMENSIONS else limit)
+                    name: await self.groups(
+                        window,
+                        dimension=name,
+                        limit=FOLD_GROUP_CAP + 1 if name in _FOLDED_DIMENSIONS else limit,
+                    )
                     for name, limit in dimensions.items()
                 },
             )
@@ -321,17 +333,18 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
         ).subquery()
         cap = case(
             *[
-                (ranked.c[f"grouping_{i}"] == 0, dimensions[name])
+                (
+                    ranked.c[f"grouping_{i}"] == 0,
+                    FOLD_GROUP_CAP + 1 if name in _FOLDED_DIMENSIONS else dimensions[name],
+                )
                 for i, name in enumerate(names)
-                if name not in _FOLDED_DIMENSIONS
             ],
-            (and_(*(ranked.c[f"grouping_{i}"] == 1 for i in range(len(names)))), 1),
-            else_=None,
+            else_=1,
         )
         rows = (
             await self.db.execute(
                 select(ranked)
-                .where(or_(cap.is_(None), ranked.c.rank <= cap))
+                .where(ranked.c.rank <= cap)
                 .order_by(*[ranked.c[f"grouping_{i}"] for i in range(len(names))], ranked.c.rank)
             )
         ).all()
@@ -345,9 +358,10 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
                 totals = totals_from_mapping(mapping)
                 continue
             index = grouped_away.index(0)
-            groups[names[index]].append(
+            dimension = names[index]
+            groups[dimension].append(
                 UsageGroupRow(
-                    key=_key(mapping[f"value_{index}"]),
+                    key=_dimension_key(dimension, mapping[f"value_{index}"]),
                     cost=float(mapping["cost"]),
                     tokens=int(mapping["billed_input_tokens"]) + int(mapping["billed_output_tokens"]),
                     requests=int(mapping["request_count"]),
@@ -376,7 +390,9 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
             stmt = stmt.limit(limit)
         rows = (await self.db.execute(stmt)).all()
         return [
-            UsageGroupRow(key=_key(row[0]), cost=float(row[1]), tokens=int(row[2]), requests=int(row[3]))
+            UsageGroupRow(
+                key=_dimension_key(dimension, row[0]), cost=float(row[1]), tokens=int(row[2]), requests=int(row[3])
+            )
             for row in rows
         ]
 
@@ -392,7 +408,7 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
                 .limit(limit)
             )
         ).all()
-        return [(_key(row[0]), int(row[1])) for row in rows]
+        return [(_status_code_key(row[0]), int(row[1])) for row in rows]
 
     async def series(self, window: CellWindow, *, bucket: Bucket) -> list[UsageSeriesPoint]:
         cells = self._cells(window)

@@ -20,6 +20,7 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
 )
 from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
     CELL_DIMENSIONS,
+    FOLD_GROUP_CAP,
     CellWindow,
     Coverage,
     UsageRollupRepository,
@@ -28,6 +29,7 @@ from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
 
 __all__ = [
     "CELL_DIMENSIONS",
+    "FOLD_GROUP_CAP",
     "HOUR_S",
     "CellWindow",
     "Coverage",
