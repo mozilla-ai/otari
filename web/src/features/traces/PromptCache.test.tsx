@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { TraceSpan } from "@/client"
 import { traceSpan } from "@/tests/traceFixtures"
 import { PromptCache } from "./PromptCacheView"
@@ -54,7 +54,63 @@ const bars = () =>
     "button",
   )
 
+/** jsdom has no layout: 22px per bar in a strip 440px wide. */
+function layOutStrip() {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(18)
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(440)
+  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return (Number(this.dataset.spanId?.slice(4) ?? 1) - 1) * 22
+    },
+  )
+}
+const strip = () => screen.getByRole("group", { name: "Model calls" })
+
 describe("PromptCache", () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it("scrolls for the outlier and key moves, but not for focus from a press", async () => {
+    const user = userEvent.setup()
+    layOutStrip()
+    const spans = Array.from({ length: 200 }, (_, i) =>
+      llm(i + 1, { cache_read_tokens: i === 99 ? 0 : 95 }),
+    )
+    render(<Chart spans={spans} />)
+    const outlierLeft = 99 * 22 - (440 - 18) / 2
+    expect(strip().scrollLeft).toBe(outlierLeft)
+
+    strip().scrollLeft = 0
+    await user.click(screen.getByRole("button", { name: "Call 100 (0%)" }))
+    expect(strip().scrollLeft).toBe(outlierLeft)
+
+    strip().scrollLeft = 10
+    await user.pointer({
+      keys: "[MouseLeft>]",
+      target: screen.getByRole("button", { name: /^Call 1 ·/ }),
+    })
+    expect(screen.getByRole("button", { name: /^Call 1 ·/ })).toHaveFocus()
+    expect(strip().scrollLeft).toBe(10)
+    await user.pointer({ keys: "[/MouseLeft]" })
+
+    await user.keyboard("{End}")
+    expect(strip().scrollLeft).toBe(199 * 22 - (440 - 18) / 2)
+  })
+
+  it("lets keys it does not handle reach the document", async () => {
+    const user = userEvent.setup()
+    const seen: string[] = []
+    const listen = (event: KeyboardEvent) => seen.push(event.key)
+    document.addEventListener("keydown", listen)
+    try {
+      render(<Chart spans={[llm(1), llm(2)]} />)
+      act(() => bars()[0].focus())
+      await user.keyboard("{Escape}jk{ArrowRight}")
+      expect(seen).toEqual(["Escape", "j", "k"])
+    } finally {
+      document.removeEventListener("keydown", listen)
+    }
+  })
+
   it("is omitted when there are no model calls", () => {
     const { container } = render(
       <Chart spans={[traceSpan({ span_id: "tool", kind: "tool" })]} />,

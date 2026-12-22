@@ -1,5 +1,5 @@
 import {
-  type KeyboardEvent,
+  type ComponentProps,
   memo,
   useCallback,
   useEffect,
@@ -101,10 +101,14 @@ function LowestReuse({
   )
 }
 
+type BarKeyEvent = Parameters<
+  NonNullable<ComponentProps<typeof Button>["onKeyDown"]>
+>[0]
+
 interface BarHandlers {
   hover: (spanId: string | null) => void
   focus: (spanId: string) => void
-  key: (event: KeyboardEvent, index: number) => void
+  key: (event: BarKeyEvent, index: number) => void
   press: (spanId: string) => void
 }
 
@@ -181,8 +185,9 @@ export function PromptCache({
     () => new Map(calls.map((call) => [call.spanId, call])),
     [calls],
   )
+  const focused = focusedId ? byId.get(focusedId) : undefined
   const chosen =
-    (focusedId ? byId.get(focusedId) : undefined) ??
+    focused ??
     (callId ? byId.get(callId) : undefined) ??
     data.outlier ??
     calls[0] ??
@@ -190,13 +195,12 @@ export function PromptCache({
   const chosenId = chosen?.spanId ?? null
 
   // scrollIntoView would scroll the panel too.
-  useEffect(() => {
+  const revealBar = useCallback((spanId: string) => {
     const element = strip.current
-    if (!element || !chosenId) return
-    const bar = element.querySelector<HTMLElement>(
-      `[data-span-id="${CSS.escape(chosenId)}"]`,
+    const bar = element?.querySelector<HTMLElement>(
+      `[data-span-id="${CSS.escape(spanId)}"]`,
     )
-    if (!bar) return
+    if (!element || !bar) return null
     const left = bar.offsetLeft
     const right = left + bar.offsetWidth
     if (
@@ -205,15 +209,19 @@ export function PromptCache({
     ) {
       element.scrollLeft = left - (element.clientWidth - bar.offsetWidth) / 2
     }
-  }, [chosenId])
+    return bar
+  }, [])
+
+  // React Aria cancels a press whose bar moves from under the pointer, so
+  // focus alone must not scroll the strip.
+  const hasFocused = focused !== undefined
+  useEffect(() => {
+    if (chosenId && !hasFocused) revealBar(chosenId)
+  }, [chosenId, hasFocused, revealBar])
 
   const focusCall = (call: PromptCacheCall) => {
     setFocusedId(call.spanId)
-    strip.current
-      ?.querySelector<HTMLElement>(
-        `[data-span-id="${CSS.escape(call.spanId)}"]`,
-      )
-      ?.focus({ preventScroll: true })
+    revealBar(call.spanId)?.focus({ preventScroll: true })
   }
   const latest = useRef({ calls, focusCall, onCallChange, onSelect })
   latest.current = { calls, focusCall, onCallChange, onSelect }
@@ -233,7 +241,11 @@ export function PromptCache({
                 : event.key === "End"
                   ? all.at(-1)
                   : undefined
-        if (!target) return
+        if (!target) {
+          // React Aria stops propagation by default, and the panel listens on document.
+          event.continuePropagation()
+          return
+        }
         event.preventDefault()
         go(target)
       },
