@@ -100,8 +100,8 @@ Not lines: control edges, the active-tab marker, chart axes, tree guides.
 ## The check
 
 `pnpm run e2e:lines` opens every route at 390, 820, 1440 and 2200, with rows, with none
-and while loading, plus the side panels and two dialogs, and measures what the browser
-drew. It names the rule, the place and the element:
+and while loading, plus the side panels, two dialogs, an opened task and the signed-out
+catalog, and measures what the browser drew. It names the rule, the place and the element:
 
 ```text
 reach at y=514: <div> "API KEY SPENT TOKENS" draws a line 24px short on the left

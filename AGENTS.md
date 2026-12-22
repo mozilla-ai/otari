@@ -19,6 +19,7 @@ Root `CLAUDE.md` is a `@AGENTS.md` import; always edit `AGENTS.md`, never `CLAUD
 - **Tests**:
   - `make test-unit` / `make test-integration` / `make test-libs` / `make test-frameworks`.
   - Dashboard tests: `pnpm --dir web test` (use `pnpm`, never `npm`).
+  - Dashboard lines: a page never draws its own; the shared components do (`web/design/lines.md`). After a dashboard change, build and run `pnpm --dir web run e2e:lines`, which measures every route. `-g "/budgets"` narrows it.
   - Integration tests require PostgreSQL (`TEST_DATABASE_URL` server URL with `CREATE DATABASE` privileges, or Docker Testcontainers `postgres:17`). Each xdist worker creates/drops its own `postgres_gw*` database; never share one `TEST_DATABASE_URL` across concurrent runs.
   - OSS standalone smoke test (stdlib-only, `--no-dev`): `uv run --frozen --no-dev python scripts/oss_edition_smoke.py`.
   - Never add global pytest `reruns`; mark genuinely flaky tests with `@pytest.mark.flaky(reruns=...)` and a reason.
