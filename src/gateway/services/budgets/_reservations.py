@@ -171,7 +171,6 @@ async def get_budget_state(
     ):
         return BudgetState()
     caps: list[tuple[float, float]] = []
-    now = datetime.now(UTC)
     row = (
         await db.execute(
             select(User.spend, User.reserved, User.next_budget_reset_at, Budget.max_budget)
@@ -184,11 +183,12 @@ async def get_budget_state(
         if max_budget is not None:
             # An ended window is rolled before the request reserves against it,
             # which zeroes recorded spend and keeps the holds.
-            ended = next_reset_at is not None and now >= next_reset_at
+            ended = next_reset_at is not None and datetime.now(UTC) >= next_reset_at
             recorded = ZERO if ended else spend or ZERO
             caps.append((float(recorded) + float(reserved or 0), float(max_budget)))
 
     if scope is not None:
+        now = datetime.now(UTC)
         for ceiling in await get_scope_ceilings(db, user_id=user_id, scope=scope):
             if ceiling.provider_key_id is not None or ceiling.max_budget is None:
                 continue
