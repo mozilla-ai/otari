@@ -237,7 +237,12 @@ from gateway.services.tools import (
     warn_about_tool_instances,
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
-from gateway.services.vector_stores import adopt_operator_database_name, close_database_clients
+from gateway.services.vector_stores import (
+    adopt_operator_database_name,
+    close_database_clients,
+    reset_vector_store_backlog,
+    run_vector_store_backlog,
+)
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
 from gateway.version import __version__
@@ -669,6 +674,12 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker(
         "invitation cleanup",
         lambda _config, _container: ExpiredInvitationCleanup.poll(build_invitation_cleanup),
+    ),
+    # In every process that serves metrics, so the counts are there with ingestion off or no worker running.
+    _LifespanWorker(
+        "vector store backlog",
+        lambda config, _container: run_vector_store_backlog(config) if config.enable_metrics else None,
+        reset_vector_store_backlog,
     ),
     # Turns files attached to vector stores into chunks in the tenant's database.
     _LifespanWorker(
