@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, field_validator
 from any_vector import AnyVector
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 
+# How many files a dedicated worker takes at once unless told otherwise.
+WORKER_CONCURRENCY = 8
+
 
 class VectorStoreSettings(BaseModel):
     vector_store_database_provider: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -81,7 +84,10 @@ class VectorStoreSettings(BaseModel):
         default=2,
         ge=1,
         le=32,
-        description="How many files one process ingests at once. Removals run apart from these, up to two at once.",
+        description=(
+            "How many files one process ingests at once, 2 unless set, or 8 in `otari worker`, which has no API to "
+            "slow down. Removals run apart from these, up to two at once."
+        ),
     )
     vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1,
@@ -198,3 +204,15 @@ class VectorStoreSettings(BaseModel):
             msg = f"vector_store_database_provider must be one of {', '.join(supported)}"
             raise ValueError(msg)
         return value
+
+    def prepare_worker(self) -> None:
+        """Take the settings of a process that only ingests. An API instance is the one that changes the schema."""
+        if not self.vector_store_ingestion_enabled:
+            msg = (
+                "vector_store_ingestion_enabled is false, so this worker would have nothing to do. Set "
+                "OTARI_VECTOR_STORE_INGESTION_ENABLED=true for the worker, which overrides a config file it shares "
+                "with API instances that do not ingest."
+            )
+            raise ValueError(msg)
+        if "vector_store_ingestion_concurrency" not in self.model_fields_set:
+            self.vector_store_ingestion_concurrency = WORKER_CONCURRENCY

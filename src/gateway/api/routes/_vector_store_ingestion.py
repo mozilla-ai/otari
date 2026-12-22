@@ -352,8 +352,12 @@ async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | Non
     if app is None:
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return
-    await VectorStoreIngestion.run_workers(
-        lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
-        concurrency=config.vector_store_ingestion_concurrency,
-        poll_interval=config.vector_store_ingestion_poll_interval_sec,
-    )
+    try:
+        await VectorStoreIngestion.run_workers(
+            lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
+            concurrency=config.vector_store_ingestion_concurrency,
+            poll_interval=config.vector_store_ingestion_poll_interval_sec,
+        )
+    except Exception:
+        logger.error("Vector store ingestion stopped; this process ingests nothing until it is restarted")
+        raise

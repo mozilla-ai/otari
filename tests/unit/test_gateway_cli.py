@@ -70,7 +70,7 @@ def test_serve_reports_a_refused_config_value_without_repeating_it(monkeypatch: 
     assert "password@mirror.example" not in result.output
 
 
-@pytest.mark.parametrize("command", ["serve", "migrate", "init_db"])
+@pytest.mark.parametrize("command", ["serve", "worker", "migrate", "init_db"])
 def test_config_path_comes_from_otari_config_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:

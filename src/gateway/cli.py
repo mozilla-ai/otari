@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import warnings
+from typing import TYPE_CHECKING
 
 import click
 import uvicorn
@@ -15,6 +16,9 @@ from uvicorn.config import logger
 from gateway.core.config import API_ROOT, GatewayConfig, load_config
 from gateway.log_config import setup_logger, uvicorn_log_config
 from gateway.services.url_safety import redact_url_secrets
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 _LOG_LEVEL_NAMES: dict[str, int] = {
     "DEBUG": logging.DEBUG,
@@ -60,6 +64,23 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException("Invalid configuration:\n  " + "\n  ".join(lines)) from exc
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def _run(
+    app: "FastAPI", config: GatewayConfig, log_level: int, *, timeout_graceful_shutdown: int | None = None
+) -> None:
+    try:
+        uvicorn.run(
+            app,
+            host=config.host,
+            port=config.port,
+            forwarded_allow_ips=config.forwarded_allow_ips,
+            log_config=uvicorn_log_config(log_level, probe_paths=HEALTH_PROBE_PATHS),
+            timeout_graceful_shutdown=timeout_graceful_shutdown,
+        )
+    except KeyboardInterrupt:
+        logger.info("\nShutting down Otari...")
+        sys.exit(0)
 
 
 @click.group()
@@ -153,19 +174,55 @@ def serve(
     if gateway_config.providers:
         logger.info("Configured providers: %s", ", ".join(gateway_config.providers.keys()))
 
-    app = create_app(gateway_config)
+    _run(create_app(gateway_config), gateway_config, log_level)
 
+
+@cli.command()
+@click.option(
+    "--config",
+    "-c",
+    type=click.Path(exists=True, dir_okay=False),
+    envvar="OTARI_CONFIG_PATH",
+    show_envvar=True,
+    help="Path to config YAML file",
+)
+@click.option("--host", default=None, help="Host to bind the health and metrics endpoints to")
+@click.option("--port", default=None, type=int, help="Port to bind the health and metrics endpoints to")
+@click.option("--database-url", envvar="DATABASE_URL", help="Database connection URL")
+@click.option(
+    "--log-level",
+    default="INFO",
+    callback=_parse_log_level,
+    help="Logging level (case-insensitive): DEBUG, INFO, WARNING, ERROR, CRITICAL. Numeric levels are also accepted.",
+)
+def worker(config: str | None, host: str | None, port: int | None, database_url: str | None, log_level: int) -> None:
+    """Start a process that only ingests vector store files and carries out removals.
+
+    It takes the same configuration as `otari serve` and answers only health
+    checks and, with enable_metrics, /metrics. It never migrates the database.
+    """
+    from gateway.main import create_app
+
+    gateway_config = _load_config_or_fail(config)
+    setup_logger(level=log_level)
+    if log_level > logging.DEBUG:
+        warnings.filterwarnings("ignore", category=SAWarning)
+
+    if host:
+        gateway_config.host = host
+    if port:
+        gateway_config.port = port
+    if database_url:
+        gateway_config.database_url = database_url
+    gateway_config.auto_migrate = False
     try:
-        uvicorn.run(
-            app,
-            host=gateway_config.host,
-            port=gateway_config.port,
-            forwarded_allow_ips=gateway_config.forwarded_allow_ips,
-            log_config=uvicorn_log_config(log_level, probe_paths=HEALTH_PROBE_PATHS),
-        )
-    except KeyboardInterrupt:
-        logger.info("\nShutting down Otari...")
-        sys.exit(0)
+        gateway_config.prepare_worker()
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    logger.info("Starting an Otari worker, with health checks on %s:%s", gateway_config.host, gateway_config.port)
+    # A probe or a scrape still open must not eat into the time the platform gives to hand files back.
+    _run(create_app(gateway_config, worker_only=True), gateway_config, log_level, timeout_graceful_shutdown=2)
 
 
 @cli.command()

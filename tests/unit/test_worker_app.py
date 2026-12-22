@@ -1,0 +1,240 @@
+"""``otari worker``: the process that ingests and serves nothing but its probes and metrics."""
+
+import asyncio
+import logging
+import sqlite3
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import uvicorn
+from click.testing import CliRunner
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+
+from gateway import cli as gateway_cli
+from gateway import main as gateway_main
+from gateway.api.deps import get_db
+from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.database import SchemaNotCurrentError, _run_migrations
+from gateway.main import create_app
+
+_HEALTH = f"{API_ROOT}/health"
+
+_OVERLAY = """
+from fastapi import APIRouter
+from gateway.container import RouterContribution
+from gateway.ports.entitlement_port import EntitlementPort
+
+router = APIRouter()
+
+@router.get("/overlay-probe")
+async def probe() -> str:
+    return "overlay"
+
+class Grants:
+    def __init__(self, session): ...
+
+    async def entitlements(self):
+        return {"probe"}
+
+def register(container):
+    container.bind(EntitlementPort, Grants)
+    container.contribute_router(RouterContribution(capability="probe", router=router))
+"""
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Path:
+    path = tmp_path / "otari.db"
+    _run_migrations(f"sqlite:///{path}")
+    return path
+
+
+def _config(database: Path, **settings: Any) -> GatewayConfig:
+    return GatewayConfig(database_url=f"sqlite:///{database}", auto_migrate=False, **settings)
+
+
+@pytest.fixture
+def ingestion(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
+    """Ingestion that runs until the test ends it, as an error escaping its loops would."""
+    ended: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+    async def until_ended(*_args: Any) -> None:
+        event = asyncio.Event()
+        ended.append((asyncio.get_running_loop(), event))
+        await event.wait()
+        raise RuntimeError
+
+    def end() -> None:
+        loop, event = ended[0]
+        loop.call_soon_threadsafe(event.set)
+
+    monkeypatch.setattr(gateway_main, "run_vector_store_ingestion", until_ended)
+    yield end
+
+
+def _served(app: FastAPI) -> set[str]:
+    paths = set()
+    for route in cast(Any, app).routes:
+        inner = getattr(route, "original_router", None)
+        prefix = route.include_context.prefix if inner is not None else ""
+        paths |= {prefix + each.path for each in (inner.routes if inner is not None else [route])}
+    return paths
+
+
+def test_a_worker_serves_its_probes_and_metrics_and_nothing_else(database: Path, ingestion: Callable[[], None]) -> None:
+    app = create_app(_config(database, master_key="sk-test-master", enable_metrics=True), worker_only=True)
+
+    with TestClient(app) as client:
+        assert client.get(_HEALTH).json() == {"status": "healthy"}
+        assert client.get(f"{_HEALTH}/liveness").status_code == 200
+        ready = client.get(f"{_HEALTH}/readiness")
+        assert (ready.status_code, ready.json()["ingestion"]) == (200, "running")
+        assert client.get("/metrics").status_code == 200
+        for path in (
+            "/",
+            f"{API_ROOT}/bootstrap",
+            f"{API_ROOT}/models",
+            f"{API_ROOT}/openapi.json",
+            "/mcp",
+            "/v1/models",
+        ):
+            assert client.get(path).status_code == 404, path
+
+    assert _served(app) == {_HEALTH, f"{_HEALTH}/liveness", f"{_HEALTH}/readiness", "/metrics"}
+
+
+def test_a_worker_without_metrics_serves_its_probes_alone(database: Path) -> None:
+    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
+
+    assert _served(app) == {_HEALTH, f"{_HEALTH}/liveness", f"{_HEALTH}/readiness"}
+
+
+def test_a_worker_whose_loops_ended_fails_every_probe(database: Path, ingestion: Callable[[], None]) -> None:
+    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
+
+    with TestClient(app) as client:
+        assert client.portal is not None
+        assert client.get(_HEALTH).status_code == 200
+        ingestion()
+        client.portal.call(asyncio.wait, set(app.state.app_worker_tasks))
+
+        for path in ("", "/liveness", "/readiness"):
+            answered = client.get(f"{_HEALTH}{path}")
+            assert (answered.status_code, answered.json()["detail"]["ingestion"]) == (503, "stopped"), path
+
+
+def test_a_database_outage_fails_readiness_and_not_liveness(database: Path, ingestion: Callable[[], None]) -> None:
+    class Unreachable:
+        async def execute(self, _statement: Any) -> None:
+            raise OperationalError("", {}, Exception())
+
+    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
+    app.dependency_overrides[get_db] = Unreachable
+
+    with TestClient(app) as client:
+        assert client.get(f"{_HEALTH}/readiness").status_code == 503
+        assert client.get(f"{_HEALTH}/liveness").status_code == 200
+        assert client.get(_HEALTH).status_code == 200
+
+
+def test_an_overlays_routes_are_not_served_by_a_worker(
+    database: Path, ingestion: Callable[[], None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "worker_overlay.py").write_text(_OVERLAY)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    settings: dict[str, Any] = {"master_key": "sk-test-master", "bootstrap": "worker_overlay:register"}
+
+    answers = {}
+    for worker_only in (False, True):
+        with TestClient(create_app(_config(database, **settings), worker_only=worker_only)) as client:
+            assert client.get(_HEALTH).status_code == 200
+            answers[worker_only] = client.get(f"{API_ROOT}/overlay-probe").status_code
+
+    assert answers == {False: 200, True: 404}
+
+
+@pytest.mark.parametrize("revision", [None, "a-later-version"])
+def test_a_worker_refuses_a_database_at_another_version(database: Path, revision: str | None) -> None:
+    connection = sqlite3.connect(database)
+    with connection:
+        if revision is None:
+            connection.execute("DELETE FROM alembic_version")
+        else:
+            connection.execute("UPDATE alembic_version SET version_num = ?", (revision,))
+    connection.close()
+    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
+
+    with pytest.raises(SchemaNotCurrentError, match="otari migrate"), TestClient(app):
+        pass
+
+
+def test_a_worker_creates_no_credentials(database: Path, ingestion: Callable[[], None]) -> None:
+    """The first API instance prints them, and a worker that got there first would keep them in its own log."""
+    with TestClient(create_app(_config(database), worker_only=True)):
+        pass
+
+    connection = sqlite3.connect(database)
+    assert connection.execute("SELECT count(*) FROM api_keys").fetchone() == (0,)
+    connection.close()
+
+
+def test_a_worker_with_another_master_key_signs_nobody_out(
+    database: Path, ingestion: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuse(*_args: Any) -> None:
+        pytest.fail("a worker must not revoke dashboard sessions")
+
+    monkeypatch.setattr(gateway_main, "revoke_sessions_on_master_key_change", refuse)
+    with TestClient(create_app(_config(database, master_key="sk-another-master"), worker_only=True)):
+        pass
+
+
+def _start(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, *args: str) -> tuple[Any, dict[str, Any]]:
+    started: dict[str, Any] = {}
+
+    def fake_create_app(config: GatewayConfig, **kwargs: Any) -> object:
+        started.update(config=config, **kwargs)
+        return object()
+
+    monkeypatch.setattr(gateway_cli, "load_config", lambda _path=None: config)
+    monkeypatch.setattr(gateway_cli, "setup_logger", lambda level: started.update(log_level=level))
+    monkeypatch.setattr("gateway.main.create_app", fake_create_app)
+    monkeypatch.setattr(uvicorn, "run", lambda _app, **kwargs: started.update(uvicorn=kwargs))
+    return CliRunner().invoke(gateway_cli.worker, list(args), env={"DATABASE_URL": None}), started
+
+
+@pytest.mark.parametrize(("settings", "expected"), [({}, 8), ({"vector_store_ingestion_concurrency": 2}, 2)])
+def test_a_worker_takes_eight_files_at_once_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], expected: int
+) -> None:
+    result, started = _start(monkeypatch, GatewayConfig(**settings))
+
+    assert result.exit_code == 0, result.output
+    assert started["config"].vector_store_ingestion_concurrency == expected
+
+
+def test_worker_options_reach_an_app_that_never_migrates(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, started = _start(
+        monkeypatch,
+        GatewayConfig(auto_migrate=True),
+        *("--host", "127.0.0.1", "--port", "9100", "--database-url", "sqlite:///w.db", "--log-level", "debug"),
+    )
+
+    assert result.exit_code == 0, result.output
+    config = started["config"]
+    assert (started["worker_only"], config.auto_migrate, config.database_url) == (True, False, "sqlite:///w.db")
+    assert (started["uvicorn"]["host"], started["uvicorn"]["port"]) == ("127.0.0.1", 9100)
+    assert started["uvicorn"]["timeout_graceful_shutdown"] == 2
+    assert started["log_level"] == logging.DEBUG
+
+
+def test_a_worker_with_ingestion_off_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, started = _start(monkeypatch, GatewayConfig(vector_store_ingestion_enabled=False))
+
+    assert result.exit_code == 1
+    assert "OTARI_VECTOR_STORE_INGESTION_ENABLED=true" in result.output
+    assert "uvicorn" not in started

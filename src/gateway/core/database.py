@@ -14,6 +14,8 @@ from typing import Any, Protocol, runtime_checkable
 import asyncpg  # type: ignore[import-untyped]
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import column, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import DataError, DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
@@ -172,7 +174,7 @@ def _holds_encrypted_secrets(connection: Connection) -> bool:
     return False
 
 
-def _run_migrations(database_url: str) -> None:
+def _alembic_config(database_url: str) -> Config:
     alembic_cfg = Config()
     alembic_dir = Path(__file__).resolve().parents[3] / "alembic"
     alembic_cfg.set_main_option("script_location", str(alembic_dir))
@@ -180,7 +182,31 @@ def _run_migrations(database_url: str) -> None:
     # be doubled or migrations fail.
     alembic_cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     alembic_cfg.attributes["configure_logger"] = False
-    command.upgrade(alembic_cfg, "head")
+    return alembic_cfg
+
+
+def _run_migrations(database_url: str) -> None:
+    command.upgrade(_alembic_config(database_url), "head")
+
+
+class SchemaNotCurrentError(RuntimeError): ...
+
+
+async def require_current_schema(database_url: str) -> None:
+    """For a process that must not migrate: raises unless the database is at this version's own revision."""
+    if _engine is None:
+        msg = "Database not initialized. Call init_db() first."
+        raise RuntimeError(msg)
+    needed = set(ScriptDirectory.from_config(_alembic_config(database_url)).get_heads())
+    async with _engine.connect() as connection:
+        found = await connection.run_sync(lambda sync: set(MigrationContext.configure(sync).get_current_heads()))
+    if found != needed:
+        msg = (
+            f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
+            f"{', '.join(sorted(needed))}. A worker never migrates: start an API instance of the same version, or "
+            "run `otari migrate`, then start the worker again."
+        )
+        raise SchemaNotCurrentError(msg)
 
 
 def _configure_sqlite_pragmas(engine: AsyncEngine) -> None:
