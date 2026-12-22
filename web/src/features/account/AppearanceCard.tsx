@@ -29,6 +29,7 @@ export function AppearanceCard() {
         options={OPTIONS}
         value={resolved}
         onChange={(next) => setPreference(next as ThemePreference)}
+        onReselect={() => setPreference(resolved)}
       />
     </Section>
   )

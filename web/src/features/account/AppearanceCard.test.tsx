@@ -80,4 +80,14 @@ describe("AppearanceCard", () => {
     setSystemDark(false)
     expect(dark()).toBeChecked()
   })
+
+  it("keeps the system theme once someone presses it", async () => {
+    const setSystemDark = mockSystemTheme(false)
+    renderCard()
+
+    await userEvent.click(light())
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe("light")
+    setSystemDark(true)
+    expect(light()).toBeChecked()
+  })
 })
