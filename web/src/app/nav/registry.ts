@@ -197,6 +197,14 @@ const ORGANIZATION_NAV_SECTIONS = [
           },
         ],
       },
+      // What the organization may call. Served by the guardrails surface, whose
+      // route set holds the provider filters.
+      {
+        to: "/organization/provider-access",
+        label: "Model & provider access",
+        surface: "organization_guardrails",
+        icon: FiLayers,
+      },
       // The organization's own MCP servers, which every workspace of it
       // reaches. Beside Providers and gated as they are: like the provider
       // keys, these are the organization's own connections to an outside

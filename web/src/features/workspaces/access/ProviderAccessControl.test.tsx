@@ -236,13 +236,10 @@ afterEach(() => {
 })
 
 describe("ProviderAccessControl: the section", () => {
-  it("shows the section title, subtitle, and blocked lists by default", async () => {
+  it("shows the subtitle and blocked lists by default", async () => {
     mockApi({ lists: { blocked_providers: ["bedrock"] } })
     renderGuardrail()
 
-    expect(
-      screen.getByRole("heading", { name: "Model & provider access" }),
-    ).toBeInTheDocument()
     expect(
       screen.getByText(
         "Control which model providers and model makers your organization can use.",

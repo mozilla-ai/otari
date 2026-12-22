@@ -259,7 +259,7 @@ def test_a_model_no_allowed_provider_serves_is_refused_before_any_upstream_call(
 
     assert response.status_code == 403, response.text
     assert response.headers["Otari-Error-Code"] == "provider_filtered"
-    assert "Guardrails" in response.text
+    assert "Model & provider access in Settings" in response.text
     provider.assert_not_awaited()
 
 
@@ -322,7 +322,7 @@ def test_a_blocked_maker_is_refused_on_every_provider(
     for refused, selector in ((response, MODEL), (pinned, f"alpha:{MODEL}")):
         detail = refused.json()["detail"].replace(selector, "")
         assert "blocks models made by Mistral AI" in detail, detail
-        assert "Guardrails" in detail
+        assert "Model & provider access in Settings" in detail
         assert not any(host in detail for host in HOSTS)
     provider.assert_not_awaited()
 
@@ -771,7 +771,7 @@ def test_a_workspace_block_applies_to_the_next_request_of_that_workspace_only(
     assert refused.status_code == 403, refused.text
     assert refused.headers["Otari-Error-Code"] == "provider_filtered"
     assert "This workspace blocks the provider 'alpha'" in refused.json()["detail"]
-    assert "Providers tab" in refused.json()["detail"]
+    assert "this workspace's Model & provider access in Settings" in refused.json()["detail"]
     provider.assert_not_awaited()
     assert _chat(client, other_key, model=f"alpha:{MODEL}")[0].status_code == 200
 

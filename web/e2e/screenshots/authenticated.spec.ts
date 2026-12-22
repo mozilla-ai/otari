@@ -365,6 +365,13 @@ test.describe("organization rail", () => {
     await captureScreenshot(page, "organization-provider-models")
   })
 
+  test("organization provider access", async ({ page }) => {
+    await login(page)
+    await gotoRoute(page, "/organization/provider-access")
+    await expect(page.getByText("Restriction mode")).toBeVisible()
+    await captureScreenshot(page, "organization-provider-access")
+  })
+
   test("organization guardrails", async ({ page }) => {
     // Both tables empty on a fresh gateway, which is the first view an admin
     // gets and the one whose empty states have to read right.

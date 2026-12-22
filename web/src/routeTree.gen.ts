@@ -51,6 +51,7 @@ import { Route as OrganizationGuardrailsRouteImport } from './routes/organizatio
 import { Route as OrganizationMcpServersRouteImport } from './routes/organization.mcp-servers'
 import { Route as OrganizationMembersRouteImport } from './routes/organization.members'
 import { Route as OrganizationPricingRouteImport } from './routes/organization.pricing'
+import { Route as OrganizationProviderAccessRouteImport } from './routes/organization.provider-access'
 import { Route as OrganizationProviderKeysRouteImport } from './routes/organization.provider-keys'
 import { Route as OrganizationSsoRouteImport } from './routes/organization.sso'
 import { Route as OrganizationUsageRouteImport } from './routes/organization.usage'
@@ -284,6 +285,12 @@ const OrganizationPricingRoute = OrganizationPricingRouteImport.update({
   path: '/pricing',
   getParentRoute: () => OrganizationRoute,
 } as any)
+const OrganizationProviderAccessRoute =
+  OrganizationProviderAccessRouteImport.update({
+    id: '/provider-access',
+    path: '/provider-access',
+    getParentRoute: () => OrganizationRoute,
+  } as any)
 const OrganizationProviderKeysRoute =
   OrganizationProviderKeysRouteImport.update({
     id: '/provider-keys',
@@ -444,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -501,6 +509,7 @@ export interface FileRoutesByTo {
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -569,6 +578,7 @@ export interface FileRoutesById {
   '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -638,6 +648,7 @@ export interface FileRouteTypes {
     | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -695,6 +706,7 @@ export interface FileRouteTypes {
     | '/organization/guardrails'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -762,6 +774,7 @@ export interface FileRouteTypes {
     | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -1125,6 +1138,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrganizationPricingRouteImport
       parentRoute: typeof OrganizationRoute
     }
+    '/organization/provider-access': {
+      id: '/organization/provider-access'
+      path: '/provider-access'
+      fullPath: '/organization/provider-access'
+      preLoaderRoute: typeof OrganizationProviderAccessRouteImport
+      parentRoute: typeof OrganizationRoute
+    }
     '/organization/provider-keys': {
       id: '/organization/provider-keys'
       path: '/provider-keys'
@@ -1354,6 +1374,7 @@ interface OrganizationRouteChildren {
   OrganizationMcpServersRoute: typeof OrganizationMcpServersRouteWithChildren
   OrganizationMembersRoute: typeof OrganizationMembersRoute
   OrganizationPricingRoute: typeof OrganizationPricingRoute
+  OrganizationProviderAccessRoute: typeof OrganizationProviderAccessRoute
   OrganizationProviderKeysRoute: typeof OrganizationProviderKeysRoute
   OrganizationSsoRoute: typeof OrganizationSsoRoute
   OrganizationUsageRoute: typeof OrganizationUsageRoute
@@ -1367,6 +1388,7 @@ const OrganizationRouteChildren: OrganizationRouteChildren = {
   OrganizationMcpServersRoute: OrganizationMcpServersRouteWithChildren,
   OrganizationMembersRoute: OrganizationMembersRoute,
   OrganizationPricingRoute: OrganizationPricingRoute,
+  OrganizationProviderAccessRoute: OrganizationProviderAccessRoute,
   OrganizationProviderKeysRoute: OrganizationProviderKeysRoute,
   OrganizationSsoRoute: OrganizationSsoRoute,
   OrganizationUsageRoute: OrganizationUsageRoute,

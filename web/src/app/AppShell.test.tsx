@@ -815,6 +815,7 @@ describe("AppShell surface gating", () => {
       "Email domains",
       "Single sign-on",
       "Spend & budgets",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
       "General",
@@ -852,16 +853,15 @@ describe("AppShell surface gating", () => {
     expect(
       within(sidebar).getByRole("link", { name: "Web search" }),
     ).toHaveAttribute("href", "/organization/web-search-keys")
-    // MCP servers, Guardrails then General after them, read off the
-    // rendered order rather than off the registry.
     expect(
       within(sidebar)
         .getAllByRole("link")
         .map((link) => link.textContent)
-        .slice(-5),
+        .slice(-6),
     ).toEqual([
       "Inference",
       "Web search",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
       "General",
@@ -2185,6 +2185,7 @@ const ORGANIZATION_LINKS = [
   "/budgets",
   "/organization/provider-keys",
   "/organization/web-search-keys",
+  "/organization/provider-access",
   "/organization/mcp-servers",
   "/organization/guardrails",
   "/organization",
@@ -2353,17 +2354,20 @@ describe("the settings rail", () => {
     ).toEqual([row])
   })
 
-  it("names the two General rows apart when the rail is collapsed", async () => {
+  it("names the two General and two access rows apart when the rail is collapsed", async () => {
     window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
     mockMatchMedia(false)
     await renderShell(bootstrap(), { url: "/account", ...asRole("admin") })
 
-    expect(
-      await screen.findByRole("link", { name: "Workspace: General" }),
-    ).toHaveAttribute("title", "Workspace: General")
-    expect(
-      screen.getByRole("link", { name: "Organization: General" }),
-    ).toHaveAttribute("title", "Organization: General")
+    await screen.findByRole("link", { name: "Workspace: General" })
+    for (const name of [
+      "Workspace: General",
+      "Workspace: Model & provider access",
+      "Organization: General",
+      "Organization: Model & provider access",
+    ]) {
+      expect(screen.getByRole("link", { name })).toHaveAttribute("title", name)
+    }
   })
 
   it("is still offered when the rail is collapsed", async () => {

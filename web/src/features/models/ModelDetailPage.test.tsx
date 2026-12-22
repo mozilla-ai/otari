@@ -1619,7 +1619,7 @@ describe("ModelDetailPage", () => {
       ).toBeInTheDocument()
       expect(
         screen.getByRole("link", { name: "Change filters" }),
-      ).toHaveAttribute("href", "/organization/guardrails")
+      ).toHaveAttribute("href", "/organization/provider-access")
       expect(screen.getByText("0 of 2")).toBeInTheDocument()
       expect(screen.getAllByText("no allowed provider")).toHaveLength(2)
       expect(
