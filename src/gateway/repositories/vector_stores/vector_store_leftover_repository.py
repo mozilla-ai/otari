@@ -54,12 +54,15 @@ def _may_reach(database: RemovalDatabase) -> ColumnElement[bool]:
     """Wider than ``_on``: every record that may lead to the same server, through whichever connection or kept
     copy. A process has one deployment database, whatever name its records give it.
     """
+    at_address = and_(
+        VectorStoreLeftover.provider == database.provider, VectorStoreLeftover.api_base == database.api_base
+    )
     if database.connection_id is None:
-        return VectorStoreLeftover.operator_database.is_not(None)
+        return or_(VectorStoreLeftover.operator_database.is_not(None), at_address)
     if database.api_base is None:
         return VectorStoreLeftover.connection_id == database.connection_id
     return or_(
-        and_(VectorStoreLeftover.provider == database.provider, VectorStoreLeftover.api_base == database.api_base),
+        at_address,
         and_(VectorStoreLeftover.connection_id == database.connection_id, VectorStoreLeftover.api_base.is_(None)),
     )
 

@@ -272,6 +272,13 @@ class _Claimed:
         )
 
 
+def _server(database: RemovalDatabase) -> tuple[str | None, str] | None:
+    return None if database.api_base is None else (database.provider, comparable_address(database.api_base))
+
+
+class _ServerBusy(Exception): ...
+
+
 class _Unusable(Exception):
     def __init__(self, tag: str) -> None:
         super().__init__(tag)
@@ -329,7 +336,7 @@ class VectorStoreRemovals:
             claims = await self._claim(now)
             if not claims:
                 return False
-            database = claims[0].database
+            database = self._reached(claims[0])
             self._busy.add(database)
         try:
             await self._work(claims, now)
@@ -338,35 +345,60 @@ class VectorStoreRemovals:
         return True
 
     async def _claim(self, now: datetime) -> list[_Claimed]:
-        async with self._tx() as repos:
-            # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
-            if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
-                await repos.leftovers.erase_orphaned()
-                self._orphans_swept = now
-            busy = await self._busy_as_recorded(repos, now)
-            if not await repos.leftovers.any_due(now, busy=busy):
-                return []
-        async with self._tx() as repos:
-            rows = await repos.leftovers.claim_due(
-                now,
-                held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)),
-                batch=_BATCH,
-                busy=busy,
-            )
-            return [_Claimed.of(row) for row in rows]
+        for _ in range(3):
+            async with self._tx() as repos:
+                # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
+                if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
+                    await repos.leftovers.erase_orphaned()
+                    self._orphans_swept = now
+                busy = await self._busy_as_recorded(repos, now)
+                if not await repos.leftovers.any_due(now, busy=busy):
+                    return []
+            try:
+                async with self._tx() as repos:
+                    rows = await repos.leftovers.claim_due(
+                        now,
+                        held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)),
+                        batch=_BATCH,
+                        busy=busy,
+                    )
+                    claims = [_Claimed.of(row) for row in rows]
+                    servers = {_server(database) for database in self._busy} - {None}
+                    if any(_server(self._reached(claimed)) in servers for claimed in claims):
+                        raise _ServerBusy
+                    return claims
+            except _ServerBusy:
+                # Recorded since ``busy`` was read, under a spelling not in it. Raising undid the claim.
+                continue
+        return []
+
+    def _deployment(self) -> tuple[str, str] | None:
+        try:
+            database = operator_database(self._config)
+        except NoVectorDatabaseError:
+            return None
+        return None if database.api_base is None else (database.provider, without_secrets(database.api_base))
+
+    def _reached(self, claimed: _Claimed) -> RemovalDatabase:
+        """The record's database, with the deployment's address filled in for one that is on it."""
+        deployment = self._deployment() if claimed.connection_id is None else None
+        if deployment is None:
+            return claimed.database
+        return replace(claimed.database, provider=deployment[0], api_base=deployment[1])
 
     async def _busy_as_recorded(self, repos: VectorStoreRepositories, now: datetime) -> set[RemovalDatabase]:
-        """``_busy``, with each address in every spelling the due records give it."""
+        """``_busy``, with each address in every spelling the due records give it, and the deployment's database
+        when a connection to its address is busy."""
         busy = set(self._busy)
-        for database in self._busy:
-            if database.api_base is None:
-                continue
-            address = comparable_address(database.api_base)
-            busy.update(
-                replace(database, api_base=spelling)
-                for provider, spelling in await repos.leftovers.addresses_due(now)
-                if provider == database.provider and comparable_address(spelling) == address
-            )
+        servers = {server: database for database in self._busy if (server := _server(database)) is not None}
+        if not servers:
+            return busy
+        for provider, spelling in await repos.leftovers.addresses_due(now):
+            if (database := servers.get((provider, comparable_address(spelling)))) is not None:
+                busy.add(replace(database, api_base=spelling))
+        deployment = self._deployment()
+        if deployment is not None and (deployment[0], comparable_address(deployment[1])) in servers:
+            busy.add(RemovalDatabase(None, None, None, *deployment))
         return busy
 
     async def _work(self, claims: Sequence[_Claimed], now: datetime) -> None:

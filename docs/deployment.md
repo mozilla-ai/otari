@@ -288,21 +288,30 @@ history it replays.
 ## Upgrading to ingestion that carries on after an interruption
 
 Stop every instance of the older version before the first new one starts, as
-for any release, and nothing below applies. If you replace instances one by one
-instead, finish quickly. An older instance assumes that a file interrupted in
-the middle of a write starts over, and the new version carries it on, so a file
-that passes from one version to the other in the middle of a write can end in
-one of these states:
+for any release. Once each has exited cleanly, handing back the file it was on,
+nothing below applies. An instance that is killed, runs out of memory or loses
+its host hands nothing back, and its vector database may still carry out a
+request it had sent. Waiting for `vector_store_ingestion_lease_sec` to pass
+does not rule that out. After such a stop, or if you replace instances one by
+one, use the query below to find the files to attach again.
+
+An older instance assumes that a file interrupted in the middle of a write
+starts over, and the new version carries it on, so a file that passes from one
+version to the other in the middle of a write can end in one of these states. A
+rollback to the older version passes files the other way, with the same risk
+even after a clean stop. If you do replace instances one by one, finish
+quickly.
 
 - **Passages found twice.** An older instance picks up a file whose last write
   by a new one is still on its way, and the embedding model now takes whole a
   chunk it refused as too long before, or the other way round. Up to one
   write's chunks (`vector_store_ingestion_embedding_batch`, 64 by default) are
   then published both whole and in parts.
-- **Passages missing from a file marked completed.** An older instance stalls
-  for longer than `vector_store_ingestion_lease_sec` just before it deletes the
-  chunks of an unfinished batch, a new one takes the file over and writes them,
-  and the delete lands after. This too is at most one batch.
+- **Passages missing from a file marked completed.** An older instance deletes
+  the chunks of an unfinished batch, and is killed or stalls for longer than
+  `vector_store_ingestion_lease_sec` before the delete is carried out. A new
+  one takes the file over and writes them, and the delete lands after. This too
+  is at most one batch.
 - **Chunks left behind.** An older instance picks up a file a new one left with
   a write on its way, fails it for good and forgets the chunks it had recorded,
   then the write lands. No search returns those chunks. Removing the file
@@ -313,7 +322,7 @@ can only be one of these:
 
 ```sql
 SELECT vector_store_id, file_id FROM vector_store_jobs
-WHERE status = 'succeeded' AND attempts > 1 AND updated_at >= '<start of the rollout>';
+WHERE status = 'succeeded' AND attempts > 1 AND updated_at >= '<when the first instance was stopped>';
 ```
 
 Remove each from its store and attach it again, which embeds, and bills, the

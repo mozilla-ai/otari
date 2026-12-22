@@ -39,6 +39,7 @@ from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
 from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import VectorStoreCreators, VectorStoreRemovals
@@ -823,55 +824,135 @@ def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_databas
     assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
 
 
-def test_one_address_written_two_ways_is_one_database_to_the_removal_loops(
-    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    now = datetime.now(UTC)
-    addresses = {
-        "vs_first": "https://Qdrant.Example.com:443/",
-        "vs_same": "https://qdrant.example.com",
-        "vs_other_port": "https://qdrant.example.com:6333",
-    }
-    for minutes, (store_id, address) in enumerate(addresses.items()):
+def _due(test_db: Session, workspace_id: str, now: datetime, removals: dict[str, dict[str, Any]]) -> None:
+    """Records due in the order given, the first due longest."""
+    for minutes, (store_id, where) in enumerate(removals.items()):
         test_db.add(
             VectorStoreLeftover(
                 workspace_id=uuid.UUID(workspace_id),
                 vector_store_id=store_id,
-                connection_id=uuid.uuid4(),
                 provider="qdrant",
-                api_base=address,
                 collection_names=[],
                 run_after=now - timedelta(hours=1) + timedelta(minutes=minutes),
+                **where,
             )
         )
     test_db.commit()
-    worked: list[str] = []
 
-    async def work() -> list[bool]:
+
+def _worked_while_the_first_hangs(
+    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch, now: datetime, **settings: Any
+) -> tuple[list[str], list[str]]:
+    """The stores a second loop works on while the first waits on its database, then those worked once it answers."""
+    worked: list[str] = []
+    config = cast(Any, client.app).state.config.model_copy(update=settings)
+
+    async def work() -> int:
         working, finish = asyncio.Event(), asyncio.Event()
 
         async def hang_on_the_first(self: Any, claims: Any, started: datetime) -> None:
             worked.append(claims[0].store_id)
-            if claims[0].store_id == "vs_first":
+            if len(worked) == 1:
                 working.set()
                 await finish.wait()
 
         monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", hang_on_the_first)
-        removals = VectorStoreRemovals(
-            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
-        )
+        removals = VectorStoreRemovals(units=create_unit_of_work, databases=fake_db, config=config, clock=lambda: now)
         first = asyncio.create_task(removals.run_one())
         try:
             await asyncio.wait_for(working.wait(), timeout=10)
-            meanwhile = [await asyncio.wait_for(removals.run_one(), timeout=10) for _ in range(2)]
+            while await asyncio.wait_for(removals.run_one(), timeout=10):
+                pass
+            meanwhile = len(worked)
         finally:
             finish.set()
-        return [*meanwhile, await asyncio.wait_for(first, timeout=10), await removals.run_one()]
+        await asyncio.wait_for(first, timeout=10)
+        while await removals.run_one():
+            pass
+        return meanwhile
 
     portal = client.portal
     assert portal is not None
-    assert portal.call(work) == [True, False, True, True]
-    assert worked == ["vs_first", "vs_other_port", "vs_same"]
+    meanwhile = portal.call(work)
+    return worked[1:meanwhile], worked[meanwhile:]
+
+
+def test_one_address_written_two_ways_is_one_database_to_the_removal_loops(
+    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    _due(
+        test_db,
+        workspace_id,
+        now,
+        {
+            "vs_first": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+            "vs_same": {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com"},
+            "vs_other_port": {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com:6333"},
+        },
+    )
+    assert _worked_while_the_first_hangs(client, fake_db, monkeypatch, now) == (["vs_other_port"], ["vs_same"])
+
+
+@pytest.mark.parametrize("first", ["deployment", "connection"])
+def test_the_deployments_database_and_a_connection_to_its_address_are_one_to_the_removal_loops(
+    client: TestClient,
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+) -> None:
+    now = datetime.now(UTC)
+    records: dict[str, dict[str, Any]] = {
+        "deployment": {"operator_database": "qdrant:name=main"},
+        "connection": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+    }
+    second = next(name for name in records if name != first)
+    elsewhere = {"connection_id": uuid.uuid4(), "api_base": "https://other.example.com"}
+    _due(test_db, workspace_id, now, {first: records[first], second: records[second], "elsewhere": elsewhere})
+    worked = _worked_while_the_first_hangs(
+        client,
+        fake_db,
+        monkeypatch,
+        now,
+        vector_store_database_provider="qdrant",
+        vector_store_database_url="https://qdrant.example.com",
+        vector_store_database_name="main",
+    )
+    assert worked == (["elsewhere"], [second])
+
+
+def test_a_removal_recorded_for_a_busy_server_as_a_loop_claims_is_left_unclaimed(
+    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    elsewhere = {"connection_id": uuid.uuid4(), "api_base": "https://other.example.com"}
+    _due(
+        test_db,
+        workspace_id,
+        now,
+        {
+            "vs_first": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+            "vs_elsewhere": elsewhere,
+        },
+    )
+    original = VectorStoreLeftoverRepository.any_due
+    looks: list[bool] = []
+
+    async def another_is_recorded_after(self: Any, *args: Any, **kwargs: Any) -> bool:
+        due = await original(self, *args, **kwargs)
+        looks.append(due)
+        if len(looks) == 2:
+            late = {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com"}
+            _due(test_db, workspace_id, now - timedelta(hours=1), {"vs_late": late})
+        return due
+
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "any_due", another_is_recorded_after)
+    assert _worked_while_the_first_hangs(client, fake_db, monkeypatch, now) == (["vs_elsewhere"], ["vs_late"])
+    test_db.expire_all()
+    # The claim that was undone counts as no try.
+    assert {record.vector_store_id: record.attempts for record in _leftovers(test_db)}["vs_late"] == 1
 
 
 @pytest.mark.parametrize("ending", ["error", "cancelled"])
