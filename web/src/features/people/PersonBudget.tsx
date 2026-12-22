@@ -67,7 +67,7 @@ export function PersonBudget({
     selected && isInheritedMember(person.member, selected.workspace_id)
       ? {
           as: `organization ${person.role}`,
-          note: `A limit for each person in ${selected.name} does not apply to them`,
+          note: `A limit for each person added to ${selected.name} does not apply to them`,
         }
       : undefined
 
@@ -105,7 +105,7 @@ export function PersonBudget({
     return (
       <Band
         title="Spend limit"
-        description="Each workspace’s limit for each person."
+        description="Each workspace’s limit for each person added to it."
       >
         {amounts.length > 0 ? (
           <ul className="flex max-w-md flex-col border-t border-border">
@@ -123,7 +123,7 @@ export function PersonBudget({
           </ul>
         ) : inherited ? null : (
           <p className="text-body text-muted">
-            No workspace sets a limit for each person.
+            No workspace sets a limit for each person added to it.
           </p>
         )}
         {inherited ? (
@@ -154,7 +154,7 @@ export function PersonBudget({
       title="Spend limit"
       description="The spend limit that applies to this person."
       action={
-        target && !person.isInvited && !isReadFailed ? (
+        target && !isReadFailed ? (
           <Button onPress={() => setEditing(target)}>
             {limits.own ? "Change spend limit" : "Set spend limit"}
           </Button>

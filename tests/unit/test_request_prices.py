@@ -105,3 +105,33 @@ async def test_a_candidate_in_a_unit_with_no_completion_meter_estimates_as_unpri
     costs = await prices.estimate_candidates([("openai", "a"), ("openai", "b"), ("openai", "c")], lambda _: Decimal(2))
 
     assert costs == {"openai:a": Decimal(2), "openai:b": None, "openai:c": None}
+
+
+@pytest.mark.asyncio
+async def test_rate_snapshots_use_the_payer_and_only_flat_token_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    from decimal import Decimal
+
+    from gateway.models.pricing import ModelPricing
+
+    def lookup(_db: Any, provider: str, model: str, *, deployment_paid: bool, **_: Any) -> Any:
+        return SimpleNamespace(
+            pricing=ModelPricing(
+                model_key=f"{provider}:{model}",
+                **({"unit": "request"} if model == "flat" else {}),
+                pricing_tiers=[{"from": 200000}] if model == "tiered" else [],
+                input_price_per_million=Decimal(2 if deployment_paid else 1),
+                output_price_per_million=Decimal(3),
+            )
+        )
+
+    monkeypatch.setattr(pricing_service, "resolve_model_pricing", AsyncMock(side_effect=lookup))
+    prices = RequestPrices(None, Mock(spec=OrganizationModelPricingRepository))
+    db: Any = object()
+    await prices.resolve(db, "p", "model")
+    assert prices.known_rates([("p", "model", True)])["p:model"] is None
+    for name in ("model", "flat", "tiered"):
+        await prices.resolve(db, "p", name, deployment_paid=True)
+    paid = prices.known_rates([("p", name, True) for name in ("model", "flat", "tiered")])
+    assert paid["p:flat"] is paid["p:tiered"] is None
+    rate = paid["p:model"]
+    assert rate is not None and rate.input_per_million == 2

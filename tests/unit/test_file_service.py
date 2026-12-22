@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from any_llm import LLMProvider
@@ -180,6 +180,7 @@ def _service(
         FileBackends(storage=cast(FileStoragePort, store), provider_files=cast(ProviderFilePort, None)),
         GatewayConfig(**config),
         _default_workspace,
+        Mock(files_gone=AsyncMock()),
     )
 
 

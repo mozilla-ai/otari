@@ -8,14 +8,21 @@ from typing import Any
 import pytest
 
 from gateway.core.config import GatewayConfig
-from gateway.exceptions.tools_exceptions import WebSearchInterceptedError, WebToolExecutorPinnedError
+from gateway.exceptions.tools_exceptions import (
+    WebSearchInterceptedError,
+    WebToolDeclarationError,
+    WebToolExecutorPinnedError,
+)
 from gateway.models.tools import CodeExecutor
 from gateway.services.tools import (
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
     Dialect,
+    WebClaims,
     decide_candidate_tools,
+    extract_web_tools,
     read_web_declarations,
+    responses_search_defaults,
 )
 from gateway.services.tools._web_declarations import (
     extract_web_search_tool,
@@ -343,3 +350,52 @@ def test_the_pins_are_read_only_for_a_provider_keyword_the_deployment_could_run(
             )
         )
     assert read == 0
+
+
+@pytest.mark.parametrize(
+    ("backend", "intercept", "expected"),
+    [(False, False, [False, False]), (True, False, [False, True]), (True, True, [True, True])],
+)
+def test_search_auto_default_needs_a_backend_and_respects_interception(
+    backend: bool, intercept: bool, expected: list[bool]
+) -> None:
+    config = GatewayConfig(search_tools=SEARCH_TOOLS if backend else {}, web_search_intercept=intercept)
+    declarations = asyncio.run(
+        read_web_declarations(
+            [OPENAI_BARE], web_search_header=None, default_search_auto=True, config=config, uniform=False
+        )
+    )
+    decisions = decide_candidate_tools(declarations, providers=["openai", "deepinfra"], dialect=Dialect.RESPONSES)
+    assert [WEB_SEARCH_TOOL_NAME in decision.claimed for decision in decisions] == expected
+
+
+@pytest.mark.parametrize("kind", ["web_search", "web_search_preview", "web_search_2025_08_26"])
+def test_claimed_search_preserves_responses_domain_restrictions_without_mutating_the_native_tool(kind: str) -> None:
+    entry = {"type": kind, "filters": {"allowed_domains": ["EXAMPLE.COM"]}}
+    web = extract_web_tools([entry], config=GatewayConfig(), claims=WebClaims(search=True))
+    assert web.search_tool_entry is not None
+    assert web.search_tool_entry["allowed_domains"] == ["example.com"]
+    assert "allowed_domains" not in entry
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"external_web_access": False},
+        {"external_web_access": "false"},
+        {"filters": {"allowed_domains": "bad"}},
+        {"filters": {"unsupported": True}},
+        {"allowed_domains": ["example.com"], "filters": {"allowed_domains": ["example.org"]}},
+    ],
+)
+def test_claimed_search_refuses_unsupported_restrictions(options: dict[str, Any]) -> None:
+    with pytest.raises(WebToolDeclarationError):
+        extract_web_tools([{**OPENAI_BARE, **options}], config=GatewayConfig(), claims=WebClaims(search=True))
+
+
+def test_codex_does_not_treat_an_empty_allowlist_as_permission_to_drop_required_search() -> None:
+    choice = {"type": "allowed_tools", "mode": "required", "tools": []}
+    search = {**OPENAI_BARE, "external_web_access": False}
+    defaults = responses_search_defaults({"originator": "codex_exec"}, [search], choice)
+    assert defaults.auto
+    assert not defaults.omit_if_claimed

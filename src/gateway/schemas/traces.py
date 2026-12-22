@@ -66,6 +66,27 @@ class TraceSummaryPublic(BaseModel):
         default=False,
         description="Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
     )
+    fallback_count: int = Field(
+        default=0,
+        description="Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+    )
+    pinned_count: int = Field(
+        default=0,
+        description="Requests the session's earlier provider served instead of the first choice, at a higher or "
+        "uncomparable price.",
+    )
+    routed_count: int = Field(
+        default=0,
+        description="Requests the ranker sent past the first choice with no failure, at a higher or "
+        "uncomparable price.",
+    )
+    unpriced_count: int = Field(
+        default=0, description="Served gateway model requests omitted from cost for lack of a price."
+    )
+    routing_extra_cost: float = Field(
+        default=0.0,
+        description="USD those requests cost over the first choice's rates for the same model, where both are priced.",
+    )
 
 
 class SessionModelPublic(BaseModel):
@@ -82,12 +103,31 @@ class SessionModelPublic(BaseModel):
     )
 
 
+class SessionErrorsPublic(BaseModel):
+    """The failures of one kind a session holds, those another attempt recovered in groups of their own."""
+
+    kind: str = Field(description="The kind of span that failed, such as `llm`, `guardrail` or `tool`.")
+    error_class: str | None
+    error_code: str | None = Field(description="The `Otari-Error-Code` the failures carried, where recorded.")
+    error_reason: str | None = Field(description="The `Otari-Error-Reason` narrowing `error_code`, where recorded.")
+    count: int = Field(description="How many failures of this kind, each request counted once.")
+    recovered: bool = Field(
+        description="Whether a fallback answered and the gateway recorded successful request completion."
+    )
+
+
 class TraceListItemPublic(TraceSummaryPublic):
     """One agent session as the session list shows it, with the models it used."""
 
     models: list[SessionModelPublic] = Field(
         description="Every model the session's spans name, a failed attempt's included, one per model however "
         "many ids it was requested as: the most tokens first, then the first used."
+    )
+    errors: list[SessionErrorsPublic] = Field(
+        default_factory=list,
+        description="The session's failures by kind, at most twelve: those that fail the session first, then those "
+        "another attempt recovered, each the most frequent first. A failed request counts once, by the span inside "
+        "it that failed.",
     )
 
 
@@ -165,9 +205,19 @@ class SpanPublic(BaseModel):
     end_time: datetime | None
     duration_ms: int | None
     approximate: bool = Field(description="True when the start was inferred rather than measured.")
-    outcome: Literal["ok", "error", "unknown", "blocked"]
+    outcome: Literal["ok", "error", "unknown", "blocked", "cancelled"] = Field(
+        description="``cancelled`` is a request the client stopped waiting for; it is not counted as an error."
+    )
     recovered: bool
     error_class: str | None
+    error_code: str | None = Field(
+        default=None,
+        description="The ``Otari-Error-Code`` a gateway LLM call failed with, where one was recorded.",
+    )
+    error_reason: str | None = Field(
+        default=None,
+        description="The ``Otari-Error-Reason`` that narrows ``error_code``, such as why funds were insufficient.",
+    )
     opens_turn: bool
     model: str | None
     provider: str | None
@@ -451,6 +501,11 @@ def summary_public(summary: TraceSummary) -> TraceSummaryPublic:
         output_tokens=summary.output_tokens,
         cost=as_float(summary.cost_snapshot) or 0.0,
         private=summary.private,
+        fallback_count=summary.fallback_count,
+        pinned_count=summary.pinned_count,
+        routed_count=summary.routed_count,
+        unpriced_count=summary.unpriced_count,
+        routing_extra_cost=as_float(summary.routing_extra_cost) or 0.0,
     )
 
 
@@ -462,6 +517,17 @@ def list_public(page: TracePage) -> TraceListPublic:
                 models=[
                     SessionModelPublic(model=model.model, name=model.name, maker=model.maker)
                     for model in page.models.get((item.workspace_id, item.trace_id), ())
+                ],
+                errors=[
+                    SessionErrorsPublic(
+                        kind=group.kind,
+                        error_class=group.error_class,
+                        error_code=group.error_code,
+                        error_reason=group.error_reason,
+                        count=group.count,
+                        recovered=group.recovered,
+                    )
+                    for group in page.errors.get((item.workspace_id, item.trace_id), ())
                 ],
             )
             for item in page.items
@@ -498,6 +564,8 @@ def _span_public(
         outcome=span.outcome,  # type: ignore[arg-type]
         recovered=span.recovered,
         error_class=span.error_class,
+        error_code=span.error_code,
+        error_reason=span.error_reason,
         opens_turn=span.opens_turn,
         model=span.model,
         provider=span.provider,

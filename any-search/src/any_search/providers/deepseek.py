@@ -1,41 +1,5 @@
-"""DeepSeek: ``POST /v1/tools/search``, with the key in a bearer header.
-
-DeepSeek's Search API is a search engine of its own, apart from its models.
-DeepSeek publishes no SDK for it, so the adapter sends what its documentation
-shows: the query, ``count`` when ``max_results`` is passed, at most 50, and
-nothing else unless the caller passes a native option. Without ``max_results``
-DeepSeek returns its default of 10. Each hit's snippet is DeepSeek's
-``snippet``; its longer ``summary``, written for a model, stays in ``raw``, and
-page text comes back only with ``need_content``.
-
-DeepSeek has no recency parameter, so ``time_range`` becomes its ``after:``
-query operator, the day the range starts on, appended to the query. DeepSeek
-counts that day in from midnight China Standard Time (UTC+8), eight hours
-before the UTC day, so the range covers at least its span. The operator counts
-toward DeepSeek's 128-character limit on the query, so a query near that limit
-is refused with a 400.
-
-DeepSeek signals every failure with an HTTP status and an OpenAI-shaped body.
-Its ``error.type`` becomes the tag (``authentication_error`` for a refused key,
-``invalid_request_error`` for a bad request), and ``error.code`` when there is
-no type, since DeepSeek sends ``invalid_request_error`` as the code of every
-failure. The message is never read: it carries the key's last four characters
-for a refused key. A successful search carries no error of its own.
-
-Every field read from a successful answer is checked, so a change on
-DeepSeek's side fails the call rather than degrading it: ``results`` and each
-item's ``url``, ``title``, ``snippet``, ``content`` and ``date``, all of which
-DeepSeek documents on every result, must be there, the first four as strings
-and ``date`` as an RFC 3339 date-time or null. Anything else raises
-``unexpected_response``. DeepSeek reports no cost. Fields the adapter does not
-read are ignored, so a field DeepSeek adds breaks nothing.
-
-API: https://api-docs.deepseek.com/api/search and
-https://api-docs.deepseek.com/guides/search. Pricing, read 2026-10-19: $0.75
-per 1,000 successful searches, whatever ``count`` is, and none for a search that
-returns no results; 100 searches a second per account, apart from fetches.
-DeepSeek's free period covers only calls made through its Harness, Claude Code
-or Codex, not this adapter's.
+"""DeepSeek counts the ``after:`` day from midnight China Standard Time (UTC+8), and the operator
+counts toward its 128-character query limit.
 """
 
 from datetime import UTC, datetime
@@ -52,13 +16,10 @@ from any_search._types import TIME_RANGE_SPANS, OptionSpec, ProviderMetadata, Se
 MAX_RESULTS = 50
 """The most results DeepSeek returns for one search."""
 
-# Native options copied into the request as they are.
 _PASSED_THROUGH = ("ori_question", "localization", "need_content")
 
 
 class DeepSeekProvider(AnySearch):
-    """DeepSeek's Search API."""
-
     METADATA = ProviderMetadata(
         name="deepseek",
         doc_url="https://api-docs.deepseek.com/api/search",
@@ -114,18 +75,15 @@ class DeepSeekProvider(AnySearch):
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the items the caller gets are read, so only they are checked.
         hits = [_hit(item, response) for item in results[:limit]]
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
 def _since(time_range: TimeRange) -> str:
-    """The day the range starts on, in UTC, as the ``YYYY-MM-DD`` DeepSeek's ``after:`` takes."""
     return (datetime.now(UTC) - TIME_RANGE_SPANS[time_range]).date().isoformat()
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """DeepSeek's ``error.type``, else its ``error.code``."""
     error = body.get("error")
     return (safe_tag(error.get("type")) or safe_tag(error.get("code"))) if isinstance(error, dict) else None
 
@@ -134,7 +92,6 @@ _unexpected = partial(unexpected_response, DeepSeekProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
-    """One result as a hit, from the fields DeepSeek documents on every result."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title, snippet, content = item.get("url"), item.get("title"), item.get("snippet"), item.get("content")

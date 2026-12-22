@@ -57,6 +57,7 @@ import {
 } from "@/features/models/ModelScopeControl"
 import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
 import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
   type LimitTarget,
@@ -100,6 +101,7 @@ import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
 import { useToast } from "@/shared/hooks/useToast"
 import { attributionId } from "./attribution"
+import { demotionWarnings } from "./demotion"
 import {
   MemberIdentityCell,
   MemberIdentityPlaceholder,
@@ -109,8 +111,10 @@ import {
   canManage,
   ENDED_REASONS,
   grantableRoleOptions,
+  isDemotionFromManager,
   isManagementRole,
   isPromotionToManager,
+  listNames,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
@@ -226,9 +230,6 @@ function StatusMark({
     </span>
   )
 }
-
-const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
-const listNames = (names: string[]) => workspaceList.format(names)
 
 // Adding someone is an address plus a role, and optionally the workspaces to
 // drop them into once they accept. A link comes back only where no message can
@@ -461,7 +462,7 @@ function InviteMemberForm({
           {isManagementRole(role) ? (
             <span className="text-caption">
               They will be a member of every workspace. Selecting one gives them
-              its limit for each person, if it has one.
+              its default limit, if it has one.
             </span>
           ) : workspaceIds.length === 0 ? (
             <span className="text-caption text-warning">
@@ -847,8 +848,7 @@ function MemberEditor({
           <span className="text-xs text-muted">
             An organization {member.role} is a member of every workspace and
             manages it, ticked or not. Tick one to limit what they spend there:
-            they get its limit for each person if it has one, or the budget you
-            pick.
+            they get its default limit if it has one, or the budget you pick.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
@@ -935,6 +935,8 @@ function MemberEditor({
   )
 }
 
+const NO_WORKSPACES: string[] = []
+
 export function OrganizationMembersPage() {
   const context = useOrganizationContext()
   const [page, setPage] = useState(0)
@@ -945,6 +947,7 @@ export function OrganizationMembersPage() {
   // be asked to render a row from another view and must read the row's own status
   // rather than this state.
   const [view, setView] = useState<"members" | "invited">("members")
+  const invitationActions = useInvitationActions()
   const [endedReason, setEndedReason] = useState<EndedReason | "">("")
   const showsMembers = view === "members"
   const members = useOrganizationMembersPage(
@@ -974,6 +977,12 @@ export function OrganizationMembersPage() {
     role: MembershipRole
   }>()
   const promotion = useHeldDialogTarget(promoting)
+  // So does taking the owner or admin role away, which switches keys off.
+  const [demoting, setDemoting] = useState<{
+    member: OrganizationMember
+    role: MembershipRole
+  }>()
+  const demotion = useHeldDialogTarget(demoting)
   const [joining, setJoining] = useState(false)
   const [joinCount, setJoinCount] = useState(0)
 
@@ -983,17 +992,35 @@ export function OrganizationMembersPage() {
   // the same rule `performance.md` states for mounting a modal: the table reads
   // one route, and these three follow only if somebody edits.
   const isEditing = Boolean(editingMember)
-  const workspaces = useWorkspaces(isEditing)
+  // The demotion's confirmation names the workspaces the role alone reaches.
+  const workspaces = useWorkspaces(isEditing || demotion.isOpen)
   const workspaceIds = useMemo(
     () => (workspaces.data ?? []).map((workspace) => workspace.id),
     [workspaces.data],
   )
-  const workspaceDefaults = useAllWorkspaceBudgetDefaults(workspaceIds)
+  // The editor's alone, and kept through its exit; the confirmation needs none.
+  const editedWorkspaces = useHeldDialogTarget(
+    isEditing ? workspaceIds : undefined,
+  )
+  const workspaceDefaults = useAllWorkspaceBudgetDefaults(
+    editedWorkspaces.held ?? NO_WORKSPACES,
+  )
   const deploymentBudgets = useBudgets(isOperator && isEditing)
   const organizationBudgets = useOrganizationBudgets(!isOperator && isEditing)
   const budgets = isOperator ? deploymentBudgets : organizationBudgets
 
   const rows = useMemo(() => members.data?.data ?? [], [members.data])
+  const demotedMember =
+    rows.find(
+      (row) =>
+        row.organization_member_id ===
+        demotion.held?.member.organization_member_id,
+    ) ?? demotion.held?.member
+  // Only before saving: the save refreshes the roster behind the open dialog.
+  const isCheckingDemotion =
+    demotion.isOpen &&
+    !update.isPending &&
+    (workspaces.isFetching || members.isFetching)
 
   // Removing the last member on a page leaves it empty while earlier pages
   // still hold rows. Adjusted during render, the way `TablePagination` adjusts
@@ -1129,6 +1156,16 @@ export function OrganizationMembersPage() {
                   if (!member.organization_member_id || !role) return
                   if (isPromotionToManager(member.role, role)) {
                     setPromoting({ member, role })
+                  } else if (
+                    // A membership that ended reaches nothing to lose.
+                    member.status === "active" &&
+                    isDemotionFromManager(member.role, role)
+                  ) {
+                    setDemoting({ member, role })
+                    // The confirmation states both lists as fact, so it waits
+                    // for a read newer than the minute either may be cached.
+                    void workspaces.refetch()
+                    void members.refetch()
                   } else {
                     update.mutate({
                       id: member.organization_member_id,
@@ -1418,6 +1455,8 @@ export function OrganizationMembersPage() {
     rows,
     update.isPending,
     update.mutate,
+    members.refetch,
+    workspaces.refetch,
     manages,
     isOperator,
     updateUser.isPending,
@@ -1581,7 +1620,7 @@ export function OrganizationMembersPage() {
       ) : null}
 
       {view === "invited" ? (
-        <OrganizationInvitationsTable />
+        <OrganizationInvitationsTable actions={invitationActions} />
       ) : (
         <>
           <TableScrollFrame className="otari-members-table">
@@ -1618,6 +1657,7 @@ export function OrganizationMembersPage() {
         </>
       )}
 
+      {invitationActions.dialogs}
       {limiting ? (
         <SetLimitDialog
           key={limiting.scopeId}
@@ -1677,6 +1717,47 @@ export function OrganizationMembersPage() {
             update.mutate(
               { id, body: { role: promoting.role } },
               { onSettled: () => setPromoting(undefined) },
+            )
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={demotion.isOpen}
+        onOpenChange={(open) => {
+          if (!open) setDemoting(undefined)
+        }}
+        heading={`Make ${demotion.held ? memberLabel(demotion.held.member) : ""} an organization ${demotion.held?.role ?? ""}?`}
+        body={
+          !isCheckingDemotion ? (
+            <div className="flex flex-col gap-3">
+              {demotion.held
+                ? demotionWarnings({
+                    from: demotedMember?.role ?? demotion.held.member.role,
+                    role: demotion.held.role,
+                    placements: demotedMember?.workspaces ?? [],
+                    workspaces:
+                      workspaces.isError || members.isError
+                        ? undefined
+                        : workspaces.data,
+                  }).map((warning) => <p key={warning}>{warning}</p>)
+                : null}
+            </div>
+          ) : (
+            "Checking which workspaces they lose…"
+          )
+        }
+        confirmLabel={
+          demotion.held?.role === "viewer" ? "Make viewer" : "Make member"
+        }
+        isPending={update.isPending}
+        isConfirmDisabled={isCheckingDemotion}
+        onConfirm={() => {
+          const id = demoting?.member.organization_member_id
+          if (id && demoting) {
+            update.mutate(
+              { id, body: { role: demoting.role } },
+              { onSettled: () => setDemoting(undefined) },
             )
           }
         }}

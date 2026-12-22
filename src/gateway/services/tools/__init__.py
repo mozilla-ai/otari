@@ -52,6 +52,19 @@ from gateway.services.tools._direct_tool_call import (
     DirectToolUsage,
     WorkspaceWebPolicies,
 )
+from gateway.services.tools._file_search_admission import AdmittedFileSearch, FileSearchAdmission
+from gateway.services.tools._file_search_backend import FileSearchBackend, file_search_tool_definition
+from gateway.services.tools._file_search_citations import CitedResponsesStream, FileSearchCitations, cite_response
+from gateway.services.tools._file_search_responses import ResponsesFileSearchRendering
+from gateway.services.tools._file_search_seam import (
+    FileSearchFailedError,
+    FileSearchHit,
+    FileSearchOptions,
+    FileSearchPort,
+    FileSearchResult,
+    FileSearchSource,
+)
+from gateway.services.tools._file_search_stores import VectorStoreFileSearch
 from gateway.services.tools._legacy_search_settings import LegacySearchValues, warn_about_legacy_search_settings
 from gateway.services.tools._loop_limits import MAX_TOOL_ITERATIONS_CAP
 from gateway.services.tools._mcp_admission import (
@@ -144,13 +157,16 @@ from gateway.services.tools._web_admission import (
     AdmittedWebTools,
     DeclaredWebTools,
     WebClaims,
+    WebSearchDefaults,
     WorkspaceWebExecutors,
+    adjust_omitted_search_choice,
     admit_web_access,
     enrichment_for,
     extract_web_tools,
     read_web_declarations,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
+    responses_search_defaults,
     validate_web_declarations,
 )
 from gateway.services.tools._web_build import build_web_fetch_backend, build_web_search_backends
@@ -240,6 +256,21 @@ __all__ = [
     "WorkspaceCodeExecutionPolicyService",
     "WorkspaceCodeExecutionPolicyUpdate",
     "BUILTIN_TOOLS",
+    "AdmittedFileSearch",
+    "FileSearchAdmission",
+    "FileSearchBackend",
+    "FileSearchFailedError",
+    "FileSearchHit",
+    "FileSearchOptions",
+    "FileSearchPort",
+    "FileSearchResult",
+    "FileSearchSource",
+    "ResponsesFileSearchRendering",
+    "VectorStoreFileSearch",
+    "CitedResponsesStream",
+    "FileSearchCitations",
+    "cite_response",
+    "file_search_tool_definition",
     "CODE_EXECUTION_HEADER",
     "CODE_EXECUTION_TOOL",
     "CODE_INTERPRETER_CALL_ID_PREFIX",
@@ -282,6 +313,7 @@ __all__ = [
     "WebAccessGrant",
     "WorkspaceWebExecutors",
     "WebClaims",
+    "WebSearchDefaults",
     "WebSearchKeyService",
     "WorkspaceSearchKeys",
     "McpGrantMembershipListener",
@@ -320,6 +352,7 @@ __all__ = [
     "WorkspaceMcpServerUrls",
     "admit_mcp_servers",
     "declares_provider_mcp",
+    "adjust_omitted_search_choice",
     "admit_web_access",
     "apply_web_access_policy",
     "web_access_disabled_refusal",
@@ -352,6 +385,7 @@ __all__ = [
     "with_native_code_execution_tool",
     "with_provider_web_searches",
     "with_typed_code_execution_tool",
+    "responses_search_defaults",
     "validate_web_declarations",
     "web_search_declaration_forms",
     "web_search_intercept_enabled",

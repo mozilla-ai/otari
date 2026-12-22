@@ -327,3 +327,22 @@ def test_a_failing_own_openai_key_falls_back_to_the_deployment_instance(gpt_clie
     assert response.status_code == status.HTTP_200_OK, response.text
     assert calls == [(_OPENAI, _OWN_KEY), (_OPENAI, _DEPLOYMENT_KEY)]
     assert _usage(gpt_client) == [("absorbed", "openai", 1), ("success", "fleet", 2)]
+
+
+def test_a_fallback_row_records_its_plan_against_the_first_choice(glm_client: TestClient) -> None:
+    _chat(glm_client, _api_key_header(glm_client), _GLM, _own_key_down)
+
+    rows = {row["status"]: row for row in glm_client.get(f"{API_ROOT}/usage", headers=_MASTER).json()}
+    served, absorbed = rows["success"], rows["absorbed"]
+    plan = served["routing_plan"]
+    assert plan["first_choice"] == _NEBIUS
+    assert (plan["same_model"], plan["pinned"]) == (True, False)
+    assert [(item["selector"], item["reason"]) for item in plan["attempts"]] == [
+        (_NEBIUS, "first_choice"),
+        (_FIREWORKS, "ranked"),
+    ]
+    assert plan["attempts"][1]["rates"]["input_per_million"] == _DEPLOYMENT_RATE
+    # The deployment's offering is far cheaper than the key's rates, so leaving for it is not marked.
+    assert served["routing_move"] is None
+    assert served["first_choice_cost"] > served["cost"]
+    assert absorbed["routing_plan"] is None

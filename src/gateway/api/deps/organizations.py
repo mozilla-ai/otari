@@ -1,3 +1,5 @@
+import uuid
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Annotated
 
@@ -29,11 +31,11 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
+from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.api_keys import ApiKeyMembershipListener
 from gateway.services.budgets import BudgetMembershipListener
 from gateway.services.identity import EmailBlocklist
 from gateway.services.mail import Mailer
-from gateway.services.oauth_service import provider_label
 from gateway.services.organizations import (
     DeliveryRule,
     ExpiredInvitationCleanup,
@@ -48,7 +50,6 @@ from gateway.services.organizations import (
     UserAccess,
 )
 from gateway.services.tenancy import (
-    InvitationClaimSettings,
     OrganizationDomainService,
     OrganizationService,
 )
@@ -57,17 +58,47 @@ from gateway.services.tenancy.workspace_activation_service import WorkspaceActiv
 from gateway.services.tenancy.workspace_service import WorkspaceService
 from gateway.services.tools import McpGrantMembershipListener
 from gateway.services.traces import TraceMembershipListener
+from gateway.services.vector_stores import VectorStoreMembershipListener
 
 
 def get_user_access(uow: UnitOfWorkDep) -> UserAccess:
     return UserAccess(OrganizationRepositories.on(uow))
 
 
+def _organization_of(uow: UnitOfWork) -> Callable[[uuid.UUID], Awaitable[uuid.UUID]]:
+    workspaces = WorkspaceRepository(uow)
+
+    async def of(workspace_id: uuid.UUID) -> uuid.UUID:
+        (workspace,) = await workspaces.get_by_ids([workspace_id])
+        return workspace.organization_id
+
+    return of
+
+
 def get_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
+    return _membership_listener(
+        uow, VectorStoreMembershipListener(VectorStoreRepositories.on(uow), _organization_of(uow))
+    )
+
+
+def get_organization_membership_listener(uow: UnitOfWorkDep) -> MembershipListener:
+    """For the service that deletes whole organizations, one workspace at a time."""
+    return _membership_listener(
+        uow,
+        VectorStoreMembershipListener(
+            VectorStoreRepositories.on(uow),
+            _organization_of(uow),
+            WorkspaceRepository(uow).get_ids_by_organization,
+        ),
+    )
+
+
+def _membership_listener(uow: UnitOfWork, vector_stores: VectorStoreMembershipListener) -> MembershipListener:
     return MembershipListeners(
         BudgetMembershipListener(BudgetRepositories.on(uow)),
         ApiKeyMembershipListener(ApiKeyRepositories.on(uow)),
         TraceMembershipListener(TracesRepositories.on(uow)),
+        vector_stores,
         McpGrantMembershipListener(
             uow,
             OrganizationReach(
@@ -91,7 +122,7 @@ OrganizationServiceDep = Annotated[OrganizationService, Depends(get_organization
 def get_membership_organization_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
-    membership_listener: MembershipListenerDep,
+    membership_listener: Annotated[MembershipListener, Depends(get_organization_membership_listener)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> OrganizationService:
     return OrganizationService(
@@ -110,17 +141,6 @@ def get_organization_domain_service(db: Annotated[AsyncSession, Depends(get_db)]
 
 
 OrganizationDomainServiceDep = Annotated[OrganizationDomainService, Depends(get_organization_domain_service)]
-
-
-def get_invitation_claim_settings(config: Annotated[GatewayConfig, Depends(get_config)]) -> InvitationClaimSettings:
-    return InvitationClaimSettings(
-        terms_url=config.terms_url,
-        sign_in_providers=tuple(provider_label(name) for name in config.oauth_providers),
-        can_deliver_links=Mailer(config).can_deliver_links,
-    )
-
-
-InvitationClaimSettingsDep = Annotated[InvitationClaimSettings, Depends(get_invitation_claim_settings)]
 
 
 def get_invitation_mail_limit(

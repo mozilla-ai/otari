@@ -14,7 +14,13 @@ import anyio.lowlevel
 
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, WEB_ACCESS_DISABLED, error_headers
+from gateway.core.error_codes import (
+    PRICING_REQUIRED,
+    WEB_ACCESS_DISABLED,
+    error_code_of,
+    error_headers,
+    error_reason_of,
+)
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
@@ -99,6 +105,8 @@ class DirectToolCall(Generic[ResultT]):
     prices count and the organization's funds are charged.
     """
 
+    # What serves the call, written on the usage row of a call its provider served or failed.
+    name: str
     provider: str
     label: str | None
     rate_keys: tuple[RateKey, ...]
@@ -121,6 +129,8 @@ class DirectToolUsage:
     counts_toward_budget: bool
     request_group_id: str
     error_message: str | None = None
+    error_code: str | None = None
+    error_reason: str | None = None
     status_code: int | None = None
     cost: Decimal | None = None
     prompt_tokens: int | None = None
@@ -303,6 +313,7 @@ class DirectToolService:
             else:
                 search = resolve_direct_search(config, tool, policy, request, named=tool_name is not None)
             return DirectToolCall(
+                name=search.served_as,
                 provider=search.resolved.provider,
                 label=search.resolved.label,
                 rate_keys=search.resolved.rate_keys,
@@ -335,6 +346,7 @@ class DirectToolService:
             # that names no tool, so its own account pays.
             fetch = resolve_direct_fetch(config, tool, policy, request, named=tool_name is not None)
             return DirectToolCall(
+                name=fetch.served_as,
                 provider=fetch.resolved.provider,
                 label=fetch.resolved.label,
                 rate_keys=fetch.resolved.rate_keys,
@@ -419,6 +431,8 @@ class DirectToolService:
                         deployment_paid=deployment_paid,
                         request_group_id=request_id,
                         error_message=redacted_upstream_detail(detail, PASSTHROUGH_PROVIDER_ERROR_DETAIL),
+                        error_code=error_code_of(answer_headers),
+                        error_reason=error_reason_of(answer_headers),
                         status_code=status_code,
                     )
                 )
@@ -557,7 +571,7 @@ class DirectToolService:
                 raise await refused_after_hold(
                     unfunded_tool_detail([tool.name], exc.public_message, declared=False),
                     HTTPStatus.PAYMENT_REQUIRED,
-                    error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                    exc.refusal_headers(),
                 ) from exc
             except FundsCheckFailedError as exc:
                 logger.error(
@@ -574,8 +588,8 @@ class DirectToolService:
                 workspace_id=workspace_id,
                 api_key_id=api_key_id,
                 user_id=user_id,
-                model=tool.name,
-                provider=tool.provider,
+                model=call.name,
+                provider=call.provider,
                 endpoint=endpoint,
                 latency_ms=_elapsed_ms(started_at),
                 counts_toward_budget=not budget_exempt,
@@ -585,7 +599,7 @@ class DirectToolService:
             )
 
         self._gates.track(
-            endpoint=endpoint, model=tool.name, provider=tool.provider, user_id=user_id, api_key_id=api_key_id
+            endpoint=endpoint, model=call.name, provider=call.provider, user_id=user_id, api_key_id=api_key_id
         )
         # The commit also lands any credit the funding gate granted, so a call whose admission did
         # not commit is not served on it.

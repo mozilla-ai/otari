@@ -28,7 +28,9 @@ from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT
 from gateway.models.vector_stores import VectorStoreFile, VectorStoreJob
-from gateway.services.vector_stores import VectorStoreIngestion
+from gateway.services.vector_stores import AnyVectorDatabases, VectorStoreIngestion
+
+from ._vector_database_fake import run_removals_to_the_end
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
 
@@ -105,6 +107,9 @@ async def test_a_store_creates_and_drops_its_collection_on_qdrant(
             assert removed.status_code == 200, removed.text
 
             assert client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header).status_code == 200
+            # Deleting answers before the worker drops the collection.
+            assert (await qdrant.describe_collection(collection)).dimension == 8
+            run_removals_to_the_end(client, AnyVectorDatabases())
             with pytest.raises(NotFoundError):
                 await qdrant.describe_collection(collection)
         finally:
@@ -208,3 +213,13 @@ def _ingest_and_search(
     assert first.metadata["ingestion_id"] == str(job.generation)
     assert hits[0].id == first.id
     assert hits[0].text == first.text
+
+    async def _count_of_file() -> int:
+        async with AnyVector.create("qdrant", api_base=_URL, api_key=_API_KEY) as qdrant:
+            return await qdrant.count(collection, eq("file_id", file_id))
+
+    removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 200, removed.text
+    assert portal.call(_count_of_file) == count
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    assert portal.call(_count_of_file) == 0

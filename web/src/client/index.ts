@@ -118,6 +118,7 @@ export type TraceContentReadList = Schemas["ContentReadListPublic"]
 export type TraceShareAudience = Schemas["ContentSharePublic"]["audience"]
 export type TraceBreakGlassReadList = Schemas["BreakGlassReadListPublic"]
 export type TraceSpan = Schemas["SpanPublic"]
+export type TraceSessionErrors = Schemas["SessionErrorsPublic"]
 export type TraceTurn = Schemas["TurnPublic"]
 export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
@@ -673,7 +674,6 @@ export type BulkInviteOrganizationMembersRequest = Defaulted<
 export type BulkInvitations = Schemas["BulkInvitationsPublic"]
 export type OrganizationInvitation = Schemas["OrganizationInvitationPublic"]
 export type OrganizationInvitations = Schemas["OrganizationInvitationsPublic"]
-export type InvitationResend = Schemas["InvitationResendPublic"]
 export type ResendRefusal = Schemas["ResendRefusal"]
 
 // The invitee's side. The token is the whole of what each call takes.

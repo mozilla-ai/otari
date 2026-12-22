@@ -27,8 +27,10 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.deps.vector_stores import VectorStoreServiceDep, get_vector_database_opener
 from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._file_search_tool import RouteFileSearch, file_search_request_fields
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
@@ -74,8 +76,10 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     InvocationClassifier,
     UpstreamFailure,
+    apply_reasoning_preference,
     bind_upstream_user,
     call_responses,
     provider_failure,
@@ -101,10 +105,13 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    adjust_omitted_search_choice,
     provider_code_containers,
     provider_web_searches,
+    responses_search_defaults,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
+from gateway.services.vector_stores import VectorDatabaseOpener
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -473,11 +480,13 @@ async def create_response(
     tool_ports: ToolPortsDep,
     idempotency: IdempotencyGuardDep,
     tags_header: RequestTagsHeader,
+    vector_stores: VectorStoreServiceDep,
+    vector_databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
 ) -> dict[str, Any] | FastAPIResponse:
     """OpenAI-compatible Responses endpoint.
 
-    Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-    web_search.
+    Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+    over the vector stores the calling key reaches (``file_search`` or ``otari_file_search``).
     """
     if getattr(request_body, "background", None):
         # The provider bills a queued response later with no usage and nothing here can fetch it, so
@@ -540,6 +549,7 @@ async def create_response(
         code_execution_header=raw_request.headers.get(CODE_EXECUTION_HEADER),
         web_fetch_header=raw_request.headers.get(WEB_FETCH_HEADER),
         web_search_header=raw_request.headers.get(WEB_SEARCH_HEADER),
+        search_defaults=responses_search_defaults(raw_request.headers, request_body.tools, request_body.tool_choice),
     )
 
     try:
@@ -646,6 +656,17 @@ async def create_response(
                 inputs=sandbox_inputs,
             ),
             billing=billing,
+            file_search=RouteFileSearch(
+                stores=vector_stores,
+                include=getattr(request_body, "include", None),
+                raw_request=raw_request,
+                config=config,
+                log_writer=log_writer,
+                databases=vector_databases,
+                # The end user the request is billed to, and the id it answers under, for the tool's embeddings.
+                user=request_body.user,
+                request_id=ctx.request_id,
+            ),
         ),
     )
 
@@ -658,6 +679,10 @@ async def create_response(
             remaining_user_tools=tools.remaining_user_tools,
             web_search_declared_name=tools.web_search_declared_name,
         )
+        if tools.omitted_search:
+            adjust_omitted_search_choice(request_fields, use_tool_loop=tools.use_tool_loop)
+        if tools.file_search is not None:
+            file_search_request_fields(request_fields)
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # ResponsesRequest permits extra fields, so a caller-supplied value for this internal
@@ -680,15 +705,20 @@ async def create_response(
         return base_request_fields
 
     base_request_fields = tool_ctx.build_request_fields(_request_fields)
-    prepare_kwargs = None
+    copy_files = None
     if interpreter_inputs:
         assert files is not None and config.provider_account_pepper is not None
-        prepare_kwargs = interpreter_copies_step(
+        copy_files = interpreter_copies_step(
             files=files,
             inputs=interpreter_inputs,
             accounts=ProviderAccounts(pepper=config.provider_account_pepper, workspace_id=ctx.workspace_id),
             render=partial(domain_error, _ADAPTER),
         )
+
+    async def prepare_kwargs(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        apply_reasoning_preference(kwargs, raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER))
+        return await copy_files(instance, kwargs) if copy_files is not None else kwargs
+
     stream = bool(request_body.stream)
 
     if stream:

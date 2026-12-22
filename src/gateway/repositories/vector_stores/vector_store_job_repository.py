@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Never
@@ -13,7 +13,7 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone
+from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone, stores_on
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
 _READY_SINCE = {
@@ -57,8 +57,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         user_id: str | None,
         client_country: str | None = None,
     ) -> VectorStoreJob:
-        """Its first generation is its own id; a new one is drawn only on a takeover or after an
-        unconfirmed write.
+        """Its first generation is its own id; a new one is drawn only when what was written under
+        it is abandoned.
         """
         job_id = uuid.uuid4()
         row = VectorStoreJob(
@@ -148,8 +148,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     async def claim_next(
         self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
     ) -> VectorStoreJob | None:
-        """A taken-over job gets a new generation and loses its checkpoint, so a write still in
-        flight lands under a generation nothing publishes.
+        """The checkpoint's ``claim`` is the last attempt this version made. A running job whose last attempt
+        was another's died under an older version, whose delete may still land, so it starts over in a new
+        generation.
         """
         for _ in range(3):
             row = None
@@ -160,9 +161,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     break
             if row is None:
                 return None
-            takeover = (
-                {"generation": uuid.uuid4(), "checkpoint": None} if row.status == VectorStoreJobStatus.RUNNING else {}
-            )
+            checkpoint = row.checkpoint or {}
+            generation = row.generation
+            if row.status == VectorStoreJobStatus.RUNNING and checkpoint.get("claim") != row.attempts:
+                checkpoint, generation = {}, uuid.uuid4()
             claimed = await self.db.execute(
                 update(VectorStoreJob)
                 .where(
@@ -176,8 +178,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     claimed_at=now,
                     heartbeat_at=now,
                     attempts=row.attempts + 1,
+                    generation=generation,
+                    checkpoint={**checkpoint, "claim": row.attempts + 1},
                     updated_at=now,
-                    **takeover,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -223,7 +226,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, new_generation: bool = False) -> bool:
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
         """The attempt is counted as uncounted rather than taken back, so a late step of the
         released attempt cannot pass for the next claim's.
         """
@@ -241,7 +244,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 heartbeat_at=None,
                 run_after=now,
                 updated_at=now,
-                **({"generation": uuid.uuid4(), "checkpoint": None} if new_generation else {}),
             )
             .execution_options(synchronize_session=False)
         )
@@ -275,13 +277,18 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def next_kept_due(self, now: datetime) -> tuple[uuid.UUID, str, str | None] | None:
+    async def next_kept_due(
+        self, now: datetime, *, passing_over: Collection[uuid.UUID | None] = ()
+    ) -> tuple[uuid.UUID, str, str | None] | None:
+        """None in ``passing_over`` stands for the deployment's database, any other for a connection's."""
+        elsewhere = [VectorStoreJob.vector_store_id.not_in(stores_on(connection_id)) for connection_id in passing_over]
         result = await self.db.execute(
             select(VectorStoreJob.id, VectorStoreJob.vector_store_id, VectorStoreJob.file_id)
             .where(
                 VectorStoreJob.status == VectorStoreJobStatus.FAILED,
                 VectorStoreJob.kept_until.is_not(None),
                 VectorStoreJob.kept_until <= now,
+                *elsewhere,
             )
             .order_by(VectorStoreJob.kept_until, VectorStoreJob.id)
             .limit(1)

@@ -12,7 +12,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, ParamSpec, Protocol, TypeVar
@@ -78,6 +78,7 @@ from gateway.metrics import Counter as PrometheusCounter
 from gateway.models.api_keys import APIKey
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.mcp import McpServerConfig
+from gateway.models.money import as_float
 from gateway.models.pricing import SettledSource
 from gateway.models.tools import (
     ResolvedCodeExecutionPolicy,
@@ -96,7 +97,12 @@ from gateway.rate_limit import (
     RateLimitInfo,
 )
 from gateway.schemas.inference import SettledCost
-from gateway.schemas.usage_and_telemetry import DroppedCandidateRecord, RoutingPlanRecord
+from gateway.schemas.usage_and_telemetry import (
+    DroppedCandidateRecord,
+    OfferingRatesRecord,
+    PlanAttemptRecord,
+    RoutingPlanRecord,
+)
 from gateway.services.budgets import (
     EstimateInputs,
     ReservationHandle,
@@ -157,12 +163,15 @@ from gateway.services.tools import (
     NO_WEB_TOOLS,
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
+    AdmittedFileSearch,
     AdmittedWebTools,
     Dialect,
+    FileSearchSource,
     McpSignInNeeded,
     ToolUseBudget,
     WebFetchBackend,
     WebSearchBackend,
+    WebSearchDefaults,
     WebToolCallCap,
     anthropic_code_execution_is_free,
     build_web_search_backends,
@@ -181,6 +190,7 @@ from gateway.streaming import (
     StreamFormat,
 )
 from gateway.types.attempt import Attempt
+from gateway.types.offering_rates import OfferingRates
 from gateway.types.session_principal import SessionPrincipal
 
 ResultT = TypeVar("ResultT")
@@ -743,6 +753,7 @@ class ToolContext:
         sandbox_containers: SandboxContainerRegistry | None = None,
         web: AdmittedWebTools | None = None,
         remaining_user_tools: list[dict[str, Any]] | None,
+        omitted_search: bool = False,
         max_tool_iterations: int,
         tools_header: str | None,
         trace: RequestTrace | None = None,
@@ -753,8 +764,10 @@ class ToolContext:
         guardrails: RequestGuardrails | None = None,
         workspace_id: uuid.UUID | None = None,
         output_cap: int | None = None,
+        file_search: AdmittedFileSearch | None = None,
     ) -> None:
         self.config = config
+        self.file_search = file_search
         self.output_cap = output_cap
         self.workspace_id = workspace_id
         self.guardrails = guardrails
@@ -776,6 +789,7 @@ class ToolContext:
         self.web = web if web is not None else NO_WEB_TOOLS
         self.web_provider_client = web_provider_client
         self.remaining_user_tools = remaining_user_tools
+        self.omitted_search = omitted_search
         self.max_tool_iterations = max_tool_iterations
         self.tools_header = tools_header
         # One tally per request lives here, not on the backend, because the streaming path tears the
@@ -785,7 +799,9 @@ class ToolContext:
             web_call_cap = WebToolCallCap(effective_web_search_max_calls(config))
             web_tools = _web_tool_names(self.web_search_tool_entry, self.web_fetch_tool_entry)
             shared = SharedToolUse(
-                use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+                use_budget=_request_use_budget(
+                    caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search
+                ),
                 web_call_cap=web_call_cap,
             )
         self.tally: ToolUsageTally = shared.tally
@@ -858,9 +874,11 @@ class ToolContext:
     @property
     def tools_extracted(self) -> bool:
         return (
-            self.sandbox_tool_entry is not None
+            self.omitted_search
+            or self.sandbox_tool_entry is not None
             or self.web_search_tool_entry is not None
             or self.web_fetch_tool_entry is not None
+            or self.file_search is not None
         )
 
     @property
@@ -870,10 +888,12 @@ class ToolContext:
 
     @property
     def declared_gateway_tools(self) -> dict[str, dict[str, Any] | None]:
+        file_search = self.file_search
         declared = {
             WEB_SEARCH_TOOL_NAME: (self.web_search_tool_entry, self.use_web_search),
             WEB_FETCH_TOOL_NAME: (self.web_fetch_tool_entry, self.use_web_fetch),
             CODE_EXECUTION_TOOL_NAME: (self.sandbox_tool_entry, self.use_sandbox),
+            AdmittedFileSearch.TOOL_NAME: (file_search.tool_entry if file_search else None, file_search is not None),
         }
         return {name: entry for name, (entry, in_use) in declared.items() if in_use}
 
@@ -913,6 +933,7 @@ class ToolContext:
             or self.use_sandbox
             or self.use_web_search
             or self.use_web_fetch
+            or self.file_search is not None
         )
 
     def build_web_backends(self) -> Sequence[WebSearchBackend | WebFetchBackend]:
@@ -957,11 +978,16 @@ def _web_tool_names(search_entry: dict[str, Any] | None, fetch_entry: dict[str, 
 
 
 def _request_use_budget(
-    caps: dict[str, int], *, web_tools: frozenset[str], web_call_cap: WebToolCallCap
+    caps: dict[str, int],
+    *,
+    web_tools: frozenset[str],
+    web_call_cap: WebToolCallCap,
+    file_search: AdmittedFileSearch | None = None,
 ) -> ToolUseBudget | None:
-    if not caps and not web_tools:
+    if not caps and not web_tools and file_search is None:
         return None
-    return ToolUseBudget(caps, call_cap=web_call_cap, call_capped=web_tools)
+    own = {file_search.TOOL_NAME: file_search.cap} if file_search is not None else {}
+    return ToolUseBudget(caps, call_cap=web_call_cap, call_capped=web_tools, own_caps=own)
 
 
 @dataclass(eq=False)
@@ -995,6 +1021,7 @@ class DeclaredTools:
     tools_header: str | None
     web_fetch_header: str | None = None
     web_search_header: str | None = None
+    search_defaults: WebSearchDefaults = WebSearchDefaults()
 
     def declares_any(self) -> bool:
         """A function the caller runs itself is not one: the model only names it and the caller's
@@ -1018,6 +1045,7 @@ class ToolBackends:
     sandbox_containers: SandboxContainerRegistry | None = None
     sandbox_files: SandboxFileBridge | None = None
     billing: BillingPort | None = None
+    file_search: FileSearchSource | None = None
 
 
 def service_tier_on(result: object) -> str | None:
@@ -1246,7 +1274,9 @@ def _sandbox_error(
     return adapter.error(502, SANDBOX_UNREACHABLE_DETAIL, ErrorKind.API)
 
 
-def _routing_plan_record(plan: CompiledPlan | None) -> dict[str, Any] | None:
+def _routing_plan_record(
+    plan: CompiledPlan | None, attempt: Attempt | None = None, prices: RequestPrices | None = None
+) -> dict[str, Any] | None:
     """The reasons are not reconstructable from the policy afterward: they depend on the caller's
     allow-list, its country and what its providers resolve to.
     """
@@ -1256,15 +1286,47 @@ def _routing_plan_record(plan: CompiledPlan | None) -> dict[str, Any] | None:
     # An empty ordering is a decline, and its rationale is the only record of why
     # the policy's default target served instead.
     declined = ordering.rationale if ordering is not None and not ordering.selectors else None
-    if not plan.dropped and declined is None:
+    ranking = plan.ranking
+    if ranking is not None and (attempt is None or attempt.selector == ranking.first_choice):
+        ranking = None
+    if not plan.dropped and declined is None and ranking is None:
         return None
-    return RoutingPlanRecord(
+    record = RoutingPlanRecord(
         declined=declined,
         dropped=[
             DroppedCandidateRecord(selector=item.selector, reason=item.reason, detail=item.detail)
             for item in plan.dropped
         ],
-    ).model_dump(exclude_none=True)
+    )
+    if ranking is not None:
+        # An attempt priced after admission, to settle or to fail over, fills a rate the ranking lacked.
+        if prices is not None:
+            known = prices.known_rates(plan.rated_candidates)
+            ranking = replace(ranking, rates={**known, **{k: v for k, v in ranking.rates.items() if v is not None}})
+        record.first_choice = ranking.first_choice
+        record.first_choice_rates = _rates_record(ranking.rates.get(ranking.first_choice))
+        record.same_model = ranking.same_model
+        record.pinned = ranking.pinned
+        record.attempts = [
+            PlanAttemptRecord(
+                selector=attempt.selector,
+                reason=ranking.reasons.get(attempt.selector),
+                rates=_rates_record(ranking.rates.get(attempt.selector)),
+            )
+            for attempt in plan.attempts
+        ]
+    return record.model_dump(exclude_none=True)
+
+
+def _rates_record(rates: OfferingRates | None) -> OfferingRatesRecord | None:
+    if rates is None:
+        return None
+    return OfferingRatesRecord(
+        input_per_million=float(rates.input_per_million),
+        output_per_million=float(rates.output_per_million),
+        cache_read_per_million=as_float(rates.cache_read_per_million),
+        cache_write_per_million=as_float(rates.cache_write_per_million),
+    )
 
 
 def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = False) -> RoutingAttribution | None:
@@ -1277,7 +1339,7 @@ def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = 
         attempt_count=len(ctx.plan.attempts),
         request_group_id=ctx.request_group_id,
         absorbed=absorbed,
-        routing_plan=_routing_plan_record(ctx.plan),
+        routing_plan=_routing_plan_record(ctx.plan, attempt, ctx.prices),
     )
 
 

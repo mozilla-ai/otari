@@ -120,6 +120,24 @@ A request that needs a backend you have not configured fails; ordinary
 inference is unaffected. See [Built-in tools](tools.md) and
 [Guardrails](guardrails-reference.md).
 
+## Rolling back trace diagnostics
+
+After migration `b3e1d9f4a6c2` or `e83ab24cd617`, an older gateway that
+doesn't know the database revision cannot restart with automatic migrations
+enabled. This applies even if no new traces have been written.
+
+To return to the preceding schema, stop all gateway instances and workers
+and back up the database. From the newer release's source directory, verify
+that `OTARI_DATABASE_URL` points to the intended Otari database. Run
+`uv run alembic current` and confirm the revision is one of the two above.
+If the database has advanced further, review the intervening migrations first.
+
+Run `uv run alembic downgrade c3f8a1e6d2b9` only if the previous release
+recognizes that revision. This removes trace error codes, refusal reasons,
+routing attributes and cancellation flags added by these migrations. Usage
+logs keep their existing error codes but lose refusal reasons. Verify the
+revision with `uv run alembic current` before restarting the older release.
+
 ## Upgrading from hosted or hybrid mode
 
 From hosted mode:
@@ -188,19 +206,194 @@ refused as well while a store's deletion is unfinished, since the earlier
 schema would bring the store back: repeat the delete until it succeeds.
 
 It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](vector-stores.md#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
+a file a worker had started on, or a store one had written to, leaves until the
+ingestion workers have deleted what it names (see
+[Deleting](vector-stores.md#deleting)). Wait for the table to empty, with
+`vector_store_ingestion_enabled` on in at least one process, or empty it by
+hand:
 
 ```sql
 DELETE FROM vector_store_leftovers;
 ```
 
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+That gives up the only list of chunks and collections still waiting to be
+deleted from a vector database. Anything that was there stays with nothing in
+Otari pointing at it, so check the collections the records name first, or keep
+a copy of the table.
+
+### Upgrading to retried vector store removals
+
+Rolling upgrades stay supported. While instances of both versions run, a
+connection moved or deleted through an older instance does not keep its old
+address, so the removals waiting on it are given up and listed with the
+forgotten stores rather than carried out. Avoid moving or deleting vector
+database connections until the rollout is complete.
+
+Before this version a delete that could not reach the vector database answered
+502 and left the store or file marked as being deleted. Such a store or file
+still answers 409 to a change of visibility and to attaching the file again,
+until its delete is made once more, which now answers at once and leaves the
+rest to the workers. Find any left after the upgrade with:
+
+```sql
+SELECT workspace_id, id FROM vector_stores WHERE removing_at IS NOT NULL;
+SELECT vector_store_id, file_id FROM vector_store_files WHERE removing_at IS NOT NULL;
+```
+
+and repeat `DELETE /api/v1/vector_stores/{id}` or
+`DELETE /api/v1/vector_stores/{id}/files/{file_id}` for each, or the managers'
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
+reaches.
+
+A deleted vector database connection's address and encrypted key are kept, in
+`vector_store_removal_databases`, while removals of its deleted stores' data
+still wait, then erased. A removal ends once its second delete runs after the
+window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
+minute), or once it still fails 24 hours after it was made; a worker running late adds to
+either. Nothing reads them but the removal
+workers, and it is a worker that erases them, so with
+`vector_store_ingestion_enabled` off in every process they stay until one runs.
+
+The earlier version did not record which address a removal was made for. A
+removal record left before the upgrade is carried out at its connection's
+current address, unless that connection may have been moved or given a new key
+since: it has been moved or re-keyed at some point (`revision` above 0), it
+changed after the removal, and its last connection test is not one from before
+the removal (a move or a new key clears it). Such a record may name a database
+the connection no longer reaches, so the upgrade lists it with the forgotten
+stores, reason `database_changed`, with no address, instead of carrying it out.
+The rule can list a removal whose connection did not move after all, such as
+one moved earlier and only tested since; nothing records more than that.
+Find which database holds its collections, then delete by hand what it names: a
+record without `file_id` names whole collections, which you drop; a record with
+`file_id` names one file's chunks, so delete only the points whose `file_id` and
+`ingestion_id` match the record's file and generations, and keep the
+collections, which hold other files.
+
+### Downgrading below retried vector store removals
+
+Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
+background, is refused before anything changes while `vector_store_leftovers`
+holds a removal still waiting, since the earlier version never carries one out.
+Let the ingestion workers empty it (at least one process with
+`vector_store_ingestion_enabled`), which takes the window for late writes after
+the last delete while the database answers: `vector_store_ingestion_job_timeout_sec`
+plus about a minute, so about half an hour with the default timeout.
+
+It is refused as well while `forgotten_vector_stores` holds a record of one
+file's chunks given up (`file_id` set): the earlier schema would read it as a
+whole store left behind. Stop every gateway process first, so no worker gives
+up another removal while you work. Then, for each such record, delete its
+chunks from the vector database (the points whose `file_id` and
+`ingestion_id` match the record, in the collections it names), and delete that
+record alone once they are gone:
+
+```sql
+SELECT id, workspace_id, collection_names, file_id, generations
+FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+DELETE FROM forgotten_vector_stores WHERE id = '<record id>';
+```
+
+## Upgrading to the file search tool
+
+As for any release, stop every instance of the older version before the first
+new one starts: an older instance does not know the file search tool's usage
+rows or its `otari_fs_` items, so it would count those rows in a request's
+status and send those items, replayed in `input`, to the provider. After a
+rollback to an older version, a client should drop `otari_fs_` items from the
+history it replays.
+
+## Upgrading to ingestion that carries on after an interruption
+
+Never let instances of the older and the new version ingest at the same time.
+The API can stay up throughout: files attached and removals made while no
+instance ingests wait in the gateway's database.
+
+**To upgrade** without downtime:
+
+1. Restart the older instances with `vector_store_ingestion_enabled: false`.
+2. Once all of them run that way, roll out the new version as usual, with
+   ingestion enabled.
+
+Stopping every older instance before the first new one starts works too. Either
+way nothing below applies, even if an instance was killed: a new one starts its
+file over.
+
+**To roll back** without downtime:
+
+1. Stop attaching files, and leave the new version running until this returns
+   0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_files WHERE status = 'in_progress';
+   ```
+
+   This does not count failed files kept for resuming. One attached again after
+   the rollback carries the same one-batch risk as a file still waiting,
+   described below, and the query there lists it.
+
+2. Restart the new instances with `vector_store_ingestion_enabled: false`.
+3. Once all of them run that way, start the older version with ingestion
+   enabled. Files can be attached again.
+
+Do not skip the wait, even if you stop every new instance first: a file put
+back at shutdown can still have a write on its way.
+
+If older and new instances both ran ingestion at once, or you rolled back with
+files still waiting, an older instance may have picked up a file that a new one
+put back. For at most one batch of such a file
+(`vector_store_ingestion_embedding_batch`, 64 chunks by default):
+
+- a completed file can have passages twice, if the embedding model now splits a
+  chunk it took whole before, or the other way round;
+- a failed file can leave chunks in the vector database that no search returns
+  and Otari no longer has on record.
+
+This lists the files it can have happened to, with the collection each store's
+chunks are in. The time is in UTC, with a space rather than a `T` before the
+hour, since SQLite compares it as text. Run it once no job is `queued` or
+`running`:
+
+```sql
+SELECT j.status, j.vector_store_id, j.file_id, s.collection_name
+FROM vector_store_jobs j JOIN vector_stores s ON s.id = j.vector_store_id
+WHERE j.status IN ('succeeded', 'failed') AND j.attempts > 1
+  AND j.updated_at >= '2026-01-31 09:00:00+00'; -- when both first ingested, or the rollback began
+```
+
+Save the list, since removing a file takes it off, with each file's
+`attributes` and `chunking_strategy` from `vector_store_files`, which go with
+it. Keep callers from attaching a listed file until you are done with it. Then,
+for each file, in this order:
+
+1. Remove it from its store with
+   `DELETE /api/v1/vector_stores/{id}/files/{file_id}`, using a key that
+   reaches the store: for a private store, one of its creator's.
+2. Wait until its removal is over. It deletes twice, the second time after
+   `vector_store_ingestion_job_timeout_sec` plus about a minute, for writes
+   that land late. It is over, finished or given up, once this returns 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_leftovers
+   WHERE vector_store_id = '<store id>' AND file_id = '<file id>';
+   ```
+
+3. Check that the file is not attached to the store again, since the next step
+   deletes all of its chunks there. This must return 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_files
+   WHERE vector_store_id = '<store id>' AND file_id = '<file id>';
+   ```
+
+4. In the vector database, delete every point of that `collection_name` whose
+   `metadata.file_id` is the file's id.
+5. Attach the file again if you still need it, with the attributes and chunking
+   you saved. This embeds, and bills, the whole file once more.
+
+With Qdrant, step 4 finds something only for a failed file, or for a removal
+given up after a day of failures. A database that could delete only by recorded
+id would need it for completed files too; Otari supports none today.
 
 ## The country file
 

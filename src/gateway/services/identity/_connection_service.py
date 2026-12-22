@@ -17,6 +17,7 @@ from gateway.exceptions.identity_exceptions import (
     SsoBreakGlassRouteRequiredError,
     SsoNotAddressableError,
 )
+from gateway.exceptions.organizations_exceptions import OrganizationNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.log_config import logger
 from gateway.models.identity import (
@@ -432,17 +433,20 @@ class OIDCConnectionService:
 
         async with self._uow:
             await self._organizations.organizations.lock_settings(organization.id)
+            current = await self._organizations.organizations.get_as_stored(organization.id)
+            if current is None:
+                raise OrganizationNotFoundError(organization.id)
             connection: OIDCConnection | None = None
             if break_glass_user_id is not None:
                 await self._require_break_glass_account(break_glass_user_id)
                 if required:
-                    await self._require_break_glass_owner(organization, break_glass_user_id)
+                    await self._require_break_glass_owner(current, break_glass_user_id)
             if required:
                 connection = await self._require_connection_ready_for_enforcement(
-                    organization, break_glass_user_id=break_glass_user_id, break_glass_waived=break_glass_waived
+                    current, break_glass_user_id=break_glass_user_id, break_glass_waived=break_glass_waived
                 )
             await self._organizations.organizations.update_organization(
-                organization,
+                current,
                 {
                     "sso_required": required,
                     "sso_break_glass_user_id": break_glass_user_id,
@@ -450,7 +454,7 @@ class OIDCConnectionService:
                 },
             )
             if connection is not None:
-                await self._revoke_blocked_sessions(organization, connection)
+                await self._revoke_blocked_sessions(current, connection)
 
     async def _require_connection_ready_for_enforcement(
         self, organization: Organization, *, break_glass_user_id: uuid.UUID | None, break_glass_waived: bool

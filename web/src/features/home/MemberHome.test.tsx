@@ -481,7 +481,7 @@ describe("MemberHome, the limit on the member", () => {
     })
     expect(await screen.findByText("Used up this week")).toBeVisible()
     expect(
-      screen.getByText("The limit for each person in Platform."),
+      screen.getByText("The limit for each person added to Platform."),
     ).toBeVisible()
   })
 

@@ -1,7 +1,7 @@
 import type { TraceSearchCharge, TraceSearchChargeLine } from "@/client"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
 import {
-  formatCost,
+  formatMoney,
   formatNumber,
   formatUnitRate,
 } from "@/shared/helpers/format"
@@ -81,7 +81,7 @@ export function SearchChargeLinesCard({
           <div key={line.label} className="contents">
             <dt className="text-mono-caption">{line.label}</dt>
             <dd className="text-right text-mono-caption">
-              {formatCost(line.cost)}
+              {formatMoney(line.cost)}
             </dd>
             <dd className="text-caption text-subtle">{billed(line)}</dd>
           </div>

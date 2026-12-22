@@ -513,6 +513,10 @@ a message's `output_config.format` are never left off; check each candidate's
 `supported_parameters` on `GET /api/v1/models` when building a policy that
 sends them.
 
+When a LiteLLM proxy rejects only `reasoning_effort` for Together AI before
+a chat completion starts, Otari retries that candidate once without the
+setting. The model then uses its default reasoning behavior.
+
 ## Failure behavior
 
 Failover occurs only before response bytes reach the client. A streamed

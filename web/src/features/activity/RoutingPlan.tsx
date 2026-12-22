@@ -9,6 +9,7 @@ import {
   formatUSD,
   sortPlanRows,
 } from "./activityModel"
+import { RankedPlanTable } from "./RankedPlanTable"
 
 // The whole plan behind one routed request: every candidate that ran, in order,
 // with the one that served marked. This is the answer to "a fallback fired, so
@@ -34,6 +35,20 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
   // plan's. `declined` is the router's own words for why it did not choose.
   const dropped = entry.routing_plan?.dropped ?? []
   const declined = entry.routing_plan?.declined ?? null
+  // A ranked plan lists every offering it ranked, so it is the table whenever
+  // each attempt row has its place in it. The first choice's own row carries no
+  // ranking, so it reads the plan off the row that served.
+  const ranking = entry.routing_plan?.attempts?.length
+    ? entry.routing_plan
+    : siblings.find((row) => row.routing_plan?.attempts?.length)?.routing_plan
+  const planAttempts = ranking?.attempts ?? []
+  const isRanked =
+    planAttempts.length > 0 &&
+    attempts.every((attempt) =>
+      planAttempts.some(
+        (planned) => planned.selector === findPricingSelector(attempt),
+      ),
+    )
 
   // "Loading" only while a lookup is actually outstanding: a failed lookup, or a row
   // that carries no group to look up, would otherwise sit on that line forever.
@@ -52,89 +67,109 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
   return (
     <div className="flex flex-col gap-2">
       <span className="text-overline">Routing plan · {entry.policy_name}</span>
-      <span className="text-sm text-foreground">{summary}</span>
-      <div className="overflow-x-auto overscroll-x-contain border border-control-border">
-        <table
-          className="w-full text-xs whitespace-nowrap"
-          aria-label={`Routing plan for ${entry.policy_name}`}
-        >
-          {/* No `text-muted` here: `text-overline` on each `<th>` sets the color
+      {isRanked && entry.routing_move && isComplete && served ? null : (
+        <span className="text-sm text-foreground">{summary}</span>
+      )}
+      {isRanked ? (
+        <RankedPlanTable
+          entry={entry}
+          firstChoice={ranking?.first_choice ?? null}
+          sameModel={ranking?.same_model ?? false}
+          attempts={planAttempts}
+          rows={attempts}
+          isComplete={isComplete}
+        />
+      ) : (
+        <div className="overflow-x-auto overscroll-x-contain border border-control-border">
+          <table
+            className="w-full text-xs whitespace-nowrap"
+            aria-label={`Routing plan for ${entry.policy_name}`}
+          >
+            {/* No `text-muted` here: `text-overline` on each `<th>` sets the color
               itself, so a second declaration on the parent is one more place to
               keep in step for no effect. */}
-          <thead>
-            <tr className="border-b border-border">
-              <th scope="col" className="px-3 py-1.5 text-left text-overline">
-                #
-              </th>
-              <th scope="col" className="px-3 py-1.5 text-left text-overline">
-                Target
-              </th>
-              <th scope="col" className="px-3 py-1.5 text-left text-overline">
-                Selected as
-              </th>
-              <th scope="col" className="px-3 py-1.5 text-left text-overline">
-                Outcome
-              </th>
-              {/* Every attempt's `latency_ms` is measured from the start of the
+            <thead>
+              <tr className="border-b border-border">
+                <th scope="col" className="px-3 py-1.5 text-left text-overline">
+                  #
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-left text-overline">
+                  Target
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-left text-overline">
+                  Selected as
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-left text-overline">
+                  Outcome
+                </th>
+                {/* Every attempt's `latency_ms` is measured from the start of the
                   request, not from the start of that attempt, so this is the same
                   "Total time" the row column shows, not a per-candidate duration. */}
-              <th scope="col" className="px-3 py-1.5 text-right text-overline">
-                Total time
-              </th>
-              <th scope="col" className="px-3 py-1.5 text-right text-overline">
-                Cost
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {attempts.map((attempt) => (
-              <tr
-                key={attempt.id}
-                className={`border-t border-border first:border-t-0 ${
-                  attempt.status === "success" ? "bg-primary-subtle" : ""
-                }`}
-              >
-                <td className="px-3 py-1.5 tabular-nums">
-                  {attempt.attempt_position ?? "?"}
-                </td>
-                {/* Takes the width the other lanes leave and cuts a long target
+                <th
+                  scope="col"
+                  className="px-3 py-1.5 text-right text-overline"
+                >
+                  Total time
+                </th>
+                <th
+                  scope="col"
+                  className="px-3 py-1.5 text-right text-overline"
+                >
+                  Cost
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {attempts.map((attempt) => (
+                <tr
+                  key={attempt.id}
+                  className={`border-t border-border first:border-t-0 ${
+                    attempt.status === "success" ? "bg-primary-subtle" : ""
+                  }`}
+                >
+                  <td className="px-3 py-1.5 tabular-nums">
+                    {attempt.attempt_position ?? "?"}
+                  </td>
+                  {/* Takes the width the other lanes leave and cuts a long target
                     short, so Total time and Cost stay on screen. The summary
                     above names the served target in full. */}
-                <td className="w-full max-w-0 px-3 py-1.5 text-foreground">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className="min-w-0 truncate"
-                      title={findPricingSelector(attempt)}
-                    >
-                      {findPricingSelector(attempt)}
+                  <td className="w-full max-w-0 px-3 py-1.5 text-foreground">
+                    <span className="flex items-center gap-2">
+                      <span
+                        className="min-w-0 truncate"
+                        title={findPricingSelector(attempt)}
+                      >
+                        {findPricingSelector(attempt)}
+                      </span>
+                      {attempt.id === entry.id ? (
+                        <Chip className="shrink-0">this row</Chip>
+                      ) : null}
                     </span>
-                    {attempt.id === entry.id ? (
-                      <Chip className="shrink-0">this row</Chip>
-                    ) : null}
-                  </span>
-                </td>
-                <td className="px-3 py-1.5">
-                  {describeSelectionReason(attempt.selection_reason) ?? "—"}
-                </td>
-                <td
-                  className={`px-3 py-1.5 ${attempt.status === "success" ? "" : "text-warning"}`}
-                >
-                  {describeAttemptOutcome(attempt)}
-                </td>
-                <td className="px-3 py-1.5 text-right tabular-nums">
-                  {formatLatencyCell(attempt.latency_ms)}
-                </td>
-                <td className="px-3 py-1.5 text-right tabular-nums">
-                  {formatUSD(attempt.cost)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  </td>
+                  <td className="px-3 py-1.5">
+                    {describeSelectionReason(attempt.selection_reason) ?? "—"}
+                  </td>
+                  <td
+                    className={`px-3 py-1.5 ${attempt.status === "success" ? "" : "text-warning"}`}
+                  >
+                    {describeAttemptOutcome(attempt)}
+                  </td>
+                  <td className="px-3 py-1.5 text-right tabular-nums">
+                    {formatLatencyCell(attempt.latency_ms)}
+                  </td>
+                  <td className="px-3 py-1.5 text-right tabular-nums">
+                    {formatUSD(attempt.cost)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <span className="text-caption">
-        Cost and tool charges settle on the attempt that served, so a failed
-        attempt carries its tokens and no charge.
+        {isRanked
+          ? "Each provider's price per million tokens when this request was routed, input above output. Charges reflect recorded usage for each attempt."
+          : "Cost and tool charges settle on the attempt that served, so a failed attempt carries its tokens and no charge."}
       </span>
       {/* What never became an attempt: no row exists for these, so this list is the
           only place the plan can account for them. */}

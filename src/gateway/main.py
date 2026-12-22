@@ -48,6 +48,7 @@ from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
 from gateway.container import Container, build_container
 from gateway.context_propagation import TraceContextPropagationMiddleware
+from gateway.core.change_audit import ChangeActorMiddleware
 from gateway.core.config import (
     API_KEY_HEADER,
     API_ROOT,
@@ -78,6 +79,7 @@ from gateway.core.database import (
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     INVALID_REQUEST,
     body_fields_of,
     error_code_of,
@@ -738,6 +740,7 @@ _CORS_EXPOSE_HEADERS = (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     PRICING_SOURCE_HEADER,
     SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,
@@ -1532,6 +1535,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
             return ROOT_TUTORIAL_HTML
 
     # Middleware stack is registered in reverse order (last-added runs first)
+    app.add_middleware(ChangeActorMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     if config.accept_incoming_trace_context:
         app.add_middleware(TraceContextPropagationMiddleware)

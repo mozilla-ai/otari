@@ -8,10 +8,9 @@ import { isUnitChargeLine } from "@/client"
 import { formatDuration } from "@/features/traces/format"
 import { API_ROOT } from "@/shared/api/client"
 import {
-  formatCost,
+  formatMoney,
   formatNumber,
   formatTokensCompact,
-  formatUnitRate,
   formatUsdCompact,
 } from "@/shared/helpers/format"
 import {
@@ -26,11 +25,7 @@ import {
 // ---------- formatting ----------
 
 export function formatUSD(value: number | null): string {
-  if (value === null) return "—"
-  // Below four decimals a real charge would read "$0.00", the same as free.
-  return value !== 0 && Math.abs(value) < 0.0001
-    ? formatUnitRate(value)
-    : formatCost(value)
+  return value === null ? "—" : formatMoney(value)
 }
 
 // The log's number lanes are sized to "999,999" and "$9,999.99". Past those a
@@ -443,6 +438,8 @@ export interface GroupOutcome {
   servedPosition: number | null
   /** The candidates skipped before it, each as "target (why)", when the page holds their rows. */
   spilledFrom: string[]
+  /** The attempts that failed before it, when the page holds their rows. Absent when none did. */
+  failures?: { selector: string; statusCode: number | null }[]
 }
 
 // Index the outcome of every group represented in `rows`. Built from rows the page
@@ -452,12 +449,20 @@ export function indexGroupOutcomes(
   rows: readonly UsageEntry[],
 ): Map<string, GroupOutcome> {
   const skipped = new Map<string, string[]>()
+  const failures = new Map<string, NonNullable<GroupOutcome["failures"]>>()
   for (const row of sortPlanRows(rows)) {
-    if (!row.request_group_id || !isSkippedAttempt(row)) continue
-    skipped.set(row.request_group_id, [
-      ...(skipped.get(row.request_group_id) ?? []),
-      `${findPricingSelector(row)} (${skipCause(row)})`,
-    ])
+    if (!row.request_group_id || row.status !== "absorbed") continue
+    if (isSkippedAttempt(row)) {
+      skipped.set(row.request_group_id, [
+        ...(skipped.get(row.request_group_id) ?? []),
+        `${findPricingSelector(row)} (${skipCause(row)})`,
+      ])
+    } else {
+      failures.set(row.request_group_id, [
+        ...(failures.get(row.request_group_id) ?? []),
+        { selector: findPricingSelector(row), statusCode: row.status_code },
+      ])
+    }
   }
   return new Map(
     rows.flatMap((row): [string, GroupOutcome][] =>
@@ -473,6 +478,9 @@ export function indexGroupOutcomes(
                     ? (row.attempt_position ?? null)
                     : null,
                 spilledFrom: skipped.get(row.request_group_id) ?? [],
+                ...(failures.has(row.request_group_id)
+                  ? { failures: failures.get(row.request_group_id) }
+                  : {}),
               },
             ],
           ]

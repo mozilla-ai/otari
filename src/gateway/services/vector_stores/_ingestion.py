@@ -1,5 +1,6 @@
-"""A possibly in-flight attempt hands its job on under a new generation, so its late writes can
-neither overwrite nor delete the successor's chunks.
+"""Attempts at a file share a generation while they cut and embed it alike, so a write that lands
+late puts the same chunk under the same id. An attempt that cuts it otherwise takes a new
+generation, and nothing deletes by id inside a generation still being written.
 """
 
 import asyncio
@@ -57,6 +58,8 @@ from gateway.services.files import FileScope, StagedFile
 from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
+    FILE_ID_KEY,
+    GENERATION_KEY,
     OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
@@ -66,11 +69,10 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
+from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
 
-_FILE_ID_KEY = "file_id"
-GENERATION_KEY = "ingestion_id"
 _RESERVED_KEYS = frozenset(
-    {_FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
+    {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
 )
 _METADATA_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Fixed: changing the namespace would orphan every chunk already written.
@@ -150,9 +152,12 @@ def _start_extraction(
     return future
 
 
-_SWEEP_EVERY = timedelta(minutes=1)
-_SWEEP_BATCH = 10
-_SWEEP_SECONDS = 10.0
+_KEPT_SWEEP_WAIT = 60.0
+# How long the sweep leaves a database alone after a failure of the database as a whole, so its other files do not each
+# wait out the same timeout before another database's.
+_KEPT_SKIP = timedelta(minutes=10)
+# Two, so one database that never answers leaves a loop for the others' removals.
+_REMOVAL_LOOPS = 2
 
 INGESTED_FILES = Counter(
     "gateway_vector_store_ingestions",
@@ -300,8 +305,8 @@ class _Target:
     pinned: bool = False
     written: list[str] = field(default_factory=list)
     created_here: bool = False
-    # ``unsure`` is never cleared: an attempt ending in flight hands its job on under a new
-    # generation so nothing it wrote lands beside the next's.
+    # ``unsure`` is never cleared: a write that may still land keeps its ids on record, whatever a
+    # later try answered.
     sending: bool = False
     unsure: bool = False
     fingerprint: str = ""
@@ -557,7 +562,9 @@ class VectorStoreIngestion:
         self._limits = IngestionLimits.of(config)
         self._worker = worker
         self._clock = clock
-        self._sweep_after: datetime | None = None
+        # The deployment's database is under None.
+        self._kept_skipped: dict[uuid.UUID | None, datetime] = {}
+        self._removals = VectorStoreRemovals(units=units, databases=databases, config=config, clock=clock)
 
     @staticmethod
     def chunk_id(
@@ -570,29 +577,32 @@ class VectorStoreIngestion:
     async def run_workers(
         build: Callable[[], "VectorStoreIngestion"], *, concurrency: int, poll_interval: float
     ) -> None:
-        """Each loop waits once before its first look, so the app it serves has finished starting."""
+        """Each loop waits once before its first look, so the app it serves has finished starting.
 
-        async def loop() -> None:
-            ingestion = build()
+        Cleanup has loops of its own: it waits on tenants' databases, which may never
+        answer, and must not hold up a file.
+        """
+
+        async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float) -> None:
             await asyncio.sleep(poll_interval)
             while True:
                 try:
-                    ran = await ingestion.run_once()
+                    ran = await step()
                 except asyncio.CancelledError:
                     if _being_stopped():
                         raise
                     # A cancelled step is not this loop's stop: ending here would end the loop
                     # silently, since a task group takes it for a stop.
-                    logger.warning("Vector store ingestion was interrupted; retrying in %ss", poll_interval)
+                    logger.warning("Vector store %s was interrupted; retrying in %ss", kind, idle)
                     ran = False
                 except Exception:
                     # An escaping error would end this loop and nothing restarts it.
-                    logger.warning("Vector store ingestion failed; retrying in %ss", poll_interval, exc_info=True)
+                    logger.warning("Vector store %s failed; retrying in %ss", kind, idle, exc_info=True)
                     ran = False
                 if _being_stopped():
                     raise asyncio.CancelledError
                 if not ran:
-                    await asyncio.sleep(poll_interval)
+                    await asyncio.sleep(idle)
 
         # A task group, not gather: gather returns on the first loop to end, leaving another mid-
         # transaction while the app closes its engine.
@@ -601,7 +611,11 @@ class VectorStoreIngestion:
         try:
             async with asyncio.TaskGroup() as group:
                 for _ in range(concurrency):
-                    group.create_task(loop())
+                    group.create_task(loop("ingestion", build().run_once, poll_interval))
+                cleanup = build()
+                for _ in range(_REMOVAL_LOOPS):
+                    group.create_task(loop("removal", cleanup.remove_once, poll_interval))
+                group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT))
         finally:
             _STRAGGLERS.reset(token)
             try:
@@ -621,23 +635,6 @@ class VectorStoreIngestion:
 
     async def run_once(self) -> bool:
         now = self._clock()
-        swept = more_due = False
-        if self._sweep_after is None or now >= self._sweep_after:
-            # A queue that is never empty would otherwise starve the sweep.
-            self._sweep_after = now + _SWEEP_EVERY
-            ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
-            for _ in range(_SWEEP_BATCH):
-                if not await self._sweep_kept():
-                    break
-                swept = True
-                if asyncio.get_running_loop().time() >= ends:
-                    more_due = True
-                    break
-            else:
-                more_due = True
-            # A claim stamped before a sweep that waits on the tenant's database would start nearer
-            # its lease's end, for another worker to take over.
-            now = self._clock()
         stale = now - self._limits.lease
         claim: _Claim | None = None
         async with self._tx() as repos:
@@ -654,9 +651,7 @@ class VectorStoreIngestion:
                 )
                 claim = None if job is None else self._claim_of(job)
         if claim is None:
-            if more_due:
-                self._sweep_after = None
-            return swept
+            return False
         logger.info(
             "Ingesting file %s into vector store %s (job %s, attempt %d)",
             claim.file_id,
@@ -725,7 +720,7 @@ class VectorStoreIngestion:
             # Shutdown hands the job back without spending its attempt, fenced on this claim so an
             # ending that already committed stays.
             beat.cancel()
-            await self._release(claim, target)
+            await self._release(claim)
             raise
         finally:
             beat.cancel()
@@ -748,12 +743,10 @@ class VectorStoreIngestion:
             if not alive:
                 return
 
-    async def _release(self, claim: _Claim, target: _Target | None) -> None:
-        in_flight = target is not None and target.in_flight
-
+    async def _release(self, claim: _Claim) -> None:
         async def release() -> bool:
             async with self._tx() as repos:
-                return await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), new_generation=in_flight)
+                return await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
 
         task = asyncio.ensure_future(release())
         try:
@@ -829,24 +822,33 @@ class VectorStoreIngestion:
         filename, chunks, text_hash = await self._cut(claim, target, FileScope(acting.user_id, target.workspace_id))
         target.fingerprint = _fingerprint(text_hash, target)
 
-        start = 0
+        offset = 0
         checkpoint = claim.checkpoint or {}
         if checkpoint.get("fingerprint") == target.fingerprint:
-            start = claim.next_ordinal
+            offset = claim.next_ordinal
             target.usage_bytes = int(checkpoint.get("usage_bytes", 0))
-        elif checkpoint.get("next_ordinal"):
-            await self._start_over(claim, target)
+            unchecked = await self._recorded_from(claim, target, offset)
+        else:
+            unchecked = await self._recorded_from(claim, target, 0)
+            if unchecked or checkpoint.get("next_ordinal"):
+                await self._start_over(claim, target)
+                unchecked = {}
         await self._reach_database(claim, target)
-        if start < len(chunks):
-            await self._clear_past_checkpoint(claim, target, start)
-        for offset in range(start, len(chunks), self._limits.batch):
+        while offset < len(chunks):
             batch = chunks[offset : offset + self._limits.batch]
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
             await asyncio.to_thread(_check_vectors, target, pieces)
             if not target.pinned:
                 pieces = await self._pin(claim, target, text_hash, batch, pieces)
+            if self._cut_otherwise(claim, target, pieces, unchecked):
+                await self._start_over(claim, target)
+                unchecked = {}
+                if offset > 0:
+                    offset = target.usage_bytes = 0
+                    continue
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
+            offset += len(batch)
         # Checked again before publishing: the key may have been revoked or lost a scope or its
         # owner since the last embedding call.
         await self._embedder.confirm(acting)
@@ -938,43 +940,42 @@ class VectorStoreIngestion:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
-            await self._settle(repos, claim, {"checkpoint": None, "generation": generation})
+            await self._settle(repos, claim, {"checkpoint": {"claim": claim.attempt}, "generation": generation})
         return generation
 
-    async def _clear_past_checkpoint(self, claim: _Claim, target: _Target, start: int) -> None:
-        """Writes past the checkpoint were all confirmed, so once deleted they cannot land again and
-        no chunk is published twice.
+    async def _recorded_from(self, claim: _Claim, target: _Target, ordinal: int) -> dict[int, set[str]]:
+        """The chunk ids earlier attempts recorded in this generation past the checkpoint, any of
+        which may be in the database or still land there.
         """
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
-            ids = list(await repos.chunks.ids_from_ordinal(claim.store_id, claim.file_id, target.generation, start))
-        if not ids:
-            return
-        if target.collection_created:
-            # Until confirmed, the delete could land after this generation writes those ids again.
-            target.sending = True
-            try:
-                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                    await client.delete(target.collection, ids)
-            except NotFoundError:
-                target.sending = False
-                await self._still_current(claim)
-                raise IngestionRefusedError(
-                    "server_error", "The store's collection is missing from its vector database."
-                ) from None
-            except _NOTHING_IN_FLIGHT as exc:
-                target.sending = False
-                raise self._database_failure(exc) from None
-            except (AnyVectorError, TimeoutError) as exc:
-                raise self._database_failure(exc) from None
-            target.sending = False
-        async with self._tx() as repos:
-            _store, _row, job = await self._hold(repos, claim)
-            if job is None:
-                raise _Lost
-            await repos.chunks.forget(claim.store_id, claim.file_id, ids)
+            recorded = await repos.chunks.ids_from_ordinal(claim.store_id, claim.file_id, target.generation, ordinal)
+        by_ordinal: dict[int, set[str]] = {}
+        for chunk_id, at in recorded:
+            by_ordinal.setdefault(at, set()).add(chunk_id)
+        return by_ordinal
+
+    def _cut_otherwise(
+        self,
+        claim: _Claim,
+        target: _Target,
+        pieces: Sequence[tuple[_Piece, list[float]]],
+        unchecked: dict[int, set[str]],
+    ) -> bool:
+        """Whether writing ``pieces`` would leave a chunk both whole and in parts, or in two splits:
+        the embedding model may take whole what it refused before.
+        """
+        cut: dict[int, set[str]] = {}
+        for piece, _vector in pieces:
+            cut.setdefault(piece.chunk.ordinal, set()).add(self._id_of(claim, target, piece))
+        return any(ordinal in unchecked and unchecked[ordinal] != ids for ordinal, ids in cut.items())
+
+    def _id_of(self, claim: _Claim, target: _Target, piece: _Piece) -> str:
+        return self.chunk_id(
+            claim.store_id, claim.file_id, target.generation, target.index_version, piece.chunk.ordinal, piece.part
+        )
 
     async def _read(self, file_id: str, scope: FileScope) -> tuple[str | None, bytes, str]:
         async with self._files() as files:
@@ -1011,7 +1012,7 @@ class VectorStoreIngestion:
                     await client.probe()
                     return
                 try:
-                    await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
+                    await client.ensure_indexes(target.collection, [FILE_ID_KEY, GENERATION_KEY])
                 except NotFoundError:
                     # Only the collection lookup may say so: a not-found elsewhere is about the
                     # server.
@@ -1093,7 +1094,7 @@ class VectorStoreIngestion:
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
-                    target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY, GENERATION_KEY]
+                    target.collection, dimension=dimension, indexed_keys=[FILE_ID_KEY, GENERATION_KEY]
                 )
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
@@ -1121,12 +1122,7 @@ class VectorStoreIngestion:
     async def _write(
         self, claim: _Claim, target: _Target, pieces: Sequence[tuple[_Piece, list[float]]], filename: str | None
     ) -> None:
-        ids = [
-            self.chunk_id(
-                claim.store_id, claim.file_id, target.generation, target.index_version, piece.chunk.ordinal, piece.part
-            )
-            for piece, _vector in pieces
-        ]
+        ids = [self._id_of(claim, target, piece) for piece, _vector in pieces]
         points = [
             Point(
                 id=point_id,
@@ -1134,7 +1130,7 @@ class VectorStoreIngestion:
                 text=piece.text,
                 metadata={
                     **target.attributes,
-                    _FILE_ID_KEY: claim.file_id,
+                    FILE_ID_KEY: claim.file_id,
                     GENERATION_KEY: str(target.generation),
                     "vector_store_id": claim.store_id,
                     "chunk_index": piece.chunk.ordinal,
@@ -1171,6 +1167,14 @@ class VectorStoreIngestion:
                 target.generation,
                 [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
             )
+            if (job.checkpoint or {}).get("fingerprint") != target.fingerprint:
+                # Stored with the first ids: without it, an attempt after the file's attributes
+                # changed could not tell that those chunks hold the old ones.
+                await self._settle(
+                    repos,
+                    claim,
+                    {"checkpoint": self._checkpoint(claim, target, pieces[0][0].chunk.ordinal, usage_bytes=0)},
+                )
         target.written.extend(ids)
         step = min(_limits_of(target).upsert_batch, max(1, _WRITE_VALUES // len(points[0].vector)))
         for start in range(0, len(points), step):
@@ -1185,16 +1189,23 @@ class VectorStoreIngestion:
                 repos,
                 claim,
                 {
-                    "checkpoint": {
-                        "index_version": target.index_version,
-                        "next_ordinal": pieces[-1][0].chunk.ordinal + 1,
-                        "fingerprint": target.fingerprint,
-                        "usage_bytes": usage_bytes,
-                    },
+                    "checkpoint": self._checkpoint(
+                        claim, target, pieces[-1][0].chunk.ordinal + 1, usage_bytes=usage_bytes
+                    ),
                     "heartbeat_at": self._clock(),
                 },
             )
         target.usage_bytes = usage_bytes
+
+    @staticmethod
+    def _checkpoint(claim: _Claim, target: _Target, next_ordinal: int, *, usage_bytes: int) -> dict[str, Any]:
+        return {
+            "claim": claim.attempt,
+            "index_version": target.index_version,
+            "next_ordinal": next_ordinal,
+            "fingerprint": target.fingerprint,
+            "usage_bytes": usage_bytes,
+        }
 
     async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
         """A try that failed without a refusal may still land later, so it leaves the attempt unsure
@@ -1288,7 +1299,6 @@ class VectorStoreIngestion:
                         "heartbeat_at": None,
                         "last_error": message[:1024],
                         "updated_at": self._clock(),
-                        **_handed_over(target),
                     },
                 )
         except _Lost:
@@ -1319,14 +1329,14 @@ class VectorStoreIngestion:
             else:
                 lost = False
                 if removed:
-                    await repos.chunks.forget_generations(claim.store_id, claim.file_id, _settled_generations(target))
-                handed_over = _handed_over(target)
-                handed_over.pop("checkpoint", None)
+                    await repos.chunks.forget_generations(
+                        claim.store_id, claim.file_id, _settled_generations(claim, target)
+                    )
                 checkpoint: dict[str, Any] | None = None
                 kept_chunks = kept_bytes = 0
                 holds_chunks = bool(await repos.chunks.generations_for_file(claim.store_id, claim.file_id))
                 if keep:
-                    checkpoint = {**({} if handed_over else job.checkpoint or {}), "resumable": True}
+                    checkpoint = {**(job.checkpoint or {}), "resumable": True}
                     kept_chunks = int(checkpoint.get("next_ordinal", 0))
                     kept_bytes = int(checkpoint.get("usage_bytes", 0))
                 shown = message
@@ -1356,7 +1366,6 @@ class VectorStoreIngestion:
                         "checkpoint": checkpoint,
                         "kept_until": now + self._limits.kept_for if keep and holds_chunks else None,
                         "updated_at": now,
-                        **handed_over,
                     },
                 )
         if lost:
@@ -1365,14 +1374,18 @@ class VectorStoreIngestion:
         INGESTED_FILES.labels(outcome="failed").inc()
         logger.info("Ingestion of file %s in vector store %s failed: %s", claim.file_id, claim.store_id, code)
 
-    async def _sweep_kept(self) -> bool:
+    async def remove_once(self) -> bool:
+        return await self._removals.run_one()
+
+    async def sweep_kept(self) -> bool:
         """The job stops being resumable in the same step that picks it, checked under the job's
         lock by a resume, so the two cannot both proceed.
         """
         now = self._clock()
+        self._kept_skipped = {database: until for database, until in self._kept_skipped.items() if until > now}
         async with self._tx() as repos:
             # In a transaction of its own: on SQLite a lock taken after a read in the same one can be refused.
-            due = await repos.jobs.next_kept_due(now)
+            due = await repos.jobs.next_kept_due(now, passing_over=self._kept_skipped)
         if due is None:
             return False
         job_id, store_id, file_id = due
@@ -1394,6 +1407,7 @@ class VectorStoreIngestion:
             if store is None or row is None:
                 await repos.jobs.change(job, {"kept_until": None, "checkpoint": None})
                 return True
+            connection_id = store.connection_id
             not_resumable = {**(job.checkpoint or {}), "resumable": False}
             await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": not_resumable})
             await repos.files.change(
@@ -1431,7 +1445,11 @@ class VectorStoreIngestion:
                     overlap_tokens=0,
                     generation=claim.generation,
                 )
-        if target is None or not await self._delete_chunks(claim, target, generations, ids):
+        # With no target no database was called, so nothing is known of the one the other stores use.
+        failure = None if target is None else await self._delete_chunks(claim, target, generations, ids)
+        if target is None or failure is not None:
+            if failure in DATABASE_WIDE:
+                self._kept_skipped[connection_id] = self._clock() + _KEPT_SKIP
             logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
             return True
         async with self._tx() as repos:
@@ -1526,16 +1544,16 @@ class VectorStoreIngestion:
                 *target.written,
                 *await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations),
             ]
-        return await self._delete_chunks(claim, target, generations, ids)
+        return await self._delete_chunks(claim, target, generations, ids) is None
 
     async def _delete_chunks(
         self, claim: _Claim, target: _Target, generations: Iterable[uuid.UUID], ids: Sequence[str]
-    ) -> bool:
+    ) -> str | None:
         """A generation is never another attachment's or a later attempt's, so a delete that lands
-        late removes nothing that stands.
+        late removes nothing that stands. None once they are gone, else the failure's tag.
         """
         if not target.collection_created:
-            return True
+            return None
         markers = sorted(str(generation) for generation in generations)
         unique = list(dict.fromkeys(ids))
         missing = False
@@ -1544,21 +1562,21 @@ class VectorStoreIngestion:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
                     if by_filter and markers:
-                        await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
+                        await client.ensure_indexes(target.collection, [FILE_ID_KEY, GENERATION_KEY])
                         await client.delete_where(
-                            target.collection, and_(eq(_FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
+                            target.collection, and_(eq(FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
                         )
                     elif not by_filter and unique:
                         await client.delete(target.collection, unique)
                 except NotFoundError:
                     missing = True
-        except TimeoutError:
+        except TimeoutError as exc:
             logger.warning(
                 "Deleting the chunks of file %s from vector store %s ran past its deadline; they stay recorded",
                 claim.file_id,
                 claim.store_id,
             )
-            return False
+            return failure_tag(exc)
         except (AnyVectorError, ValueError) as exc:
             logger.warning(
                 "Could not delete the chunks of file %s from vector store %s: %s",
@@ -1566,21 +1584,18 @@ class VectorStoreIngestion:
                 claim.store_id,
                 failure_tag(exc),
             )
-            return False
+            return failure_tag(exc)
         if missing:
             # Deleted only if the store is gone too; a collection missing under a store that remains is not proof.
             async with self._tx() as repos:
-                return await repos.stores.by_id(claim.store_id) is None
-        return True
+                return None if await repos.stores.by_id(claim.store_id) is None else "collection_missing"
+        return None
 
 
-def _handed_over(target: _Target | None) -> dict[str, Any]:
-    if target is not None and target.in_flight:
-        return {"generation": uuid.uuid4(), "checkpoint": None}
-    return {}
-
-
-def _settled_generations(target: _Target | None) -> list[uuid.UUID]:
-    if target is None or target.in_flight:
+def _settled_generations(claim: _Claim, target: _Target | None) -> list[uuid.UUID]:
+    """Empty while a write of this attempt or an earlier one may still land: only the recorded ids
+    let the file's removal find it.
+    """
+    if target is None or target.in_flight or claim.attempt > 1:
         return []
     return [target.generation]

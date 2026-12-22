@@ -399,7 +399,7 @@ class AutomaticRouter:
         """A priced, healthy own key leads every other offering, so the organization's key is used
         before one the deployment pays for.
         """
-        from gateway.services.routing.compiler import DroppedCandidate
+        from gateway.services.routing.compiler import DroppedCandidate, PlanRanking
 
         now = self.clock()
         keys = {f"{a.instance}:{a.model}": self.candidate_key(a) for a in plan.attempts}
@@ -490,9 +490,44 @@ class AutomaticRouter:
             replace(a, position=i, selection_reason="catalog" if i == 1 else "on_failure")
             for i, a in enumerate(ordered, 1)
         ]
+        first_choice = plan.ranking.first_choice if plan.ranking is not None else plan.attempts[0].selector
+        pinned = bound is not None and bound.selector != first_choice
+
+        def first_choice_reason(attempt: Attempt) -> str:
+            _, _, _, foreign, locality = group(attempt)
+            _, _, _, head_foreign, head_locality = group(ordered[0])
+            if foreign and not head_foreign:
+                return "behind_own_key"
+            return "region" if locality > head_locality else "first_choice"
+
+        def reason(attempt: Attempt) -> str:
+            selector = attempt.selector
+            refusing, unpriced, _, foreign, locality = group(attempt)
+            if pinned and attempt is bound:
+                return "pinned"
+            for applies, word in (
+                (refusing, "refused"),
+                (selector in cooling, "cooling"),
+                (unpriced, "unpriced"),
+                (selector == first_choice, "behind_pin" if pinned else first_choice_reason(attempt)),
+                (not foreign, "own_key"),
+                (locality, "region"),
+            ):
+                if applies:
+                    return word
+            return "ranked"
+
+        ranking = PlanRanking(
+            first_choice=first_choice,
+            same_model=plan.ranking.same_model if plan.ranking is not None else True,
+            pinned=pinned,
+            passed_over=next((a for a in ranked[limit:] if a.selector == first_choice), None),
+            reasons={a.selector: reason(a) for a in ordered},
+        )
         return replace(
             plan,
             attempts=attempts,
+            ranking=ranking,
             automatic=AutomaticSelection(
                 self, affinity, mode, scope, tenant, self._digest(organization), settings.session_ttl_seconds
             ),

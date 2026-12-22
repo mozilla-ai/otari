@@ -6,6 +6,7 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { resetEndedPeriods } from "@/features/spend/limits"
 import {
   useDeleteOrganizationSpendCeiling,
   useOrganizationBudgets,
@@ -80,7 +81,12 @@ export function SpendCeilingsCard({
     setPage(0)
   }
 
-  const rows = ceilings.data?.data ?? []
+  // The stored spend resets on the next request, so an ended period reads as
+  // nothing spent, as it does everywhere else a limit is shown.
+  const rows = resetEndedPeriods(
+    ceilings.data?.data ?? [],
+    ceilings.dataUpdatedAt,
+  )
 
   // Deleting the last ceiling on a page leaves it empty while earlier pages
   // still hold rows. Stepping back during render rather than in an effect, the

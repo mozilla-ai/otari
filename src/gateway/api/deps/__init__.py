@@ -33,6 +33,14 @@ from gateway.api.deps.api_keys import (
     get_api_key_service,
     get_federation_token_exchange,
 )
+from gateway.api.deps.audit import (
+    AuditedOrganizationId,
+    AuditServiceDep,
+    build_audit_service,
+    get_audit_service,
+    get_audited_organization_id,
+    stream_audit_export,
+)
 from gateway.api.deps.auth import (
     AUTH_FAILURES,
     SERVICE_KEY_REQUIRED_DETAIL,
@@ -75,6 +83,7 @@ from gateway.api.deps.identity import (
     OAuthAppServiceDep,
     OIDCConnectionServiceDep,
     PersonalAccessTokenServiceDep,
+    build_identity_people,
     get_current_identity,
     get_deployment_administration_access,
     get_deployment_user_service,
@@ -97,7 +106,6 @@ from gateway.api.deps.invitations import (
     get_invitations,
 )
 from gateway.api.deps.organizations import (
-    InvitationClaimSettingsDep,
     InvitationMailLimitDep,
     MembershipListenerDep,
     MembershipOrganizationServiceDep,
@@ -108,11 +116,11 @@ from gateway.api.deps.organizations import (
     WorkspaceServiceDep,
     build_invitation_cleanup,
     build_invitation_delivery,
-    get_invitation_claim_settings,
     get_invitation_mail_limit,
     get_membership_listener,
     get_membership_organization_service,
     get_organization_domain_service,
+    get_organization_membership_listener,
     get_organization_service,
     get_user_access,
     get_workspace_access,
@@ -233,11 +241,16 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_service,
 )
 from gateway.api.deps.vector_stores import (
+    VectorStoreSearchDep,
     VectorStoreServiceDep,
+    build_file_search,
     build_vector_store_ingestion,
     created_vector_stores,
+    file_removal_listener,
     get_vector_database_opener,
+    get_vector_store_search,
     get_vector_store_service,
+    kept_database_secrets,
     vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
@@ -375,7 +388,9 @@ def build_file_service(uow: UnitOfWork, backends: FileBackends, config: GatewayC
     async def reject_unscoped_upload() -> uuid.UUID:
         raise RuntimeError("Unscoped uploads are not supported in this context; specify a workspace.")
 
-    return FileService(uow, FileRepositories.on(uow), backends, config, reject_unscoped_upload)
+    return FileService(
+        uow, FileRepositories.on(uow), backends, config, reject_unscoped_upload, file_removal_listener(uow, config)
+    )
 
 
 def _file_backends(request: Request) -> FileBackends | None:
@@ -934,7 +949,14 @@ def get_file_service(
     backends = _file_backends(request)
     if backends is None:
         raise RuntimeError("Files are served only where this build binds a file store")
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        file_removal_listener(uow, config),
+    )
 
 
 FileServiceDep = Annotated[FileService, Depends(get_file_service)]
@@ -949,7 +971,14 @@ async def get_optional_file_service(
     backends = _file_backends(request)
     if backends is None:
         return None
-    return FileService(uow, FileRepositories.on(uow), backends, config, lambda: default_workspace_id(db))
+    return FileService(
+        uow,
+        FileRepositories.on(uow),
+        backends,
+        config,
+        lambda: default_workspace_id(db),
+        file_removal_listener(uow, config),
+    )
 
 
 OptionalFileServiceDep = Annotated[FileService | None, Depends(get_optional_file_service)]
@@ -989,6 +1018,7 @@ async def get_account_deletion_service(
             guardrails,
             identities.connections,
             vector_database_secrets(uow),
+            kept_database_secrets(uow),
         ),
         created=created_vector_stores(uow),
     )
@@ -1025,6 +1055,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreSearchDep",
     "VectorStoreServiceDep",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
@@ -1062,7 +1093,6 @@ __all__ = [
     "IdentityServiceDep",
     "InferenceServiceDep",
     "InvitationAcceptanceDep",
-    "InvitationClaimSettingsDep",
     "InvitationLinkDep",
     "InvitationMailLimitDep",
     "InvitationsDep",
@@ -1131,9 +1161,11 @@ __all__ = [
     "account_country_port_on",
     "asks_to_keep_trace_content",
     "billing_port_on",
+    "build_audit_service",
     "build_budget_service",
     "build_federation_token_exchange",
     "build_health_check_service",
+    "build_identity_people",
     "build_invitation_cleanup",
     "build_invitation_delivery",
     "build_invitation_link",
@@ -1156,6 +1188,10 @@ __all__ = [
     "get_agent_model_recommender_port",
     "get_api_key_format_port",
     "get_api_key_service",
+    "AuditServiceDep",
+    "AuditedOrganizationId",
+    "get_audit_service",
+    "get_audited_organization_id",
     "get_billing_port",
     "get_budget_service",
     "get_caller_workspace",
@@ -1179,12 +1215,12 @@ __all__ = [
     "get_identity_provider_port",
     "get_identity_service",
     "get_invitation_acceptance",
-    "get_invitation_claim_settings",
     "get_invitation_link",
     "get_invitation_mail_limit",
     "get_invitations",
     "get_log_writer",
     "get_membership_listener",
+    "get_organization_membership_listener",
     "get_membership_organization_service",
     "get_model_provider_port",
     "get_oauth_app_service",
@@ -1217,6 +1253,8 @@ __all__ = [
     "get_usage_row_builder",
     "get_vector_database_opener",
     "build_vector_store_ingestion",
+    "build_file_search",
+    "get_vector_store_search",
     "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",
@@ -1253,6 +1291,7 @@ __all__ = [
     "reset_config",
     "routed_trace_content",
     "set_config",
+    "stream_audit_export",
     "verify_api_key",
     "verify_api_key_or_master_key",
     "verify_api_key_or_master_key_for_upload",

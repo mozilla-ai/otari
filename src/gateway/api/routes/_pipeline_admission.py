@@ -96,6 +96,7 @@ from gateway.core.error_codes import (
     body_fields_of,
     error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.run_to_completion import run_to_completion
 from gateway.core.unit_of_work import UnitOfWork
@@ -214,6 +215,7 @@ from gateway.services.routing import (
     BudgetState,
     CompiledPlan,
     NoEligibleCandidatesError,
+    PlanRanking,
     RoutingSignal,
     compile_catalog_plan,
     compile_policy,
@@ -224,6 +226,8 @@ from gateway.services.routing import (
 )
 from gateway.services.tools import (
     BUILTIN_TOOLS,
+    AdmittedFileSearch,
+    FileSearchAdmission,
     WorkspaceCodeExecutionPolicies,
     declares_code_execution,
     declares_provider_mcp,
@@ -292,6 +296,7 @@ async def refuse_stored_state_on_hosted_credential(
         detail=str(refusal.detail),
         status_code=refusal.status_code,
         error_code=error_code_of(refusal.headers),
+        error_reason=error_reason_of(refusal.headers),
     )
     raise refusal
 
@@ -329,6 +334,8 @@ async def _hold_at_deployment_paid_rate(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=error_code_of(exc.headers),
+            error_reason=error_reason_of(exc.headers),
         )
         kind = (
             ErrorKind.INVALID_REQUEST
@@ -449,8 +456,9 @@ async def _admit_or_refuse(
             detail=detail,
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             error_code=INSUFFICIENT_FUNDS,
+            error_reason=exc.reason,
         )
-        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        headers = exc.refusal_headers()
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from refusal
     except Exception as exc:
         # A funding check reads a database or a service, and nothing above this catches what it
@@ -588,8 +596,9 @@ async def _take_sponsorship_claim(
             detail=detail,
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             error_code=INSUFFICIENT_FUNDS,
+            error_reason=exc.reason,
         )
-        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        headers = exc.refusal_headers()
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
     except _ClaimUnavailableError as exc:
         raise await _funding_unavailable(ctx, served, adapter=adapter) from exc
@@ -679,6 +688,7 @@ async def _record_refusal(
     detail: str,
     status_code: int,
     error_code: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -697,6 +707,7 @@ async def _record_refusal(
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
         error_code=error_code,
+        error_reason=error_reason,
     )
 
 
@@ -724,6 +735,7 @@ async def _provider_not_configured(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=missing.code,
     )
     public = missing.behind_alias(resolved.alias)
     return adapter.error(
@@ -774,7 +786,7 @@ def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
         HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=exc.public_message,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            headers=exc.refusal_headers(),
         )
     )
 
@@ -1012,6 +1024,7 @@ async def _serve_from_hosted_credential(
         detail = exc.refusal_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
         await release_reservation(ctx)
         await log_gateway_rejection(
+            error_code=exc.error_code,
             db=ctx.db,
             log_writer=ctx.log_writer,
             api_key_id=ctx.api_key_id,
@@ -1151,6 +1164,13 @@ async def _bill_vision_side_call(
 
 
 _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, asyncio.CancelledError)
+
+
+def _with_rates(plan: CompiledPlan, prices: RequestPrices) -> CompiledPlan:
+    """Rates move, so the ones a request was routed at are kept on its plan."""
+    ranking = plan.ranking or PlanRanking(first_choice=plan.head.selector, same_model=False)
+    known = prices.known_rates(plan.rated_candidates)
+    return replace(plan, ranking=replace(ranking, rates=known))
 
 
 async def _first_priced_later_candidate(
@@ -1638,6 +1658,7 @@ async def _compile_request_plan(
             request_id=request_id,
             tags=tags,
             safety_identifier=safety_identifier,
+            error_code=exc.error_code,
         )
         headers = error_headers(exc.error_code) if exc.error_code is not None else None
         raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers) from exc
@@ -1711,6 +1732,7 @@ async def _resolve_keyed_user_id(
                 started_at=started_at,
                 request_id=request_id,
                 tags=tags,
+                error_code=error_code_of(exc.headers),
             )
         raise
     return user_id, None
@@ -1860,7 +1882,7 @@ async def resolve_request_context(
         api_key_id = api_key.id if api_key else None
         # Runs before the reservation and pricing gate, and before the end user is resolved, because
         # resolving one may create it.
-        _require_declared_tool_scopes(adapter, api_key, declared)
+        _require_declared_tool_scopes(adapter, api_key, declared, config)
         workspace_id = await resolve_workspace_id(db, api_key)
         # Limited before the end user is resolved because resolving one may create it; the limit
         # bounds how fast a service key adds end users.
@@ -1992,6 +2014,8 @@ async def resolve_request_context(
         )
         if plan.automatic is not None:
             on_request_finished(raw_request, plan.automatic.close)
+    if plan is not None and (plan.ranking is not None or len(plan.attempts) > 1):
+        plan = _with_rates(plan, prices)
     if plan is not None:
         head = plan.head
         gate_instance, gate_impl, gate_model = head.instance, head.provider, head.model
@@ -2033,6 +2057,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=key_refusal.code,
         )
         raise adapter.error(
             key_refusal.status_code,
@@ -2073,6 +2098,7 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=refusal.code,
             )
             kind = ErrorKind.NOT_FOUND if refusal.status_code == status.HTTP_404_NOT_FOUND else ErrorKind.PERMISSION
             raise adapter.error(refusal.status_code, refusal.detail, kind, headers=error_headers(refusal.code))
@@ -2106,6 +2132,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=WRONG_MODEL_TYPE,
         )
         raise adapter.error(
             status.HTTP_400_BAD_REQUEST,
@@ -2122,6 +2149,7 @@ async def resolve_request_context(
     except CountryNotServedError as exc:
         detail = exc.refusal_detail(model)
         await log_gateway_rejection(
+            error_code=exc.error_code,
             db=db,
             log_writer=log_writer,
             api_key_id=api_key_id,
@@ -2146,6 +2174,7 @@ async def resolve_request_context(
             # Only a blocked user is logged: usage_logs.user_id is a foreign key, so an unknown user cannot be.
             if exc.status_code == status.HTTP_403_FORBIDDEN:
                 await log_gateway_rejection(
+                    error_code=error_code_of(exc.headers) or USER_BLOCKED,
                     db=db,
                     log_writer=log_writer,
                     api_key_id=api_key_id,
@@ -2291,6 +2320,8 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=error_code_of(exc.headers),
+                error_reason=error_reason_of(exc.headers),
             )
         raise
     unresolved = unresolved_model_refusal(gate_instance, selector=model)
@@ -2311,6 +2342,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=unresolved.code,
         )
         raise adapter.error(
             unresolved.status_code,
@@ -2350,6 +2382,8 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=error_code_of(exc.headers),
+                error_reason=error_reason_of(exc.headers),
             )
             raise
         except _UNUSABLE_SESSION_ERRORS:
@@ -2391,6 +2425,7 @@ async def resolve_request_context(
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=refusal.detail,
+            error_code=refusal.code,
             status_code=refusal.status_code,
             started_at=started_at,
             request_id=request_id,
@@ -2524,6 +2559,7 @@ async def resolve_request_context(
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             detail = exc.refusal_detail(model)
             await log_gateway_rejection(
+                error_code=exc.error_code,
                 db=db,
                 log_writer=log_writer,
                 api_key_id=api_key_id,
@@ -2659,6 +2695,7 @@ async def _refuse_if_hosted_model_switched_off(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=PROVIDER_NOT_CONFIGURED,
     )
     raise adapter.error(
         status.HTTP_424_FAILED_DEPENDENCY,
@@ -2701,6 +2738,7 @@ async def _refuse_if_model_unknown(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=refusal.code,
     )
     raise adapter.error(
         refusal.status_code,
@@ -2715,7 +2753,7 @@ def _declares_mcp(declared: DeclaredTools) -> bool:
 
 
 def _require_declared_tool_scopes(
-    adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools
+    adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools, config: GatewayConfig
 ) -> None:
     for tool in BUILTIN_TOOLS:
         if not tool.declares(declared.tools):
@@ -2724,6 +2762,9 @@ def _require_declared_tool_scopes(
             raise domain_error(adapter, missing)
     if _declares_mcp(declared) and (missing := _missing_scope(api_key, KeyScope.MCP_EXECUTE, "calling MCP tools")):
         raise domain_error(adapter, missing)
+    for scope in FileSearchAdmission.scopes_declared(declared.tools, config):
+        if missing := _missing_scope(api_key, scope, f"the {AdmittedFileSearch.TOOL_NAME} tool"):
+            raise domain_error(adapter, missing)
 
 
 def _missing_scope(api_key: APIKey | None, scope: KeyScope, what: str) -> KeyScopeMissingError | None:

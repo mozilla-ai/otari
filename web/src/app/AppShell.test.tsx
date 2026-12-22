@@ -2161,7 +2161,7 @@ describe("the team budget at the rail's foot", () => {
     }),
   ]
 
-  it("shows a manager the organization's limit, linking Home", async () => {
+  it("links a manager's team budget to Spend & budgets", async () => {
     mockMatchMedia(false)
     await renderShell(bootstrap(), {
       url: "/keys",
@@ -2169,7 +2169,7 @@ describe("the team budget at the rail's foot", () => {
       ...asRole("owner"),
     })
     const budget = await screen.findByRole("link", { name: /Team budget/ })
-    expect(budget).toHaveAttribute("href", "/")
+    expect(budget).toHaveAttribute("href", "/budgets")
     expect(budget).toHaveTextContent("20%")
   })
 
