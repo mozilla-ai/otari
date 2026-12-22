@@ -1,33 +1,14 @@
 /**
- * Where you were on each rail, so crossing between them does not lose your place.
+ * Where you were, so the Settings row and the "Back to {workspace}" band return
+ * you there rather than resetting you.
  *
- * The design's `Interaction · A ⇄ B` note is explicit about this: pressing
- * "Organization" should open the organization page you were last on, and "Back
- * to {Workspace}" should return you to the workspace page you left, rather than
- * both journeys resetting to a fixed landing. The shell used to send you to
- * `/organization/members` and `/` every time, which treats a rail as a place you
- * arrive at rather than one you were already working in.
- *
- * Three things keep a stored value honest. It is **written only for a registered
- * destination**, and read back through the same check, so a stale entry left by
- * an older build, a hand-edited localStorage, or a route that has since been
- * removed is dropped rather than navigated to. It is **written and read only for
- * a destination this deployment still shows**, which is a separate question: a
- * gated-off route is still registered and still reachable by URL, so without
- * that check the resume link lands on the shell's "not available here" panel,
- * and the visit that saw the panel is recorded as somewhere worth returning to.
- * That second check is `isPathVisible` rather than a rule of its own, so the
- * answer here is by construction the one the shell will give when the link is
- * followed. And because the first check resolves against the registry, what
- * comes back is a `NavPath`: the caller gets something a `Link` will accept, not
- * a string it has to cast.
+ * A stored value is written and read back only for a registered destination the
+ * caller can still open: a gated-off route stays registered and reachable by
+ * URL, and resuming onto it would land on the "not available here" panel.
  *
  * It lives here rather than in `shared/helpers` (where `otari-ai` keeps its
  * counterpart) because deciding which rail a path belongs to is
- * `navContextForPath`'s job, and `src/shared` may not import `src/app`. Over
- * there the same decision is a pair of path-prefix regexes, which this
- * dashboard's URLs do not support: `/workspaces` and `/settings` are
- * organization destinations that look like anything else.
+ * `navContextForPath`'s job, and `src/shared` may not import `src/app`.
  */
 
 import {
@@ -44,15 +25,24 @@ const STORAGE_KEYS: Record<NavContext, string> = {
   deployment: "otari.dashboard.lastDeploymentLocation",
 }
 
-/**
- * Which rail to return to when leaving the deployment one.
- *
- * A context rather than a location, which is why it is not in the record above:
- * the deployment rail is reached from a control that renders on both of the
- * other rails, so "back" has no static answer and the shell holds nothing else
- * that remembers which one you were on.
- */
-const RAIL_CONTEXT_KEY = "otari.dashboard.lastRailContext"
+/** The last settings page, whichever group of the settings rail holds it. */
+const SETTINGS_KEY = "otari.dashboard.lastSettingsLocation"
+
+const WORKSPACE_PAGE = /^\/workspaces\/([^/?]+)\?tab=(general|providers)$/
+
+/** A workspace's page as the settings rail links it. */
+export interface WorkspaceTarget {
+  workspaceId: string
+  tab: "general" | "providers"
+}
+
+export type SettingsTarget =
+  | { to: NavPath }
+  | {
+      to: "/workspaces/$workspaceId"
+      params: { workspaceId: string }
+      search: { tab: WorkspaceTarget["tab"] }
+    }
 
 /**
  * A place to return to.
@@ -88,38 +78,84 @@ function destinationAt(pathname: string): NavPath | undefined {
   ]).find((to) => to === pathname)
 }
 
+function store(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // Storage can be disabled. Losing the memory costs a landing page only.
+  }
+}
+
+function read(key: string): string | undefined {
+  try {
+    return window.localStorage.getItem(key) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * Record the current location under the rail it belongs to.
- *
- * Called on every navigation, and a no-op for anything that is not a registered
- * destination, so the guide and the 404 splat never become somewhere to return
- * to. Also a no-op for a destination this deployment gates off, which a URL can
- * still reach and which answers with the "not available here" panel: the page
- * someone was just told they cannot have is not the page to send them back to.
- * Both rails are recorded the same way, which is what makes the memory right
- * however you left: a link on a page and a bookmark update it as surely as the
- * control that crosses the rail does.
+ * Record the current location. A no-op for anything that is not a destination
+ * the caller can open. `workspacePage` is the selected workspace's own page
+ * when that is what is on screen; another workspace's page is not recorded.
  */
 export function rememberLocation(
   pathname: string,
   isVisible: (item: NavItem) => boolean,
+  workspacePage?: WorkspaceTarget,
 ): void {
+  if (workspacePage) {
+    const { workspaceId, tab } = workspacePage
+    store(SETTINGS_KEY, `/workspaces/${workspaceId}?tab=${tab}`)
+    return
+  }
+  if (pathname === "/account") {
+    store(SETTINGS_KEY, pathname)
+    return
+  }
   const to = destinationAt(pathname)
   if (!to || !isPathVisible(to, isVisible)) return
   const context = navContextForPath(pathname)
-  try {
-    window.localStorage.setItem(STORAGE_KEYS[context], to)
-    // Which rail to come back to, which is any rail but the deployment's own.
-    // Written unconditionally this would be a state that destroys its own
-    // input: landing on a deployment page would record "deployment" as the
-    // place to return to, and the back link reads this to decide where that is.
-    if (context !== "deployment") {
-      window.localStorage.setItem(RAIL_CONTEXT_KEY, context)
-    }
-  } catch {
-    // Storage can throw when it is disabled (blocked cookies, private mode).
-    // Losing the memory costs a landing page, so it is not worth an error path.
+  store(STORAGE_KEYS[context], to)
+  if (context !== "workspace") store(SETTINGS_KEY, to)
+}
+
+function workspaceTarget({
+  workspaceId,
+  tab,
+}: WorkspaceTarget): SettingsTarget {
+  return {
+    to: "/workspaces/$workspaceId",
+    params: { workspaceId },
+    search: { tab },
   }
+}
+
+/**
+ * The settings page on screen, if it is one. The Settings row reads this ahead
+ * of storage, which is written only after the render that would read it.
+ */
+export function currentSettingsLocation(
+  pathname: string,
+  isVisible: (item: NavItem) => boolean,
+  workspacePage?: WorkspaceTarget,
+): SettingsTarget | undefined {
+  if (workspacePage) return workspaceTarget(workspacePage)
+  if (pathname === "/account") return { to: pathname }
+  const to = destinationAt(pathname)
+  if (!to || navContextForPath(to) === "workspace") return undefined
+  return isPathVisible(to, isVisible) ? { to } : undefined
+}
+
+/** `raw` as a destination on `context`'s rail that the caller can still open. */
+function openDestination(
+  raw: string | undefined,
+  context: NavContext,
+  isVisible: (item: NavItem) => boolean,
+): NavPath | undefined {
+  const known = raw ? destinationAt(raw) : undefined
+  if (!known || navContextForPath(known) !== context) return undefined
+  return isPathVisible(known, isVisible) ? known : undefined
 }
 
 /** Where you last were on this rail, if it is still somewhere you can go. */
@@ -127,49 +163,40 @@ export function lastLocation(
   context: NavContext,
   isVisible: (item: NavItem) => boolean,
 ): RememberedLocation | undefined {
-  let raw: string | null = null
-  try {
-    raw = window.localStorage.getItem(STORAGE_KEYS[context])
-  } catch {
-    return undefined
-  }
-  if (!raw) return undefined
-  // Re-validated on the way out, not just on the way in: a destination that has
-  // been removed, moved to the other rail, or gated off since it was stored
-  // would otherwise send someone to the shell's "not available here" panel, or
-  // to the wrong rail. The gate is the half a write-time check cannot cover on
-  // its own, because a gateway restarted against a config that reports fewer
-  // surfaces changes the answer under an entry already written.
-  const known = destinationAt(raw)
-  if (!known || navContextForPath(known) !== context) return undefined
-  if (!isPathVisible(known, isVisible)) return undefined
-  return { to: known }
+  const to = openDestination(read(STORAGE_KEYS[context]), context, isVisible)
+  return to ? { to } : undefined
 }
 
 /**
- * The rail to return to from the deployment one.
- *
- * Validated rather than trusted in both directions. The stored string is
- * checked against the union, because a key left by an older build or edited by
- * hand would otherwise arrive as a `NavContext` the compiler believes; and the
- * remembered context is only offered when it still has somewhere reachable in
- * it, which is asked of `lastLocation` rather than reimplemented here so the two
- * answers cannot disagree.
- *
- * Falls back to the workspace rail, which covers both a browser that has never
- * recorded one (a bookmark straight to a deployment page) and a context that has
- * since been gated off. A back link into a rail someone can no longer use is a
- * worse failure than one that goes somewhere merely unexpected.
+ * Where the Settings row goes: the last settings page, else Account.
+ * `workspaceId` is the selected workspace's id when the caller may manage it,
+ * so a remembered page of any other workspace falls back to Account.
  */
-export function lastRailContext(
+export function lastSettingsLocation(
   isVisible: (item: NavItem) => boolean,
-): Exclude<NavContext, "deployment"> {
-  let raw: string | null = null
-  try {
-    raw = window.localStorage.getItem(RAIL_CONTEXT_KEY)
-  } catch {
-    return "workspace"
+  workspaceId: string | undefined,
+): SettingsTarget {
+  const account: SettingsTarget = { to: "/account" }
+  const raw = read(SETTINGS_KEY)
+  // A browser from before this key existed still holds the per-rail ones.
+  if (raw === undefined) {
+    return (
+      lastLocation("organization", isVisible) ??
+      lastLocation("deployment", isVisible) ??
+      account
+    )
   }
-  if (raw !== "workspace" && raw !== "organization") return "workspace"
-  return lastLocation(raw, isVisible) ? raw : "workspace"
+  if (raw === account.to) return account
+  const workspacePage = WORKSPACE_PAGE.exec(raw)
+  if (workspacePage) {
+    if (workspaceId === undefined || workspacePage[1] !== workspaceId) {
+      return account
+    }
+    const tab = workspacePage[2] as WorkspaceTarget["tab"]
+    return workspaceTarget({ workspaceId, tab })
+  }
+  const to =
+    openDestination(raw, "organization", isVisible) ??
+    openDestination(raw, "deployment", isVisible)
+  return to ? { to } : account
 }

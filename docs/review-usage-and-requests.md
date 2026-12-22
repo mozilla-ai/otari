@@ -25,7 +25,8 @@ picked beside the window when there is more than one:
   shows or on all of them.
 
 Owners and admins can [set or change a spending limit](set-a-budget-and-ceiling.md)
-under **Organization settings** > **Spend & budgets**. If the organization has
+from the account menu, then **Settings**, then **Organization** → **Spend &
+budgets**. If the organization has
 a USD limit across all providers, expand the sidebar and select **Team budget**
 to open the same page. Provider-specific limits alone don't show this shortcut.
 

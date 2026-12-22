@@ -151,7 +151,7 @@ export function useRemoveCountryDatabase() {
 }
 
 /**
- * The deployment's outgoing-mail configuration, for the Settings page.
+ * The deployment's outgoing-mail configuration, for the Gateway settings page.
  *
  * Reports why mail is or is not available, which is worth a request only on the
  * page that shows it.

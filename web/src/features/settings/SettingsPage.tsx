@@ -708,7 +708,7 @@ export function SettingsPage() {
 
   return (
     <div className="flex flex-col">
-      <PageIntro title="Settings" />
+      <PageIntro title="Gateway" />
 
       <ErrorBanner error={settings.error ?? updateSettings.error} />
 

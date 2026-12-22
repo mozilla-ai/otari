@@ -32,7 +32,7 @@ interface AccessSection {
 const ACCESS_SECTIONS: readonly AccessSection[] = [
   {
     id: "providers",
-    title: "Providers",
+    title: "Model & provider access",
     description: "Which providers and models this workspace can call.",
     render: ({ workspace, canManage, canManageOrganization }) => (
       <InferenceAccessSection

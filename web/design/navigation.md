@@ -128,12 +128,27 @@ named by a tooltip. Its foot carries the team budget for an organization owner
 or admin once a limit exists: spent, of how much, and a meter.
 
 The rail ends in the account band and holds no other footer row. The account
-menu above it carries **Account settings** (a person) and, for anyone who manages
-the organization, **Organization settings** (a gear) directly under it. On the
-desk the second goes to the last organization page visited and swaps the rail; in
-the phone drawer it opens the organization rail as a level inside the drawer, and
-Back returns focus to the account control. Both rows stay reachable with the rail
-collapsed, because the control that opens the menu does.
+menu above it carries one **Settings** row (a gear) for everyone. It goes to the
+last settings page visited, Account the first time, and swaps to the settings
+rail. In the phone drawer, from the workspace rail, it opens that rail as a level
+inside the drawer, and Back returns focus to the account control. The row stays
+reachable with the rail collapsed, because the control that opens the menu does.
+
+## The settings rail
+
+One rail for every settings page, `/account` included, under the "Back to
+{workspace}" band. Its groups, in order, each drawn only when the caller has a
+row in it:
+
+- **Account**: Account settings.
+- **Workspace**, with the selected workspace's name at the right of the heading:
+  General, and Model & provider access. For its owner or admin, or the
+  organization's. These replace the tabs on that workspace's page; any other
+  workspace, opened from the Workspaces list, keeps its tabs and lights
+  Workspaces.
+- **Organization**: the organization registry's sections under one heading.
+- **Deployment**: the deployment registry, shut until its heading is opened and
+  open on one of its own pages. Collapsed, the heading is an icon.
 
 ## Section headings in the rail
 

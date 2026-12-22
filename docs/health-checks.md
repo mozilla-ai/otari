@@ -19,7 +19,7 @@ for their price, switched-off models and switched-off providers are skipped.
 
 ## The Health page
 
-Open **Deployment → Health** in the dashboard. It shows:
+Open the account menu and choose **Settings**, then **Deployment** → **Health**. It shows:
 
 - One row per provider: OK, some failing, or down, how many of its models
   answered, the most common error, and a bar per run over the last 24 hours.

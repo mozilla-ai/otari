@@ -9,7 +9,7 @@ provider keys and for otari.ai's hosted tools. Requests that use your own
 provider keys are billed by that provider instead.
 
 Only owners and admins see billing: open the account menu in the bottom-left corner, choose
-**Organization settings** and select **Billing**.
+**Settings**, then **Organization** → **Billing**.
 
 ## The balance
 
