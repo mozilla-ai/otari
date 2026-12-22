@@ -13,8 +13,8 @@ current provider list and [Models](https://docs.otari.ai/reference/gateway/model
 
 ## Add the key
 
-Add OpenAI as a hosted provider, on **Hosted providers** in the dashboard's
-deployment view or through the API:
+Add OpenAI as a hosted provider, on **Hosted providers** under **Deployment** in the
+dashboard's **Settings** or through the API:
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/hosted-providers \

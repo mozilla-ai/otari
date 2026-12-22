@@ -1,8 +1,9 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/75f8f1f5d9819955de637c07fd61e852927cd438/config.example.yml);
-the running dashboard's Settings page shows the effective non-secret scalar
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/81dff0b56c8464003764ddafd73b2a97e6abbb8f/config.example.yml);
+the running dashboard's Gateway page (account menu, then **Settings**, then
+**Deployment** → **Gateway**) shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
 ## Config file
@@ -157,7 +158,7 @@ the corresponding startup value after the database is available.
 | `provider_max_retries` | How many times a provider SDK retries a failed call before Otari sees the failure. Unset keeps each SDK's default. See [Provider retries](#provider-retries). |
 | `provider_supported_countries` | The countries each provider type serves, such as `openai: [US, DE]`. A request from another country skips that provider. Empty, the default, turns it off. See [Supported countries](#supported-countries). |
 | `client_country_header` | A header a trusted proxy sets to the client's country code, such as `CF-IPCountry`. See [Supported countries](#supported-countries). |
-| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. See [Supported countries](#supported-countries). |
+| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Gateway page is not read. See [Supported countries](#supported-countries). |
 | `closed_model_providers` | Providers whose models are closed, so a plan for open-weight models does not cover them, except a model in `closed_model_open_families`. A model on any other provider is open-weight unless its name is in `closed_model_families`. Defaults to Anthropic, Gemini, Vertex AI, xAI and OpenAI, with their Azure and Vertex variants. |
 | `closed_model_families` | Model name prefixes that are closed on any provider, matched after the last `/` and any vendor prefix (OpenRouter's `anthropic/claude-sonnet-4` and Bedrock's `us.anthropic.claude-sonnet-4` are both `claude`). A prefix matches a whole word unless it ends in `-`: `o3` matches `o3-mini` but not `o3x`, and `gpt-` matches any name it starts. Defaults to `claude`, `gemini`, `grok`, `gpt-`, `chatgpt` and `o1` to `o9`. |
 | `closed_model_open_families` | Model name prefixes that are open-weight even on a closed provider or in a closed family, matched the same way. Defaults to `gpt-oss` and `gemma`. |
@@ -331,8 +332,8 @@ before enforcing it. `mode: enforce` is the default.
   matches what an enforced rule would keep. A request something else refuses
   is not reported.
 
-Rules can also be managed from the dashboard (**Settings**, **Rate limit
-rules**) or through `/api/v1/rate-limits`:
+Rules can also be managed from the dashboard (**Rate limit rules** on
+the **Gateway** page, under **Deployment** in **Settings**) or through `/api/v1/rate-limits`:
 
 - A change applies at once on the replica that served it and within 30 seconds
   on the others; a changed rule keeps what it already counted.
@@ -523,7 +524,7 @@ deployment mint and print one anyway.
 whose `user` field names someone other than an ordinary key's user (service
 keys and the master key name users by design); a key's own value
 overrides it, as [Mismatched `user` fields](https://docs.otari.ai/guides/control/api-keys#mismatched-user-fields)
-describes. It is a runtime setting, changed on the Settings page or with
+describes. It is a runtime setting, changed on the Gateway page or with
 `PATCH /api/v1/settings`.
 
 ### Search tools on a key's model list
@@ -963,7 +964,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/75f8f1f5d9819955de637c07fd61e852927cd438/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/81dff0b56c8464003764ddafd73b2a97e6abbb8f/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -1038,7 +1039,7 @@ is read first and the file only when the header is absent.
   a service that uses it to credit DB-IP, for example with a link to
   `https://db-ip.com` where the service names its data sources. A file reaches
   Otari in one of two ways:
-  - Upload it in the **Country file** card on the dashboard's Settings page, or
+  - Upload it in the **Country file** card on the dashboard's Gateway page, or
     with `PUT /api/v1/settings/country-database` (a country database, up to
     32 MiB). Otari stores it in the database; the uploading replica reads it at
     once and the others within 30 seconds. A rejected file, or one a replica
@@ -1155,7 +1156,7 @@ prices stays unpriced rather than guessing, so set a price for it or name the
 provider.
 
 Default pricing is off by default because provider catalogs and reseller rates
-change. Turning it on, from Settings or the dashboard's **Enable default
+change. Turning it on, from the Gateway page or the dashboard's **Enable default
 pricing**, or in YAML or the environment followed by a restart, switches on the
 hosted providers' models that were offered switched off for want of a price and
 that it prices ([Hosted providers](hosted-providers.md)).
@@ -1940,7 +1941,7 @@ anybody.
 No transport writes a message to the log, because a verification or invitation
 link is a bearer credential and a log is read by people the message was never
 addressed to. Use the development mail sink above instead. Test delivery from
-Settings or `POST /api/v1/settings/mail/test`.
+the Gateway page or `POST /api/v1/settings/mail/test`.
 
 Every outcome that depends on somebody receiving a message is decided by one
 question: whether a link reaches a mailbox. Where it does not, an invitation
@@ -2132,7 +2133,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/75f8f1f5d9819955de637c07fd61e852927cd438/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/81dff0b56c8464003764ddafd73b2a97e6abbb8f/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
@@ -2165,7 +2166,7 @@ ID, never its email.
 
 To turn Contact on, set `feedback_enabled: true` in YAML or
 `OTARI_FEEDBACK_ENABLED=true`, then restart. Off, the endpoint is not mounted
-and the Contact entry is hidden. This setting is visible in Settings but cannot
+and the Contact entry is hidden. This setting is visible on the Gateway page but cannot
 be changed there at runtime.
 
 Each signed-in person (and the master key) can send five messages every ten

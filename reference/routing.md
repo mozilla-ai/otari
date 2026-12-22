@@ -373,8 +373,8 @@ decision call billed to the machine's key. See
 
 ### Subagent routers
 
-Which decision model answers is set on the **Subagent router** page of the
-deployment view (`/api/v1/routing/recommenders`, operator-only), and nowhere
+Which decision model answers is set on the **Subagent router** page, under
+**Deployment** in **Settings** (`/api/v1/routing/recommenders`, operator-only), and nowhere
 else: `config.yml` has no setting for it. A router is a
 decision provider (TypeSafe, OpenRouter or a llama.cpp server), a model, an
 optional API base, a key stored encrypted under `OTARI_SECRET_KEY`, and the
@@ -571,8 +571,8 @@ The Routing page manages stored policies.
   order shown.
 - **Spill over at rate limits**
   ([priority routing](#spill-over-when-a-model-is-full-priority-routing)): order
-  the models with the arrows, and add the limit under Settings, Rate limit
-  rules, counted for "Each model". On an existing policy, pick "Spill over" in
+  the models with the arrows, and add the limit on the Gateway page, under Rate
+  limit rules, counted for "Each model". On an existing policy, pick "Spill over" in
   its Main selection section.
 - **Combining kinds**: open the policy from the list once it exists. Its page
   has a section each for the main selection, the fallback chain, a budget

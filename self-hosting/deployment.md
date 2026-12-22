@@ -404,7 +404,8 @@ country file, such as GeoLite2 Country or DB-IP Lite Country. Otari ships the
 reader but not the file.
 
 The simplest way to provide it: upload the file in the **Country file** card on
-the dashboard's **Settings** page. Otari stores it in the database, so every
+the dashboard's **Gateway** page (account menu,
+then **Settings**, then **Deployment** → **Gateway**). Otari stores it in the database, so every
 replica reads it. Upload each new release to keep it current (DB-IP Lite
 monthly, GeoLite2 twice a week).
 
