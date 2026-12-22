@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import uuid
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
@@ -61,8 +61,12 @@ class OwnedDatabaseTransport(OwnedEndpointTransport):
     allowed_methods = frozenset({"GET", "POST", "PUT", "DELETE"})
 
 
+type _Clients = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]
+
 # One client per event loop: an httpx client's connections belong to the loop that opened them.
-_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+_clients: _Clients = weakref.WeakKeyDictionary()
+# Apart from the tenants': the deployment's own database may be on a private address.
+_operator_clients: _Clients = weakref.WeakKeyDictionary()
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -71,21 +75,34 @@ def _new_client() -> httpx.AsyncClient:
     )
 
 
-def owned_database_client() -> httpx.AsyncClient:
+def _new_operator_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(follow_redirects=False, timeout=TIMEOUT_SECONDS, cookies=NoCookieJar())
+
+
+def _shared(clients: _Clients, new_client: Callable[[], httpx.AsyncClient]) -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return _new_client()
-    client = _clients.get(loop)
+        return new_client()
+    client = clients.get(loop)
     if client is None or client.is_closed:
-        client = _new_client()
-        _clients[loop] = client
+        client = new_client()
+        clients[loop] = client
     return client
 
 
+def owned_database_client() -> httpx.AsyncClient:
+    return _shared(_clients, _new_client)
+
+
+def operator_database_client() -> httpx.AsyncClient:
+    return _shared(_operator_clients, _new_operator_client)
+
+
 async def close_database_clients() -> None:
-    clients = list(_clients.values())
+    clients = [*_clients.values(), *_operator_clients.values()]
     _clients.clear()
+    _operator_clients.clear()
     for client in clients:
         if not client.is_closed:
             await client.aclose()
@@ -220,12 +237,12 @@ class VectorDatabaseOpener(Protocol):
 
 class AnyVectorDatabases:
     def open(self, database: ResolvedDatabase) -> AnyVector:
-        """Closing it leaves the shared pinned client open: any-vector never closes a given one."""
+        """Closing it leaves the shared client open: any-vector never closes a given one."""
         return AnyVector.create(
             database.provider,
             api_base=database.api_base,
             api_key=database.api_key,
-            client=owned_database_client() if database.tenant_chosen else None,
+            client=owned_database_client() if database.tenant_chosen else operator_database_client(),
             capabilities=database.capabilities,
             timeout=TIMEOUT_SECONDS,
         )

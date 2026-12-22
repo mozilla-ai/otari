@@ -1,11 +1,13 @@
 """The vector-stores domain's pure pieces: request shapes, failure wording, address and setting checks."""
 
+import dataclasses
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
 from any_vector import (
+    AnyVector,
     AuthenticationError,
     DimensionMismatchError,
     DistanceMismatchError,
@@ -30,6 +32,8 @@ from gateway.schemas.vector_stores import (
 )
 from gateway.services.vector_stores import ResolvedDatabase
 from gateway.services.vector_stores._database import (
+    AnyVectorDatabases,
+    OwnedDatabaseTransport,
     close_database_clients,
     failure_reason,
     failure_tag,
@@ -37,6 +41,7 @@ from gateway.services.vector_stores._database import (
     owned_database_client,
 )
 from gateway.services.vector_stores._service import _last4, check_public_address
+from gateway.services.web_retrieval_network import NoCookieJar
 
 _DEFAULT = {"type": "static", "static": {"max_chunk_size_tokens": 400, "chunk_overlap_tokens": 60}}
 
@@ -188,6 +193,32 @@ async def test_shutdown_closes_the_pinned_client_and_the_next_start_builds_anoth
     second = owned_database_client()
     assert second is not first and not second.is_closed
     await close_database_clients()
+
+
+@pytest.mark.asyncio
+async def test_calls_to_the_deployments_database_share_one_client_and_never_the_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new client per call is a new connection per call. The two never mix: a tenant's address is dialed only
+    through the pinned one, which refuses the private address a deployment's database may have."""
+    given: list[Any] = []
+
+    def create(_provider: str, **kwargs: Any) -> None:
+        given.append(kwargs["client"])
+
+    monkeypatch.setattr(AnyVector, "create", create)
+    deployment = ResolvedDatabase(provider="qdrant", api_base="http://10.0.0.5:6333", api_key=None, tenant_chosen=False)
+    for database in (deployment, deployment, dataclasses.replace(deployment, tenant_chosen=True)):
+        AnyVectorDatabases().open(database)
+    first, second, tenant = given
+    try:
+        assert first is second and first is not tenant
+        assert not isinstance(first._transport, OwnedDatabaseTransport)
+        assert isinstance(tenant._transport, OwnedDatabaseTransport)
+        assert not first.follow_redirects and isinstance(first.cookies.jar, NoCookieJar)
+    finally:
+        await close_database_clients()
+    assert first.is_closed and tenant.is_closed
 
 
 _NUL_FIELDS = [
