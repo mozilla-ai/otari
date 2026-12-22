@@ -29,6 +29,7 @@ export interface FailureFacts {
 export type FailureKind =
   | "out_of_funds"
   | "plan_used_up"
+  | "plan_unpaid"
   | "payment_required"
   | "pricing_required"
   | "forbidden"
@@ -251,6 +252,20 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
         tone: "danger",
         origin: "Refused by Otari, not the provider",
         copy: "Your plan's usage for this period is used up, and pay as you go is off. Turn on pay as you go in Billing, or wait for the plan to renew.",
+        charge: NOT_CHARGED,
+        action: { label: "Open Billing", to: "billing" },
+      }
+    }
+    if (facts.errorReason === "plan_unpaid") {
+      return {
+        ...base,
+        kind: "plan_unpaid",
+        isOtariRefusal: true,
+        title: "Plan unpaid",
+        short: "Plan unpaid",
+        tone: "danger",
+        origin: "Refused by Otari, not the provider",
+        copy: "Your plan's renewal is unpaid, and pay as you go is off. Update your card or turn on pay as you go in Billing.",
         charge: NOT_CHARGED,
         action: { label: "Open Billing", to: "billing" },
       }

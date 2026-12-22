@@ -19,6 +19,7 @@ const SHOWN = 3
 const RANK: Partial<Record<FailureKind, number>> = {
   out_of_funds: 0,
   plan_used_up: 0,
+  plan_unpaid: 0,
   payment_required: 0,
   pricing_required: 0,
   forbidden: 1,
