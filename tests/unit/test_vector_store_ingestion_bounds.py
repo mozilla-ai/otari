@@ -147,6 +147,38 @@ async def test_a_cleanup_that_never_returns_holds_up_no_file(hangs: str) -> None
 
 
 @pytest.mark.asyncio
+async def test_two_removals_run_at_once_on_one_worker_that_knows_what_both_work_on() -> None:
+    removing: list[object] = []
+    both = asyncio.Event()
+
+    class Loop(_NothingToCleanUp):
+        async def run_once(self) -> bool:
+            return False
+
+        async def remove_once(self) -> bool:
+            removing.append(self)
+            if len(removing) == 2:
+                both.set()
+            await asyncio.Event().wait()
+            return True
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    try:
+        await asyncio.wait_for(both.wait(), timeout=10)
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=10)
+
+    assert len(removing) == 2
+    assert removing[0] is removing[1]
+
+
+@pytest.mark.asyncio
 async def test_kept_chunks_are_looked_for_seldom_and_a_backlog_is_cleared_at_once() -> None:
     looks = {"ingestion": 0, "kept": 0}
     polled = asyncio.Event()

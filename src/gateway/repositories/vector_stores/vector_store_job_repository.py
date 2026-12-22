@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Never
@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
+from gateway.models.vector_stores import VectorStore, VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone
 
@@ -267,13 +267,23 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def next_kept_due(self, now: datetime) -> tuple[uuid.UUID, str, str | None] | None:
+    async def next_kept_due(
+        self, now: datetime, *, passing_over: Collection[uuid.UUID | None] = ()
+    ) -> tuple[uuid.UUID, str, str | None] | None:
+        """None in ``passing_over`` stands for the deployment's database, any other for a connection's."""
+        elsewhere = [
+            VectorStoreJob.vector_store_id.not_in(
+                select(VectorStore.id).where(VectorStore.connection_id.is_not_distinct_from(connection_id))
+            )
+            for connection_id in passing_over
+        ]
         result = await self.db.execute(
             select(VectorStoreJob.id, VectorStoreJob.vector_store_id, VectorStoreJob.file_id)
             .where(
                 VectorStoreJob.status == VectorStoreJobStatus.FAILED,
                 VectorStoreJob.kept_until.is_not(None),
                 VectorStoreJob.kept_until <= now,
+                *elsewhere,
             )
             .order_by(VectorStoreJob.kept_until, VectorStoreJob.id)
             .limit(1)

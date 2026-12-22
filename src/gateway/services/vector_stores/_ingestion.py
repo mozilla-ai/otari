@@ -153,6 +153,9 @@ def _start_extraction(
 
 
 _KEPT_SWEEP_WAIT = 60.0
+# How long the sweep leaves a database alone after a failure there, so its other files do not each
+# wait out the same timeout before another database's.
+_KEPT_SKIP = timedelta(minutes=10)
 # Two, so one database that never answers leaves a loop for the others' removals.
 _REMOVAL_LOOPS = 2
 
@@ -559,6 +562,8 @@ class VectorStoreIngestion:
         self._limits = IngestionLimits.of(config)
         self._worker = worker
         self._clock = clock
+        # The deployment's database is under None.
+        self._kept_skipped: dict[uuid.UUID | None, datetime] = {}
         self._removals = VectorStoreRemovals(units=units, databases=databases, config=config, clock=clock)
 
     @staticmethod
@@ -1372,9 +1377,10 @@ class VectorStoreIngestion:
         lock by a resume, so the two cannot both proceed.
         """
         now = self._clock()
+        self._kept_skipped = {database: until for database, until in self._kept_skipped.items() if until > now}
         async with self._tx() as repos:
             # In a transaction of its own: on SQLite a lock taken after a read in the same one can be refused.
-            due = await repos.jobs.next_kept_due(now)
+            due = await repos.jobs.next_kept_due(now, passing_over=self._kept_skipped)
         if due is None:
             return False
         job_id, store_id, file_id = due
@@ -1396,6 +1402,7 @@ class VectorStoreIngestion:
             if store is None or row is None:
                 await repos.jobs.change(job, {"kept_until": None, "checkpoint": None})
                 return True
+            connection_id = store.connection_id
             not_resumable = {**(job.checkpoint or {}), "resumable": False}
             await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": not_resumable})
             await repos.files.change(
@@ -1434,6 +1441,7 @@ class VectorStoreIngestion:
                     generation=claim.generation,
                 )
         if target is None or not await self._delete_chunks(claim, target, generations, ids):
+            self._kept_skipped[connection_id] = self._clock() + _KEPT_SKIP
             logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
             return True
         async with self._tx() as repos:

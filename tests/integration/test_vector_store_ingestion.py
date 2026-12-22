@@ -1757,6 +1757,47 @@ def test_a_large_batch_is_written_in_portions(
     assert fake_db.state.upserts == -(-len(points) // 2)
 
 
+@pytest.mark.parametrize("ending", ["failed", "landed_late"])
+def test_a_batch_only_partly_written_in_portions_is_written_whole_by_the_next_attempt(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    monkeypatch.setattr(_ingestion, "_WRITE_VALUES", _DIMENSION)
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=2)
+    tries = len(_ingestion._WRITE_RETRY_WAITS) + 1
+
+    # The first batch is upserts 1 and 2, the second 3 and 4: the second's first portion lands, its other does not.
+    def fail_the_fourth() -> None:
+        if fake_db.state.upserts == 4:
+            setattr(fake_db.state, "failing_upserts" if ending == "failed" else "held_upserts", tries)
+
+    first = _published(test_db, file_id)[1].generation
+    fake_db.state.before_upsert = fail_the_fourth
+    assert _run(client, worker) is True
+    fake_db.state.before_upsert = None
+    handed_on = _published(test_db, file_id)[1]
+    assert (handed_on.status, handed_on.generation) == ("queued", first)
+    assert handed_on.checkpoint is not None and handed_on.checkpoint["next_ordinal"] == 2
+    assert len(_points(fake_db, ready)) == 3
+
+    clock.now += timedelta(minutes=1)
+    assert _run(client, worker) is True
+    published = _points(fake_db, ready)
+    fake_db.state.land_held()
+
+    assert _points(fake_db, ready) == published
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(published) + 2
+
+
 def test_an_idle_worker_takes_no_lock_to_find_nothing(
     client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2883,6 +2924,41 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     # Nothing is left to resume from.
     again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
     assert again.status_code == 409
+
+
+def test_a_database_that_fails_the_kept_chunk_cleanup_is_left_alone_for_a_while(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    _, _, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    _, worker, _ = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock
+    )
+
+    def remaining() -> int:
+        return len(_points(fake_db, ready)) + len(_points(fake_db, other))
+
+    clock.now += timedelta(days=8)
+    fake_db.state.unreachable = True
+    assert _sweep(client, worker) is True
+    # Its other file is due, and is not tried while the database is left alone.
+    fake_db.state.unreachable = False
+    assert _sweep(client, worker) is False
+    assert remaining() == 2
+    clock.now += _ingestion._KEPT_SKIP
+    assert _sweep(client, worker) is True
+    assert remaining() == 1
+    assert _sweep(client, worker) is False
 
 
 def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
