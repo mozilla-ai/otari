@@ -188,7 +188,10 @@ export function ProviderFilterDialog({
       inherited,
       kind,
       option.name,
-      ...(option.providerType ? [option.providerType] : []),
+      // Only a key also answers to its provider type.
+      ...(option.providerType && option.sources.every((by) => by === "own_key")
+        ? [option.providerType]
+        : []),
     )
   const turnedOff =
     kind === "providers" && side === "allowed"
@@ -397,9 +400,7 @@ export function ProviderFilterDialog({
                               onChange={(isOn) => toggle(option.name, isOn)}
                               className="min-w-0"
                             >
-                              <span
-                                className={`min-w-0 break-words${isBlockedAbove ? " text-subtle" : ""}`}
-                              >
+                              <span className="min-w-0 break-words">
                                 {option.label}
                               </span>
                             </Checkbox>

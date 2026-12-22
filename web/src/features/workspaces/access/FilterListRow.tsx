@@ -39,7 +39,7 @@ function InheritedNames({
         {shown.map((name) => (
           <li
             key={foldName(name)}
-            className="min-w-0 max-w-full break-words border border-border px-2 py-1 text-mono-caption text-muted"
+            className="min-w-0 max-w-full break-words border border-border-strong px-2 py-1 text-mono-caption text-muted"
           >
             {labelOf(name)}
           </li>

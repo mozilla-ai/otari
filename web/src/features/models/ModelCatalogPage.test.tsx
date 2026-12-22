@@ -1376,6 +1376,35 @@ describe("ModelCatalogPage", () => {
       ).toHaveAttribute("href", `/workspaces/${workspaceId}?tab=providers`)
     })
 
+    it("says nothing where a workspace's lists hide no model", async () => {
+      const fetchMock = mockApi({
+        context: organizationContext({
+          role: "member",
+          workspace_memberships: [
+            { workspace_id: workspaceId, name: "Platform", role: "member" },
+          ],
+        }),
+        workspaceFilters: { blocked_providers: ["nebius"] },
+        list: () => ({ ...CATALOG, hidden_by_provider_filters: 0 }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([input]) =>
+            String(input).includes(
+              `/workspaces/${workspaceId}/provider-filters`,
+            ),
+          ),
+        ).toBe(true),
+      )
+      expect(screen.queryByText(/provider filters hide/)).toBeNull()
+    })
+
     it("keeps a member's Models page free of the admin read and still names the hidden count", async () => {
       const memberContext = organizationContext({
         role: "member",

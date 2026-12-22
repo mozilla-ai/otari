@@ -869,7 +869,8 @@ export function ModelCatalogView({
       </header>
 
       <ErrorBanner error={catalog.error} />
-      {workspaceId !== undefined && isFiltered ? (
+      {workspaceId !== undefined &&
+      (hasFilters(providerFilters) || hiddenCount > 0) ? (
         <InfoBanner>
           {hasFilters(providerFilters)
             ? `${filtersSummary(

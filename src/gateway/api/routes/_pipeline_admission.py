@@ -1607,17 +1607,43 @@ async def _compile_request_plan(
     candidate reasons go to the activity log.
     """
     api_key_id = api_key.id if api_key is not None else None
+
+    async def refused(exc: NoEligibleCandidatesError) -> Exception:
+        logger.warning("%s", exc.operator_detail)
+        await log_gateway_rejection(
+            db=db,
+            log_writer=log_writer,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            model=model,
+            requested_model=model,
+            provider=None,
+            endpoint=endpoint,
+            detail=exc.operator_detail,
+            status_code=exc.status_code,
+            started_at=started_at,
+            request_id=request_id,
+            tags=tags,
+            safety_identifier=safety_identifier,
+            error_code=exc.error_code,
+        )
+        headers = error_headers(exc.error_code) if exc.error_code is not None else None
+        return adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers)
+
     spec = resolve_effective_policy(config, model, user_id, workspace_id=workspace_id)
     if spec is None:
-        return compile_catalog_plan(
-            config,
-            model,
-            user_id=user_id,
-            allowlist=allowlist,
-            workspace_id=workspace_id,
-            candidate_limit=32 if config.automatic_routing.enabled else 5,
-            country_gate=country_gate,
-        )
+        try:
+            return compile_catalog_plan(
+                config,
+                model,
+                user_id=user_id,
+                allowlist=allowlist,
+                workspace_id=workspace_id,
+                candidate_limit=32 if config.automatic_routing.enabled else 5,
+                country_gate=country_gate,
+            )
+        except NoEligibleCandidatesError as exc:
+            raise await refused(exc) from exc
 
     budget = BudgetState()
     if needs_budget_state(spec) and user_id is not None:
@@ -1658,26 +1684,7 @@ async def _compile_request_plan(
             country_gate=country_gate,
         )
     except NoEligibleCandidatesError as exc:
-        logger.warning("%s", exc.operator_detail)
-        await log_gateway_rejection(
-            db=db,
-            log_writer=log_writer,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            model=model,
-            requested_model=model,
-            provider=None,
-            endpoint=endpoint,
-            detail=exc.operator_detail,
-            status_code=exc.status_code,
-            started_at=started_at,
-            request_id=request_id,
-            tags=tags,
-            safety_identifier=safety_identifier,
-            error_code=exc.error_code,
-        )
-        headers = error_headers(exc.error_code) if exc.error_code is not None else None
-        raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers) from exc
+        raise await refused(exc) from exc
 
 
 async def _resolve_keyed_user_id(

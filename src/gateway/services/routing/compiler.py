@@ -348,6 +348,10 @@ def compile_catalog_plan(
             "; ".join(f"{item.selector} ({item.reason})" for item in dropped),
         )
     if not attempts:
+        levels = {item.provider_filter.level for item in dropped if item.provider_filter is not None}
+        # Falling through would refuse on the first offering alone and name only its level.
+        if len(levels) > 1 and all(item.reason == PROVIDER_FILTERED for item in dropped):
+            raise NoEligibleCandidatesError(model_selector, dropped)
         return None
     attempts = [attempts[0], *(replace(attempt, selection_reason="on_failure") for attempt in attempts[1:])]
     return CompiledPlan(

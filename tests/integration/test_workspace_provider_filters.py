@@ -991,3 +991,70 @@ def test_deleting_a_workspace_deletes_its_filters(
         assert session.get(WorkspaceProviderFilters, uuid.UUID(other_id)) is None
     finally:
         session.close()
+
+
+def test_admission_reads_a_committed_workspace_block_without_a_worker_snapshot(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    assert _ws_filters(client, workspace_id, blocked_providers=["alpha"]).status_code == 200
+    with (
+        patch("gateway.services.providers._workspace_hosted_access._org_filters", {}),
+        patch("gateway.services.providers._workspace_hosted_access._workspace_filters", {}),
+        patch("gateway.services.providers._workspace_hosted_access._workspace_orgs", {}),
+    ):
+        response, provider = _chat(client, key, model=f"alpha:{MODEL}")
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    provider.assert_not_awaited()
+
+
+def test_a_model_the_two_levels_only_refuse_together_names_both(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    assert _filters(client, MASTER, blocked_providers=list(HOSTS[:3])).status_code == 200
+    assert _ws_filters(client, workspace_id, blocked_providers=list(HOSTS[3:])).status_code == 200
+
+    response, provider = _chat(client, key)
+
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert "this organization and this workspace" in detail, detail
+    assert not any(host in detail for host in HOSTS)
+    provider.assert_not_awaited()
+
+
+def test_a_routing_policy_skips_what_the_workspace_blocks(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    spec = {"select": [{"default": f"alpha:{MODEL}"}], "on_failure": [f"bravo:{MODEL}"]}
+    created = client.post(f"{API_ROOT}/routing/policies", json={"name": "house", "spec": spec}, headers=MASTER)
+    assert created.status_code in (200, 201), created.text
+    assert _ws_filters(client, workspace_id, blocked_providers=["alpha"]).status_code == 200
+
+    response, provider = _chat(client, key, model="house")
+
+    assert response.status_code == 200, response.text
+    assert _served_by(provider) == {"bravo"}
+
+    assert _ws_filters(client, workspace_id, blocked_providers=["alpha", "bravo"]).status_code == 200
+    refused, provider = _chat(client, key, model="house")
+    assert refused.status_code == 403, refused.text
+    assert refused.headers["Otari-Error-Code"] == "provider_filtered"
+    provider.assert_not_awaited()
+
+
+def test_an_organization_admin_edits_a_workspaces_filters_from_a_session(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = ready
+    _sign_in(client, db_session_factory, "boss", _organization_of(client), organization_role="admin")
+    try:
+        saved = client.put(_workspace_path(workspace_id), json={"blocked_providers": ["alpha"]})
+    finally:
+        client.cookies.clear()
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["blocked_providers"] == ["alpha"]
