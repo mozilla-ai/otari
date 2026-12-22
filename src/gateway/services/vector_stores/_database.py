@@ -128,6 +128,9 @@ class ResolvedDatabase:
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
     """With ``name`` the identity is the name alone; without it, a digest of the address without user
     info, so rotating a key keeps it. Neither tells when an address points at another server.
@@ -148,6 +151,23 @@ def without_secrets(api_base: str) -> str:
     parts = urlsplit(api_base)
     netloc = parts.netloc.rpartition("@")[2]
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def comparable_address(api_base: str) -> str:
+    """One form for the spellings of an address that lead to the same server: its host in lower case, with no
+    trailing slash and no port that its scheme implies.
+    """
+    parts = urlsplit(api_base.strip())
+    try:
+        port = parts.port
+    except ValueError:
+        return api_base
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    scheme = parts.scheme.lower()
+    netloc = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, parts.path.rstrip("/"), "", ""))
 
 
 def operator_database(config: GatewayConfig) -> ResolvedDatabase:

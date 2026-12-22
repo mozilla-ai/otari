@@ -35,6 +35,7 @@ from gateway.services.vector_stores._database import (
     AnyVectorDatabases,
     OwnedDatabaseTransport,
     close_database_clients,
+    comparable_address,
     failure_reason,
     failure_tag,
     operator_identity,
@@ -258,3 +259,18 @@ def test_a_nul_in_any_stored_string_is_refused_without_quoting_it(model: type[Ba
 
 def test_an_empty_database_key_is_still_no_key() -> None:
     assert VectorDatabaseConnectionUpdate.model_validate({"api_key": ""}).api_key is None
+
+
+@pytest.mark.parametrize(
+    ("written", "compared"),
+    [
+        ("https://Qdrant.Example.com:443/", "https://qdrant.example.com"),
+        ("HTTP://qdrant.example.com:80", "http://qdrant.example.com"),
+        ("https://qdrant.example.com:80", "https://qdrant.example.com:80"),
+        ("https://qdrant.example.com:6333/Team/", "https://qdrant.example.com:6333/Team"),
+        ("https://[2606:4700::ABCD]:443", "https://[2606:4700::abcd]"),
+        ("https://qdrant.example.com:port", "https://qdrant.example.com:port"),
+    ],
+)
+def test_an_address_is_compared_in_one_spelling(written: str, compared: str) -> None:
+    assert comparable_address(written) == compared

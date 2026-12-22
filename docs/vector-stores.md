@@ -485,10 +485,10 @@ is turned on. With none due, a process looks again every
 `vector_store_ingestion_poll_interval_sec` (2 seconds by default), so a first
 removal can wait that long. Within a process, the two never work at once on
 databases with the same provider and address, whichever connection they are
-reached through. So one that does not answer keeps one of the two waiting, at
-most 25 seconds a try, while the other goes on with other databases' removals.
-One server reached at two addresses counts as two databases, and each process
-has its own two.
+reached through and however the address is written. So one that does not answer
+keeps one of the two waiting, at most 25 seconds a try, while the other goes on
+with other databases' removals. One server reached under two host names counts
+as two databases, and each process has its own two.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up
@@ -678,10 +678,11 @@ again. Only a process with `vector_store_ingestion_enabled` does this, so with
 ingestion off in every process kept chunks stay. Such a process looks for kept
 chunks that are due about once a minute, apart from the files it ingests, and
 deletes those of one file after another. A deletion that fails is tried again a
-day later, and the other files on that database are left for 10 minutes.
-Databases share this one cleanup, so each one that does not answer delays the
-others' by up to about a minute every 10 minutes. Removing the file deletes
-them as described under [Deleting](#deleting).
+day later. If the database itself failed, by not answering or refusing the key,
+its other files are left for 10 minutes. Databases share this one cleanup, so
+each one that does not answer delays the others' by up to about a minute every
+10 minutes. Removing the file deletes them as described under
+[Deleting](#deleting).
 
 After every other failure Otari tries to delete what was written, and attaching
 the file again answers 409: the key is gone, revoked, expired, short of a scope

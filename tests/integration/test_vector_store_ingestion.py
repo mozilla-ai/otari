@@ -2961,6 +2961,47 @@ def test_a_database_that_fails_the_kept_chunk_cleanup_is_left_alone_for_a_while(
     assert _sweep(client, worker) is False
 
 
+@pytest.mark.parametrize("trouble", ["missing_collection", "changed_deployment_database"])
+def test_a_store_whose_own_cleanup_fails_does_not_pause_the_others_on_its_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    trouble: str,
+) -> None:
+    clock = Clock()
+    _, _, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    _kept_after_a_budget_refusal(client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock)
+    deployment: dict[str, Any] = {}
+    if trouble == "missing_collection":
+        del fake_db.state.collections[f"otari_{ready}_v1"]
+    else:
+        deployment = {
+            "vector_store_database_provider": "qdrant",
+            "vector_store_database_url": "https://8.8.8.8:6333",
+            "vector_store_database_name": "main",
+        }
+        for store_id, name in ((ready, "qdrant:name=earlier"), (other, "qdrant:name=main")):
+            test_db.execute(
+                update(VectorStore).where(VectorStore.id == store_id).values(connection_id=None, operator_database=name)
+            )
+        test_db.commit()
+    worker = _worker(client, fake_db, clock=clock, **deployment)
+    clock.now += timedelta(days=8)
+
+    assert _sweep(client, worker) is True
+    assert len(_points(fake_db, other)) == 1
+    assert _sweep(client, worker) is True
+    assert _points(fake_db, other) == {}
+
+
 def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
     client: TestClient,
     master_key_header: dict[str, str],

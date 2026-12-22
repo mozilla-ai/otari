@@ -38,6 +38,7 @@ from gateway.services.vector_stores._database import (
     OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
+    comparable_address,
     failure_tag,
     kept_database,
     opened,
@@ -64,7 +65,7 @@ _UNCONFIGURED = "unconfigured"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
-_DATABASE_WIDE = frozenset(
+DATABASE_WIDE = frozenset(
     {
         "timeout",
         "network",
@@ -295,7 +296,7 @@ class VectorStoreRemovals:
     a delete that works clears the count. A failure pushes back every other record on the same database to the
     same wait, so a dead database costs one try per wait, not one per record. Loops that share one of these never
     work at once on one provider and address, so a database that never answers holds up a single loop. One server
-    reached at two addresses counts as two.
+    reached under two host names counts as two.
     """
 
     def __init__(
@@ -342,16 +343,31 @@ class VectorStoreRemovals:
             if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
                 await repos.leftovers.erase_orphaned()
                 self._orphans_swept = now
-            if not await repos.leftovers.any_due(now, busy=self._busy):
+            busy = await self._busy_as_recorded(repos, now)
+            if not await repos.leftovers.any_due(now, busy=busy):
                 return []
         async with self._tx() as repos:
             rows = await repos.leftovers.claim_due(
                 now,
                 held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)),
                 batch=_BATCH,
-                busy=self._busy,
+                busy=busy,
             )
             return [_Claimed.of(row) for row in rows]
+
+    async def _busy_as_recorded(self, repos: VectorStoreRepositories, now: datetime) -> set[RemovalDatabase]:
+        """``_busy``, with each address in every spelling the due records give it."""
+        busy = set(self._busy)
+        for database in self._busy:
+            if database.api_base is None:
+                continue
+            address = comparable_address(database.api_base)
+            busy.update(
+                replace(database, api_base=spelling)
+                for provider, spelling in await repos.leftovers.addresses_due(now)
+                if provider == database.provider and comparable_address(spelling) == address
+            )
+        return busy
 
     async def _work(self, claims: Sequence[_Claimed], now: datetime) -> None:
         lead = claims[0]
@@ -382,7 +398,7 @@ class VectorStoreRemovals:
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
                     await self._record(repos, claimed, tag, started=now, freed=freed)
-                if tag in _DATABASE_WIDE:
+                if tag in DATABASE_WIDE:
                     await self._hold_back_the_rest(repos, lead, claims, freed=freed)
                 await repos.leftovers.erase_unused(freed)
         except Exception:

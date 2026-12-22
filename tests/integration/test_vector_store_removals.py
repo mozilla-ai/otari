@@ -823,6 +823,57 @@ def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_databas
     assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
 
 
+def test_one_address_written_two_ways_is_one_database_to_the_removal_loops(
+    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    addresses = {
+        "vs_first": "https://Qdrant.Example.com:443/",
+        "vs_same": "https://qdrant.example.com",
+        "vs_other_port": "https://qdrant.example.com:6333",
+    }
+    for minutes, (store_id, address) in enumerate(addresses.items()):
+        test_db.add(
+            VectorStoreLeftover(
+                workspace_id=uuid.UUID(workspace_id),
+                vector_store_id=store_id,
+                connection_id=uuid.uuid4(),
+                provider="qdrant",
+                api_base=address,
+                collection_names=[],
+                run_after=now - timedelta(hours=1) + timedelta(minutes=minutes),
+            )
+        )
+    test_db.commit()
+    worked: list[str] = []
+
+    async def work() -> list[bool]:
+        working, finish = asyncio.Event(), asyncio.Event()
+
+        async def hang_on_the_first(self: Any, claims: Any, started: datetime) -> None:
+            worked.append(claims[0].store_id)
+            if claims[0].store_id == "vs_first":
+                working.set()
+                await finish.wait()
+
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", hang_on_the_first)
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
+        )
+        first = asyncio.create_task(removals.run_one())
+        try:
+            await asyncio.wait_for(working.wait(), timeout=10)
+            meanwhile = [await asyncio.wait_for(removals.run_one(), timeout=10) for _ in range(2)]
+        finally:
+            finish.set()
+        return [*meanwhile, await asyncio.wait_for(first, timeout=10), await removals.run_one()]
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(work) == [True, False, True, True]
+    assert worked == ["vs_first", "vs_other_port", "vs_same"]
+
+
 @pytest.mark.parametrize("ending", ["error", "cancelled"])
 def test_a_removal_that_ends_badly_frees_its_database_for_the_next(
     client: TestClient,

@@ -69,7 +69,7 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
-from gateway.services.vector_stores._removals import VectorStoreRemovals
+from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
 
 _RESERVED_KEYS = frozenset(
     {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
@@ -153,7 +153,7 @@ def _start_extraction(
 
 
 _KEPT_SWEEP_WAIT = 60.0
-# How long the sweep leaves a database alone after a failure there, so its other files do not each
+# How long the sweep leaves a database alone after a failure of the database as a whole, so its other files do not each
 # wait out the same timeout before another database's.
 _KEPT_SKIP = timedelta(minutes=10)
 # Two, so one database that never answers leaves a loop for the others' removals.
@@ -1440,8 +1440,11 @@ class VectorStoreIngestion:
                     overlap_tokens=0,
                     generation=claim.generation,
                 )
-        if target is None or not await self._delete_chunks(claim, target, generations, ids):
-            self._kept_skipped[connection_id] = self._clock() + _KEPT_SKIP
+        # With no target no database was called, so nothing is known of the one the other stores use.
+        failure = None if target is None else await self._delete_chunks(claim, target, generations, ids)
+        if target is None or failure is not None:
+            if failure in DATABASE_WIDE:
+                self._kept_skipped[connection_id] = self._clock() + _KEPT_SKIP
             logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
             return True
         async with self._tx() as repos:
@@ -1536,16 +1539,16 @@ class VectorStoreIngestion:
                 *target.written,
                 *await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations),
             ]
-        return await self._delete_chunks(claim, target, generations, ids)
+        return await self._delete_chunks(claim, target, generations, ids) is None
 
     async def _delete_chunks(
         self, claim: _Claim, target: _Target, generations: Iterable[uuid.UUID], ids: Sequence[str]
-    ) -> bool:
+    ) -> str | None:
         """A generation is never another attachment's or a later attempt's, so a delete that lands
-        late removes nothing that stands.
+        late removes nothing that stands. None once they are gone, else the failure's tag.
         """
         if not target.collection_created:
-            return True
+            return None
         markers = sorted(str(generation) for generation in generations)
         unique = list(dict.fromkeys(ids))
         missing = False
@@ -1562,13 +1565,13 @@ class VectorStoreIngestion:
                         await client.delete(target.collection, unique)
                 except NotFoundError:
                     missing = True
-        except TimeoutError:
+        except TimeoutError as exc:
             logger.warning(
                 "Deleting the chunks of file %s from vector store %s ran past its deadline; they stay recorded",
                 claim.file_id,
                 claim.store_id,
             )
-            return False
+            return failure_tag(exc)
         except (AnyVectorError, ValueError) as exc:
             logger.warning(
                 "Could not delete the chunks of file %s from vector store %s: %s",
@@ -1576,12 +1579,12 @@ class VectorStoreIngestion:
                 claim.store_id,
                 failure_tag(exc),
             )
-            return False
+            return failure_tag(exc)
         if missing:
             # Deleted only if the store is gone too; a collection missing under a store that remains is not proof.
             async with self._tx() as repos:
-                return await repos.stores.by_id(claim.store_id) is None
-        return True
+                return None if await repos.stores.by_id(claim.store_id) is None else "collection_missing"
+        return None
 
 
 def _settled_generations(claim: _Claim, target: _Target | None) -> list[uuid.UUID]:

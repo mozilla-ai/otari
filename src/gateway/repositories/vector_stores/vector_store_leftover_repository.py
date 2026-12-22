@@ -106,6 +106,16 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         )
         return result.scalar_one_or_none() is not None
 
+    async def addresses_due(self, now: datetime) -> list[tuple[str, str]]:
+        """The provider and address, as recorded, of every record due that has one."""
+        provider, api_base = VectorStoreLeftover.provider, VectorStoreLeftover.api_base
+        result = await self.db.execute(
+            select(provider, api_base)
+            .where(VectorStoreLeftover.run_after <= now, provider.is_not(None), api_base.is_not(None))
+            .distinct()
+        )
+        return [(name, address) for name, address in result.all() if name is not None and address is not None]
+
     async def claim_due(
         self,
         now: datetime,
