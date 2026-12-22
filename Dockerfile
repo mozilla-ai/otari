@@ -90,7 +90,7 @@ RUN python -m compileall -q src cli/src
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://localhost:' + os.environ['OTARI_PORT'] + '/api/v1/health')" || exit 1
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://localhost:' + (os.environ.get('OTARI_PORT') or '8000') + '/api/v1/health')" || exit 1
 
 ARG OTARI_VERSION=0.0.0-dev
 ENV OTARI_VERSION=${OTARI_VERSION}

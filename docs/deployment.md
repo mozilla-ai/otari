@@ -182,7 +182,9 @@ inside the `otari` container. Files uploaded before you add it are not moved.
   the example inherits, or the default on Kubernetes and ECS.
 - **It listens on the same port as `otari serve`** unless told otherwise. On one
   host, give it another with `OTARI_PORT` or `--port`.
-- **It creates no master key and no API key.** The first API instance does.
+- **It generates no master key and no first API key.** The first API instance
+  does. Like any instance, it applies the budgets and API keys the config
+  declares.
 - **It still runs the background jobs every instance runs**, such as budget
   sweeps and catalog refreshes.
 

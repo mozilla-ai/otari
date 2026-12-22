@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import socket
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -229,14 +230,34 @@ def test_a_worker_refuses_a_missing_sqlite_file_without_creating_it(
     assert not missing.exists()
 
 
-def test_an_unreachable_database_is_reported_without_its_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = GatewayConfig(database_url="postgresql://otari:hunter2@127.0.0.1:1/otari")
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("postgresql://otari:hunter2@127.0.0.1:1/otari", "Could not read the database's revision"),
+        ("postgresql://otari:hunter2@127.0.0.1:1/otari?ssl=require", "Could not read the database's revision"),
+        ("postgresql+asyncpg://otari:hunter2@127.0.0.1:1/otari?no_such=1", "Could not read the database's revision"),
+        ("postgresql://otari:p@ss:hunter2@127.0.0.1/otari", "database_url could not be parsed"),
+        ("mysql+nosuchdriver://otari:hunter2@127.0.0.1/otari", "Could not read the database's revision"),
+        ("mysql://otari:hunter2@127.0.0.1/otari", "needs the driver"),
+    ],
+)
+def test_an_unusable_database_url_is_refused_in_one_line_without_its_password(
+    monkeypatch: pytest.MonkeyPatch, url: str, message: str
+) -> None:
+    result, _started = _start(monkeypatch, GatewayConfig(database_url=url))
 
-    result, _started = _start(monkeypatch, config)
+    assert (result.exit_code, len(result.output.splitlines())) == (1, 1), result.output
+    assert message in result.output
+    assert "hunter2" not in result.output
+
+
+def test_the_schema_check_gives_up_on_a_database_that_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        url = f"postgresql://otari:hunter2@127.0.0.1:{silent.getsockname()[1]}/otari"
+        result, _started = _start(monkeypatch, GatewayConfig(database_url=url, db_connect_timeout=0.1))
 
     assert result.exit_code == 1
-    assert "Could not read the database's revision" in result.output
-    assert "hunter2" not in result.output
+    assert "TimeoutError" in result.output
 
 
 def test_a_worker_creates_no_credentials(database: Path, ingestion: Callable[[], None]) -> None:

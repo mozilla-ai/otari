@@ -16,9 +16,16 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import column, create_engine, event, inspect, literal, select, table
+from sqlalchemy import column, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
-from sqlalchemy.exc import DataError, DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import (
+    ArgumentError,
+    DataError,
+    DisconnectionError,
+    IntegrityError,
+    OperationalError,
+    SQLAlchemyError,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -196,37 +203,6 @@ _MIGRATE_FIRST = (
 
 
 class SchemaNotCurrentError(RuntimeError): ...
-
-
-def require_current_schema(database_url: str) -> None:
-    """For a process that must not migrate: raises unless the database is at this version's own revision."""
-    file = sqlite_database_file(database_url)
-    if file is not None and not file.exists():
-        # Connecting would create it.
-        msg = f"There is no database at {file}. {_MIGRATE_FIRST}"
-        raise SchemaNotCurrentError(msg)
-    script = ScriptDirectory.from_config(_alembic_config(database_url))
-    engine = create_engine(to_sync_url(database_url), poolclass=NullPool)
-    try:
-        with engine.connect() as connection:
-            found = set(MigrationContext.configure(connection).get_current_heads())
-    finally:
-        engine.dispose()
-    needed = set(script.get_heads())
-    if found == needed:
-        return
-    unknown = found - {revision.revision for revision in script.walk_revisions()}
-    if unknown:
-        msg = (
-            f"The database is at revision {', '.join(sorted(unknown))}, which this version does not know. If a newer "
-            "version migrated it, upgrade the worker to that version."
-        )
-        raise SchemaNotCurrentError(msg)
-    msg = (
-        f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
-        f"{', '.join(sorted(needed))}. {_MIGRATE_FIRST}"
-    )
-    raise SchemaNotCurrentError(msg)
 
 
 def _configure_sqlite_pragmas(engine: AsyncEngine) -> None:
@@ -529,6 +505,49 @@ def init_db(config: GatewayConfig) -> None:
 
     if config.auto_migrate:
         _run_migrations(database_url)
+
+
+async def require_current_schema(config: GatewayConfig) -> None:
+    """For a process that must not migrate: raises unless the database is at this version's own revision.
+
+    On an engine of its own, which reads the URL and its timeouts as the app's does, before the app starts.
+    """
+    database_url = config.database_url
+    try:
+        make_url(database_url)
+    except (ValueError, ArgumentError):
+        # Not chained: the error's own text can quote part of the password.
+        msg = "database_url could not be parsed. Percent-encode any special character in its password."
+        raise ValueError(msg) from None
+    file = sqlite_database_file(database_url)
+    if file is not None and not file.exists():
+        # Connecting would create it.
+        msg = f"There is no database at {file}. {_MIGRATE_FIRST}"
+        raise SchemaNotCurrentError(msg)
+    script = ScriptDirectory.from_config(_alembic_config(database_url))
+    async_url, connect_args = _to_async_url(database_url)
+    is_sqlite = async_url.startswith("sqlite+aiosqlite")
+    engine = create_async_engine(async_url, **engine_kwargs(config, connect_args=connect_args, is_sqlite=is_sqlite))
+    try:
+        async with engine.connect() as connection:
+            found = await connection.run_sync(lambda sync: set(MigrationContext.configure(sync).get_current_heads()))
+    finally:
+        await engine.dispose()
+    needed = set(script.get_heads())
+    if found == needed:
+        return
+    unknown = found - {revision.revision for revision in script.walk_revisions()}
+    if unknown:
+        msg = (
+            f"The database is at revision {', '.join(sorted(unknown))}, which this version does not know. If a newer "
+            "version migrated it, upgrade the worker to that version."
+        )
+        raise SchemaNotCurrentError(msg)
+    msg = (
+        f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
+        f"{', '.join(sorted(needed))}. {_MIGRATE_FIRST}"
+    )
+    raise SchemaNotCurrentError(msg)
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

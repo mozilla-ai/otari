@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -25,6 +26,9 @@ from gateway.services.url_safety import redact_url_secrets
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+# asyncpg raises an unreachable host as a bare OSError and an unknown URL parameter as a TypeError.
+_UNREADABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError, TypeError)
 
 _LOG_LEVEL_NAMES: dict[str, int] = {
     "DEBUG": logging.DEBUG,
@@ -248,10 +252,13 @@ def worker(config: str | None, host: str | None, port: int | None, database_url:
     gateway_config.auto_migrate = False
     try:
         gateway_config.prepare_worker()
-        require_current_schema(gateway_config.database_url)
+        asyncio.run(require_current_schema(gateway_config))
     except (ValueError, SchemaNotCurrentError) as exc:
         raise click.ClickException(str(exc)) from exc
-    except DATABASE_ERRORS as exc:
+    except ImportError as exc:
+        msg = f"database_url needs the driver {exc.name}, which is not installed. Use a postgresql:// or sqlite:// URL."
+        raise click.ClickException(msg) from exc
+    except _UNREADABLE_DATABASE as exc:
         msg = f"Could not read the database's revision ({describe_database_error(exc)})."
         raise click.ClickException(msg) from exc
 
