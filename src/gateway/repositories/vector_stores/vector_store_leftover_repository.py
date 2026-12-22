@@ -160,6 +160,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                         VectorStoreLeftover.file_id.is_not(None),
                         VectorStoreLeftover.kept_database_id.is_not_distinct_from(lead.kept_database_id),
                         VectorStoreLeftover.id != lead.id,
+                        *_elsewhere(busy),
                     )
                     .order_by(VectorStoreLeftover.run_after, VectorStoreLeftover.id)
                     .limit(batch - 1)

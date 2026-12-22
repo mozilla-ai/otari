@@ -540,3 +540,35 @@ async def test_a_removal_on_a_server_being_worked_is_passed_over_on_sqlite(
         await engine.dispose()
 
     assert [row.vector_store_id for row in rows] == (["vs_waiting"] if claimed else [])
+
+
+@pytest.mark.asyncio
+async def test_a_removal_brings_along_no_record_of_its_store_on_a_busy_server_on_sqlite(tmp_path: Path) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'leftovers.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync: VectorStoreLeftover.__table__.create(sync))  # type: ignore[attr-defined]
+    async with AsyncSession(engine) as session, session.begin():
+        for file_id, where in (("free", _ELSEWHERE), ("busy", _AT), ("free-too", _ELSEWHERE)):
+            session.add(
+                VectorStoreLeftover(
+                    workspace_id=uuid.uuid4(),
+                    vector_store_id="vs_1",
+                    file_id=file_id,
+                    connection_id=_CONNECTION,
+                    collection_names=[],
+                    run_after=_NOW - timedelta(hours=1 if file_id == "free" else 0),
+                    **where,
+                )
+            )
+    busy = [RemovalDatabase(_OTHER_CONNECTION, None, None, **_AT)]
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                rows = await VectorStoreLeftoverRepository(uow).claim_due(
+                    _NOW, held_until=lambda _: _NOW, batch=10, busy=busy
+                )
+    finally:
+        await engine.dispose()
+
+    assert {row.file_id for row in rows} == {"free", "free-too"}
