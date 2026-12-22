@@ -45,7 +45,7 @@ class Quote:
 
     def __post_init__(self) -> None:
         if (self.served_by is None) != (self.served_model is None):
-            raise ValueError(
+            raise RecommenderNotConfiguredError(
                 "A quote names served_by and served_model together, or the provider filters can't judge it"
             )
 

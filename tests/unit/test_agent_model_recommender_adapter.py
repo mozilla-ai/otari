@@ -178,7 +178,7 @@ def test_the_quote_is_the_stored_router_at_the_most_a_call_can_cost() -> None:
 
 @pytest.mark.parametrize("half", [{"served_by": "openrouter"}, {"served_model": "stored-decider"}])
 def test_a_quote_cannot_hide_half_of_its_route_from_the_filters(half: dict[str, str]) -> None:
-    with pytest.raises(ValueError, match="together"):
+    with pytest.raises(RecommenderNotConfiguredError, match="together"):
         Quote(provider="otari", model="subagent-router", **half)
 
 
