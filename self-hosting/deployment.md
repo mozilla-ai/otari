@@ -120,6 +120,24 @@ A request that needs a backend you have not configured fails; ordinary
 inference is unaffected. See [Built-in tools](https://docs.otari.ai/reference/gateway/tools) and
 [Guardrails](https://docs.otari.ai/reference/gateway/guardrails-reference).
 
+## Rolling back trace diagnostics
+
+After migration `b3e1d9f4a6c2` or `e83ab24cd617`, an older gateway that
+doesn't know the database revision cannot restart with automatic migrations
+enabled. This applies even if no new traces have been written.
+
+To return to the preceding schema, stop all gateway instances and workers
+and back up the database. From the newer release's source directory, verify
+that `OTARI_DATABASE_URL` points to the intended Otari database. Run
+`uv run alembic current` and confirm the revision is one of the two above.
+If the database has advanced further, review the intervening migrations first.
+
+Run `uv run alembic downgrade c3f8a1e6d2b9` only if the previous release
+recognizes that revision. This removes trace error codes, refusal reasons,
+routing attributes and cancellation flags added by these migrations. Usage
+logs keep their existing error codes but lose refusal reasons. Verify the
+revision with `uv run alembic current` before restarting the older release.
+
 ## Upgrading from hosted or hybrid mode
 
 From hosted mode:
