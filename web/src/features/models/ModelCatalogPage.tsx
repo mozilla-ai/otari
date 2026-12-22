@@ -808,7 +808,14 @@ export function ModelCatalogView({
   const facets = catalog.data?.facets ?? undefined
   const totalCount = facets?.total_count ?? count
   const providerCount = facets?.providers.length
-  const hasModels = totalCount > 0
+  const emptyText =
+    totalCount > 0
+      ? "No models match these filters."
+      : showHidden
+        ? "No models are hidden."
+        : hiddenCount > 0
+          ? "Provider access hides every model here. Choose Show hidden to see them."
+          : "No models yet. Configure a provider, or price a model on Providers."
 
   const clampPage = useEffectEvent((lastPage: number) =>
     update({ page: lastPage }),
@@ -990,20 +997,12 @@ export function ModelCatalogView({
                 onSortChange={onSortChange}
                 onRowAction={onOpen}
                 rowClassName={rowsHidden ? mutedRow : undefined}
-                emptyContent={
-                  <EmptyMessage>
-                    {!hasModels
-                      ? "No models yet. Configure a provider, or price a model on Providers."
-                      : "No models match these filters."}
-                  </EmptyMessage>
-                }
+                emptyContent={<EmptyMessage>{emptyText}</EmptyMessage>}
               />
             </TableScrollFrame>
           ) : pageRows.length === 0 ? (
             <EmptyMessage minHeightClass="min-h-[12rem]">
-              {!hasModels
-                ? "No models yet. Configure a provider, or price a model on Providers."
-                : "No models match these filters."}
+              {emptyText}
             </EmptyMessage>
           ) : (
             <ul aria-label="Models" className="flex flex-col gap-3">

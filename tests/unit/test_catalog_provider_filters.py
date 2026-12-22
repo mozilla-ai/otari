@@ -59,6 +59,7 @@ def test_preview_counts_models_once_and_matches_keys_by_slug_or_type(
         {"team": "deepseek", "sandbox": "deepseek"},
         offerings.__getitem__,
         lambda name, _: name.title(),
+        lambda _, model: "Maker" if model == "chat" else "Other",
     )
     assert (preview.total_models, preview.kept_models) == (2, expected)
     assert [(p.display_name, p.model_count) for p in preview.providers] == [
@@ -92,9 +93,28 @@ def test_a_price_without_a_live_key_cannot_keep_a_blocked_model_available() -> N
         {"team": "deepseek"},
         lambda selector: Offering(selector.split(":")[0], "deepseek", CatalogCredential.ORGANIZATION),
         lambda name, _: name,
+        lambda *_: "Maker",
     )
     assert [option.name for option in preview.providers] == ["team"]
     assert preview.kept_models == 0
+
+
+def test_the_preview_judges_each_offering_by_its_own_maker() -> None:
+    model = replace(SHARED, selectors=("host:chat", "local:chat"))
+    offerings = {
+        "host:chat": Offering("host", "openai", CatalogCredential.HOSTED),
+        "local:chat": Offering("local", "ollama", CatalogCredential.DEPLOYMENT),
+    }
+    preview = preview_filters(
+        ProviderFilterPreviewRequest(blocked_vendors=["Maker"]),
+        [model],
+        {},
+        {},
+        offerings.__getitem__,
+        lambda name, _: name,
+        lambda provider_type, _: "Maker" if provider_type == "openai" else "Other",
+    )
+    assert (preview.total_models, preview.kept_models) == (1, 1)
 
 
 def test_price_only_model_does_not_count_as_an_available_maker() -> None:
@@ -105,6 +125,7 @@ def test_price_only_model_does_not_count_as_an_available_maker() -> None:
         {},
         lambda selector: Offering("none", "openai", CatalogCredential.ORGANIZATION),
         lambda name, _: name,
+        lambda *_: "Maker",
     )
     assert preview.total_models == preview.kept_models == 0
     assert preview.vendors == []

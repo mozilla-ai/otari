@@ -32,6 +32,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.inference import BatchRecord
 from gateway.models.providers import WorkspaceProviderFilters
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, WorkspaceMember
+from gateway.repositories.providers import StoredProviderFilter
 from gateway.services import catalog as selectors
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.model_discovery_service import ProviderDiscovery
@@ -1030,6 +1031,50 @@ def test_a_catalog_id_is_embedded_by_the_first_offering_the_filters_leave(
     assert pinned.status_code == 403, pinned.text
 
 
+def test_a_static_policy_on_a_catalog_id_embeds_by_an_offering_the_filters_leave(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    _, key = ready
+    policy = {"name": "embed", "spec": {"select": [{"default": MODEL}]}}
+    created = client.post(f"{API_ROOT}/routing/policies", json=policy, headers=MASTER)
+    assert created.status_code == 200, created.text
+    assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    embedding = AsyncMock(
+        return_value=CreateEmbeddingResponse(
+            data=[Embedding(embedding=[0.1], index=0, object="embedding")],
+            model=MODEL,
+            object="list",
+            usage=Usage(prompt_tokens=1, total_tokens=1),
+        )
+    )
+    with patch("gateway.api.routes.embeddings.aembedding", new=embedding):
+        served = client.post(f"{API_ROOT}/embeddings", json={"model": "embed", "input": "hi"}, headers=key)
+    assert served.status_code == 200, served.text
+    assert _served_by(embedding) == {"bravo"}
+
+
+def test_the_model_list_reads_a_block_another_worker_cleared(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    organization_id = client.get(f"{API_ROOT}/workspaces", headers=MASTER).json()["data"][0]["organization_id"]
+    stale = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset(HOSTS),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    with (
+        patch("gateway.services.providers._workspace_hosted_access._org_filters", {uuid.UUID(organization_id): stale}),
+        patch(
+            "gateway.services.providers._workspace_hosted_access._workspace_orgs",
+            {uuid.UUID(workspace_id): uuid.UUID(organization_id)},
+        ),
+    ):
+        listed = {model["id"] for model in client.get(f"{API_ROOT}/models", headers=key).json()["data"]}
+    assert any(model.endswith(MODEL) for model in listed)
+
+
 def test_a_catalog_id_no_offering_may_serve_is_still_refused_by_the_filter(
     client: TestClient, ready: tuple[str, dict[str, str]]
 ) -> None:
@@ -1079,8 +1124,12 @@ def test_a_batch_accepted_before_a_block_can_still_be_read(
     retrieved.assert_awaited_once()
 
 
-def test_the_model_list_resolves_to_an_offering_the_filters_leave(client: TestClient, signed_in: str) -> None:
+def test_the_model_list_resolves_to_an_offering_the_filters_leave(
+    client: TestClient, ready: tuple[str, dict[str, str]], signed_in: str
+) -> None:
     assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    [by_key] = client.get(f"{API_ROOT}/catalog/models", headers=ready[1]).json()["models"]
+    assert by_key["resolves_to"] == f"bravo:{MODEL}"
     [listed] = client.get(f"{API_ROOT}/catalog/models", params={"workspace_id": signed_in}).json()["models"]
     assert listed["resolves_to"] == f"bravo:{MODEL}"
 

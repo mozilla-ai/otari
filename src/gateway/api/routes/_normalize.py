@@ -190,6 +190,7 @@ async def normalize_request_messages(
             workspace_id=workspace_id,
             upstream_user=upstream_user,
             country_gate=country_gate,
+            billed_workspace_id=credential_workspace_id,
             sandbox_requested=sandbox_requested,
             provider_container=provider_container,
             inline_limit=inline_limit,

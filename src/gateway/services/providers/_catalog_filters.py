@@ -85,6 +85,7 @@ def preview_filters(
     slug_providers: dict[str, str],
     offering_for: Callable[[str], FilterOffering],
     display_name: Callable[[str, str], str],
+    maker_of: Callable[[str, str], str],
     baseline: StoredProviderFilter | None = None,
     reachable: Container[str] | None = None,
 ) -> ProviderFilterPreview:
@@ -124,11 +125,13 @@ def preview_filters(
             entry[1].add(source)
             if reachable is not None and selector not in reachable:
                 continue
-            if baseline is not None and not admits(baseline, names, vendor):
+            # Dispatch judges each offering by its own maker, which can differ from its group's.
+            maker = maker_of(offering.provider_type, selector.split(":", 1)[-1])
+            if baseline is not None and not admits(baseline, names, maker):
                 continue
             left = True
             entry[2].add(identity.id)
-            admitted = admitted or admits(trial, names, vendor)
+            admitted = admitted or admits(trial, names, maker)
         if offered:
             models = vendors.setdefault(vendor, set())
             if left:

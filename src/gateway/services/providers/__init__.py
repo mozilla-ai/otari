@@ -46,7 +46,7 @@ from gateway.services.providers._hosted_sources import (
     HostedSources,
     refuse_unsafe_configured_endpoints,
 )
-from gateway.services.providers._hosted_vendors import OTHER_VENDOR
+from gateway.services.providers._hosted_vendors import OTHER_VENDOR, filter_vendor_of
 from gateway.services.providers._missing_credential import (
     missing_provider_credential,
     unpriced_model_refusal,
@@ -202,6 +202,7 @@ __all__ = [
     "workspace_requires_zero_data_retention",
     "WorkspaceProviderFilteredError",
     "filter_names_of",
+    "filter_vendor_of",
     "filter_provider_name",
     "provider_filter_admits_provider",
     "provider_filter_admits_vendor",

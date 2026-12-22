@@ -620,6 +620,8 @@ async def catalog_scope(
                 deployment_key_models=deployment_key_models,
                 hosted_keys=_listed_hosted_keys(deployment_key_models),
             )
+        # Before the narrowing, which would otherwise read this worker's last snapshot.
+        await load_request_provider_filter(db, session_identity.active_organization_id, workspace_id)
         scope = await resolve_session_catalog_scope(
             db, config, user=session_identity, model_provider=model_provider, workspace_id=workspace_id
         )
@@ -638,6 +640,7 @@ async def catalog_scope(
     organization_id = None if workspace_id is None else await organization_for_workspace_id(db, workspace_id)
     hosted_models = await resolve_hosted_models(model_provider, None if is_master_key else organization_id)
     if not is_master_key:
+        await load_request_provider_filter(db, organization_id, workspace_id)
         hosted_models = narrow_hosted_models(hosted_models, workspace_id)
     withheld_providers: frozenset[str] = frozenset()
     deployment_hosts = frozenset[str]()

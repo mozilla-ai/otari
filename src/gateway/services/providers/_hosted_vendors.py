@@ -37,5 +37,10 @@ def vendor_of(implementation: str, model: str, *, catalog_only: bool = False) ->
     return vendor_publishing_on(provider_type) or OTHER_VENDOR
 
 
+def filter_vendor_of(implementation: str, model: str) -> str:
+    """The maker a provider filter judges the model by."""
+    return vendor_of(implementation, model, catalog_only=True)
+
+
 def vendors_of(implementation: str, models: Iterable[str]) -> dict[str, str]:
     return {model: vendor_of(implementation, model) for model in models}

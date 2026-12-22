@@ -91,6 +91,7 @@ from gateway.services.providers import (
     HostedProviderService,
     catalog_before_filters,
     catalog_identity,
+    filter_vendor_of,
     preview_filters,
     split_by_filters,
     unfiltered_catalog,
@@ -655,8 +656,8 @@ async def list_catalog(
             )
             for identity in listed
         ]
-        for model in models:
-            _narrow_resolves_to(model, grouped.offerings, unfiltered.organization_id)
+    for model in models:
+        _narrow_resolves_to(model, grouped.offerings, (unfiltered or grouped).organization_id)
     page = query_catalog(models, query)
     return CatalogResponse(
         default_pricing=default_pricing_enabled(),
@@ -937,6 +938,7 @@ async def preview_provider_filters(
         slug_providers,
         lambda selector: grouped.offerings[selector].wire,
         lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
+        filter_vendor_of,
         baseline,
         reachable,
     )

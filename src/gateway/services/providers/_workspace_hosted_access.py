@@ -58,7 +58,7 @@ from gateway.services.providers._hosted_name_index import (
     hosted_region_parent,
     hosted_zero_data_retention,
 )
-from gateway.services.providers._hosted_vendors import vendor_of
+from gateway.services.providers._hosted_vendors import filter_vendor_of
 from gateway.services.tenancy.authorization import WorkspaceAccess, lock_organization_settings, workspace_organizations
 from gateway.services.workspace_scope import cached_workspace_organization
 from gateway.types.filter_level import FilterLevel
@@ -264,7 +264,7 @@ def _stored_filter_refusal(
 ) -> ProviderFilterRefusal | None:
     # A maker rule refuses the model on every provider, so it is the one named where both apply.
     if model is not None and (stored.allowed_vendors is not None or stored.blocked_vendors):
-        vendor = vendor_of(implementation, model, catalog_only=True)
+        vendor = filter_vendor_of(implementation, model)
         if vendor.lower() in stored.blocked_vendors:
             return ProviderFilterRefusal("vendor", "blocked", vendor)
         if not provider_filter_admits_vendor(stored, vendor):

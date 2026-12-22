@@ -845,7 +845,12 @@ def resolve_static_policy_target(
     spec = resolve_effective_policy(config, model_selector, user_id, workspace_id=workspace_id)
     if spec is None or spec.is_dynamic:
         return None
-    return resolve_catalog_selector(spec.default_target, workspace_id=workspace_id) or spec.default_target
+    offering = resolve_catalog_selector(spec.default_target, workspace_id=workspace_id)
+    if offering is None:
+        return spec.default_target
+    if workspace_id is None:
+        return offering
+    return _filtered_offering(config, spec.default_target, offering, workspace_id)
 
 
 def normalize_pricing_key(config: GatewayConfig, raw_key: str) -> str:
