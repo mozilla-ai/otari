@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiActivity, FiChevronRight } from "react-icons/fi"
+import { FiActivity, FiChevronRight, FiCopy } from "react-icons/fi"
 
 import type { WorkspaceMcpServer } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -75,12 +75,14 @@ export function OrganizationMcpServersPage() {
 
   const [isDialogOpen, setDialogOpen] = useState(false)
   // Bumped on every open and used as the dialog's key, so each open starts
-  // from a blank form and the fields survive the closing animation.
+  // with a fresh draft and the fields survive the closing animation.
   const [openCount, setOpenCount] = useState(0)
 
   const rows = query.data?.data ?? []
 
-  const openAdd = () => {
+  const [duplicate, setDuplicate] = useState<WorkspaceMcpServer>()
+  const openAdd = (source?: WorkspaceMcpServer) => {
+    setDuplicate(source)
     create.reset()
     setOpenCount((count) => count + 1)
     setDialogOpen(true)
@@ -159,6 +161,12 @@ export function OrganizationMcpServersPage() {
             ariaLabel={`Manage ${row.name}`}
             onPress={() => openServer(row.id)}
           />
+          <RowAction
+            icon={FiCopy}
+            label="Duplicate"
+            ariaLabel={`Duplicate ${row.name}`}
+            onPress={() => openAdd(row)}
+          />
         </RowActionRow>
       ),
     },
@@ -193,7 +201,7 @@ export function OrganizationMcpServersPage() {
               <Button
                 variant="primary"
                 className="min-h-11 md:min-h-9"
-                onPress={openAdd}
+                onPress={() => openAdd()}
               >
                 Add server
               </Button>
@@ -215,9 +223,10 @@ export function OrganizationMcpServersPage() {
         </SettingsGroup>
       ) : null}
 
-      {/* Keyed on the open count, so each open starts from a blank form. */}
+      {/* Keyed on the open count, so each open starts with a fresh draft. */}
       <McpServerDialog
         key={openCount}
+        duplicate={duplicate}
         isOpen={isDialogOpen}
         onOpenChange={setDialogOpen}
         scope={ORGANIZATION_MCP_SCOPE}

@@ -15,6 +15,8 @@ import {
 } from "@/tests/fixtures"
 import { withRouter } from "@/tests/router"
 
+import { pressRowAction } from "@/tests/rowMenu"
+
 const SERVERS = "/organizations/me/mcp-servers"
 
 const GITHUB = workspaceMcpServer({
@@ -99,6 +101,40 @@ describe("OrganizationMcpServersPage", () => {
         "Servers every workspace in your organization can use. Each workspace's admins can narrow access or turn one off, never widen it.",
       ),
     ).toBeVisible()
+  })
+
+  it("opens a prefilled duplicate and discards it on cancel", async () => {
+    const calls = mockApi({
+      servers: [
+        {
+          ...GITHUB,
+          credential_mode: "per_user",
+          oauth_client_id: "client",
+          has_oauth_client_secret: true,
+          purpose_hint: "Look up issues",
+          allowed_tools: ["list_issues", "get_issue"],
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await pressRowAction(user, "Duplicate github")
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "New MCP server" }),
+    )
+    expect(dialog.getByLabelText(/^Name/)).toHaveValue(GITHUB.name)
+    expect(dialog.getByLabelText(/^URL/)).toHaveValue(GITHUB.url)
+    expect(dialog.getByLabelText(/^Purpose hint/)).toHaveValue("Look up issues")
+    expect(dialog.getByLabelText(/^Allowed tools/)).toHaveValue(
+      "list_issues, get_issue",
+    )
+    expect(dialog.getByLabelText(/^OAuth client ID/)).toHaveValue("client")
+    expect(dialog.getByText(/Saved secrets/)).toBeVisible()
+    await user.click(dialog.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Add server" }))
+    expect(await screen.findByLabelText(/^Name/)).toHaveValue("")
   })
 
   it("adds a server through the organization's endpoint", async () => {

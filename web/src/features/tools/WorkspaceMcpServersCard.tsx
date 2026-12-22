@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiActivity, FiChevronRight, FiTrash2 } from "react-icons/fi"
+import { FiActivity, FiChevronRight, FiCopy, FiTrash2 } from "react-icons/fi"
 
 import type { WorkspaceMcpServer } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -42,7 +42,10 @@ import {
   type McpServerScope,
   workspaceMcpScope,
 } from "@/shared/api/mcpServerScope"
-import { useCreateOrganizationMcpServer } from "@/shared/api/organizationMcpServers"
+import {
+  useCreateOrganizationMcpServer,
+  useOrganizationMcpServer,
+} from "@/shared/api/organizationMcpServers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   useCreateWorkspaceMcpServer,
@@ -184,6 +187,13 @@ export function WorkspaceMcpServersCard() {
   const workspace = useWorkspace(workspaceId, manages)
 
   const [isDialogOpen, setDialogOpen] = useState(false)
+  const [duplicate, setDuplicate] = useState<WorkspaceMcpServer>()
+  // Workspace rows mask organization URLs and include local overrides.
+  const copyingOrganization = duplicate && isOrganizationServer(duplicate)
+  const source = useOrganizationMcpServer(
+    copyingOrganization ? duplicate.id : "",
+    Boolean(isDialogOpen && copyingOrganization && managesOrganization),
+  )
   // Bumped on every open and used as the dialog's key, so the draft is cleared
   // on the way in. Clearing it on close would blank the fields while the dialog
   // is still animating away.
@@ -226,7 +236,8 @@ export function WorkspaceMcpServersCard() {
   // Each opener clears the mutation it will render the error of. Without this a
   // refused write leaves its banner up, so reopening the form shows the last
   // 409 over a blank one. Same reset `PasskeysCard` does for the same reason.
-  const openAdd = () => {
+  const openAdd = (source?: WorkspaceMcpServer) => {
+    setDuplicate(source)
     create.reset()
     createForOrganization.reset()
     setOpenCount((count) => count + 1)
@@ -341,20 +352,9 @@ export function WorkspaceMcpServersCard() {
     columns.push({
       id: "actions",
       header: "",
-      // An organization's server is checked and deleted by the organization,
-      // so its row only opens its page.
-      cell: (row) =>
-        isOrganizationServer(row) ? (
-          <RowActionRow>
-            <RowAction
-              icon={FiChevronRight}
-              label="Manage"
-              ariaLabel={`Manage ${row.name}`}
-              onPress={() => openServer(row.id)}
-            />
-          </RowActionRow>
-        ) : (
-          <RowActionRow>
+      cell: (row) => (
+        <RowActionRow>
+          {!isOrganizationServer(row) ? (
             <RowAction
               icon={FiActivity}
               label={
@@ -366,20 +366,31 @@ export function WorkspaceMcpServersCard() {
               isDisabled={check.isRunning(row.id)}
               onPress={() => check.run(row)}
             />
+          ) : null}
+          <RowAction
+            icon={FiChevronRight}
+            label="Manage"
+            ariaLabel={`Manage ${row.name}`}
+            onPress={() => openServer(row.id)}
+          />
+          {!isOrganizationServer(row) || managesOrganization ? (
             <RowAction
-              icon={FiChevronRight}
-              label="Manage"
-              ariaLabel={`Manage ${row.name}`}
-              onPress={() => openServer(row.id)}
+              icon={FiCopy}
+              label="Duplicate"
+              ariaLabel={`Duplicate ${row.name}`}
+              onPress={() => openAdd(row)}
             />
+          ) : null}
+          {!isOrganizationServer(row) ? (
             <RowAction
               icon={FiTrash2}
               label="Delete…"
               isDestructive
               onPress={() => openDelete(row)}
             />
-          </RowActionRow>
-        ),
+          ) : null}
+        </RowActionRow>
+      ),
     })
   }
 
@@ -388,7 +399,7 @@ export function WorkspaceMcpServersCard() {
       {hasCatalog ? (
         <Button onPress={() => openCatalog()}>Browse catalog</Button>
       ) : null}
-      <Button variant="primary" onPress={openAdd}>
+      <Button variant="primary" onPress={() => openAdd()}>
         Add MCP server
       </Button>
     </div>
@@ -451,18 +462,32 @@ export function WorkspaceMcpServersCard() {
         </TableScrollFrame>
       ) : null}
 
-      {/* Keyed on the open count, so each open starts from a blank form. */}
-      <McpServerDialog
-        key={openCount}
-        isOpen={isDialogOpen}
-        onOpenChange={setDialogOpen}
-        scope={workspaceMcpScope(selected.workspace_id)}
-        canAddForOrganization={managesOrganization}
-        workspaceName={selected.name}
-        isPending={create.isPending || createForOrganization.isPending}
-        error={create.error ?? createForOrganization.error}
-        onSubmit={submit}
-      />
+      {/* Keyed on the open count, so each open starts with a fresh draft. */}
+      {copyingOrganization && !source.data ? (
+        isDialogOpen && managesOrganization ? (
+          source.error ? (
+            <>
+              <ErrorBanner error={source.error} />
+              <Button onPress={() => void source.refetch()}>Retry</Button>
+            </>
+          ) : (
+            <p role="status">Loading server…</p>
+          )
+        ) : null
+      ) : (
+        <McpServerDialog
+          key={openCount}
+          duplicate={copyingOrganization ? source.data : duplicate}
+          isOpen={isDialogOpen && (!copyingOrganization || managesOrganization)}
+          onOpenChange={setDialogOpen}
+          scope={workspaceMcpScope(selected.workspace_id)}
+          canAddForOrganization={managesOrganization}
+          workspaceName={selected.name}
+          isPending={create.isPending || createForOrganization.isPending}
+          error={create.error ?? createForOrganization.error}
+          onSubmit={submit}
+        />
+      )}
 
       {hasCatalog && isCatalogOpen ? (
         <McpCatalogDialog

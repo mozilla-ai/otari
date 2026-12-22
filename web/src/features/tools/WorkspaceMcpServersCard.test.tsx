@@ -158,6 +158,14 @@ function mockApi({
         )
       }
       if (method === "GET") {
+        if (url.startsWith("/api/v1/organizations/me/mcp-servers/")) {
+          return Response.json(
+            workspaceMcpServer({
+              ...servers[0],
+              url: "https://mcp.example.com/original",
+            }),
+          )
+        }
         return Response.json({ data: servers, count: servers.length })
       }
       if (url.endsWith("/mcp-servers/check")) {
@@ -261,6 +269,44 @@ describe("WorkspaceMcpServersCard", () => {
     window.localStorage.clear()
     window.sessionStorage.clear()
   })
+
+  it.each([
+    { allowed_tools: ["get_issue"], everyone_tools: ["get_issue"] },
+    { allowed_tools: [], everyone_tools: [] },
+  ])(
+    "creates an edited workspace duplicate only on submit with restrictions %j",
+    async (restrictions) => {
+      const server = workspaceMcpServer({
+        attach_by_default: true,
+        ...restrictions,
+        has_token: true,
+      })
+      const calls = mockApi({ servers: [server], role: "owner" })
+      const user = userEvent.setup()
+      await renderLoaded([server])
+      await pressRowAction(user, "Duplicate github")
+      const dialog = within(
+        await screen.findByRole("dialog", { name: "New MCP server" }),
+      )
+      await user.type(dialog.getByLabelText("Name"), "-copy")
+      expect(writes(calls)).toEqual([])
+      await user.click(dialog.getByRole("button", { name: "Add MCP server" }))
+      await waitFor(() => expect(writes(calls)).toHaveLength(1))
+      expect(writes(calls)[0]).toEqual({
+        method: "POST",
+        url: expect.stringContaining(`/workspaces/${ALPHA}/mcp-servers`),
+        body: {
+          name: "github-copy",
+          url: server.url,
+          purpose_hint: null,
+          ...restrictions,
+          enabled: true,
+          attach_by_default: true,
+          credential_mode: "shared",
+        },
+      })
+    },
+  )
 
   it("draws no heading of its own and leads with its controls", async () => {
     // The page titles this view (`McpServersPage`), so a heading here would say it twice.
@@ -1482,8 +1528,48 @@ describe("WorkspaceMcpServersCard", () => {
 
     expect(await findRowMenuItem(user, "Delete…", row)).toBeNull()
     expect(await findRowMenuItem(user, "Check hub", row)).toBeNull()
+    expect(await findRowMenuItem(user, "Duplicate hub", row)).toBeNull()
     expect(await findRowMenuItem(user, "Manage hub", row)).not.toBeNull()
   })
+
+  it.each([false, true])(
+    "duplicates the original organization server from a workspace (switch destination: %s)",
+    async (switchTarget) => {
+      const server = workspaceMcpServer({
+        scope: "organization",
+        workspace_id: null,
+        url: "https://mcp.example.com/***",
+      })
+      const calls = mockApi({ role: "admin", servers: [server] })
+      const user = userEvent.setup()
+      await renderLoaded([server])
+      await pressRowAction(user, "Duplicate github")
+      const dialog = within(await screen.findByRole("dialog"))
+      expect(
+        dialog.getByRole("radio", { name: /Whole organization/ }),
+      ).toBeChecked()
+      expect(dialog.getByLabelText("URL")).toHaveValue(
+        "https://mcp.example.com/original",
+      )
+      if (switchTarget)
+        await user.click(dialog.getByRole("radio", { name: /This workspace/ }))
+      await user.type(dialog.getByLabelText("Name"), "-copy")
+      await user.click(dialog.getByRole("button", { name: "Add MCP server" }))
+      const path = switchTarget
+        ? `/api/v1/workspaces/${ALPHA}/mcp-servers`
+        : "/api/v1/organizations/me/mcp-servers"
+      await waitFor(() =>
+        expect(writes(calls)).toContainEqual(
+          expect.objectContaining({
+            method: "POST",
+            url: path,
+            body: expect.objectContaining({ name: "github-copy" }),
+          }),
+        ),
+      )
+    },
+  )
+
   it("offers an organization admin the whole organization in the add form, and opens its page there", async () => {
     const added = workspaceMcpServer({
       id: "99999999-9999-9999-9999-999999999999",

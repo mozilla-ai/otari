@@ -1,9 +1,14 @@
 import { useState } from "react"
-import type { McpCredentialMode, McpServerFoldCandidate } from "@/client"
+import type {
+  McpCredentialMode,
+  McpServerFoldCandidate,
+  WorkspaceMcpServer,
+} from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
+import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Field } from "@/design-system/forms/Field"
 import { RadioGroup, type RadioOption } from "@/design-system/forms/RadioGroup"
 import { SecretField } from "@/design-system/forms/SecretField"
@@ -13,6 +18,7 @@ import { ALL_TOOLS, isLiteralToolName } from "@/features/tools/mcpAccess"
 import {
   AVAILABILITY_OPTIONS,
   availabilityFields,
+  availabilityOf,
   type McpAvailability,
 } from "@/features/tools/mcpAvailability"
 import {
@@ -71,7 +77,7 @@ interface FoldStep {
   selected: string[]
 }
 
-type WhoCanUse = "everyone" | "nobody"
+type WhoCanUse = "everyone" | "nobody" | "custom"
 
 // What the form says differs only in whose server it adds. An organization's
 // default policy is where each workspace starts, and its access rules are each
@@ -120,6 +126,7 @@ const SCOPE_COPY: Record<
 }
 
 export interface McpServerDialogProps {
+  duplicate?: WorkspaceMcpServer
   isOpen: boolean
   onOpenChange: (open: boolean) => void
   /** Whose server this adds, and so where Test connection checks the draft, without storing it. */
@@ -142,6 +149,7 @@ export function McpServerDialog({
   isOpen,
   onOpenChange,
   scope: givenScope,
+  duplicate,
   canAddForOrganization = false,
   workspaceName = "this workspace",
   isPending,
@@ -150,22 +158,34 @@ export function McpServerDialog({
 }: McpServerDialogProps) {
   // The caller remounts this on each open, so the draft is cleared on the way
   // in and the fields survive the closing animation intact.
-  const [name, setName] = useState("")
-  const [url, setUrl] = useState("")
+  const [name, setName] = useState(duplicate?.name ?? "")
+  const [url, setUrl] = useState(duplicate?.url ?? "")
   const [token, setToken] = useState("")
-  const [hint, setHint] = useState("")
-  const [allowedTools, setAllowedTools] = useState("")
-  const [availability, setAvailability] =
-    useState<McpAvailability>("on_request")
-  const [whoCanUse, setWhoCanUse] = useState<WhoCanUse>("everyone")
-  const [mode, setMode] = useState<McpCredentialMode>("shared")
-  const [clientId, setClientId] = useState("")
+  const [hint, setHint] = useState(duplicate?.purpose_hint ?? "")
+  const [denyAllTools, setDenyAllTools] = useState(
+    duplicate?.allowed_tools?.length === 0,
+  )
+  const [allowedTools, setAllowedTools] = useState(
+    duplicate?.allowed_tools?.join(", ") ?? "",
+  )
+  const [availability, setAvailability] = useState<McpAvailability>(
+    duplicate ? availabilityOf(duplicate) : "on_request",
+  )
+  const policy = duplicate?.everyone_tools ?? [ALL_TOOLS]
+  const customPolicy = policy.length > 0 && !policy.includes(ALL_TOOLS)
+  const [whoCanUse, setWhoCanUse] = useState<WhoCanUse>(
+    customPolicy ? "custom" : policy.length ? "everyone" : "nobody",
+  )
+  const [mode, setMode] = useState<McpCredentialMode>(
+    duplicate?.credential_mode ?? "shared",
+  )
+  const [clientId, setClientId] = useState(duplicate?.oauth_client_id ?? "")
   const [clientSecret, setClientSecret] = useState("")
   const offersTarget = canAddForOrganization && givenScope.kind === "workspace"
   // The organization is preselected only where the choice is there from the
   // start: access granted while the draft is open leaves it where it was going.
   const [target, setTarget] = useState<McpAddTarget>(
-    offersTarget ? "organization" : "workspace",
+    offersTarget ? (duplicate?.scope ?? "organization") : "workspace",
   )
   // Once the choice was offered, the draft keeps the destination picked, even
   // if organization access ends: it is then refused rather than added to the
@@ -199,6 +219,7 @@ export function McpServerDialog({
     token,
     hint,
     allowedTools,
+    denyAllTools,
     availability,
     whoCanUse,
     mode,
@@ -223,7 +244,7 @@ export function McpServerDialog({
   const testIsCurrent = testedConnection === connection && !test.isPending
   const tested = testIsCurrent ? test.data : undefined
   const listed = tested?.status === "healthy" ? tested : undefined
-  const allowed = parseAllowedTools(allowedTools) ?? []
+  const allowed = denyAllTools ? [] : parseAllowedTools(allowedTools)
   const runTest = () => {
     setTestedConnection(connection)
     test.mutate({
@@ -231,7 +252,7 @@ export function McpServerDialog({
       body: {
         url: url.trim(),
         authorization_token: tokenField,
-        allowed_tools: parseAllowedTools(allowedTools),
+        allowed_tools: allowed,
       },
     })
   }
@@ -269,9 +290,14 @@ export function McpServerDialog({
       name: name.trim(),
       url: url.trim(),
       purpose_hint: hint.trim() === "" ? null : hint.trim(),
-      allowed_tools: parseAllowedTools(allowedTools),
+      allowed_tools: allowed,
       ...availabilityFields(availability),
-      everyone_tools: whoCanUse === "everyone" ? [ALL_TOOLS] : [],
+      everyone_tools:
+        whoCanUse === "custom"
+          ? policy
+          : whoCanUse === "everyone"
+            ? [ALL_TOOLS]
+            : [],
       authorization_token: tokenField,
       credential_mode: mode,
       oauth_client_id:
@@ -373,6 +399,12 @@ export function McpServerDialog({
           workspace to add it to {workspaceName} instead.
         </InfoBanner>
       ) : null}
+      {duplicate?.has_token || duplicate?.has_oauth_client_secret ? (
+        <InfoBanner>
+          Saved secrets cannot be copied. Re-enter the token or client secret if
+          needed.
+        </InfoBanner>
+      ) : null}
       {wasOffered ? (
         <RadioGroup
           label={ADD_TARGET_LABEL}
@@ -468,7 +500,16 @@ export function McpServerDialog({
         placeholder="Use for repository and issue lookups"
         description="Helps the model choose this server's tools."
       />
-      {listed ? null : (
+      {duplicate?.allowed_tools?.length === 0 ? (
+        <Checkbox
+          isSelected={denyAllTools}
+          onChange={setDenyAllTools}
+          isDisabled={isReading}
+        >
+          Block all tools
+        </Checkbox>
+      ) : null}
+      {listed || denyAllTools ? null : (
         <Field
           label="Allowed tools"
           value={allowedTools}
@@ -485,7 +526,7 @@ export function McpServerDialog({
             The test failed. {healthDetail(tested)}
           </InfoBanner>
         ) : null}
-        {listed ? (
+        {listed && !denyAllTools ? (
           <div className="flex flex-col gap-2">
             <p className="text-sm text-muted">
               Allowed tools. Pick none to allow every tool the server offers.
@@ -495,7 +536,7 @@ export function McpServerDialog({
               tools={(listed.tools ?? []).filter(isLiteralToolName)}
               descriptions={listed.tool_descriptions ?? {}}
               isKnown
-              selected={allowed}
+              selected={allowed ?? []}
               isDisabled={isReading}
               onChange={(next) => setAllowedTools(next.join(", "))}
               allowPatterns={false}
@@ -517,7 +558,18 @@ export function McpServerDialog({
         value={whoCanUse}
         isDisabled={isReading}
         onChange={(next) => setWhoCanUse(next as WhoCanUse)}
-        options={copy.whoCanUse}
+        options={
+          customPolicy
+            ? [
+                ...copy.whoCanUse,
+                {
+                  value: "custom",
+                  label: "Allow selected tools",
+                  description: policy.join(", "),
+                },
+              ]
+            : copy.whoCanUse
+        }
       />
     </FormDialog>
   )
