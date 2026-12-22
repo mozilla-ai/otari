@@ -30,7 +30,7 @@ const BAR_MIN_WIDTH = 18
 const BAR_GAP = 4
 const BAND = "flex flex-col gap-3 pt-5 pb-6"
 const BAR_BUTTON =
-  "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm p-0 outline-none focus-visible:otari-focus-ring"
+  "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring"
 const TEXT_BUTTON =
   "rounded-sm text-link underline outline-none hover:text-link-hover focus-visible:otari-focus-ring"
 
@@ -148,14 +148,14 @@ const Bar = memo(function Bar({
       onFocus={() => handlers.focus(call.spanId)}
       onKeyDown={(event) => handlers.key(event, index)}
       onPress={() => handlers.press(call.spanId)}
-      className={`${BAR_BUTTON} ${isChosen ? "bg-surface-alt" : "bg-transparent"}`}
+      className={BAR_BUTTON}
     >
       <span className={`flex ${BAR_HEIGHT} w-full items-end justify-center`}>
         <StackedBar split={call.split} heightPct={heightPct} />
       </span>
       <span
         aria-hidden="true"
-        className="h-4 whitespace-nowrap text-mono-caption text-subtle"
+        className={`h-5 whitespace-nowrap text-mono-caption ${isChosen ? "border-current border-b-2 font-semibold" : "text-subtle"}`}
       >
         {label ?? ""}
       </span>

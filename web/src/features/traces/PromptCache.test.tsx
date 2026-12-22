@@ -133,12 +133,11 @@ describe("PromptCache", () => {
     expect(strip().scrollLeft).toBe(99 * 22 - (440 - 18) / 2)
   })
 
-  it("highlights only the chosen call", () => {
+  it("marks only the chosen call, on its label", () => {
     render(<Chart spans={[llm(1), llm(2)]} />)
     const [first, second] = bars()
-    expect(first).toHaveClass("bg-surface-alt")
-    expect(first).not.toHaveClass("bg-transparent")
-    expect(second).toHaveClass("bg-transparent")
+    expect(within(first).getByText("1")).toHaveClass("font-semibold")
+    expect(within(second).getByText("2")).not.toHaveClass("font-semibold")
   })
 
   it("lets keys it does not handle reach the document", async () => {
