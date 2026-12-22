@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -554,6 +555,25 @@ def test_the_preview_counts_what_unsaved_filters_keep(client: TestClient, signed
     assert body["vendors"] == [{"name": "Mistral AI", "model_count": 1}]
     assert nothing.json()["kept_models"] == 0
     assert by_maker.json()["kept_models"] == 0
+
+
+def test_the_preview_reads_a_hosted_models_maker_where_dispatch_does(
+    client: TestClient, ready: tuple[str, dict[str, str]], signed_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hosts are named alpha to golf and implemented by openai, the only one models.dev knows."""
+    _ = signed_in
+    known = SimpleNamespace(name=None, canonical_model_id="nvidia/chat")
+    catalog = SimpleNamespace(model_for=lambda provider_type, _: known if provider_type == "openai" else None)
+    monkeypatch.setattr("gateway.services.providers._hosted_vendors.cached_models_dev_catalog", lambda: catalog)
+
+    preview = client.post(f"{API_ROOT}/catalog/provider-filters/preview", json={"blocked_vendors": ["NVIDIA"]})
+    assert _filters(client, MASTER, blocked_vendors=["NVIDIA"]).status_code == 200
+    refused, provider = _chat(client, ready[1])
+
+    assert preview.status_code == 200, preview.text
+    assert (preview.json()["total_models"], preview.json()["kept_models"]) == (1, 0)
+    assert refused.status_code == 403, refused.text
+    provider.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("public_dns")

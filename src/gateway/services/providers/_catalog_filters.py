@@ -85,7 +85,7 @@ def preview_filters(
     slug_providers: dict[str, str],
     offering_for: Callable[[str], FilterOffering],
     display_name: Callable[[str, str], str],
-    maker_of: Callable[[str, str], str],
+    maker_of: Callable[[str], str],
     baseline: StoredProviderFilter | None = None,
     reachable: Container[str] | None = None,
 ) -> ProviderFilterPreview:
@@ -126,7 +126,7 @@ def preview_filters(
             if reachable is not None and selector not in reachable:
                 continue
             # Dispatch judges each offering by its own maker, which can differ from its group's.
-            maker = maker_of(offering.provider_type, selector.split(":", 1)[-1])
+            maker = maker_of(selector)
             if baseline is not None and not admits(baseline, names, maker):
                 continue
             left = True

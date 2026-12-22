@@ -3,7 +3,7 @@ shown prices match settlement.
 """
 
 import uuid
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import partial
@@ -938,10 +938,18 @@ async def preview_provider_filters(
         slug_providers,
         lambda selector: grouped.offerings[selector].wire,
         lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
-        filter_vendor_of,
+        lambda selector: _filter_maker(grouped.offerings[selector].wire, slug_providers),
         baseline,
         reachable,
     )
+
+
+def _filter_maker(offering: CatalogOffering, slug_providers: Mapping[str, str]) -> str:
+    """Looked up under the implementation dispatch uses, which a hosted provider's name can differ from."""
+    implementation = slug_providers.get(offering.provider) or offering_implementation(
+        offering.provider, offering.provider_type
+    )
+    return filter_vendor_of(implementation, offering.selector.split(":", 1)[-1])
 
 
 def _filter_display_name(grouped: _Grouped, name: str, provider_type: str) -> str:
