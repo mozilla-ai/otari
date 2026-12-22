@@ -836,7 +836,8 @@ function AppShellChrome() {
         to={item.to}
         label={item.label}
         collapsedLabel={
-          item.to === "/organization"
+          item.to === "/organization" ||
+          item.to === "/organization/provider-access"
             ? `Organization: ${item.label}`
             : undefined
         }

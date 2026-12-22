@@ -5,7 +5,7 @@ const CLASS_NAME = "text-link underline hover:text-link-hover"
 /** To where the filters are set: a workspace's own tab where its lists are the ones at work. */
 export function ChangeFiltersLink({ workspaceId }: { workspaceId?: string }) {
   return workspaceId === undefined ? (
-    <Link to="/organization/guardrails" className={CLASS_NAME}>
+    <Link to="/organization/provider-access" className={CLASS_NAME}>
       Change filters
     </Link>
   ) : (

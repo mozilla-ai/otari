@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
@@ -134,8 +134,8 @@ type AccessProps = { scope: FilterScope; canManage: boolean }
 
 /**
  * The "Model & provider access" lists of an organization or of one workspace.
- * It reads and saves on its own, so a page only has to say whose lists these
- * are and whether the caller may change them.
+ * It reads and saves on its own, so a page only has to title it and say whose
+ * lists these are and whether the caller may change them.
  */
 export function ProviderAccessControl(props: AccessProps) {
   // Keyed by scope, so no draft or chosen mode carries to another workspace.
@@ -180,7 +180,6 @@ function ProviderAccessEditor({
   emptyMode: RestrictionMode
   setEmptyMode: (mode: RestrictionMode) => void
 }) {
-  const titleId = useId()
   const inherited = inheritedFilters(policy.data)
   const stored = storedFilters(policy.data)
   const mode = hasFilters(stored) ? restrictionMode(stored) : emptyMode
@@ -331,9 +330,6 @@ function ProviderAccessEditor({
       </InfoBanner>
     ) : null
 
-  // A workspace's page or tab already carries this title.
-  const isNamedByPage = scope.kind === "workspace"
-
   const activeSides: [FilterKind, FilterSide][] = mixed
     ? [
         ["providers", "allowed"],
@@ -352,24 +348,12 @@ function ProviderAccessEditor({
         ]
 
   return (
-    <section
-      aria-labelledby={isNamedByPage ? undefined : titleId}
-      className="flex flex-col gap-3"
-    >
-      <div className="flex flex-col gap-1">
-        {isNamedByPage ? null : (
-          <h2 id={titleId} className="text-title">
-            Model &amp; provider access
-          </h2>
-        )}
-        <p className="max-w-prose text-sm text-muted">
-          Control which model providers and model makers{" "}
-          {scope.kind === "organization"
-            ? "your organization"
-            : "this workspace"}{" "}
-          can use.
-        </p>
-      </div>
+    <section className="flex flex-col gap-3">
+      <p className="max-w-prose text-sm text-muted">
+        Control which model providers and model makers{" "}
+        {scope.kind === "organization" ? "your organization" : "this workspace"}{" "}
+        can use.
+      </p>
       {loadFailed}
       <ErrorBanner error={setFilters.error} />
       <SettingsGroup isBounded>

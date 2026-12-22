@@ -102,6 +102,7 @@ describe("nav registry", () => {
       "Single sign-on",
       "Spend & budgets",
       "Providers",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
       "General",
@@ -455,12 +456,14 @@ describe("nav registry", () => {
     expect(general?.label).toBe("General")
     expect(general?.items.map((item) => item.to)).toEqual([
       "/organization/provider-keys",
+      "/organization/provider-access",
       "/organization/mcp-servers",
       "/organization/guardrails",
       "/organization",
     ])
     expect(general?.items.map((item) => item.label)).toEqual([
       "Providers",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
       "General",
@@ -943,6 +946,7 @@ const ORGANIZATION = [
   "/budgets",
   "/organization/provider-keys",
   "/organization/web-search-keys",
+  "/organization/provider-access",
   "/organization/mcp-servers",
   "/organization/guardrails",
   "/organization",

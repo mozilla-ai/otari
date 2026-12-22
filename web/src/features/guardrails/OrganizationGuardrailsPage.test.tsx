@@ -75,45 +75,6 @@ function mockApi({
       calls.push({ url, method, body })
       return Response.json({ available: false, reason: "unset", profiles: [] })
     }
-    if (url.includes("/organizations/me/provider-filters")) {
-      calls.push({ url, method, body })
-      if (method === "PUT") {
-        return Response.json({
-          allowed_providers: null,
-          blocked_providers: [],
-          allowed_vendors: null,
-          blocked_vendors: [],
-          ...body,
-        })
-      }
-      return Response.json({
-        allowed_providers: null,
-        blocked_providers: [],
-        allowed_vendors: null,
-        blocked_vendors: [],
-      })
-    }
-    if (url.includes("/catalog/provider-filters/preview")) {
-      return Response.json({
-        kept_models: 65,
-        total_models: 100,
-        providers: [
-          {
-            name: "mistral",
-            display_name: "Mistral",
-            sources: ["hosted"],
-            model_count: 35,
-          },
-          {
-            name: "openai",
-            display_name: "OpenAI",
-            sources: ["hosted"],
-            model_count: 65,
-          },
-        ],
-        vendors: [],
-      })
-    }
     if (url.includes(`${API_ROOT}/workspaces`)) {
       return Response.json({ data: [{ id: ALPHA, name: "Alpha" }], count: 1 })
     }
@@ -424,51 +385,5 @@ describe("OrganizationGuardrailsPage", () => {
         name: "Save mandate",
       }),
     ).toBeInTheDocument()
-  })
-
-  it("shows model and provider access above the guardrails and saves a blocked provider", async () => {
-    const calls = mockApi()
-    const user = userEvent.setup()
-    renderPage()
-
-    expect(
-      await screen.findByRole("heading", { name: "Model & provider access" }),
-    ).toBeInTheDocument()
-    const access = screen.getByRole("heading", {
-      name: "Model & provider access",
-    })
-    const configured = await screen.findByRole("heading", {
-      name: "Guardrails you have configured",
-    })
-    expect(
-      access.compareDocumentPosition(configured) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-
-    await user.click(
-      await screen.findByRole("button", { name: "Add blocked providers" }),
-    )
-    const dialog = await screen.findByRole("dialog")
-    await user.click(
-      await within(dialog).findByRole("checkbox", { name: "Mistral AI" }),
-    )
-    const save = await within(dialog).findByRole("button", {
-      name: "Save 1 provider",
-    })
-    await waitFor(() => expect(save).toBeEnabled())
-    await user.click(save)
-
-    await waitFor(() =>
-      expect(
-        calls.filter((call) => call.method === "PUT").map((call) => call.body),
-      ).toEqual([
-        {
-          allowed_providers: null,
-          allowed_vendors: null,
-          blocked_providers: ["mistral"],
-          blocked_vendors: [],
-        },
-      ]),
-    )
   })
 })

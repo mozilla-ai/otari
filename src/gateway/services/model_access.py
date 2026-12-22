@@ -693,8 +693,8 @@ def organization_key_refusal(
 
 
 _FILTER_REVIEW: dict[FilterLevel, str] = {
-    "organization": "Review your organization's Model & provider access guardrail under Guardrails.",
-    "workspace": "Review Model & provider access on this workspace's Providers tab.",
+    "organization": "Review your organization's Model & provider access in Settings.",
+    "workspace": "Review this workspace's Model & provider access in Settings.",
 }
 
 
