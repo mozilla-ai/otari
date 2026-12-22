@@ -274,7 +274,11 @@ async def _listing(
     organization_id = await viewer_organization(db, auth, session_identity)
     await apply_organization_pricing(db, config, models, catalog.aliases, organization_id)
     slug_providers = await org_provider_keys.slug_providers(organization_id) if organization_id is not None else {}
-    serving_workspace_id = auth[0].workspace_id if auth[0] is not None else workspace_id
+    serving_workspace_id = None
+    if auth[0] is not None:
+        serving_workspace_id = auth[0].workspace_id
+    elif session_identity is not None:
+        serving_workspace_id = workspace_id
     return models_by_identity(
         config,
         catalog.models_dev,

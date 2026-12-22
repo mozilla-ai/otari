@@ -1277,7 +1277,9 @@ class _Refused(NamedTuple):
 
     reused: bool
     manage_url: str
-    funding_url: str | None
+    key: str
+    manifest: dict[str, Any]
+    error: SetupError
 
 
 def _connect(
@@ -1316,6 +1318,8 @@ def _connect(
         with _state_lock():
             previous = _read_manifest()
             stored = store.load()
+            if refused is not None:
+                _current_settings(refused.manifest, refused.key, store=store)
         key: str | None
         expires_at: str | None = None
         manage_url = refused.manage_url if refused is not None else ""
@@ -1340,6 +1344,8 @@ def _connect(
                 if served_to_stored is None and previous.get("url") == base:
                     previous = _forget_snapshots(previous, stored)
             working = served_to_stored is not None
+            if refused is not None and not working:
+                raise refused.error
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
                     say(
@@ -1422,6 +1428,8 @@ def _connect(
                 _forget_snapshots(previous, key)
             raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
         chat = picker.chat_models(rows)
+        if refused is not None and (model is None or chat.get(model, {}).get("own_key") is not True):
+            raise refused.error
         same_gateway = previous.get("url") == base
         preferences = _preferences(previous) if same_gateway else {}
         if model and model in chat and not picker.is_coding(model):
@@ -1525,6 +1533,7 @@ def _connect(
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
                 )
+            written_manifest = _read_manifest()
         # A package update cannot be rolled back with the profiles.
         if pi_record is not None:
             _update_pi_picker(say)
@@ -1600,7 +1609,14 @@ def _connect(
     elif manage_url and not polished:
         say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
     if result is not None and not result.ok:
-        if result.no_funds and model is None and own is not None and own != offered[0]:
+        if result.no_funds:
+            message = result.error
+            funding_url = result.funding_url or (refused.error.next if refused is not None else None)
+            if funding_url is None:
+                message = f"{result.error} {NO_FUNDS_NEXT}"
+            unfunded = SetupError(message, reason="no_funds", next=funding_url or NO_FUNDS_NEXT)
+            if model is not None or own is None or own == offered[0]:
+                raise unfunded
             say(ui.warn(f"Your balance cannot pay for {offered[0]}, so your tools start on {own} instead."))
             say("  It runs on your own provider key.")
             say()
@@ -1616,18 +1632,13 @@ def _connect(
                 no_test=no_test,
                 as_json=as_json,
                 verbose=verbose,
-                refused=_Refused(reused, manage_url, result.funding_url),
+                refused=_Refused(reused, manage_url, key, written_manifest, unfunded),
             )
-        if result.no_funds:
-            message = result.error
-            if result.funding_url is None:
-                message = f"{result.error} {NO_FUNDS_NEXT}"
-            raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
         said = (
             _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
         )
-        if refused is not None and refused.funding_url:
-            said = f"{said.rstrip('.')}. To use models your balance pays for, add funds at {refused.funding_url}"
+        if refused is not None and (refused.error.next or "").startswith(("http://", "https://")):
+            said = f"{said.rstrip('.')}. To use models your balance pays for, add funds at {refused.error.next}"
         raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(

@@ -166,8 +166,9 @@ class ModelObject(BaseModel):
     own_key: bool | None = Field(
         default=None,
         description=(
-            "Whether a request for this model is tried first on the organization's own provider key, so it needs no "
-            "funds here. Sent only where it is true, to a caller acting in one workspace."
+            "Whether a request for this model is tried first on the organization's own provider key. It can still "
+            "fall back to an offering that needs funds here, as when the key is failing. Sent only where it is true, "
+            "to a caller acting in one workspace."
         ),
     )
     endpoints: list[ModelEndpoint] | None = Field(

@@ -180,7 +180,9 @@ def models_by_identity(
                 **_capabilities_from_others(first, reached),
             }
         )
-        if ranked[0] not in private and split_offering_selector(offerings[ranked[0]])[0] in own_key_providers:
+        instance = seeded[ranked[0]][2]
+        # Dispatch reads a configured instance's credential ahead of the organization's key.
+        if ranked[0] not in private and instance in own_key_providers and instance not in config.providers:
             row = row.model_copy(update={"own_key": True})
         if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
             row = _described_as_identity(catalog, row, identity)

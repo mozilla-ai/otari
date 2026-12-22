@@ -19496,7 +19496,7 @@ export interface components {
             object: string;
             /**
              * Own Key
-             * @description Whether a request for this model is tried first on the organization's own provider key, so it needs no funds here. Sent only where it is true, to a caller acting in one workspace.
+             * @description Whether a request for this model is tried first on the organization's own provider key. It can still fall back to an offering that needs funds here, as when the key is failing. Sent only where it is true, to a caller acting in one workspace.
              */
             own_key?: boolean | null;
             /** Owned By */

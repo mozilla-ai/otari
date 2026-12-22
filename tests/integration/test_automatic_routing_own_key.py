@@ -369,3 +369,14 @@ def test_the_listing_does_not_mark_a_model_only_the_deployment_serves(glm_client
     rows = glm_client.get(f"{API_ROOT}/models", headers=headers).json()["data"]
     assert [row["id"] for row in rows if "own_key" in row] == [_GLM]
     assert any("deployment-only" in row["id"] for row in rows)
+
+
+def test_the_listing_does_not_mark_a_model_a_configured_instance_serves(
+    postgres_url: str, clean_database: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _discover(monkeypatch, "gpt-4o")
+    for client in _client(postgres_url, monkeypatch, {"openai": {"api_key": _DEPLOYMENT_KEY}}):
+        _price(client, _OPENAI, _DEPLOYMENT_RATE)
+        created = client.post(_KEYS, json={"provider": "openai", "name": "p", "api_key": _OWN_KEY}, headers=_MASTER)
+        assert created.status_code == status.HTTP_201_CREATED, created.text
+        assert "own_key" not in _listed(client, _api_key_header(client), _GPT)

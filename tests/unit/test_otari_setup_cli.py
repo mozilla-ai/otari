@@ -5749,3 +5749,33 @@ def test_an_own_key_that_fails_after_the_switch_still_names_the_billing_page(
     assert body["reason"] == "test_failed"
     assert "The provider refused the key" in body["message"]
     assert BILLING in body["message"]
+
+
+@pytest.mark.parametrize("change", ["model gone", "key refused", "other setup"])
+def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+    manifest = otari_setup._read_manifest  # noqa: SLF001
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        if change == "model gone":
+            gateway.rows.pop()
+        elif change == "key refused":
+            gateway.get = lambda *_, **__: httpx.Response(401, json={"detail": "bad key"})  # type: ignore[method-assign]
+        else:
+            monkeypatch.setattr(otari_setup, "_read_manifest", lambda: {**manifest(), "model": "someone/else"})
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code != 0
+    if change != "other setup":
+        assert json.loads(result.stdout)["reason"] == "no_funds"
+        assert json.loads(result.stdout)["next"] == BILLING
+    assert gateway.tested[-1] == "aaa/coder"
+    assert _starts_on(home) == "aaa/coder"
