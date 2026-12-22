@@ -6,9 +6,10 @@ import logging
 import math
 import threading
 import time
+import uuid
 import weakref
-from collections.abc import Iterator
-from contextlib import suppress
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -674,3 +675,36 @@ async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> No
     finally:
         unwound.set()
         await _let_others_run()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_hand_back_a_stop_overtakes_counts_as_failed_only_if_it_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    ingestion = _ingestion.VectorStoreIngestion.__new__(_ingestion.VectorStoreIngestion)
+    ingestion._clock = _ingestion._now
+    claim = cast(_ingestion._Claim, SimpleNamespace(job_id=uuid.uuid4(), attempt=1))
+
+    async def release(*_args: Any) -> bool:
+        return True
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        yield SimpleNamespace(jobs=SimpleNamespace(release=release))
+        # The commit: the stop lands on it, and it either ends in that same step or is still going.
+        releasing.cancel()
+        if not committed:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(ingestion, "_tx", transaction)
+    not_handed_back: list[uuid.UUID] = []
+    token = _ingestion._NOT_HANDED_BACK.set(not_handed_back)
+    try:
+        releasing = asyncio.create_task(ingestion._release(claim))
+        async with asyncio.timeout(10):
+            await releasing
+    finally:
+        _ingestion._NOT_HANDED_BACK.reset(token)
+
+    assert not_handed_back == ([] if committed else [claim.job_id])

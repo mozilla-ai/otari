@@ -770,10 +770,13 @@ class VectorStoreIngestion:
                 released = await asyncio.shield(task)
         except (Exception, asyncio.CancelledError):
             await _stopped(task)
-            if (not_handed_back := _NOT_HANDED_BACK.get()) is not None:
-                not_handed_back.append(claim.job_id)
-            logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
-            return
+            # Cut off during its commit, it may have landed; only one that finished is known to have.
+            if not task.done() or task.cancelled() or task.exception() is not None:
+                if (not_handed_back := _NOT_HANDED_BACK.get()) is not None:
+                    not_handed_back.append(claim.job_id)
+                logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
+                return
+            released = task.result()
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 

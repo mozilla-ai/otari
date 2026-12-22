@@ -156,9 +156,15 @@ volumes:
   otari_files:
 ```
 
-The shared volume holds the uploaded files, at the default `files_local_dir`. If
-you set another one, use that path in the volume and in the commands below. If
-`files_backend` is not `local`, leave out the volume and skip the copy.
+The shared volume holds the uploaded files, at the default `files_local_dir`.
+
+- **Files in another local directory**, either another `files_local_dir` or
+  `fsspec` with a `file://` `files_url`: mount the volume at that path in both
+  services, and use it in place of `/app/otari-files` in the commands below. Run
+  them even if nothing was uploaded, since the last one makes the volume
+  writable. `/data` alone is not shared: each container gets its own.
+- **Files in a remote store** that both services reach, either `s3` or `fsspec`
+  with a remote URL such as `gcs://`: leave out the volume and skip the copy.
 
 **Copy existing uploads first.** The bundled stack keeps uploaded files inside
 the `otari` container, and starting the example replaces that container, which
