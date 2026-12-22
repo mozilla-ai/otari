@@ -1655,10 +1655,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (),
     },
-    "gateway.models.tenancy.Invitation": {
-        "repository": None,
-        "baseline": (),
-    },
     "gateway.models.tenancy.OAuthPendingState": {
         "repository": "gateway/repositories/identity/oauth_pending_state_repository.py",
         "baseline": (),
