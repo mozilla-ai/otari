@@ -186,23 +186,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 return row
         return None
 
-    async def cancel_for_removal(self, store_id: str, file_id: str | None, now: datetime) -> None:
-        query = update(VectorStoreJob).where(
-            VectorStoreJob.vector_store_id == store_id,
-            VectorStoreJob.status.in_((VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)),
-        )
-        if file_id is not None:
-            query = query.where(VectorStoreJob.file_id == file_id)
-        await self.db.execute(query.values(status=VectorStoreJobStatus.CANCELLED, updated_at=now))
-
-    async def ids_for_file(self, vector_store_id: str, file_id: str) -> set[uuid.UUID]:
-        result = await self.db.execute(
-            select(VectorStoreJob.id).where(
-                VectorStoreJob.vector_store_id == vector_store_id, VectorStoreJob.file_id == file_id
-            )
-        )
-        return set(result.scalars().all())
-
     async def generations_for_file(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
         result = await self.db.execute(
             select(VectorStoreJob.generation)
