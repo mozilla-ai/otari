@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -117,6 +118,7 @@ class _WorkerServer(uvicorn.Server):
     @property
     def exit_code(self) -> int:
         # A supervisor restarts a process that exits, and not every one acts on a failing health check.
+        # A stop that could not hand its files back counts as ingestion ending too.
         return 1 if self.ingestion_ended or not self.started else 0
 
     def end(self) -> None:
@@ -144,11 +146,15 @@ def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
         )
     )
     app.state.on_ingestion_ended = server.end
+    # uvicorn raises the signal again once it has stopped, which would end the process before its exit code.
+    on_sigterm = signal.signal(signal.SIGTERM, lambda *_: None)
     try:
         server.run()
     except KeyboardInterrupt:
         logger.info("\nShutting down Otari...")
-        sys.exit(0)
+        sys.exit(1 if server.ingestion_ended else 0)
+    finally:
+        signal.signal(signal.SIGTERM, on_sigterm)
     if server.exit_code:
         sys.exit(server.exit_code)
 
@@ -292,7 +298,7 @@ def worker(config: str | None, host: str | None, port: int | None, database_url:
 
     if host:
         gateway_config.host = host
-    if port:
+    if port is not None:
         gateway_config.port = port
     if database_url:
         gateway_config.database_url = database_url

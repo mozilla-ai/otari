@@ -33,8 +33,11 @@ class _BacklogCollector(Collector):
         self._monotonic = monotonic
         self._latest: tuple[float, Backlog] | None = None
 
-    def report(self, backlog: Backlog | None) -> None:
-        self._latest = None if backlog is None else (self._monotonic(), backlog)
+    def report(self, backlog: Backlog, *, read_at: float) -> None:
+        self._latest = (read_at, backlog)
+
+    def clear(self) -> None:
+        self._latest = None
 
     def collect(self) -> Iterator[GaugeMetricFamily]:
         if self._latest is None:
@@ -84,10 +87,12 @@ class VectorStoreBacklog:
         *,
         lease: timedelta,
         clock: Callable[[], datetime] = _now,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._units = units
         self._lease = lease
         self._clock = clock
+        self._monotonic = monotonic
 
     async def read(self) -> Backlog:
         now = self._clock()
@@ -106,7 +111,9 @@ class VectorStoreBacklog:
     async def refresh(self) -> None:
         while True:
             try:
-                BACKLOG_COLLECTOR.report(await self.read())
+                # Before the queries: the counts are as old as the start of a slow read.
+                read_at = self._monotonic()
+                BACKLOG_COLLECTOR.report(await self.read(), read_at=read_at)
             except DATABASE_ERRORS as exc:
                 logger.warning("Could not count waiting vector store work: %s", describe_database_error(exc))
             except Exception as exc:
@@ -125,4 +132,4 @@ async def run_vector_store_backlog(config: GatewayConfig) -> None:
 
 
 def reset_vector_store_backlog() -> None:
-    BACKLOG_COLLECTOR.report(None)
+    BACKLOG_COLLECTOR.clear()

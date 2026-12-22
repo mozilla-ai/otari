@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -116,7 +117,7 @@ def test_the_counts_disappear_once_they_are_too_old_to_act_on() -> None:
     collector = _BacklogCollector(lambda: now)
     assert _samples(collector) == {}
 
-    collector.report(Backlog(5, 2, 90.0, 3, 20.0))
+    collector.report(Backlog(5, 2, 90.0, 3, 20.0), read_at=now)
     now += 60
     assert _samples(collector) == {
         "gateway_vector_store_ingestion_waiting": 5,
@@ -126,6 +127,37 @@ def test_the_counts_disappear_once_they_are_too_old_to_act_on() -> None:
         "gateway_vector_store_removals_oldest_waiting_seconds": 20,
     }
 
+    now += 1
+    assert _samples(collector) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_slow_count_is_as_old_as_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1000.0
+    collector = _BacklogCollector(lambda: now)
+    monkeypatch.setattr(_backlog, "BACKLOG_COLLECTOR", collector)
+    reported = asyncio.Event()
+
+    async def read(_self: VectorStoreBacklog) -> Backlog:
+        nonlocal now
+        now += 50
+        return Backlog(1, 0, 0.0, 0, 0.0)
+
+    async def pause(_seconds: float) -> None:
+        reported.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(VectorStoreBacklog, "read", read)
+    monkeypatch.setattr(_backlog, "asyncio", SimpleNamespace(sleep=pause))
+    backlog = VectorStoreBacklog(lambda: UnitOfWork(None), lease=_LEASE, monotonic=lambda: now)  # type: ignore[arg-type]
+    refresher = asyncio.create_task(backlog.refresh())
+    async with asyncio.timeout(10):
+        await reported.wait()
+    refresher.cancel()
+    await asyncio.wait({refresher})
+
+    now += 10
+    assert _samples(collector)["gateway_vector_store_ingestion_waiting"] == 1
     now += 1
     assert _samples(collector) == {}
 

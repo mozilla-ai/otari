@@ -134,10 +134,8 @@ save this as `docker-compose.worker.yml` beside `docker-compose.yml`:
 ```yaml
 services:
   otari:
-    environment:
-      - OTARI_FILES_LOCAL_DIR=/data/files
     volumes:
-      - otari_data:/data
+      - otari_files:/app/otari-files
 
   otari-worker:
     extends:
@@ -147,24 +145,48 @@ services:
     ports: !reset []
     environment:
       - OTARI_VECTOR_STORE_INGESTION_ENABLED=true
-      - OTARI_FILES_LOCAL_DIR=/data/files
     volumes:
-      - otari_data:/data
+      - otari_files:/app/otari-files
     depends_on:
       otari:
         condition: service_healthy
     stop_grace_period: 30s
 
 volumes:
-  otari_data:
+  otari_files:
 ```
+
+The shared volume holds the uploaded files, at the default `files_local_dir`. If
+you set another one, use that path in the volume and in the commands below. If
+`files_backend` is not `local`, leave out the volume and skip the copy.
+
+**Copy existing uploads first.** The bundled stack keeps uploaded files inside
+the `otari` container, and starting the example replaces that container, which
+deletes them. If anything was ever uploaded, do this before starting it. The API
+is down from the first command until the stack starts again.
+
+```bash
+docker compose stop otari
+```
+
+```bash
+docker compose cp otari:/app/otari-files ./otari-files-copy
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-deps --user root -v ./otari-files-copy:/copy:ro otari sh -c 'cp -a /copy/. /app/otari-files/ && chown -R otari:otari /app/otari-files && diff -r /copy /app/otari-files && find /app/otari-files -type f | wc -l'
+```
+
+The last command compares every file and prints how many there are. If it prints
+a difference or an error, stop there: the old container still has the files. If
+the second one says the directory does not exist, nothing was uploaded.
+
+Then start the stack, and keep `otari-files-copy` until you have opened an older
+file:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
 ```
-
-The shared volume is there because the stack otherwise keeps uploaded files
-inside the `otari` container. Files uploaded before you add it are not moved.
 
 - **Give it everything the API instances have**: the config, the database,
   `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
@@ -290,6 +312,9 @@ default on Kubernetes (`terminationGracePeriodSeconds`) and Amazon ECS
 (`stopTimeout`); Docker's default is 10. A worker killed before it hands a file
 back loses nothing, but the file waits for its lease to run out
 (`vector_store_ingestion_lease_sec`, 5 minutes) and the try counts.
+
+The same goes for a file the worker could not hand back because the database did
+not answer in time. The worker then exits with code 1 instead of 0.
 
 | Path | Answers 503 when |
 | --- | --- |

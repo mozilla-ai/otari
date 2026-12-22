@@ -1036,6 +1036,10 @@ def _log_refresher_stop(task: asyncio.Task[None], name: str) -> None:
         logger.warning("%s stopped with an unexpected error", name, exc_info=error)
 
 
+def _stopped_badly(task: asyncio.Task[None]) -> bool:
+    return not task.done() or (not task.cancelled() and task.exception() is not None)
+
+
 def _reset_worker_cache(worker: _LifespanWorker) -> None:
     """Each reset is another module's code with no shared error type, and the log writer, pooled
     clients and engine still need closing after it.
@@ -1307,6 +1311,8 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
                 task.remove_done_callback(ingestion_ended)
             # Started last, so stopped first, while the writers they record through still run.
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
+            if any(_stopped_badly(task) for task, _worker in app_workers) and app.state.on_ingestion_ended is not None:
+                app.state.on_ingestion_ended()
             await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
             for _task, worker in [*workers, *app_workers]:

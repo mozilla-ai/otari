@@ -28,6 +28,7 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import _run_migrations, dispose_db
 from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
+from gateway.services.vector_stores._ingestion import FilesNotHandedBackError
 
 _HEALTH = f"{API_ROOT}/health"
 
@@ -225,6 +226,44 @@ def test_a_worker_does_not_wait_for_a_thread_that_never_returns(
         gateway_cli._run_worker(create_app(config, worker_only=True), config, logging.INFO)
 
     assert (left, exited.value.code) == ([code], code)
+
+
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(("handed_back", "code"), [(True, 0), (False, 1)])
+def test_a_stopped_worker_exits_with_an_error_only_if_a_file_was_not_handed_back(
+    database: Path, monkeypatch: pytest.MonkeyPatch, sent: signal.Signals, handed_back: bool, code: int
+) -> None:
+    servers: list[uvicorn.Server] = []
+
+    class Recorded(gateway_cli._WorkerServer):
+        def __init__(self, config: uvicorn.Config) -> None:
+            super().__init__(config)
+            servers.append(self)
+
+    async def ingest(*_args: Any) -> None:
+        while not servers[0].started:
+            await asyncio.sleep(0.001)
+        signal.raise_signal(sent)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if handed_back:
+                raise
+            raise FilesNotHandedBackError from None
+
+    monkeypatch.setattr(gateway_main, "run_vector_store_ingestion", ingest)
+    monkeypatch.setattr(gateway_cli, "_WorkerServer", Recorded)
+    monkeypatch.setattr(gateway_cli, "_exit_within", lambda *_args: None)
+    config = _config(database, master_key="sk-test-master", host="127.0.0.1", port=0)
+    before = signal.getsignal(signal.SIGTERM)
+
+    exited = 0
+    try:
+        gateway_cli._run_worker(create_app(config, worker_only=True), config, logging.INFO)
+    except SystemExit as stopped:
+        exited = int(stopped.code or 0)
+
+    assert (exited, signal.getsignal(signal.SIGTERM)) == (code, before)
 
 
 def test_an_ordinary_stop_does_not_count_as_ingestion_ending(database: Path, ingestion: Callable[[], None]) -> None:
@@ -511,6 +550,16 @@ def test_worker_options_reach_an_app_that_never_migrates(database: Path, monkeyp
     assert (started["uvicorn"].host, started["uvicorn"].port) == ("127.0.0.1", 9100)
     assert started["uvicorn"].timeout_graceful_shutdown == 2
     assert started["log_level"] == logging.DEBUG
+
+
+@pytest.mark.parametrize(("args", "port"), [((), 9200), (("--port", "0"), 0)])
+def test_a_worker_listens_on_any_free_port_when_given_zero(
+    database: Path, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], port: int
+) -> None:
+    result, started = _start(monkeypatch, _config(database, port=9200), *args)
+
+    assert result.exit_code == 0, result.output
+    assert started["uvicorn"].port == port
 
 
 def test_a_worker_with_ingestion_off_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:

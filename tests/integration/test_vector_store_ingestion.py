@@ -36,7 +36,7 @@ from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy import text as sql
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
@@ -4732,6 +4732,54 @@ def test_a_file_being_read_is_handed_back_when_the_loops_end_unexpectedly(
         assert (job.status, job.uncounted_attempts, job.claimed_by) == ("queued", 1, None)
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_stop_that_cannot_hand_a_file_back_says_so(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    reached = asyncio.Event()
+
+    async def hang() -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    async def refuse(*_args: Any) -> bool:
+        raise OperationalError("", {}, Exception())
+
+    embeddings.before = hang
+    if not answers:
+        monkeypatch.setattr(VectorStoreJobRepository, "release", refuse)
+    worker = _worker(client, fake_db)
+
+    async def run() -> None:
+        running = asyncio.create_task(
+            VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001)
+        )
+        async with asyncio.timeout(30):
+            await reached.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError if answers else _ingestion.FilesNotHandedBackError):
+            await running
+
+    portal = client.portal
+    assert portal is not None
+    try:
+        portal.call(run)
+    finally:
+        embeddings.before = None
+
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.uncounted_attempts) == (("queued", 1) if answers else ("running", 0))
 
 
 @pytest.mark.parametrize("meanwhile", ["removed", "taken-over"])
