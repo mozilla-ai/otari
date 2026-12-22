@@ -729,15 +729,18 @@ async def get_catalog_model(
         workspace_id=workspace_id,
     )
     grouped = await group()
-    unfiltered = await group.without_provider_filters() if include_filtered else None
-    source = unfiltered or grouped
+    # A model keeps the ID the list gives it, which comes from the unfiltered group.
+    unfiltered = await group.without_provider_filters()
     shown = catalog_identity(
         model_id, grouped.identities.values(), unfiltered.identities.values() if unfiltered is not None else None
     )
-    if shown is None:
+    allowed = (
+        [grouped.offerings[selector] for selector in shown.selectors if selector in grouped.offerings] if shown else []
+    )
+    if shown is None or not (allowed or include_filtered):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
-    members = [source.offerings[selector] for selector in shown.selectors]
-    allowed = [grouped.offerings[selector] for selector in shown.selectors if selector in grouped.offerings]
+    source = unfiltered if unfiltered is not None and include_filtered else grouped
+    members = [source.offerings[selector] for selector in shown.selectors if selector in source.offerings]
     # The headline is the allowed offerings'; the table lists every offering and marks the filtered ones.
     summary = _summary(shown, allowed or members, organization_id=source.organization_id, described_by=members)
     kept = {member.wire.selector for member in allowed}

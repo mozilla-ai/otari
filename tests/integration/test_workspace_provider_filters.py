@@ -1085,6 +1085,65 @@ def test_the_model_list_resolves_to_an_offering_the_filters_leave(client: TestCl
     assert listed["resolves_to"] == f"bravo:{MODEL}"
 
 
+def test_a_listed_model_opens_by_its_id_after_a_filter_changes_its_spelling(
+    client: TestClient, signed_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    respelled = MODEL.replace("small-4", "small4")
+
+    async def _stub(impl_name: str, **_: object) -> ProviderDiscovery:
+        model = Model(id=respelled, object="model", created=0, owned_by="mistralai")
+        return ProviderDiscovery(provider=impl_name, models=[model])
+
+    monkeypatch.setattr("gateway.services.providers._hosted_provider_service.test_provider_credentials", _stub)
+    assert client.post(f"{PROVIDERS_PATH}/bravo/models/refresh", headers=MASTER).status_code == 200
+    rows = client.get(f"{PROVIDERS_PATH}/bravo/models", headers=MASTER).json()["data"]
+    rates = {"input_price_per_million": 0.1, "output_price_per_million": 0.3}
+    for row in rows:
+        priced = client.patch(
+            f"{PROVIDERS_PATH}/bravo/models/{row['id']}",
+            json={**rates, "enabled": respelled in row.values()},
+            headers=MASTER,
+        )
+        assert priced.status_code == 200, priced.text
+    assert _filters(client, MASTER, allowed_providers=["bravo"], blocked_providers=[]).status_code == 200
+
+    params = {"workspace_id": signed_in}
+    listed = client.get(f"{API_ROOT}/catalog/models", params=params).json()["models"]
+
+    assert [model["id"] for model in listed] == [MODEL]
+    for model in listed:
+        detail = client.get(f"{API_ROOT}/catalog/models/{model['id']}", params=params)
+        assert detail.status_code == 200, detail.text
+        assert {offering["provider"] for offering in detail.json()["offerings"]} == {"bravo"}
+
+
+def test_a_filtered_out_model_is_not_found_unless_asked_for(client: TestClient, signed_in: str) -> None:
+    assert _filters(client, MASTER, blocked_providers=list(HOSTS)).status_code == 200
+    detail = client.get(f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in})
+    assert detail.status_code == 404, detail.text
+
+
+def test_a_save_answers_with_what_it_stored_when_the_refresh_fails(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, _ = ready
+
+    async def _fails(uow: Any) -> None:
+        async with uow:
+            # Opens the transaction whose rollback expires the rows just saved.
+            await uow._session.execute(select(1))  # noqa: SLF001
+            raise RuntimeError("database unavailable")
+
+    with patch("gateway.api.deps.refresh_workspace_hosted_access_cache", new=_fails):
+        organization = _filters(client, MASTER, blocked_providers=["alpha"])
+        workspace = _ws_filters(client, workspace_id, blocked_providers=["bravo"])
+
+    assert organization.status_code == 200, organization.text
+    assert organization.json()["blocked_providers"] == ["alpha"]
+    assert workspace.status_code == 200, workspace.text
+    assert workspace.json()["blocked_providers"] == ["bravo"]
+
+
 def test_deleting_a_workspace_deletes_its_filters(
     client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
 ) -> None:

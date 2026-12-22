@@ -577,8 +577,10 @@ class WorkspaceHostedAccessService:
             stored = await self.filters.get_for(organization.id)
             lists = _checked_lists(organization.id, stored, request)
             filters = await self.filters.put(organization.id, lists=lists)
+        # Read before the refresh, whose failure would expire the rows.
+        saved = _provider_filters_public(organization.id, filters)
         await self._publish_filters()
-        return _provider_filters_public(organization.id, filters)
+        return saved
 
     async def get_workspace_provider_filters(
         self, *, user: User, workspace_id: uuid.UUID
@@ -601,8 +603,11 @@ class WorkspaceHostedAccessService:
             stored = await self.workspace_filters.get_for(workspace.id)
             lists = _checked_lists(workspace.id, stored, request)
             own = await self.workspace_filters.put(workspace.id, lists=lists)
-        await self._publish_filters()
-        return await self._workspace_filters_public(workspace, organization, own)
+        try:
+            return await self._workspace_filters_public(workspace, organization, own)
+        finally:
+            # After the rows are read, since a refresh that fails would expire them.
+            await self._publish_filters()
 
     async def preview_scope(
         self, *, user: User, workspace_id: uuid.UUID | None

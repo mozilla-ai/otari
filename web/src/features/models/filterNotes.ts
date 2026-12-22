@@ -27,7 +27,7 @@ export type FilterRule =
 /**
  * The rule that keeps `offering` of a model by `vendor` out, read from the lists
  * of the level the gateway says filtered it.
- * A provider rule wins where both apply, since it is the one a pin runs into.
+ * A maker rule wins where both apply, as in the gateway's refusal.
  */
 export function filterRule(
   lists: LevelFilters,
@@ -38,6 +38,16 @@ export function filterRule(
   vendor: string | null,
 ): FilterRule {
   const filters = lists[offering.filtered_by ?? "organization"]
+  const maker = foldName(vendor ?? "Other")
+  if (filters.blocked_vendors.some((entry) => foldName(entry) === maker)) {
+    return "maker-blocked"
+  }
+  if (
+    filters.allowed_vendors !== null &&
+    !filters.allowed_vendors.some((entry) => foldName(entry) === maker)
+  ) {
+    return "maker-not-allowed"
+  }
   // Only an organization's key also answers to its provider type, as in the gateway.
   const side =
     offering.credential === "organization"
@@ -50,16 +60,6 @@ export function filterRule(
         )
   if (side === "blocked") return "blocked"
   if (side === "allowed") return "not-allowed"
-  const maker = foldName(vendor ?? "Other")
-  if (filters.blocked_vendors.some((entry) => foldName(entry) === maker)) {
-    return "maker-blocked"
-  }
-  if (
-    filters.allowed_vendors !== null &&
-    !filters.allowed_vendors.some((entry) => foldName(entry) === maker)
-  ) {
-    return "maker-not-allowed"
-  }
   return "unknown"
 }
 
