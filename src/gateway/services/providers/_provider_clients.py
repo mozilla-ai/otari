@@ -76,6 +76,36 @@ def _without_unsupported_cache_key(llm: AnyLLM, kwargs: dict[str, Any]) -> dict[
     return kwargs
 
 
+def _split(model: str, provider: str | LLMProvider | None) -> tuple[str | LLMProvider, str]:
+    if provider is None:
+        return AnyLLM.split_model_provider(model)
+    return AnyLLM.resolve_provider_key(provider), model
+
+
+def _together_rejected_effort(exc: BadRequestError | AnyLLMError) -> bool:
+    error = exc.original_exception if isinstance(exc, AnyLLMError) else exc
+    if not isinstance(error, BadRequestError) or not isinstance(error.body, dict):
+        return False
+    message = error.body.get("message")
+    return isinstance(message, str) and message.startswith(
+        "litellm.UnsupportedParamsError: together_ai does not support parameters: ['reasoning_effort'],"
+    )
+
+
+# These raise a bare `reasoning_effort` only for a model that takes no level at all. Gemini raises it
+# for one level a reasoning model lacks, an explicit "none" included, so dropping it would change the answer.
+_PROVIDERS_REFUSING_ONLY_MODELS_WITHOUT_REASONING = frozenset({"bedrock", "cohere"})
+
+
+def _refused_reasoning(error: BadRequestError | AnyLLMError) -> bool:
+    if isinstance(error, UnsupportedParameterError):
+        return (
+            error.parameter_name == "reasoning_effort"
+            and error.provider_name in _PROVIDERS_REFUSING_ONLY_MODELS_WITHOUT_REASONING
+        )
+    return _together_rejected_effort(error)
+
+
 def _without_reasoning_effort(kwargs: dict[str, Any]) -> dict[str, Any] | None:
     if kwargs.get("reasoning_effort") is None:
         return None
@@ -100,28 +130,13 @@ def _without_thinking(kwargs: dict[str, Any]) -> dict[str, Any] | None:
     return lighter
 
 
-def _together_rejected_effort(exc: BadRequestError | AnyLLMError) -> bool:
-    error = exc.original_exception if isinstance(exc, AnyLLMError) else exc
-    if not isinstance(error, BadRequestError) or not isinstance(error.body, dict):
-        return False
-    message = error.body.get("message")
-    return isinstance(message, str) and message.startswith(
-        "litellm.UnsupportedParamsError: together_ai does not support parameters: ['reasoning_effort'],"
-    )
-
-
-def _refused_reasoning(error: BadRequestError | AnyLLMError) -> bool:
-    if isinstance(error, UnsupportedParameterError):
-        return error.parameter_name == "reasoning_effort"
-    return _together_rejected_effort(error)
-
-
 async def _unless_reasoning_refused[T](
+    model: str,
     call: Callable[[dict[str, Any]], Awaitable[T]],
     kwargs: dict[str, Any],
     without: Callable[[dict[str, Any]], dict[str, Any] | None],
 ) -> T:
-    """A reasoning level is a hint, so a model that cannot take it is served without it. Each refusal
+    """A reasoning level is a hint, so a model that takes none is served without it. Each refusal
     comes before the provider serves anything, so nothing is billed twice.
     """
     try:
@@ -129,14 +144,8 @@ async def _unless_reasoning_refused[T](
     except (BadRequestError, AnyLLMError) as error:
         if not _refused_reasoning(error) or (lighter := without(kwargs)) is None:
             raise
-        logger.debug("The provider refused the reasoning level; serving the request without one")
-        return await call(lighter)
-
-
-def _split(model: str, provider: str | LLMProvider | None) -> tuple[str | LLMProvider, str]:
-    if provider is None:
-        return AnyLLM.split_model_provider(model)
-    return AnyLLM.resolve_provider_key(provider), model
+    logger.debug("%s takes no reasoning level; serving the request without one", model)
+    return await call(lighter)
 
 
 async def acompletion(
@@ -151,6 +160,7 @@ async def acompletion(
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
     result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await _unless_reasoning_refused(
+        model,
         lambda sent: llm.acompletion(model=model_id, **sent),
         _without_unsupported_cache_key(llm, kwargs),
         _without_reasoning_effort,
@@ -188,6 +198,7 @@ async def amessages(
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
     return await _unless_reasoning_refused(
+        model,
         lambda sent: llm.amessages(model=model_id, **sent),
         _without_unsupported_cache_key(llm, kwargs),
         _without_thinking,

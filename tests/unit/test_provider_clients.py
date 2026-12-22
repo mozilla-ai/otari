@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import pytest
 from any_llm import AnyLLM
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.exceptions import RateLimitError, UnsupportedParameterError
 from openai import BadRequestError
 
 from gateway.services.inference._responses_bridge import aresponses_via_chat_completions
@@ -334,3 +334,85 @@ async def test_a_responses_request_bridged_to_such_a_model_loses_only_its_reason
     assert await _drained(result, stream)
     (sent,) = fake.sent
     assert "reasoning_config" not in sent.get("additionalModelRequestFields", {})
+
+
+_ANSWER = MagicMock()
+
+
+def _refusal(provider: str) -> UnsupportedParameterError:
+    return UnsupportedParameterError("reasoning_effort", provider)
+
+
+@pytest.mark.asyncio
+async def test_a_level_a_reasoning_model_lacks_is_still_refused(created: Any) -> None:
+    llm = MagicMock(
+        acompletion=AsyncMock(side_effect=_refusal("gemini")), amessages=AsyncMock(side_effect=_refusal("gemini"))
+    )
+    created.side_effect = lambda *a, **k: llm
+
+    with pytest.raises(UnsupportedParameterError):
+        await acompletion(model="gemini:gemini-2.5-pro", messages=[], reasoning_effort="none")
+    with pytest.raises(UnsupportedParameterError):
+        await amessages(model="gemini:gemini-2.5-pro", messages=[], max_tokens=64, thinking={"type": "disabled"})
+
+    llm.acompletion.assert_awaited_once()
+    llm.amessages.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cohere_model_without_reasoning_is_served_without_it(created: Any) -> None:
+    llm = MagicMock(acompletion=AsyncMock(side_effect=[_refusal("cohere"), _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+
+    assert await acompletion(model="cohere:command-r", messages=[], reasoning_effort="low") is _ANSWER
+
+    first, second = llm.acompletion.await_args_list
+    assert first.kwargs["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in second.kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_format_beside_a_dropped_effort_is_kept(created: Any) -> None:
+    llm = MagicMock(amessages=AsyncMock(side_effect=[_refusal("bedrock"), _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+    output_format = {"format": {"type": "json_schema", "schema": _SCHEMA}, "effort": "high"}
+
+    result = await amessages(
+        model=_QWEN_ON_BEDROCK,
+        provider="bedrock",
+        messages=[],
+        max_tokens=64,
+        thinking={"type": "adaptive"},
+        output_format=output_format,
+    )
+
+    assert result is _ANSWER
+    second = llm.amessages.await_args_list[1].kwargs
+    assert "thinking" not in second
+    assert second["output_format"] == {"format": {"type": "json_schema", "schema": _SCHEMA}}
+
+
+@pytest.mark.asyncio
+async def test_together_through_messages_is_served_without_thinking(created: Any) -> None:
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://proxy.example"))
+    rejection = BadRequestError(_TOGETHER_REJECTION, response=response, body={"message": _TOGETHER_REJECTION})
+    llm = MagicMock(amessages=AsyncMock(side_effect=[rejection, _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+
+    assert await amessages(model="openai:alias", messages=[], max_tokens=64, thinking={"type": "adaptive"}) is _ANSWER
+    assert "thinking" not in llm.amessages.await_args_list[1].kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retry_reports_its_own_error(created: Any) -> None:
+    limited = RateLimitError("slow down", provider_name="bedrock")
+    llm = MagicMock(amessages=AsyncMock(side_effect=[_refusal("bedrock"), limited]))
+    created.side_effect = lambda *a, **k: llm
+
+    with pytest.raises(RateLimitError) as raised:
+        await amessages(
+            model=_QWEN_ON_BEDROCK, provider="bedrock", messages=[], max_tokens=64, thinking={"type": "adaptive"}
+        )
+
+    assert raised.value is limited
+    assert raised.value.__context__ is None

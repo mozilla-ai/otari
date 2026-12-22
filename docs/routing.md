@@ -508,17 +508,20 @@ candidate that [models.dev](https://models.dev) says does not reason: a chat
 completion's `reasoning_effort`, a response's `reasoning` and the
 `reasoning.encrypted_content` entry of its `include`, and a message's
 `thinking` and `output_config.effort`. A candidate models.dev does not
-describe gets them as asked. Whatever the plan, a reasoning level the provider
-cannot take for the model it serves, as Bedrock refuses for most models other
-than Claude and gpt-oss, is left off and the request sent again.
-`response_format`, a response's `text.format` and a message's
-`output_config.format` are never left off; check each candidate's
+describe gets them as asked. `response_format`, a response's `text.format` and
+a message's `output_config.format` are never left off; check each candidate's
 `supported_parameters` on `GET /api/v1/models` when building a policy that
 sends them.
 
-When a LiteLLM proxy rejects only `reasoning_effort` for Together AI before
-a chat completion starts, Otari retries that candidate once without the
-setting. The model then uses its default reasoning behavior.
+Whatever the plan, a candidate whose provider takes no reasoning level for
+the model it serves is sent the request once more without one, instead of
+failing over, and the model uses its default reasoning behavior. This covers
+Bedrock models outside the few families it maps a level for, such as Claude
+and gpt-oss; Cohere models without reasoning, when the request is not
+streamed; and Together AI behind a LiteLLM proxy that rejects
+`reasoning_effort`. It applies to chat completions, messages, and responses
+Otari serves through chat completions. A level the model lacks while it takes
+others, such as `none` on Gemini 2.5 Pro, is still refused.
 
 ## Failure behavior
 
