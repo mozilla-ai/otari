@@ -43,7 +43,10 @@ def own_key_start(chat: Catalog) -> str | None:
     own = [
         name
         for name, row in chat.items()
-        if row.get("own_key") is True and "tools" in (row.get("supported_parameters") or ["tools"])
+        if row.get("own_key") is True
+        and (row.get("supported_parameters") is None or "tools" in row["supported_parameters"])
+        # The test request and OpenCode call chat completions.
+        and row.get("endpoints") != ["/responses"]
     ]
     return max(
         own,

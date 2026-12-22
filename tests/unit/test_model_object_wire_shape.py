@@ -31,6 +31,7 @@ OMITTABLE_FIELDS = {
         "architecture",
         "context_window",
         "description",
+        "endpoints",
         "knowledge_cutoff",
         "max_output_tokens",
         "name",

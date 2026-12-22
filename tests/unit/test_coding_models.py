@@ -55,4 +55,11 @@ def test_the_own_key_start_is_a_coding_model_then_a_priced_one_then_the_newest()
 
 def test_a_model_without_tools_or_not_on_the_own_key_is_no_start() -> None:
     rows: list[dict[str, object]] = [{"id": "b/coder"}, _own("a/coder", supported_parameters=["temperature"])]
+    rows += [_own("a/pareto-code", supported_parameters=[]), _own("a/gpt-codex", endpoints=["/responses"])]
     assert picker.own_key_start(picker.chat_models(rows)) is None
+
+
+def test_a_chat_model_starts_ahead_of_a_responses_only_coding_model() -> None:
+    codex = _own("openai/gpt-5.3-codex", endpoints=["/responses"])
+    general = _own("openai/gpt-6.1-terra", endpoints=["/responses", "/chat/completions"])
+    assert picker.own_key_start(picker.chat_models([codex, general])) == "openai/gpt-6.1-terra"

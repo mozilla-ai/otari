@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import click
@@ -899,7 +899,10 @@ def _read_adopted_key() -> str:
     type=click.Choice(EXPIRATIONS),
     help="Key lifetime to suggest. You can change both on the approval page.",
 )
-@click.option("--model", help="The model the tools start on. Default: the first coding model your workspace serves.")
+@click.option(
+    "--model",
+    help="The model the tools start on. Default: one your own provider key serves, else the first coding model.",
+)
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
 @click.option(
     "--key",
@@ -1269,6 +1272,14 @@ def _start_waiter(
     )
 
 
+class _Refused(NamedTuple):
+    """What a first pass did before its model was refused for funds, for the pass on the own-key model."""
+
+    reused: bool
+    manage_url: str
+    funding_url: str | None
+
+
 def _connect(
     *,
     url: str | None,
@@ -1284,7 +1295,7 @@ def _connect(
     verbose: bool = False,
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
-    keep_key: bool = False,
+    refused: _Refused | None = None,
 ) -> str:
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
@@ -1307,7 +1318,7 @@ def _connect(
             stored = store.load()
         key: str | None
         expires_at: str | None = None
-        manage_url = ""
+        manage_url = refused.manage_url if refused is not None else ""
         reused = replaced = False
         served_to_stored: list[dict[str, Any]] | None = None
         if adopted is not None:
@@ -1347,7 +1358,7 @@ def _connect(
             replaced = working and new_key
             if reused and key is not None:
                 unset = click.core.ParameterSource.DEFAULT
-                mismatch = not keep_key and _asks_for_other_key(
+                mismatch = refused is None and _asks_for_other_key(
                     client,
                     base,
                     key,
@@ -1551,6 +1562,8 @@ def _connect(
                 say(ui.dim(f"  {_tilde(path) if polished else path}"))
             say()
 
+        if refused is not None:
+            reused = refused.reused
         result: TestResult | None = None
         hosted = _is_hosted(base)
         billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
@@ -1593,7 +1606,7 @@ def _connect(
             say()
             return _connect(
                 url=base,
-                tools=tuple(item.tool for item in configured),
+                tools=tools,
                 limit=limit,
                 expiration=expiration,
                 model=own,
@@ -1603,7 +1616,7 @@ def _connect(
                 no_test=no_test,
                 as_json=as_json,
                 verbose=verbose,
-                keep_key=True,
+                refused=_Refused(reused, manage_url, result.funding_url),
             )
         if result.no_funds:
             message = result.error
@@ -1613,6 +1626,8 @@ def _connect(
         said = (
             _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
         )
+        if refused is not None and refused.funding_url:
+            said = f"{said.rstrip('.')}. To use models your balance pays for, add funds at {refused.funding_url}"
         raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(

@@ -19476,6 +19476,11 @@ export interface components {
             deployment_managed: boolean;
             /** Description */
             description?: string | null;
+            /**
+             * Endpoints
+             * @description The routes, below the API base, that models.dev says the offering tried first takes. Listed under a catalog id only.
+             */
+            endpoints?: ("/chat/completions" | "/responses" | "/messages" | "/images/generations" | "/images/edits" | "/embeddings" | "/audio/speech" | "/audio/transcriptions" | "/systemone" | "/rerank" | "/decisions" | "/moderations" | "/videos")[] | null;
             /** Id */
             id: string;
             /** Knowledge Cutoff */

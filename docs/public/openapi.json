@@ -18491,6 +18491,36 @@
             ],
             "title": "Description"
           },
+          "endpoints": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "/chat/completions",
+                    "/responses",
+                    "/messages",
+                    "/images/generations",
+                    "/images/edits",
+                    "/embeddings",
+                    "/audio/speech",
+                    "/audio/transcriptions",
+                    "/systemone",
+                    "/rerank",
+                    "/decisions",
+                    "/moderations",
+                    "/videos"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The routes, below the API base, that models.dev says the offering tried first takes. Listed under a catalog id only.",
+            "title": "Endpoints"
+          },
           "id": {
             "title": "Id",
             "type": "string"

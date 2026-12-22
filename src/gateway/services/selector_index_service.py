@@ -174,6 +174,7 @@ def models_by_identity(
             update={
                 "id": identity.id,
                 "owned_by": vendor_slug(identity.vendor) if identity.vendor else first.owned_by,
+                "endpoints": list(described.endpoints) or None if (described := seeded[ranked[0]][1]) else None,
                 **_limits_from_others(first, others),
                 **_facts_from_others(first, reached),
                 **_capabilities_from_others(first, reached),

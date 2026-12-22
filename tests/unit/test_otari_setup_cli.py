@@ -5692,3 +5692,60 @@ def test_a_saved_model_that_still_works_is_kept(home: Path, monkeypatch: pytest.
 
     assert _own_key_setup(monkeypatch, gateway).exit_code == 0
     assert gateway.tested == [gateway.own, gateway.own]
+
+
+def _connect_unfunded(home: Path, monkeypatch: pytest.MonkeyPatch, gateway: _OwnKeyGateway) -> None:
+    """Leaves a saved hosted model behind, then has the own key serve a model too."""
+    own_row = gateway.rows.pop()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 7
+    gateway.rows.append(own_row)
+
+
+def test_the_switch_configures_no_tool_that_was_not_asked_for(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    _settings_path(home).unlink()
+    monkeypatch.setattr(shutil, "which", lambda name, **_: None if name == "pi" else f"/bin/{name}")
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "pi", "--wait", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["configured"] == []
+    assert not _settings_path(home).exists()
+
+
+def test_a_key_approved_before_the_switch_is_reported_as_new(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: (KEY, [], f"{URL}/keys"))
+
+    result = CliRunner().invoke(
+        cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json", "--new-key"], catch_exceptions=False
+    )
+
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert (body["key_reused"], body["already_connected"], body["manage_url"]) == (False, False, f"{URL}/keys")
+
+
+def test_an_own_key_that_fails_after_the_switch_still_names_the_billing_page(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        if kwargs["json"]["model"] == gateway.own:
+            return httpx.Response(401, json={"detail": "The provider refused the key"})
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    body = json.loads(result.stdout)
+    assert body["reason"] == "test_failed"
+    assert "The provider refused the key" in body["message"]
+    assert BILLING in body["message"]
