@@ -6,7 +6,7 @@ import {
 } from "@/features/models/catalog"
 import { ModelCatalogView } from "@/features/models/ModelCatalogPage"
 import { ModelDetailView } from "@/features/models/ModelDetailPage"
-import { PublicCatalogBar } from "@/features/models/PublicCatalogBar"
+import { PublicCatalogShell } from "@/features/models/PublicCatalogShell"
 import { publicCatalogRoute } from "@/features/models/publicCatalog"
 import { navigateTo } from "@/shared/helpers/appLocation"
 import { parseSearch } from "@/shared/helpers/search"
@@ -34,22 +34,19 @@ export function PublicCatalogPage({ modelId }: { modelId?: string }) {
     ),
   )
   return (
-    <div className="flex min-h-full flex-col">
-      <PublicCatalogBar current={modelId ? null : "models"} />
-      <main className="mx-auto flex w-full max-w-[112.5rem] flex-col gap-6 px-4 py-5 md:px-6 md:py-6">
-        {modelId ? (
-          <ModelDetailView modelId={modelId} publicView />
-        ) : (
-          <ModelCatalogView
-            list={list}
-            onListChange={setList}
-            publicView
-            onOpen={(id) => {
-              navigateTo(publicCatalogRoute(id))
-            }}
-          />
-        )}
-      </main>
-    </div>
+    <PublicCatalogShell current={modelId ? null : "models"}>
+      {modelId ? (
+        <ModelDetailView modelId={modelId} publicView />
+      ) : (
+        <ModelCatalogView
+          list={list}
+          onListChange={setList}
+          publicView
+          onOpen={(id) => {
+            navigateTo(publicCatalogRoute(id))
+          }}
+        />
+      )}
+    </PublicCatalogShell>
   )
 }

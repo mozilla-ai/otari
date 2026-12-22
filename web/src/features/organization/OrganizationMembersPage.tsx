@@ -43,7 +43,9 @@ import { TextArea } from "@/design-system/forms/TextArea"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import { Disclosure } from "@/design-system/navigation/Disclosure"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
@@ -873,7 +875,10 @@ function MemberEditor({
                 const fallback = defaultByWorkspace.get(workspace.id)
                 const budgetId = row.budgetId ?? fallback?.budget_id ?? ""
                 return (
-                  <tr key={workspace.id} className="border-t border-border">
+                  <tr
+                    key={workspace.id}
+                    className="border-t border-border-subtle"
+                  >
                     <td className="py-1.5">
                       <Checkbox
                         isSelected={row.member}
@@ -1472,7 +1477,7 @@ export function OrganizationMembersPage() {
   ])
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Members"
         action={
@@ -1492,7 +1497,7 @@ export function OrganizationMembersPage() {
         }
       />
 
-      <div className="-mt-2 mb-4 max-w-[38.75rem]">
+      <div className="max-w-[38.75rem]">
         <Disclosure heading="How roles work">
           <div className="flex flex-col gap-2 text-sm text-muted">
             <p>
@@ -1581,7 +1586,7 @@ export function OrganizationMembersPage() {
       ) : null}
 
       {manages ? (
-        <div className="mb-3">
+        <Toolbar>
           <TabRow wraps>
             <Tab
               isActive={showsMembers && !endedReason}
@@ -1616,7 +1621,7 @@ export function OrganizationMembersPage() {
               </Tab>
             ))}
           </TabRow>
-        </div>
+        </Toolbar>
       ) : null}
 
       {view === "invited" ? (
@@ -1762,6 +1767,6 @@ export function OrganizationMembersPage() {
           }
         }}
       />
-    </div>
+    </PageStack>
   )
 }

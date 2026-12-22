@@ -63,7 +63,7 @@ export function MailDeliveryCard() {
 
   return (
     <SettingsGroup title="Email delivery">
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <ErrorBanner error={mail.error} />
         {loading ? (
           // The same three rows the answer fills, so it lands in place. The
@@ -105,7 +105,7 @@ export function MailDeliveryCard() {
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <div className="min-w-0">
           <p className="text-body">Send a test email</p>
           <p className="mt-1 max-w-3xl text-caption">

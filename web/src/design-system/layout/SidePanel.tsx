@@ -1,5 +1,6 @@
 import { Drawer } from "@heroui/react"
 import { type ReactNode, useState } from "react"
+import { createPortal } from "react-dom"
 import {
   FiChevronDown,
   FiChevronUp,
@@ -60,14 +61,17 @@ export function SidePanel({
     >
       {/* Driven from state, so the trigger slot HeroUI expects is filled and
           hidden, as `Dialog` does with its own. */}
-      <Drawer.Trigger aria-hidden className="hidden">
-        {label}
-      </Drawer.Trigger>
+      {createPortal(
+        <Drawer.Trigger aria-hidden className="hidden">
+          {label}
+        </Drawer.Trigger>,
+        document.body,
+      )}
       <Drawer.Backdrop variant="transparent" isDismissable>
         <Drawer.Content placement="right">
           <Drawer.Dialog
             aria-label={label}
-            className={`otari-side-panel ${
+            className={`otari-side-panel otari-panel ${
               isExpanded ? "otari-side-panel--expanded" : ""
             } flex h-full flex-col border-border bg-surface p-0 shadow-xl md:border-l`}
           >

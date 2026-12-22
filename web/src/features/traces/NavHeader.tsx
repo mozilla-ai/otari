@@ -58,7 +58,7 @@ export function NavHeader({
 
   const allLabel = everythingCollapsed ? "Expand all" : "Collapse all"
   return (
-    <div className="otari-toolbar grid min-h-11 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 border-b border-border pr-2 pl-1 max-md:grid-cols-[minmax(0,1fr)_auto] max-md:pl-4">
+    <div className="otari-toolbar grid min-h-11 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 border-b border-border-subtle px-2 max-md:grid-cols-[minmax(0,1fr)_auto] max-md:pl-4">
       {/* Below md the tree is the whole width, with nothing to give room to,
           so the grid drops that track and the search starts on the panel's
           16px edge. */}

@@ -100,37 +100,36 @@ function GetStartedStrip({
   const navigate = useNavigate()
 
   return (
-    <Section
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="flex items-start gap-3">
-        <Dot className="mt-2.5 bg-accent" />
-        <div>
-          <h2 className="text-display-sub">Get started with Otari</h2>
-          <p className="mt-1 text-sm text-muted">{description}</p>
+    <Section>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <Dot className="mt-2.5 bg-accent" />
+          <div>
+            <h2 className="text-display-sub">Get started with Otari</h2>
+            <p className="mt-1 text-sm text-muted">{description}</p>
+          </div>
         </div>
+        {action === null ? null : (
+          <Button
+            variant="primary"
+            className="shrink-0"
+            onPress={() =>
+              navigate({
+                to:
+                  // Only an operator is offered "provider" (`FirstRunStrip`), so
+                  // it goes to the deployment's own providers.
+                  action === "provider"
+                    ? "/admin/hosted-providers"
+                    : "/organization/provider-keys",
+              })
+            }
+          >
+            {action === "provider"
+              ? "Add your first provider"
+              : "Add a provider key"}
+          </Button>
+        )}
       </div>
-      {action === null ? null : (
-        <Button
-          variant="primary"
-          className="shrink-0"
-          onPress={() =>
-            navigate({
-              to:
-                // Only an operator is offered "provider" (`FirstRunStrip`), so
-                // it goes to the deployment's own providers.
-                action === "provider"
-                  ? "/admin/hosted-providers"
-                  : "/organization/provider-keys",
-            })
-          }
-        >
-          {action === "provider"
-            ? "Add your first provider"
-            : "Add a provider key"}
-        </Button>
-      )}
     </Section>
   )
 }

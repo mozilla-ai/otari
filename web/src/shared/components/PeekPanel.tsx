@@ -217,9 +217,10 @@ export function PeekPanel({
       ref={panelRef}
       aria-label={label}
       tabIndex={-1}
+      data-side-panel
       style={{ "--peek-width": `${shownWidth}px` } as React.CSSProperties}
       // No left rule on a phone, where the panel is the screen's full width.
-      className={`fixed top-14 right-0 bottom-0 z-30 flex w-full flex-col border-border-strong bg-surface md:border-l outline-none transition-transform duration-250 ease-out-fluid motion-reduce:transition-none md:w-(--peek-width) ${
+      className={`otari-panel fixed top-14 right-0 bottom-0 z-30 flex w-full flex-col border-border-strong bg-surface md:border-l outline-none transition-transform duration-250 ease-out-fluid motion-reduce:transition-none md:w-(--peek-width) ${
         entered && !leaving ? "translate-x-0" : "translate-x-full"
       }`}
     >

@@ -37,7 +37,7 @@ export function CountryDatabaseCard() {
 
   return (
     <SettingsGroup title="Country file">
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <ErrorBanner error={status.error ?? upload.error} />
         {loading ? <PageLoading label="Loading the country file…" /> : null}
         {data?.client_country_database_set ? (

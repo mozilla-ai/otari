@@ -21,6 +21,8 @@ import { TextArea } from "@/design-system/forms/TextArea"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import {
   useDisableFailingModels,
@@ -264,7 +266,7 @@ function SettingsCard({ settings }: { settings: HealthCheckSettings }) {
       title="Schedule"
       description="Checks use this deployment's own provider keys. They write no usage and are billed to no organization, but your providers charge for every request."
     >
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <ErrorBanner error={update.error} />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
@@ -379,7 +381,7 @@ function AlertsCard({ saved }: { saved: string[] }) {
       title="Email alerts"
       description="One email when a model stops answering, and one when it answers again. A run that changes nothing sends nothing, so a provider that stays down all night sends two emails, not one an hour."
     >
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         {mailDelivers(mail) ? null : (
           <InfoBanner tone="warning">
             Alerts from this deployment aren't working yet. Check outgoing mail
@@ -457,7 +459,7 @@ export function HealthChecksPage() {
   )
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <PageIntro
         title="Health"
         action={
@@ -489,18 +491,22 @@ export function HealthChecksPage() {
               .
             </InfoBanner>
           ) : null}
-          <DataTable
-            ariaLabel="Providers"
-            columns={PROVIDER_COLUMNS}
-            rows={data.providers}
-            getRowKey={(row) => row.provider}
-            mobileLayout="cards"
-            emptyContent="No results yet. Run the checks to see each provider."
-          />
+          <Section>
+            <DataTable
+              ariaLabel="Providers"
+              columns={PROVIDER_COLUMNS}
+              rows={data.providers}
+              getRowKey={(row) => row.provider}
+              mobileLayout="cards"
+              emptyContent="No results yet. Run the checks to see each provider."
+            />
+          </Section>
           {data.results.length > 0 ? (
-            <SettingsGroup
-              title={showAll ? "Models" : "Failing models"}
-              action={
+            <Section>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <h2 className="text-title">
+                  {showAll ? "Models" : "Failing models"}
+                </h2>
                 <span className="flex flex-wrap items-center gap-2">
                   {failing > 0 ? (
                     <ConfirmButton
@@ -521,10 +527,12 @@ export function HealthChecksPage() {
                     {showAll ? "Failing only" : "Show all"}
                   </Button>
                 </span>
-              }
-            >
+              </div>
               {disable.data ? (
-                <p role="status" className="py-2 text-sm text-muted">
+                <p
+                  role="status"
+                  className="otari-gutter py-2 text-sm text-muted"
+                >
                   {disable.data.disabled === 1
                     ? "1 model switched off."
                     : `${disable.data.disabled} models switched off.`}{" "}
@@ -559,12 +567,12 @@ export function HealthChecksPage() {
                   }}
                 />
               ) : null}
-            </SettingsGroup>
+            </Section>
           ) : null}
           <AlertsCard saved={data.settings.alert_emails} />
           <SettingsCard settings={data.settings} />
         </>
       ) : null}
-    </div>
+    </PageStack>
   )
 }

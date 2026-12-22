@@ -1,4 +1,5 @@
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { AccessTokensCard } from "@/features/account/AccessTokensCard"
 import { AppearanceCard } from "@/features/account/AppearanceCard"
 import { AvatarCard } from "@/features/account/avatar/AvatarCard"
@@ -14,7 +15,7 @@ export function AccountPage() {
   const { passkeys_enabled } = useDeployment()
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Account settings" />
       <ProfileCard />
       <AvatarCard />
@@ -28,6 +29,6 @@ export function AccountPage() {
       <IpConsentCard />
       <AccountSections />
       <DeleteAccountCard />
-    </div>
+    </PageStack>
   )
 }

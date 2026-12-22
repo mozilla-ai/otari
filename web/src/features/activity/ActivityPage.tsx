@@ -14,6 +14,7 @@ import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   type FilterChip,
@@ -1023,7 +1024,7 @@ function ActivityPageContent({
           />
         </div>
 
-        <div className="flex flex-col gap-3">
+        <Section>
           {requestMissing ? (
             <div className="flex flex-wrap items-center gap-3">
               <InfoBanner>
@@ -1087,7 +1088,7 @@ function ActivityPageContent({
             isFetching={usage.isFetching}
             hasNextFallback={rows.length === pageSize}
           />
-        </div>
+        </Section>
       </div>
 
       {openEntry ? (

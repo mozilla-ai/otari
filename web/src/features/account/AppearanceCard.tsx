@@ -15,11 +15,7 @@ export function AppearanceCard() {
   const { resolved, setPreference } = useTheme()
 
   return (
-    <Section
-      aria-labelledby="account-appearance-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-appearance-title">
       <h2 id="account-appearance-title" className="text-title">
         Appearance
       </h2>

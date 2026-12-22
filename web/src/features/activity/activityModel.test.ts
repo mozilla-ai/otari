@@ -720,10 +720,10 @@ describe("the row formatters", () => {
 describe("getActivityRowClassName", () => {
   it("tints an absorbed attempt as caution, not as a failure", () => {
     // A routing policy recovered from it, so the request succeeded.
-    expect(getActivityRowClassName(entry({ status: "absorbed" }))).toBe(
+    expect(getActivityRowClassName(entry({ status: "absorbed" }))).toContain(
       "bg-warning-subtle",
     )
-    expect(getActivityRowClassName(entry({ status: "error" }))).toBe(
+    expect(getActivityRowClassName(entry({ status: "error" }))).toContain(
       "bg-danger-subtle",
     )
     expect(

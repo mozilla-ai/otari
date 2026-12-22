@@ -3,6 +3,7 @@ import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import {
@@ -61,7 +62,7 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
     if (workspaces.isPending || !isSettled)
       return <PageLoading label="Loading workspace…" />
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {back}
         <ErrorBanner error={workspaces.error} />
         {workspaces.error ? null : (
@@ -70,7 +71,7 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
             description="It may have been deleted, or it belongs to an organization you are not acting in."
           />
         )}
-      </div>
+      </PageStack>
     )
   }
 
@@ -87,7 +88,7 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       {isSelected ? (
         <PageIntro
           title={
@@ -128,6 +129,6 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
           canManageOrganization={canManageOrganization(context.data)}
         />
       )}
-    </div>
+    </PageStack>
   )
 }

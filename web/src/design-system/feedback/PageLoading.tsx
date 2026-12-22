@@ -9,7 +9,7 @@ export function PageLoading({ label = "Loading…" }: { label?: string }) {
   return (
     <div
       role="status"
-      className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted"
+      className="otari-gutter flex items-center gap-2 py-(--air) text-sm text-muted"
     >
       {/* The spinner is its own role="status" live region as of HeroUI 3.2.4,
           which would nest one status inside another and announce a bare

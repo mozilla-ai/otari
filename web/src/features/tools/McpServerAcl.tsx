@@ -234,7 +234,7 @@ export function McpServerAcl({
   }, [nonce, requestedUserId])
 
   return (
-    <div ref={section} className="flex scroll-mt-4 flex-col gap-8">
+    <div ref={section} className="otari-stack otari-framed scroll-mt-4">
       <SettingsGroup
         title="Access rules"
         description={
@@ -251,32 +251,30 @@ export function McpServerAcl({
           ) : null
         }
       >
-        <div className="flex flex-col gap-2">
-          {isRefused ? (
-            <InfoBanner>Only an owner or admin can see these rules.</InfoBanner>
-          ) : (
-            <ErrorBanner error={access.error} />
-          )}
-          <McpGrantsTable
-            grants={grants}
-            defaultTools={server.everyone_tools}
-            defaultDetail={
-              server.in_workspace && server.in_workspace.everyone_tools === null
-                ? "any other key, as your organization set it"
-                : undefined
-            }
-            labels={labels}
-            canManage={canManage}
-            showRules={!isRefused}
-            onEdit={openEdit}
-            onEditDefault={openEditDefault}
-            defaultHeld={defaultHeld}
-            onRemove={(grant) => {
-              removeGrant.reset()
-              setRemoving(grant)
-            }}
-          />
-        </div>
+        {isRefused ? (
+          <InfoBanner>Only an owner or admin can see these rules.</InfoBanner>
+        ) : (
+          <ErrorBanner error={access.error} />
+        )}
+        <McpGrantsTable
+          grants={grants}
+          defaultTools={server.everyone_tools}
+          defaultDetail={
+            server.in_workspace && server.in_workspace.everyone_tools === null
+              ? "any other key, as your organization set it"
+              : undefined
+          }
+          labels={labels}
+          canManage={canManage}
+          showRules={!isRefused}
+          onEdit={openEdit}
+          onEditDefault={openEditDefault}
+          defaultHeld={defaultHeld}
+          onRemove={(grant) => {
+            removeGrant.reset()
+            setRemoving(grant)
+          }}
+        />
       </SettingsGroup>
 
       {canManage && !isRefused ? (

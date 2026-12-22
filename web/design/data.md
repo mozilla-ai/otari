@@ -84,8 +84,8 @@ Never zebra striping, never vertical rules between cells, never a bolder header.
 
 `.otari-table` is the whole treatment: no fill on the root or the header, no
 radius, no padding, no column separators, and the row separator on the faint
-tier. **A table is a region of the one surface**, bounded by the section rules
-around it and by its own hairlines.
+tier. **A table is a region of the one surface.** It runs wall to wall and closes
+itself with a line ([lines.md](lines.md)).
 
 That is worth stating because it was not true until recently and the shape of
 the mistake is instructive. HeroUI's `Table.Root` ships as a card, the base rule
@@ -105,7 +105,9 @@ The base is now those terms and the copies are gone.
 
 **So a per-table class is for what is genuinely that table's:** its row height,
 its lane widths (keyed on the header's `[data-key="…"]`, so a lane is named rather
-than counted), its sticky columns, and its own outer rules where it has them.
+than counted) and its sticky columns. Never its lines, and never the padding of its
+outer lanes, which is the page's gutter. A fixed outer lane adds it:
+`calc(5.25rem + var(--gutter) - 0.75rem)`.
 If you find yourself writing one of the three above, the base already says it and
 `src/styles/foundation.test.ts` will reject the copy.
 
@@ -159,8 +161,8 @@ many rows this page actually rendered, which is what the range reads from, and
 non-counting endpoint says there is more.
 
 `TablePagination` carries the range, the page size and two bare arrows. Page sizes
-are `PAGE_SIZE_OPTIONS` (25, 50, 100); do not invent a fourth. There is no rule
-under it, because the page ends there.
+are `PAGE_SIZE_OPTIONS` (25, 50, 100); do not invent a fourth. There is no line
+under it.
 
 Known cost, accepted: with the boxes gone, "which arrow can I press" rests on
 `opacity: 0.4` alone at glyph size.

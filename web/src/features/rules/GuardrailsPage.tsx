@@ -7,6 +7,7 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   useCanCreateKey,
@@ -108,8 +109,8 @@ export function GuardrailsPage() {
   const isFailed = Boolean(error) && rules.length === 0
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <div className="otari-rules-intro flex flex-col">
+    <PageStack>
+      <div className="otari-page-intro otari-rules-intro flex flex-col">
         <PageIntro
           title="Guardrails"
           action={
@@ -136,7 +137,7 @@ export function GuardrailsPage() {
           onAction={openNew}
         />
       ) : isFailed ? null : (
-        <div className="flex flex-col gap-6">
+        <>
           <RuleBand
             type="spend"
             rules={budgets}
@@ -150,10 +151,9 @@ export function GuardrailsPage() {
             isManager={isManager}
             isLoading={isLoading}
             hasError={Boolean(error)}
-            isLast={!isManager}
           />
           {isManager ? <ModerationBand moderation={moderation} /> : null}
-        </div>
+        </>
       )}
 
       {!isRoleKnown || isManager ? null : (
@@ -168,7 +168,7 @@ export function GuardrailsPage() {
           onClose={() => setNewOpen(false)}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }
 
@@ -179,14 +179,12 @@ function RuleBand({
   isManager,
   isLoading,
   hasError,
-  isLast = false,
 }: {
   type: Exclude<RuleType, "data">
   rules: readonly Rule[]
   isManager: boolean
   isLoading: boolean
   hasError: boolean
-  isLast?: boolean
 }) {
   const navigate = useNavigate()
   const canManageWorkspace = useCanManageWorkspace()
@@ -301,7 +299,6 @@ function RuleBand({
     <Band
       title={RULE_TYPE_LABEL[type]}
       count={isLoading || hasError ? undefined : rules.length}
-      isLast={isLast}
     >
       <TableScrollFrame
         className={`otari-rules-table is-${type}${isManager ? "" : " is-member"}`}

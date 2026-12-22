@@ -19,7 +19,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { Badge } from "@/design-system/indicators/Badge"
 import { Dot } from "@/design-system/indicators/Dot"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import { Section } from "@/design-system/layout/Section"
 import { useTestSearchTool } from "@/shared/api/tools"
 import { formatUnitRate } from "@/shared/helpers/format"
 
@@ -281,7 +281,7 @@ function ToolDetail({
         ]),
   ]
   return (
-    <div className="flex flex-col gap-3 px-4 py-3">
+    <div className="otari-gutter flex flex-col gap-3 py-3">
       <dl className="grid gap-3 sm:grid-cols-3">
         {facts.map((fact) => (
           <div key={fact.label} className="flex min-w-0 flex-col gap-1">
@@ -471,25 +471,26 @@ export function WebToolsTable({
   ]
 
   return (
-    <SettingsGroup
-      title={copy.title}
-      count={isLoading ? undefined : toolCount}
-      description={copy.description}
-      action={
+    <Section>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-title">
+            {copy.title}
+            {isLoading || toolCount === undefined ? null : (
+              <span className="font-normal text-subtle"> ({toolCount})</span>
+            )}
+          </h2>
+          <p className="max-w-prose text-sm text-muted">{copy.description}</p>
+        </div>
         <Button
           variant="primary"
-          className="min-h-11 md:min-h-9"
+          className="min-h-11 shrink-0 md:min-h-9"
           onPress={onAdd}
         >
           {copy.add}
         </Button>
-      }
-    >
-      {error ? (
-        <div className="py-3">
-          <ErrorBanner error={error} />
-        </div>
-      ) : null}
+      </div>
+      {error ? <ErrorBanner error={error} /> : null}
       <DataTable
         ariaLabel={copy.title}
         columns={columns}
@@ -515,6 +516,6 @@ export function WebToolsTable({
         }
       />
       <TablePagination {...pagination} />
-    </SettingsGroup>
+    </Section>
   )
 }

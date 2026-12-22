@@ -1,5 +1,6 @@
 import { Modal } from "@heroui/react"
 import { type ReactNode, type Ref, useEffect, useId, useState } from "react"
+import { createPortal } from "react-dom"
 import { FiX } from "react-icons/fi"
 
 import { Button } from "../actions/Button"
@@ -35,7 +36,7 @@ export function DialogSection({
 }) {
   return (
     <div
-      className={`border-border flex flex-col gap-2 border-t px-6 pt-4 pb-5 ${className ?? ""}`}
+      className={`border-border flex flex-col gap-2 border-t otari-gutter pt-4 pb-5 ${className ?? ""}`}
     >
       {children}
     </div>
@@ -163,9 +164,12 @@ export function Dialog({
           nothing fills it. These dialogs are driven from state, so the slot is
           filled and hidden rather than absent, and `aria-hidden` keeps the
           duplicate name out of the accessibility tree. Same as `FormDialog`. */}
-      <Modal.Trigger aria-hidden className="hidden">
-        {title}
-      </Modal.Trigger>
+      {createPortal(
+        <Modal.Trigger aria-hidden className="hidden">
+          {title}
+        </Modal.Trigger>,
+        document.body,
+      )}
       <Modal.Backdrop isDismissable={isDismissable}>
         <Modal.Container
           placement="top"
@@ -179,7 +183,7 @@ export function Dialog({
           >
             <div ref={faceRef} className="flex min-h-0 flex-1 flex-col">
               <header
-                className={`flex shrink-0 items-start justify-between gap-4 px-6 pt-5 pb-4 ${
+                className={`flex shrink-0 items-start justify-between gap-4 otari-gutter pt-5 pb-4 ${
                   isScrolled ? "border-border border-b" : ""
                 }`}
               >
@@ -229,12 +233,12 @@ export function Dialog({
               {status !== undefined ? (
                 // Outside the scrolling body and above the footer, so it holds
                 // its place while the body moves under it.
-                <div className="border-border bg-surface-alt flex min-h-18 shrink-0 items-center border-t px-6 py-3.5">
+                <div className="border-border bg-surface-alt flex min-h-18 shrink-0 items-center border-t otari-gutter py-3.5">
                   {status}
                 </div>
               ) : null}
               {hasFooter ? (
-                <footer className="otari-dialog__footer border-border flex shrink-0 items-center justify-between gap-4 border-t px-6 py-3">
+                <footer className="otari-dialog__footer border-border flex shrink-0 items-center justify-between gap-4 border-t otari-gutter py-3">
                   <div className="min-w-0">{footerStart}</div>
                   <div className="otari-dialog__actions flex shrink-0 items-center gap-2">
                     {actions}

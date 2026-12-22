@@ -2,8 +2,8 @@ import { Button } from "@heroui/react"
 import type { ReactNode } from "react"
 import { useRef, useState, useSyncExternalStore } from "react"
 import { FiMinus, FiPlus } from "react-icons/fi"
-
 import { IconButton } from "@/design-system/actions/IconButton"
+import { Section } from "@/design-system/layout/Section"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import {
   BUCKET_LABEL,
@@ -445,36 +445,37 @@ export function ActivityTimeline<B extends ChartBucket>({
         </div>
       </div>
 
-      {/* A band of the page between rules, not a card. The totals read out in
-          the header; there is no legend. */}
-      <div className="border-y border-border py-3">
-        <div className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-0.5 md:flex md:h-9 md:items-center md:gap-4">
-          <span className="self-center whitespace-nowrap text-overline md:order-1">
-            {unitLabel} / {BUCKET_LABEL[bucket]}
-          </span>
-          <div className="md:order-3 md:ml-auto">{toolbar}</div>
-          <div className="col-span-2 flex min-h-5 items-center md:order-2 md:col-auto md:min-h-0">
-            {readout}
+      {/* The totals read out in the header; there is no legend. */}
+      <Section>
+        <div>
+          <div className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-0.5 md:flex md:h-9 md:items-center md:gap-4">
+            <span className="self-center whitespace-nowrap text-overline md:order-1">
+              {unitLabel} / {BUCKET_LABEL[bucket]}
+            </span>
+            <div className="md:order-3 md:ml-auto">{toolbar}</div>
+            <div className="col-span-2 flex min-h-5 items-center md:order-2 md:col-auto md:min-h-0">
+              {readout}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1 pt-1">
+            <StripChart
+              data={buckets.map((point, index) => ({
+                ...point,
+                x: starts[index],
+              }))}
+              formatTick={(iso) => formatTick(iso, bucket)}
+              ariaLabel={ariaLabel}
+              window={isZoomed || panSel ? sel : undefined}
+              onSelectRange={commit}
+              onReading={setPointed}
+              phone={phone}
+              loading={loading}
+              emptyLabel="No activity in this range."
+            />
+            {panRail}
           </div>
         </div>
-        <div className="flex flex-col gap-1 pt-1">
-          <StripChart
-            data={buckets.map((point, index) => ({
-              ...point,
-              x: starts[index],
-            }))}
-            formatTick={(iso) => formatTick(iso, bucket)}
-            ariaLabel={ariaLabel}
-            window={isZoomed || panSel ? sel : undefined}
-            onSelectRange={commit}
-            onReading={setPointed}
-            phone={phone}
-            loading={loading}
-            emptyLabel="No activity in this range."
-          />
-          {panRail}
-        </div>
-      </div>
+      </Section>
     </div>
   )
 }

@@ -38,11 +38,7 @@ export function PasswordCard() {
   const shape = caller ? passwordFormShape(caller) : undefined
 
   return (
-    <Section
-      aria-labelledby="account-password-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-password-title">
       <h2 id="account-password-title" className="text-title">
         Dashboard password
       </h2>

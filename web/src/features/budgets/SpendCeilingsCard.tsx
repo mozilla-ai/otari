@@ -1,4 +1,4 @@
-import { Button, Card, Chip } from "@heroui/react"
+import { Button, Chip } from "@heroui/react"
 import { useState } from "react"
 
 import type { OrganizationSpendCeiling } from "@/client"
@@ -6,6 +6,7 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { TablePagination } from "@/design-system/data/TablePagination"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { Section } from "@/design-system/layout/Section"
 import { resetEndedPeriods } from "@/features/spend/limits"
 import {
   useDeleteOrganizationSpendCeiling,
@@ -186,59 +187,55 @@ export function SpendCeilingsCard({
   ]
 
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-title">Spend ceilings</h2>
-        <Button size="sm" variant="primary" onPress={openAdd}>
-          Add ceiling
-        </Button>
-      </div>
+    <>
+      <Section>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-title">Spend ceilings</h2>
+          <Button size="sm" variant="primary" onPress={openAdd}>
+            Add ceiling
+          </Button>
+        </div>
 
-      <p className="text-sm text-muted">
-        What each budget actually caps. A request has to pass every ceiling that
-        applies to it, so an organization-wide cap and a workspace cap both
-        bind. A member&rsquo;s own ceiling is set on Members &amp; roles, beside
-        the person it caps.
-      </p>
+        <p className="text-sm text-muted">
+          What each budget actually caps. A request has to pass every ceiling
+          that applies to it, so an organization-wide cap and a workspace cap
+          both bind. A member&rsquo;s own ceiling is set on Members &amp; roles,
+          beside the person it caps.
+        </p>
 
-      {/* All three reads, not just the ceilings. A failed workspace roster
-          leaves the dialog with no workspace to offer and the table naming
-          "A workspace" for rows it cannot resolve, and a failed budget list
-          leaves it with nothing to hold a ceiling to; without this the owner
-          sees the consequence and never the cause. First error wins, because
-          one banner saying something true beats three stacked. */}
-      <ErrorBanner
-        error={ceilings.error ?? workspaces.error ?? budgets.error}
-      />
+        {/* All three reads, not just the ceilings. A failed workspace roster
+            leaves the dialog with no workspace to offer and the table naming
+            "A workspace" for rows it cannot resolve, and a failed budget list
+            leaves it with nothing to hold a ceiling to; without this the owner
+            sees the consequence and never the cause. First error wins, because
+            one banner saying something true beats three stacked. */}
+        <ErrorBanner
+          error={ceilings.error ?? workspaces.error ?? budgets.error}
+        />
 
-      <Card>
-        <Card.Content className="p-0">
-          <DataTable
-            ariaLabel="Organization spend ceilings"
-            mobileLayout="cards"
-            columns={columns}
-            rows={rows}
-            getRowKey={(row) => row.id}
-            isLoading={ceilings.isPending && !ceilings.data}
-            emptyContent="Nothing is capped yet. Add a ceiling to hold an organization or a workspace to a budget."
-          />
-          <div className="px-4 pb-3">
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={ceilings.data?.count ?? null}
-              rowsOnPage={rows.length}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size)
-                setPage(0)
-              }}
-              isFetching={ceilings.isFetching}
-              label="spend ceilings"
-            />
-          </div>
-        </Card.Content>
-      </Card>
+        <DataTable
+          ariaLabel="Organization spend ceilings"
+          mobileLayout="cards"
+          columns={columns}
+          rows={rows}
+          getRowKey={(row) => row.id}
+          isLoading={ceilings.isPending && !ceilings.data}
+          emptyContent="Nothing is capped yet. Add a ceiling to hold an organization or a workspace to a budget."
+        />
+        <TablePagination
+          page={page}
+          pageSize={pageSize}
+          total={ceilings.data?.count ?? null}
+          rowsOnPage={rows.length}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size)
+            setPage(0)
+          }}
+          isFetching={ceilings.isFetching}
+          label="spend ceilings"
+        />
+      </Section>
 
       <SpendCeilingDialog
         key={dialogKey}
@@ -273,6 +270,6 @@ export function SpendCeilingsCard({
           })
         }}
       />
-    </section>
+    </>
   )
 }

@@ -80,16 +80,16 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
           isComplete={isComplete}
         />
       ) : (
-        <div className="overflow-x-auto overscroll-x-contain border border-control-border">
+        <div className="otari-collection otari-bleed overflow-x-auto overscroll-x-contain">
           <table
-            className="w-full text-xs whitespace-nowrap"
+            className="w-full text-xs whitespace-nowrap [&_tr>*:first-child]:pl-(--gutter) [&_tr>*:last-child]:pr-(--gutter)"
             aria-label={`Routing plan for ${entry.policy_name}`}
           >
             {/* No `text-muted` here: `text-overline` on each `<th>` sets the color
               itself, so a second declaration on the parent is one more place to
               keep in step for no effect. */}
             <thead>
-              <tr className="border-b border-border">
+              <tr className="border-b border-border-subtle">
                 <th scope="col" className="px-3 py-1.5 text-left text-overline">
                   #
                 </th>
@@ -123,7 +123,7 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
               {attempts.map((attempt) => (
                 <tr
                   key={attempt.id}
-                  className={`border-t border-border first:border-t-0 ${
+                  className={`border-t border-border-subtle first:border-t-0 ${
                     attempt.status === "success" ? "bg-primary-subtle" : ""
                   }`}
                 >

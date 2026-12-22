@@ -24,7 +24,7 @@ export function GatewayEventRow({
     <button
       type="button"
       onClick={() => onSelect(event.spanId)}
-      className="group flex min-h-11 w-full items-start gap-3 px-2 py-3 text-left outline-none hover:bg-surface-alt focus-visible:otari-focus-ring max-sm:flex-col max-sm:gap-1.5"
+      className="group otari-gutter flex min-h-11 w-full items-start gap-3 py-3 text-left outline-none hover:bg-surface-alt focus-visible:otari-focus-ring max-sm:flex-col max-sm:gap-1.5"
     >
       <span className="flex w-24 shrink-0 flex-col items-start gap-1 max-sm:w-auto max-sm:flex-row max-sm:items-center max-sm:gap-2">
         <Chip tone={event.tone}>{event.word}</Chip>

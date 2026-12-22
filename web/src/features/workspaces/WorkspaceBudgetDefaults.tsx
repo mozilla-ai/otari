@@ -103,8 +103,7 @@ export function NarrowedDefaults({
 
   return (
     <div className="flex flex-col gap-2">
-      {/* The section head role, as the provider-keys group below it uses. */}
-      <span className="text-title">Per-provider defaults</span>
+      <h2 className="text-title">Per-provider defaults</h2>
       <ErrorBanner error={createDefault.error ?? updateDefault.error} />
       {narrowed.length === 0 ? (
         <span className="text-caption">
@@ -146,7 +145,7 @@ export function NarrowedDefaults({
         </ul>
       )}
       {available.length > 0 && budgets.length > 0 ? (
-        <div className="flex items-end gap-2">
+        <div className="flex flex-wrap items-end gap-2">
           <Select
             label="Provider"
             value={provider}

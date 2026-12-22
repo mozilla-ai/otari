@@ -11,7 +11,7 @@ export function EventRates({ rows }: { rows: RateRow[] }) {
     <>
       <table className="w-full border-collapse max-sm:hidden">
         <thead>
-          <tr className="border-b border-border text-overline">
+          <tr className="border-b border-border-subtle text-overline">
             <th scope="col" className="py-1 text-left font-normal">
               Per 1M
             </th>
@@ -33,7 +33,7 @@ export function EventRates({ rows }: { rows: RateRow[] }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.provider} className="border-b border-border">
+            <tr key={row.provider} className="border-b border-border-subtle">
               <th scope="row" className="py-1 text-left text-body">
                 {row.provider}
               </th>

@@ -12,6 +12,8 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Sparkline } from "@/design-system/metrics/charts"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
@@ -614,7 +616,7 @@ export function TeamHome({
   const accountTiles = account.tiles.slice(0, 2)
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <PageIntro
         title="Activity"
         action={
@@ -652,120 +654,124 @@ export function TeamHome({
           (isTeam ? workspaces.error : undefined)
         }
       />
-      <KpiStrip isEmpty={false} columns={accountTiles.length === 0 ? 4 : 5}>
-        <KpiCell
-          label={figureLabel("Spent", window)}
-          value={spend.totals ? formatUsd(total) : "—"}
-          delta={
-            delta !== null ? (
-              <TrendChip
-                fraction={delta}
-                polarity="neutral"
-                caption={comparedWith(window)}
-              />
-            ) : undefined
-          }
-          subline={
-            !spend.totals
-              ? unreadLine
-              : paidSplitLine(spend.totals) ||
-                (delta === null
-                  ? `${formatNumber(spend.totals.request_count)} requests`
-                  : undefined)
-          }
-          graphic={
-            spend.series.length > 1 ? (
-              <Sparkline
-                values={spend.series.map((point) => point.cost)}
-                ariaLabel={`Spend per ${window.bucket} over the window`}
-                height={40}
-              />
-            ) : (
-              GRAPHIC_SLOT
-            )
-          }
-        />
-        {accountTiles.map((tile) => (
+      <Section>
+        <KpiStrip isEmpty={false} columns={accountTiles.length === 0 ? 4 : 5}>
           <KpiCell
-            key={tile.label}
-            label={tile.label}
-            value={tile.value}
-            severity={tile.severity}
-            subline={tile.subline}
-            graphic={tile.graphic ?? GRAPHIC_SLOT}
-          />
-        ))}
-        {accountTiles.length < 2 ? (
-          <KpiCell
-            label="Failures"
-            value={spend.totals ? formatPct(errorRate) : "—"}
-            subline={
-              spend.totals
-                ? `${formatNumber(spend.totals.error_count)} failed ${spend.totals.error_count === 1 ? "request" : "requests"}`
-                : unreadLine
+            label={figureLabel("Spent", window)}
+            value={spend.totals ? formatUsd(total) : "—"}
+            delta={
+              delta !== null ? (
+                <TrendChip
+                  fraction={delta}
+                  polarity="neutral"
+                  caption={comparedWith(window)}
+                />
+              ) : undefined
             }
-            graphic={GRAPHIC_SLOT}
+            subline={
+              !spend.totals
+                ? unreadLine
+                : paidSplitLine(spend.totals) ||
+                  (delta === null
+                    ? `${formatNumber(spend.totals.request_count)} requests`
+                    : undefined)
+            }
+            graphic={
+              spend.series.length > 1 ? (
+                <Sparkline
+                  values={spend.series.map((point) => point.cost)}
+                  ariaLabel={`Spend per ${window.bucket} over the window`}
+                  height={40}
+                />
+              ) : (
+                GRAPHIC_SLOT
+              )
+            }
           />
-        ) : null}
-        <KpiCell
-          label={figureLabel("Tokens", window)}
-          value={
-            spend.totals
-              ? formatTokens(billedTokenTotal(spend.totals) ?? 0)
-              : "—"
-          }
-          subline={
-            !spend.totals
-              ? unreadLine
-              : cacheTotals.input > 0
-                ? // The split took the request count off the Spent tile.
-                  `${paidSplitLine(spend.totals) ? `${formatNumber(spend.totals.request_count)} requests · ` : ""}${formatPct(cacheTotals.read / cacheTotals.input)} of input from cache`
-                : `${formatNumber(spend.totals.request_count)} requests`
-          }
-          graphic={
-            spend.series.length > 1 ? (
-              <Sparkline
-                values={spend.series.map(
-                  (point) => point.input_tokens + point.output_tokens,
-                )}
-                ariaLabel={`Billed tokens per ${window.bucket} over the window`}
-                height={40}
-              />
-            ) : (
-              GRAPHIC_SLOT
-            )
-          }
-        />
-        <KpiCell
-          label="People active"
-          value={
-            isActiveKnown ? `${active} of ${Math.max(inScope.length, 1)}` : "—"
-          }
-          subline={
-            sessionCount === undefined
-              ? `in ${scopeName}`
-              : `${formatNumber(sessionCount)} ${sessionCount === 1 ? "session" : "sessions"} ${windowWords(window)}`
-          }
-          graphic={
-            hasSessions ? (
-              <Link
-                to="/traces"
-                search={{
-                  ...sessionsSearchFor(window),
-                  ...workspaceSearch(workspaceId),
-                }}
-                className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-              >
-                See the sessions
-              </Link>
-            ) : (
-              GRAPHIC_SLOT
-            )
-          }
-        />
-      </KpiStrip>
+          {accountTiles.map((tile) => (
+            <KpiCell
+              key={tile.label}
+              label={tile.label}
+              value={tile.value}
+              severity={tile.severity}
+              subline={tile.subline}
+              graphic={tile.graphic ?? GRAPHIC_SLOT}
+            />
+          ))}
+          {accountTiles.length < 2 ? (
+            <KpiCell
+              label="Failures"
+              value={spend.totals ? formatPct(errorRate) : "—"}
+              subline={
+                spend.totals
+                  ? `${formatNumber(spend.totals.error_count)} failed ${spend.totals.error_count === 1 ? "request" : "requests"}`
+                  : unreadLine
+              }
+              graphic={GRAPHIC_SLOT}
+            />
+          ) : null}
+          <KpiCell
+            label={figureLabel("Tokens", window)}
+            value={
+              spend.totals
+                ? formatTokens(billedTokenTotal(spend.totals) ?? 0)
+                : "—"
+            }
+            subline={
+              !spend.totals
+                ? unreadLine
+                : cacheTotals.input > 0
+                  ? // The split took the request count off the Spent tile.
+                    `${paidSplitLine(spend.totals) ? `${formatNumber(spend.totals.request_count)} requests · ` : ""}${formatPct(cacheTotals.read / cacheTotals.input)} of input from cache`
+                  : `${formatNumber(spend.totals.request_count)} requests`
+            }
+            graphic={
+              spend.series.length > 1 ? (
+                <Sparkline
+                  values={spend.series.map(
+                    (point) => point.input_tokens + point.output_tokens,
+                  )}
+                  ariaLabel={`Billed tokens per ${window.bucket} over the window`}
+                  height={40}
+                />
+              ) : (
+                GRAPHIC_SLOT
+              )
+            }
+          />
+          <KpiCell
+            label="People active"
+            value={
+              isActiveKnown
+                ? `${active} of ${Math.max(inScope.length, 1)}`
+                : "—"
+            }
+            subline={
+              sessionCount === undefined
+                ? `in ${scopeName}`
+                : `${formatNumber(sessionCount)} ${sessionCount === 1 ? "session" : "sessions"} ${windowWords(window)}`
+            }
+            graphic={
+              hasSessions ? (
+                <Link
+                  to="/traces"
+                  search={{
+                    ...sessionsSearchFor(window),
+                    ...workspaceSearch(workspaceId),
+                  }}
+                  className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+                >
+                  See the sessions
+                </Link>
+              ) : (
+                GRAPHIC_SLOT
+              )
+            }
+          />
+        </KpiStrip>
+      </Section>
       <RouterSavingsTile window={window} workspaceId={workspaceId} />
-      <section aria-label="Where it went" className="flex flex-col gap-4">
+      <Section aria-label="Where it went">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <h2 className="text-title">Where it went</h2>
@@ -871,7 +877,7 @@ export function TeamHome({
           </>
         )}
         {isTeam || spend.isLoading || spend.reads.roster !== "ready" ? null : (
-          <p className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-sm">
+          <p className="flex flex-wrap items-center justify-between gap-3 text-sm">
             <span className="text-muted">
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
@@ -890,7 +896,7 @@ export function TeamHome({
             </Link>
           </p>
         )}
-      </section>
+      </Section>
       {editing ? (
         <SetLimitDialog
           key={`${editing.scope}:${editing.scopeId}`}
@@ -899,6 +905,6 @@ export function TeamHome({
           onClose={() => setEditing(undefined)}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }
