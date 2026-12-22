@@ -106,7 +106,7 @@ _NOTHING_IN_FLIGHT: tuple[type[AnyVectorError] | type[ValueError], ...] = (
 # worker, so the hand-back is not cut off.
 _SETTLE_SECONDS = 2.0
 _RELEASE_SECONDS = 2.0
-_UNWIND_SECONDS = 0.25
+_UNWIND_SECONDS = 0.2
 _DRAIN_SECONDS = 0.25
 # A time limit cannot stop a thread, so a running extraction holds a pool slot instead of leaving a
 # new thread per retry.
@@ -739,10 +739,8 @@ class VectorStoreIngestion:
             await self._release(claim)
             raise
         finally:
-            beat.cancel()
-            # Waited on, not awaited: a swallowed stop of this task would have the loop claim
-            # another job during shutdown.
-            await asyncio.wait({beat})
+            # Bounded: its rollback can wait on a database that stopped answering.
+            await _stopped(beat)
 
     async def _heartbeat(self, claim: _Claim) -> None:
         interval = self._limits.lease.total_seconds() / 3

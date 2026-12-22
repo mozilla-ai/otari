@@ -83,11 +83,11 @@ def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
 
 
 def test_a_stopped_worker_settles_and_hands_back_within_the_apps_shutdown_bound() -> None:
-    """A write let finish and then the hand-back, one after the other, fit inside what shutdown waits for."""
+    """A write let finish, the hand-back and the heartbeat, one after the other, fit inside what shutdown waits for."""
     total = (
         _ingestion._SETTLE_SECONDS
         + _ingestion._RELEASE_SECONDS
-        + 2 * _ingestion._UNWIND_SECONDS
+        + 3 * _ingestion._UNWIND_SECONDS
         + _ingestion._DRAIN_SECONDS
     )
     assert total < main._REFRESHER_STOP_TIMEOUT_SECONDS
@@ -674,6 +674,44 @@ async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> No
             await asyncio.wait_for(run, timeout=10)
     finally:
         unwound.set()
+        await _let_others_run()
+
+
+@pytest.mark.asyncio
+async def test_a_heartbeat_that_does_not_stop_holds_up_no_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As one whose rollback waits on a database that stopped answering."""
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    working, answered = asyncio.Event(), asyncio.Event()
+    released: list[object] = []
+
+    class Worker:
+        async def _heartbeat(self, *_args: object) -> None:
+            while not answered.is_set():
+                try:
+                    await answered.wait()
+                except asyncio.CancelledError:
+                    continue
+
+        async def _target(self, _claim: object) -> None:
+            await asyncio.sleep(0)  # the heartbeat starts
+            working.set()
+            await asyncio.Event().wait()
+
+        async def _release(self, claim: object) -> None:
+            released.append(claim)
+
+    claim, stragglers = object(), set[asyncio.Future[Any]]()
+    token = _ingestion._STRAGGLERS.set(stragglers)
+    run = asyncio.create_task(_ingestion.VectorStoreIngestion._run(cast(Any, Worker()), cast(Any, claim)))
+    _ingestion._STRAGGLERS.reset(token)
+    try:
+        await asyncio.wait_for(working.wait(), timeout=10)
+        run.cancel()
+        await asyncio.wait({run}, timeout=10)
+        assert run.cancelled()
+        assert (released, len(stragglers)) == ([claim], 1)
+    finally:
+        answered.set()
         await _let_others_run()
 
 

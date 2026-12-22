@@ -161,8 +161,8 @@ The shared volume holds the uploaded files, at the default `files_local_dir`.
 - **Files in another local directory**, either another `files_local_dir` or
   `fsspec` with a `file://` `files_url`: mount the volume at that path in both
   services, and use it in place of `/app/otari-files` in the commands below. Run
-  them even if nothing was uploaded, since the last one makes the volume
-  writable. `/data` alone is not shared: each container gets its own.
+  them even if nothing was uploaded, since the one that fills the volume also
+  makes it writable. `/data` alone is not shared: each container gets its own.
 - **Files in a remote store** that both services reach, either `s3` or `fsspec`
   with a remote URL such as `gcs://`: leave out the volume and skip the copy.
 
@@ -176,22 +176,33 @@ docker compose stop otari
 ```
 
 ```bash
-docker compose cp otari:/app/otari-files ./otari-files-copy
+mkdir -m 700 ~/otari-files-copy
 ```
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-deps --user root -v ./otari-files-copy:/copy:ro otari sh -c 'cp -a /copy/. /app/otari-files/ && chown -R otari:otari /app/otari-files && diff -r /copy /app/otari-files && find /app/otari-files -type f | wc -l'
+docker compose cp otari:/app/otari-files ~/otari-files-copy/files
 ```
 
-The last command compares every file and prints how many there are. If it prints
-a difference or an error, stop there: the old container still has the files. If
-the second one says the directory does not exist, nothing was uploaded.
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-deps --user root -v ~/otari-files-copy/files:/copy:ro otari sh -c 'cp -a /copy/. /app/otari-files/ && chown -R otari:otari /app/otari-files && diff -r /copy /app/otari-files && find /app/otari-files -type f | wc -l'
+```
 
-Then start the stack, and keep `otari-files-copy` until you have opened an older
-file:
+The second command makes a directory only you can read, since the copy holds
+every user's files. The last one compares every file and prints how many there
+are. If it prints a difference or an error, stop there: the old container still
+has the files. If the third one says the directory does not exist, nothing was
+uploaded.
+
+Then start the stack:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
+```
+
+Once an older file opens, delete the copy:
+
+```bash
+rm -rf ~/otari-files-copy
 ```
 
 - **Give it everything the API instances have**: the config, the database,
@@ -324,7 +335,8 @@ back loses nothing, but the file waits for its lease to run out
 (`vector_store_ingestion_lease_sec`, 5 minutes) and the try counts.
 
 The same goes for a file the worker could not hand back because the database did
-not answer in time. The worker then exits with code 1 instead of 0.
+not answer in time. The worker then exits with code 1 instead of 0. A file it was
+only just taking when the stop came can wait for its lease too, with exit code 0.
 
 | Path | Answers 503 when |
 | --- | --- |
