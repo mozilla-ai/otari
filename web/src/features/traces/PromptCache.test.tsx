@@ -67,7 +67,10 @@ function layOutStrip() {
 const strip = () => screen.getByRole("group", { name: "Model calls" })
 
 describe("PromptCache", () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 
   it("scrolls for the outlier and key moves, but not for focus from a press", async () => {
     const user = userEvent.setup()
@@ -94,6 +97,48 @@ describe("PromptCache", () => {
 
     await user.keyboard("{End}")
     expect(strip().scrollLeft).toBe(199 * 22 - (440 - 18) / 2)
+  })
+
+  it("scrolls to the outlier once a strip mounted hidden is shown", () => {
+    layOutStrip()
+    const clientWidth = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(0)
+    let resize: (width: number) => void = () => {}
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          resize = (width) =>
+            act(() =>
+              this.callback(
+                [{ target, contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              ),
+            )
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const spans = Array.from({ length: 200 }, (_, i) =>
+      llm(i + 1, { cache_read_tokens: i === 99 ? 0 : 95 }),
+    )
+    render(<Chart spans={spans} />)
+    expect(strip().scrollLeft).toBe(0)
+
+    clientWidth.mockReturnValue(440)
+    resize(440)
+    expect(strip().scrollLeft).toBe(99 * 22 - (440 - 18) / 2)
+  })
+
+  it("highlights only the chosen call", () => {
+    render(<Chart spans={[llm(1), llm(2)]} />)
+    const [first, second] = bars()
+    expect(first).toHaveClass("bg-surface-alt")
+    expect(first).not.toHaveClass("bg-transparent")
+    expect(second).toHaveClass("bg-transparent")
   })
 
   it("lets keys it does not handle reach the document", async () => {

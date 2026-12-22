@@ -103,10 +103,11 @@ export function cacheOutlier(
   for (const call of eligible) {
     if (call.split.readShare < lowest.split.readShare) lowest = call
   }
-  const typical = median(eligible.map((call) => call.split.readShare))
-  // Rounded to whole points so float error cannot decide a call on the line.
-  const gap = Math.round((typical - lowest.split.readShare) * 100)
-  if (gap < OUTLIER_GAP * 100) return null
+  const rest = eligible.filter((call) => call !== lowest)
+  if (rest.length === 0) return null
+  const typical = median(rest.map((call) => call.split.readShare))
+  // Float error can leave an exact 20-point gap a hair short.
+  if (typical - lowest.split.readShare < OUTLIER_GAP - 1e-9) return null
   return calls.find((call) => call.spanId === lowest.spanId) ?? null
 }
 

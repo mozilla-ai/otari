@@ -179,12 +179,15 @@ export function GatewayPanel({
   onSelect,
   cacheCallId,
   onCacheCallChange,
+  isReturning = false,
 }: {
   gateway: Gateway
   trace: Trace
   onSelect: (spanId: string) => void
   cacheCallId: string | null
   onCacheCallChange: (spanId: string) => void
+  /** Set for the render that follows "Back to the session". */
+  isReturning?: boolean
 }) {
   return (
     <>
@@ -197,6 +200,7 @@ export function GatewayPanel({
         cacheCallId={cacheCallId}
         onCacheCallChange={onCacheCallChange}
         onSelect={onSelect}
+        isReturning={isReturning}
       />
       <Spend
         cost={gateway.cost}

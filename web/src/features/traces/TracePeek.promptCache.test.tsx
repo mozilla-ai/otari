@@ -159,6 +159,9 @@ describe("TracePeek prompt cache", () => {
       /^Call 42 ·/,
     )
     expect(
+      screen.getByRole("button", { name: /^Call 42 · gpt-5/ }),
+    ).toHaveFocus()
+    expect(
       screen.queryByRole("button", { name: "Back to the session" }),
     ).not.toBeInTheDocument()
   })

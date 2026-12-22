@@ -569,6 +569,7 @@ export function SessionAtAGlance({
   cacheCallId = null,
   onCacheCallChange = () => {},
   onSelect = () => {},
+  isReturning = false,
 }: {
   /** Who answered the session's requests; null with none answered. */
   servedBy?: ServedBySummary | null
@@ -581,6 +582,7 @@ export function SessionAtAGlance({
   cacheCallId?: string | null
   onCacheCallChange?: (spanId: string) => void
   onSelect?: (spanId: string) => void
+  isReturning?: boolean
 }) {
   const time = timeBreakdown(stats)
   return (
@@ -595,6 +597,7 @@ export function SessionAtAGlance({
             callId={cacheCallId}
             onCallChange={onCacheCallChange}
             onSelect={onSelect}
+            isReturning={isReturning}
           />
         ) : null}
         {servedBy ? <ServedBy served={servedBy} /> : null}

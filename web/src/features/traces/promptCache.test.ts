@@ -194,6 +194,20 @@ describe("buildPromptCache", () => {
     expect(session([0, 95, 95, 75, 95]).outlier?.callNumber).toBe(4)
   })
 
+  it("compares the call with the median of the other calls", () => {
+    expect(session([0, 95, 65]).outlier?.callNumber).toBe(3)
+  })
+
+  it("does not round a gap just short of 20 points up to it", () => {
+    const reads = [0, 950, 950, 754, 950]
+    const data = buildPromptCache(
+      reads.map((read, i) =>
+        llm(i + 1, { input_tokens: 1000, cache_read_tokens: read }),
+      ),
+    )
+    expect(data.outlier).toBeNull()
+  })
+
   it("skips each model's first call, since every model starts cold", () => {
     const data = session([0, 0, 90, 90, 10], ["a", "b", "a", "b", "a"])
     expect(data.outlier?.callNumber).toBe(5)

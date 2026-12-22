@@ -30,7 +30,7 @@ const BAR_MIN_WIDTH = 18
 const BAR_GAP = 4
 const BAND = "flex flex-col gap-3 pt-5 pb-6"
 const BAR_BUTTON =
-  "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring"
+  "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm p-0 outline-none focus-visible:otari-focus-ring"
 const TEXT_BUTTON =
   "rounded-sm text-link underline outline-none hover:text-link-hover focus-visible:otari-focus-ring"
 
@@ -148,7 +148,7 @@ const Bar = memo(function Bar({
       onFocus={() => handlers.focus(call.spanId)}
       onKeyDown={(event) => handlers.key(event, index)}
       onPress={() => handlers.press(call.spanId)}
-      className={`${BAR_BUTTON} ${isChosen ? "bg-surface-alt" : ""}`}
+      className={`${BAR_BUTTON} ${isChosen ? "bg-surface-alt" : "bg-transparent"}`}
     >
       <span className={`flex ${BAR_HEIGHT} w-full items-end justify-center`}>
         <StackedBar split={call.split} heightPct={heightPct} />
@@ -168,12 +168,15 @@ export function PromptCache({
   callId,
   onCallChange,
   onSelect,
+  isReturning = false,
 }: {
   data: PromptCacheData
   /** The call last opened from the chart, which the strip returns to; null for the outlier, or else the first call. */
   callId: string | null
   onCallChange: (spanId: string) => void
   onSelect: (spanId: string) => void
+  /** Mounted by "Back to the session", so focus lands on the remembered call. */
+  isReturning?: boolean
 }) {
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -225,14 +228,24 @@ export function PromptCache({
   // React Aria cancels a press whose bar moves from under the pointer, so
   // focus alone must not scroll the strip.
   const hasFocused = focused !== undefined
+  // A strip mounted in a hidden pane measures 0 wide and cannot scroll yet.
+  const isVisible = width > 0
   useEffect(() => {
-    if (chosenId && !hasFocused) revealBar(chosenId)
-  }, [chosenId, hasFocused, revealBar])
+    if (chosenId && !hasFocused && isVisible) revealBar(chosenId)
+  }, [chosenId, hasFocused, isVisible, revealBar])
 
   const focusCall = (call: PromptCacheCall) => {
     setFocusedId(call.spanId)
     revealBar(call.spanId)?.focus({ preventScroll: true })
   }
+  const shouldFocus = useRef(isReturning)
+  useEffect(() => {
+    if (!shouldFocus.current || !chosenId) return
+    shouldFocus.current = false
+    strip.current
+      ?.querySelector<HTMLElement>(`[data-span-id="${CSS.escape(chosenId)}"]`)
+      ?.focus({ preventScroll: true })
+  }, [chosenId])
   const latest = useRef({ calls, focusCall, onCallChange, onSelect })
   latest.current = { calls, focusCall, onCallChange, onSelect }
   const handlers = useMemo<BarHandlers>(
