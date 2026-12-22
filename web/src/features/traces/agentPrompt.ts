@@ -63,7 +63,8 @@ const operatorSteps: Partial<Record<FailureKind, string>> = {
   forbidden: "Ask me to check access restrictions before retrying.",
   plan_used_up:
     "Ask me to review my plan and pay as you go in Otari’s Billing page.",
-  plan_unpaid: "Ask me to update the card for my plan in Otari’s Billing page.",
+  plan_unpaid:
+    "Ask me to update my card or turn on pay as you go in Otari’s Billing page.",
   credential: "Ask me to check the provider key in Otari’s Providers page.",
   provider_account:
     "Ask me to check provider availability in Otari’s Providers page.",
