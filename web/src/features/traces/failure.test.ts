@@ -51,6 +51,23 @@ describe("classifyFailure", () => {
     expect(failure.action?.label).toBe("Open Billing")
   })
 
+  it("sends an unpaid renewal to the card, not to waiting for the plan to renew", () => {
+    const failure = classifyFailure(
+      facts({
+        statusCode: 402,
+        errorCode: "insufficient_funds",
+        errorReason: "plan_unpaid",
+      }),
+      true,
+    )
+    expect(failure).toMatchObject({
+      title: "Plan unpaid",
+      copy: "Your plan's renewal is unpaid, and pay as you go is off. Update your card or turn on pay as you go in Billing.",
+      action: { label: "Open Billing", to: "billing" },
+      isOtariRefusal: true,
+    })
+  })
+
   it("says a spend limit refused a 403, not that access was denied", () => {
     expect(
       classifyFailure(
