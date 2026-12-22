@@ -148,6 +148,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     async def claim_next(
         self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
     ) -> VectorStoreJob | None:
+        """The checkpoint's ``claim`` is the last attempt this version made. A running job whose last attempt
+        was another's died under an older version, whose delete may still land, so it starts over in a new
+        generation.
+        """
         for _ in range(3):
             row = None
             # A preference, not a limit: with nothing waiting below the cap, any waiting job will do.
@@ -157,6 +161,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     break
             if row is None:
                 return None
+            checkpoint = row.checkpoint or {}
+            generation = row.generation
+            if row.status == VectorStoreJobStatus.RUNNING and checkpoint.get("claim") != row.attempts:
+                checkpoint, generation = {}, uuid.uuid4()
             claimed = await self.db.execute(
                 update(VectorStoreJob)
                 .where(
@@ -170,6 +178,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     claimed_at=now,
                     heartbeat_at=now,
                     attempts=row.attempts + 1,
+                    generation=generation,
+                    checkpoint={**checkpoint, "claim": row.attempts + 1},
                     updated_at=now,
                 )
                 .execution_options(synchronize_session=False)

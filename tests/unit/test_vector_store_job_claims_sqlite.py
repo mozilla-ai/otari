@@ -90,6 +90,40 @@ async def test_the_longest_ready_job_is_claimed_first_on_sqlite(engine: AsyncEng
     assert await _claim(engine, "worker") == stale
 
 
+@pytest.mark.parametrize(
+    ("status", "attempts", "checkpoint", "carries_on"),
+    [
+        pytest.param("running", 2, {"next_ordinal": 1, "claim": 2}, True, id="its worker died"),
+        pytest.param("running", 2, {"next_ordinal": 1, "claim": 1}, False, id="an older version took it and died"),
+        pytest.param("running", 2, {"next_ordinal": 1}, False, id="an older version wrote to it and died"),
+        pytest.param("running", 1, None, False, id="an older version died before writing"),
+        pytest.param("queued", 1, {"next_ordinal": 1}, True, id="an older version put it back"),
+        pytest.param("queued", 0, None, True, id="nobody took it yet"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_job_whose_worker_died_on_an_older_version_starts_over_on_sqlite(
+    engine: AsyncEngine, status: str, attempts: int, checkpoint: dict[str, int] | None, carries_on: bool
+) -> None:
+    generation, long_ago = uuid.uuid4(), _NOW - timedelta(hours=2)
+    await _add(
+        engine,
+        status=status,
+        attempts=attempts,
+        checkpoint=checkpoint,
+        generation=generation,
+        run_after=long_ago,
+        heartbeat_at=long_ago if status == "running" else None,
+    )
+    assert await _claim(engine, "worker") is not None
+    async with AsyncSession(engine) as session:
+        job = (await session.execute(select(VectorStoreJob))).scalar_one()
+    kept = (checkpoint or {}).get("next_ordinal") if carries_on else None
+    assert job.checkpoint is not None
+    assert (job.generation == generation, job.checkpoint.get("next_ordinal")) == (carries_on, kept)
+    assert job.checkpoint["claim"] == job.attempts
+
+
 @pytest.mark.parametrize("below_cap", [0, 1])
 @pytest.mark.parametrize("status", [VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING])
 @pytest.mark.asyncio

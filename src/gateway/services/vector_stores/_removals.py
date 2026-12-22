@@ -346,14 +346,17 @@ class VectorStoreRemovals:
 
     async def _claim(self, now: datetime) -> list[_Claimed]:
         for _ in range(3):
+            # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
+            sweeping = self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY
             async with self._tx() as repos:
-                # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
-                if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
+                if sweeping:
                     await repos.leftovers.erase_orphaned()
-                    self._orphans_swept = now
                 busy = await self._busy_as_recorded(repos, now)
-                if not await repos.leftovers.any_due(now, busy=busy):
-                    return []
+                due = await repos.leftovers.any_due(now, busy=busy)
+            if sweeping:
+                self._orphans_swept = now
+            if not due:
+                return []
             try:
                 async with self._tx() as repos:
                     rows = await repos.leftovers.claim_due(

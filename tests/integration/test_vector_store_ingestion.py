@@ -819,6 +819,33 @@ def test_a_job_whose_worker_died_is_taken_over_after_its_lease(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+def test_a_delete_an_older_versions_dead_worker_sent_removes_nothing_the_takeover_publishes(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _retried_after_one_batch(client, fake_db, embeddings, clock)
+    sent = set(_points(fake_db, ready))
+    # The older version's claim counts the attempt and leaves the checkpoint as it found it.
+    test_db.execute(
+        update(VectorStoreJob)
+        .where(VectorStoreJob.file_id == file_id)
+        .values(status="running", attempts=2, claimed_by="older", claimed_at=clock.now, heartbeat_at=clock.now)
+    )
+    test_db.commit()
+    clock.now += timedelta(hours=1)
+
+    assert _run(client, worker) is True
+    for chunk_id in sent:
+        fake_db.state.collections[f"otari_{ready}_v1"].pop(chunk_id, None)
+    _assert_published_exactly(fake_db, test_db, ready, file_id)
+
+
 def _stop_once_reached(client: TestClient, worker: VectorStoreIngestion, reached: asyncio.Event, what: str) -> None:
     """Run one job and cancel it, as shutdown does, once ``reached`` is set. Fails at once, with how the worker
     ended, when it ends before."""
@@ -993,7 +1020,15 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until
     test_db.execute(
         update(VectorStoreJob)
         .where(VectorStoreJob.file_id == file_id)
-        .values(status="running", attempts=5, uncounted_attempts=0, claimed_by="dead", claimed_at=old, heartbeat_at=old)
+        .values(
+            status="running",
+            attempts=5,
+            uncounted_attempts=0,
+            claimed_by="dead",
+            claimed_at=old,
+            heartbeat_at=old,
+            checkpoint={**(_published(test_db, file_id)[1].checkpoint or {}), "claim": 5},
+        )
     )
     test_db.commit()
     embedded = len(embeddings.embedded)

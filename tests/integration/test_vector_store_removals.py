@@ -1004,6 +1004,34 @@ def test_a_removal_that_ends_badly_frees_its_database_for_the_next(
     assert f"otari_{first}_v1" in fake_db.state.collections
 
 
+def test_an_orphan_sweep_that_was_rolled_back_runs_again_at_the_next_look(
+    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweeps: list[bool] = []
+    any_due = VectorStoreLeftoverRepository.any_due
+
+    async def sweep(self: Any) -> None:
+        sweeps.append(True)
+
+    async def fail_the_first(self: Any, *args: Any, **kwargs: Any) -> bool:
+        if len(sweeps) == 1:
+            raise RuntimeError("the connection was lost")
+        return await any_due(self, *args, **kwargs)
+
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "erase_orphaned", sweep)
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "any_due", fail_the_first)
+    now = datetime.now(UTC)
+    removals = VectorStoreRemovals(
+        units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
+    )
+    portal = client.portal
+    assert portal is not None
+    with pytest.raises(RuntimeError):
+        portal.call(removals.run_one)
+    assert [portal.call(removals.run_one) for _ in range(2)] == [False, False]
+    assert len(sweeps) == 2
+
+
 def test_a_removal_reads_the_time_once_its_turn_to_claim_comes(
     client: TestClient,
     master_key_header: dict[str, str],

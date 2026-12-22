@@ -287,46 +287,43 @@ history it replays.
 
 ## Upgrading to ingestion that carries on after an interruption
 
-Stop every instance of the older version before the first new one starts, as
-for any release. Once each has exited cleanly, handing back the file it was on,
-nothing below applies. An instance that is killed, runs out of memory or loses
-its host hands nothing back, and its vector database may still carry out a
-request it had sent. Waiting for `vector_store_ingestion_lease_sec` to pass
-does not rule that out. After such a stop, or if you replace instances one by
-one, use the query below to find the files to attach again.
+Upgrade, and roll back, with ingestion quiet: wait until no file is
+`in_progress`, or stop every instance of one version before the first of the
+other starts, as for any release. An upgrade that stops the older version first
+needs nothing below, even if an instance was killed.
 
-An older instance assumes that a file interrupted in the middle of a write
-starts over, and the new version carries it on, so a file that passes from one
-version to the other in the middle of a write can end in one of these states. A
-rollback to the older version passes files the other way, with the same risk
-even after a clean stop. If you do replace instances one by one, finish
-quickly.
+The risk is an older instance picking up a file that a new one put back, which
+takes both versions running at once, or a rollback with files still waiting. A
+write the new instance had sent may land after the older one deleted that
+batch. Two things can then go wrong, for at most one batch of a file
+(`vector_store_ingestion_embedding_batch`, 64 chunks by default):
 
-- **Passages found twice.** An older instance picks up a file whose last write
-  by a new one is still on its way, and the embedding model now takes whole a
-  chunk it refused as too long before, or the other way round. Up to one
-  write's chunks (`vector_store_ingestion_embedding_batch`, 64 by default) are
-  then published both whole and in parts.
-- **Passages missing from a file marked completed.** An older instance deletes
-  the chunks of an unfinished batch, and is killed or stalls for longer than
-  `vector_store_ingestion_lease_sec` before the delete is carried out. A new
-  one takes the file over and writes them, and the delete lands after. This too
-  is at most one batch.
-- **Chunks left behind.** An older instance picks up a file a new one left with
-  a write on its way, fails it for good and forgets the chunks it had recorded,
-  then the write lands. No search returns those chunks. Removing the file
-  deletes them, except on a database that cannot delete by filter.
+- **A completed file has passages twice**, if the embedding model now splits a
+  chunk it took whole before, or the other way round.
+- **A failed file leaves chunks behind** that no search returns and Otari no
+  longer has on record.
 
-Otari does not record which files this happened to. Among completed files, it
-can only be one of these:
+To find the files this can have happened to, run this once no job from that
+time is `queued` or `running`, and again if one was:
 
 ```sql
-SELECT vector_store_id, file_id FROM vector_store_jobs
-WHERE status = 'succeeded' AND attempts > 1 AND updated_at >= '<when the first instance was stopped>';
+SELECT status, vector_store_id, file_id FROM vector_store_jobs
+WHERE status IN ('succeeded', 'failed') AND attempts > 1
+  AND updated_at >= '<when both versions first ran, or the rollback began>';
 ```
 
-Remove each from its store and attach it again, which embeds, and bills, the
-whole file once more.
+Remove each file from its store, and attach it again if you still need it,
+which embeds, and bills, the whole file once more. Removing deletes the chunks
+Otari has on record, twice: at once, and again after
+`vector_store_ingestion_job_timeout_sec` plus about a minute, for writes that
+land late. Do not count on the removal before that second delete.
+
+For a failed file, that does not reach the chunks left behind. After the second
+delete, and before attaching the file again, delete them in the vector database
+itself: in the store's collection (`otari_<store id>_v1`), every point whose
+`file_id` is that file. If the file is already attached again, wait until it is
+`completed` and keep the points whose `ingestion_id` is its
+`published_generation` in `vector_store_files`.
 
 ## The country file
 

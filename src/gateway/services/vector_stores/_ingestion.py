@@ -940,7 +940,7 @@ class VectorStoreIngestion:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
-            await self._settle(repos, claim, {"checkpoint": None, "generation": generation})
+            await self._settle(repos, claim, {"checkpoint": {"claim": claim.attempt}, "generation": generation})
         return generation
 
     async def _recorded_from(self, claim: _Claim, target: _Target, ordinal: int) -> dict[int, set[str]]:
@@ -1171,7 +1171,9 @@ class VectorStoreIngestion:
                 # Stored with the first ids: without it, an attempt after the file's attributes
                 # changed could not tell that those chunks hold the old ones.
                 await self._settle(
-                    repos, claim, {"checkpoint": self._checkpoint(target, pieces[0][0].chunk.ordinal, usage_bytes=0)}
+                    repos,
+                    claim,
+                    {"checkpoint": self._checkpoint(claim, target, pieces[0][0].chunk.ordinal, usage_bytes=0)},
                 )
         target.written.extend(ids)
         step = min(_limits_of(target).upsert_batch, max(1, _WRITE_VALUES // len(points[0].vector)))
@@ -1187,15 +1189,18 @@ class VectorStoreIngestion:
                 repos,
                 claim,
                 {
-                    "checkpoint": self._checkpoint(target, pieces[-1][0].chunk.ordinal + 1, usage_bytes=usage_bytes),
+                    "checkpoint": self._checkpoint(
+                        claim, target, pieces[-1][0].chunk.ordinal + 1, usage_bytes=usage_bytes
+                    ),
                     "heartbeat_at": self._clock(),
                 },
             )
         target.usage_bytes = usage_bytes
 
     @staticmethod
-    def _checkpoint(target: _Target, next_ordinal: int, *, usage_bytes: int) -> dict[str, Any]:
+    def _checkpoint(claim: _Claim, target: _Target, next_ordinal: int, *, usage_bytes: int) -> dict[str, Any]:
         return {
+            "claim": claim.attempt,
             "index_version": target.index_version,
             "next_ordinal": next_ordinal,
             "fingerprint": target.fingerprint,
