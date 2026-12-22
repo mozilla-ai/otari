@@ -2,9 +2,6 @@ import type { TraceSpan } from "@/client"
 
 import { countedOnce } from "./sessionStats"
 
-/** The chart shows one bar per call up to this count, and groups calls beyond it. */
-export const PROMPT_CACHE_MAX_BARS = 50
-
 export type CacheSplitStatus = "valid" | "not-reported" | "invalid"
 
 export interface CacheSplit {
@@ -24,21 +21,9 @@ export interface PromptCacheCall {
   split?: CacheSplit
 }
 
-export interface PromptCacheGroup {
-  index: number
-  label: string
-  calls: PromptCacheCall[]
-  /** Sums across calls with a usable split; null when none reported one. */
-  totals: CacheSplit | null
-  reported: number
-  total: number
-  lowest: { callNumber: number; readShare: number } | null
-}
-
 export interface PromptCacheData {
   calls: PromptCacheCall[]
-  /** Present only when calls exceed PROMPT_CACHE_MAX_BARS. */
-  groups: PromptCacheGroup[] | null
+  lowest: PromptCacheCall | null
   hasUsableSplit: boolean
   truncated: boolean
 }
@@ -100,45 +85,6 @@ export function lowestReuse(
   return lowest
 }
 
-function totalsOf(calls: readonly PromptCacheCall[]): {
-  totals: CacheSplit | null
-  reported: number
-  lowest: { callNumber: number; readShare: number } | null
-} {
-  let input = 0
-  let cacheRead = 0
-  let reported = 0
-  for (const call of calls) {
-    if (!call.split) continue
-    reported += 1
-    input += call.split.input
-    cacheRead += call.split.cacheRead
-  }
-  const lowest = lowestReuse(calls)
-  if (reported === 0 || !lowest?.split) {
-    return { totals: null, reported: 0, lowest: null }
-  }
-  return {
-    totals: {
-      input,
-      cacheRead,
-      uncached: input - cacheRead,
-      readShare: cacheRead / input,
-    },
-    reported,
-    lowest: {
-      callNumber: lowest.callNumber,
-      readShare: lowest.split.readShare,
-    },
-  }
-}
-
-function groupLabel(calls: readonly PromptCacheCall[]): string {
-  const first = calls[0].callNumber
-  const last = calls[calls.length - 1].callNumber
-  return first === last ? `Call ${first}` : `Calls ${first}–${last}`
-}
-
 /** Two instrumentations of one call count once, as in the session stats. */
 export function buildPromptCache(
   spans: readonly TraceSpan[],
@@ -152,30 +98,39 @@ export function buildPromptCache(
     model: span.model ?? undefined,
     ...splitOf(span),
   }))
-
-  let groups: PromptCacheGroup[] | null = null
-  if (calls.length > PROMPT_CACHE_MAX_BARS) {
-    const perGroup = Math.ceil(calls.length / PROMPT_CACHE_MAX_BARS)
-    groups = []
-    for (let start = 0; start < calls.length; start += perGroup) {
-      const chunk = calls.slice(start, start + perGroup)
-      const tally = totalsOf(chunk)
-      groups.push({
-        index: groups.length,
-        label: groupLabel(chunk),
-        calls: chunk,
-        totals: tally.totals,
-        reported: tally.reported,
-        total: chunk.length,
-        lowest: tally.lowest,
-      })
-    }
-  }
-
+  const lowest = lowestReuse(calls)
   return {
     calls,
-    groups,
-    hasUsableSplit: calls.some((call) => call.status === "valid"),
+    lowest,
+    hasUsableSplit: lowest !== null,
     truncated,
   }
+}
+
+// The mono caption runs about 8px a digit at 13px.
+const labelWidth = (callNumber: number) => String(callNumber).length * 8 + 4
+
+/**
+ * The call numbers to print under bars `barWidth` wide: all of them when they
+ * fit, otherwise the marked calls, the ends and every fifth, dropping any that
+ * would crowd one already placed.
+ */
+export function labeledCalls(
+  callNumbers: readonly number[],
+  { barWidth, marked = [] }: { barWidth: number; marked?: readonly number[] },
+): Set<number> {
+  const widest = labelWidth(Math.max(0, ...callNumbers))
+  if (barWidth >= widest) return new Set(callNumbers)
+  const gap = Math.ceil((widest + 8) / Math.max(barWidth, 1))
+  const shown = new Set(marked.filter((n) => callNumbers.includes(n)))
+  const candidates = [
+    callNumbers[0],
+    callNumbers.at(-1),
+    ...callNumbers.filter((n) => n % 5 === 0),
+  ]
+  for (const n of candidates) {
+    if (n === undefined || shown.has(n)) continue
+    if ([...shown].every((placed) => Math.abs(placed - n) >= gap)) shown.add(n)
+  }
+  return shown
 }

@@ -594,8 +594,8 @@ export function SessionAtAGlance({
   context,
   servedBy,
   promptCache,
-  openCacheGroup = null,
-  onOpenCacheGroup = () => {},
+  cacheCallId = null,
+  onCacheCallChange = () => {},
   onSelect = () => {},
 }: {
   /** Who answered the session's requests; null with none answered. */
@@ -606,8 +606,8 @@ export function SessionAtAGlance({
   context?: SessionRequests
   promptCache?: PromptCacheData
   /** Held by the peek so it survives opening a call and coming back. */
-  openCacheGroup?: number | null
-  onOpenCacheGroup?: (index: number | null) => void
+  cacheCallId?: string | null
+  onCacheCallChange?: (spanId: string) => void
   onSelect?: (spanId: string) => void
 }) {
   const time = timeBreakdown(stats)
@@ -620,8 +620,8 @@ export function SessionAtAGlance({
         {promptCache ? (
           <PromptCache
             data={promptCache}
-            openGroup={openCacheGroup}
-            onOpenGroup={onOpenCacheGroup}
+            callId={cacheCallId}
+            onCallChange={onCacheCallChange}
             onSelect={onSelect}
           />
         ) : null}

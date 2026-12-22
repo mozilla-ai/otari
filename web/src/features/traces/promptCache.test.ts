@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { TraceSpan } from "@/client"
 import { traceSpan } from "@/tests/traceFixtures"
 
-import { formatShare } from "./format"
-import { buildPromptCache, lowestReuse } from "./promptCache"
+import { buildPromptCache, labeledCalls, lowestReuse } from "./promptCache"
 
 const base = Date.parse("2026-12-01T00:00:00Z")
 const at = (seconds: number) => new Date(base + seconds * 1000).toISOString()
@@ -30,11 +29,11 @@ describe("buildPromptCache", () => {
       traceSpan({ span_id: "tool-1", kind: "tool", tool_name: "Read" }),
     ])
     expect(data.calls).toEqual([])
-    expect(data.groups).toBeNull()
+    expect(data.lowest).toBeNull()
     expect(data.hasUsableSplit).toBe(false)
   })
 
-  it("shows one numbered bar per call up to 50, earliest first and untimed last", () => {
+  it("numbers every call in start order, untimed last", () => {
     const timed = Array.from({ length: 48 }, (_, i) => llm(48 - i))
     const untimed = [
       llm(100, { span_id: "z-untimed", start_time: null, end_time: null }),
@@ -43,7 +42,6 @@ describe("buildPromptCache", () => {
     const data = buildPromptCache([...untimed, ...timed])
 
     expect(data.calls).toHaveLength(50)
-    expect(data.groups).toBeNull()
     expect(data.calls.map((call) => call.spanId).slice(0, 3)).toEqual([
       "llm-0001",
       "llm-0002",
@@ -64,39 +62,6 @@ describe("buildPromptCache", () => {
       llm(2, { span_id: "a" }),
     ])
     expect(data.calls.map((call) => call.spanId)).toEqual(["a", "b"])
-  })
-
-  it("groups 51 calls as 26 chunks with a one-call final group", () => {
-    const data = buildPromptCache(
-      Array.from({ length: 51 }, (_, i) => llm(i + 1)),
-    )
-
-    expect(data.groups).toHaveLength(26)
-    expect(data.groups?.slice(0, 2).map((group) => group.label)).toEqual([
-      "Calls 1–2",
-      "Calls 3–4",
-    ])
-    expect(data.groups?.slice(-2).map((group) => group.label)).toEqual([
-      "Calls 49–50",
-      "Call 51",
-    ])
-    expect(data.groups?.at(-1)?.calls.map((call) => call.callNumber)).toEqual([
-      51,
-    ])
-  })
-
-  it("groups 1,000 calls into 50 groups of 20", () => {
-    const data = buildPromptCache(
-      Array.from({ length: 1_000 }, (_, i) => llm(i + 1)),
-    )
-
-    expect(data.groups).toHaveLength(50)
-    expect(data.groups?.every((group) => group.calls.length === 20)).toBe(true)
-    const group = data.groups?.[20]
-    expect(group?.label).toBe("Calls 401–420")
-    expect(group?.calls.map((call) => call.callNumber)).toEqual(
-      Array.from({ length: 20 }, (_, i) => 401 + i),
-    )
   })
 
   it("deduplicates duplicated OTLP model spans through countedOnce", () => {
@@ -195,32 +160,23 @@ describe("buildPromptCache", () => {
     expect(data.hasUsableSplit).toBe(true)
   })
 
-  it("weights cache share by input tokens and picks the earliest lowest call", () => {
-    const spans = Array.from({ length: 101 }, (_, i) => llm(i + 1))
-    spans[0] = llm(1, {
-      span_id: "llm-high",
-      input_tokens: 90_000,
-      cache_read_tokens: 90_000,
-    })
-    spans[1] = llm(2, {
-      span_id: "llm-low",
-      input_tokens: 10_000,
-      cache_read_tokens: 0,
-    })
-    spans[2] = llm(3, {
-      span_id: "llm-low-tie",
-      input_tokens: 10_000,
-      cache_read_tokens: 0,
-    })
-    const group = buildPromptCache(spans).groups?.[0]
+  it("names the second call lowest when it reads least from cache", () => {
+    const data = buildPromptCache([
+      llm(1, {
+        span_id: "high",
+        input_tokens: 90_000,
+        cache_read_tokens: 90_000,
+      }),
+      llm(2, { span_id: "low", input_tokens: 10_000, cache_read_tokens: 0 }),
+      llm(3, {
+        span_id: "low-tie",
+        input_tokens: 10_000,
+        cache_read_tokens: 0,
+      }),
+    ])
 
-    expect(group?.label).toBe("Calls 1–3")
-    expect(group?.totals?.input).toBe(110_000)
-    expect(group?.totals?.cacheRead).toBe(90_000)
-    expect(formatShare(group?.totals?.readShare ?? 0)).toBe("82%")
-    expect(formatShare(0.45)).toBe("45%")
-    expect(group?.lowest).toEqual({ callNumber: 2, readShare: 0 })
-    expect(lowestReuse(group?.calls ?? [])?.spanId).toBe("llm-low")
+    expect(data.lowest?.spanId).toBe("low")
+    expect(data.lowest?.callNumber).toBe(2)
   })
 
   it("finds the lowest-reuse call among usable calls, earliest on ties", () => {
@@ -235,25 +191,29 @@ describe("buildPromptCache", () => {
     expect(lowestReuse(calls.slice(0, 1))).toBeNull()
   })
 
-  it("reports coverage and leaves an all-unavailable group without totals", () => {
-    const spans = Array.from({ length: 51 }, (_, i) => llm(i + 1))
-    spans[1] = llm(2, { cache_read_tokens: null })
-    spans[2] = llm(3, { input_tokens: 0 })
-    spans[3] = llm(4, { input_tokens: null })
-    const data = buildPromptCache(spans)
+  it("never treats an unreported call as the lowest, zero-read call", () => {
+    const data = buildPromptCache([
+      llm(1, { input_tokens: 100, cache_read_tokens: 40 }),
+      llm(2, { cache_read_tokens: null }),
+      llm(3, { input_tokens: 0 }),
+      llm(4, { input_tokens: null }),
+    ])
 
-    expect(data.groups?.[0]).toMatchObject({
-      label: "Calls 1–2",
-      reported: 1,
-    })
-    expect(data.groups?.[0].totals?.input).toBe(100)
-    expect(data.groups?.[1]).toMatchObject({
-      label: "Calls 3–4",
-      reported: 0,
-      totals: null,
-      lowest: null,
-    })
-    expect(data.hasUsableSplit).toBe(true)
+    expect(data.calls.map((call) => call.status)).toEqual([
+      "valid",
+      "not-reported",
+      "invalid",
+      "not-reported",
+    ])
+    expect(data.lowest?.callNumber).toBe(1)
+  })
+
+  it("numbers 1,000 calls without grouping them", () => {
+    const data = buildPromptCache(
+      Array.from({ length: 1_000 }, (_, i) => llm(i + 1)),
+    )
+    expect(data.calls).toHaveLength(1_000)
+    expect(data.calls.at(-1)?.callNumber).toBe(1_000)
   })
 
   it("keeps truncated traces flagged and returns no usable split when all calls are unavailable", () => {
@@ -265,5 +225,31 @@ describe("buildPromptCache", () => {
     expect(data.truncated).toBe(true)
     expect(data.calls).toHaveLength(2)
     expect(data.hasUsableSplit).toBe(false)
+    expect(data.lowest).toBeNull()
+  })
+})
+
+describe("labeledCalls", () => {
+  const numbers = (count: number) =>
+    Array.from({ length: count }, (_, i) => 401 + i)
+
+  it("labels every call when each label fits its bar", () => {
+    expect(labeledCalls(numbers(20), { barWidth: 40 })).toEqual(
+      new Set(numbers(20)),
+    )
+  })
+
+  it("labels the ends and every fifth call when labels do not fit", () => {
+    expect([...labeledCalls(numbers(20), { barWidth: 17 })].sort()).toEqual([
+      401, 405, 410, 415, 420,
+    ])
+  })
+
+  it("always labels the marked calls and drops ticks crowding them", () => {
+    expect(
+      [
+        ...labeledCalls(numbers(20), { barWidth: 17, marked: [407, 411] }),
+      ].sort(),
+    ).toEqual([401, 407, 411, 415, 420])
   })
 })

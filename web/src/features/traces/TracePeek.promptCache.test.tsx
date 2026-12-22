@@ -121,32 +121,47 @@ describe("TracePeek prompt cache", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("keeps the open group across opening a call and returning to the session", async () => {
+  it("remembers the chosen call across opening it and returning to the session", async () => {
     const user = userEvent.setup()
     const { rerender } = render(<Peek trace={manyCalls("trace-a", 60)} />)
+    const readout = () => screen.getByTestId("prompt-cache-call-readout")
+    expect(readout()).toHaveTextContent(/^Call 1 ·/)
 
-    await user.click(screen.getByRole("button", { name: /^Calls 3–4:/ }))
     await user.click(screen.getByRole("button", { name: /^Call 4 · gpt-5/ }))
     expect(
       screen.queryByRole("heading", { name: "Prompt cache by model call" }),
     ).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: /^Trace, / }))
-    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    )
+    expect(readout()).toHaveTextContent(/^Call 4 ·/)
 
     rerender(<Peek trace={manyCalls("trace-a", 60)} />)
-    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    )
+    expect(readout()).toHaveTextContent(/^Call 4 ·/)
 
     rerender(<Peek trace={manyCalls("trace-b", 60)} />)
-    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
-      "aria-pressed",
-      "false",
+    expect(readout()).toHaveTextContent(/^Call 1 ·/)
+  })
+
+  it("returns from an opened call to the session panel in one press", async () => {
+    const user = userEvent.setup()
+    render(<Peek trace={manyCalls("trace-a", 60)} />)
+
+    await user.click(screen.getByRole("button", { name: /^Call 42 · gpt-5/ }))
+    expect(
+      screen.queryByRole("heading", { name: "Prompt cache by model call" }),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole("button", { name: "Back to the session" }),
     )
+    expect(
+      screen.getByRole("heading", { name: "Prompt cache by model call" }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("prompt-cache-call-readout")).toHaveTextContent(
+      /^Call 42 ·/,
+    )
+    expect(
+      screen.queryByRole("button", { name: "Back to the session" }),
+    ).not.toBeInTheDocument()
   })
 })
