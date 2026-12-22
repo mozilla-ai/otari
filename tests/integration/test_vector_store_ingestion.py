@@ -997,14 +997,14 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until
     failed = _file(client, api_key_header, ready, file_id)
     assert failed["status"] == "failed"
     assert failed["last_error"]["code"] == "server_error"
-    # Taken over, so under a new generation: the dead attempt may still land a write, and its checkpoint is gone.
-    assert "Attach the file again to try once more" in failed["last_error"]["message"]
+    assert "attach the file again to carry on" in failed["last_error"]["message"]
     assert len(embeddings.embedded) == embedded
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     # What the dead attempt wrote stays until the retention sweep, which its deadline lets find it.
     assert job.kept_until is not None and len(_points(fake_db, ready)) == 2
-    assert failed["usage_bytes"] == 0
+    assert job.checkpoint is not None and job.checkpoint["next_ordinal"] == 2
+    assert failed["usage_bytes"] > 0
     assert len(test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).all()) == 2
 
 
@@ -1065,6 +1065,11 @@ def _tiles(parts: list[str]) -> bool:
     )
 
 
+def _recorded(test_db: Session, file_id: str) -> set[str]:
+    test_db.expire_all()
+    return set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
+
+
 def _published(test_db: Session, file_id: str) -> tuple[VectorStoreFile, VectorStoreJob]:
     test_db.expire_all()
     row = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
@@ -1082,10 +1087,12 @@ def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_publis
     test_db: Session,
     by_filter: bool,
 ) -> None:
-    """The old worker's write is on its way when its lease runs out; the new worker completes before it lands."""
+    """The old worker's write is on its way when its lease runs out; the new worker carries on from that batch and
+    completes before the write lands. It holds the same chunks under the same ids, so nothing published changes."""
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     file_id = _attach(client, api_key_header, ready)
+    first = _published(test_db, file_id)[1].generation
     old, new = _old_and_new_workers(client, fake_db)
     upserts = {"n": 0}
     ran: list[bool] = []
@@ -1104,13 +1111,11 @@ def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_publis
 
     row, job = _published(test_db, file_id)
     assert row.status == "completed" and row.published_generation == job.generation
-    after = _points(fake_db, ready)
-    standing = {i: p for i, p in after.items() if p.metadata["ingestion_id"] == str(row.published_generation)}
-    # What the new worker published is untouched, and holds every chunk of the file.
-    assert standing == published and len(standing) == row.chunk_count
-    # The old write landed, under the old generation, which no search counts.
-    late = [p for p in after.values() if p.metadata["ingestion_id"] != str(row.published_generation)]
-    assert len(late) == 1
+    assert row.published_generation == first
+    assert _points(fake_db, ready) == published and len(published) == row.chunk_count
+    _assert_published_exactly(fake_db, test_db, ready, file_id)
+    # Only the batch whose write was on its way was embedded twice.
+    assert len(embeddings.embedded) == len(published) + 1
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
     run_removals(client, fake_db)
     assert _points(fake_db, ready) == {}
@@ -1541,7 +1546,7 @@ def test_a_worker_whose_job_was_taken_embeds_no_further_batch(
     assert len(embeddings.inputs) == 1
 
 
-def test_a_write_cut_off_by_shutdown_hands_the_job_on_under_a_new_generation(
+def test_a_write_cut_off_by_shutdown_costs_the_next_attempt_only_that_batch(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -1564,13 +1569,14 @@ def test_a_write_cut_off_by_shutdown_hands_the_job_on_under_a_new_generation(
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
     _stop_once_reached(client, worker, reached, "the second write")
 
-    test_db.expire_all()
-    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert (job.status, job.uncounted_attempts) == ("queued", 1)
-    # The first batch was recorded as written, and still neither is trusted.
-    assert len(_points(fake_db, ready)) == 1
-    assert job.checkpoint is None
-    assert job.generation != first
+    job = _published(test_db, file_id)[1]
+    assert (job.status, job.uncounted_attempts, job.generation) == ("queued", 1, first)
+    assert job.checkpoint is not None and job.checkpoint["next_ordinal"] == 1
+
+    fake_db.state.before_upsert = None
+    assert _run(client, worker) is True
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(_points(fake_db, ready)) + 1
 
 
 def test_a_forgotten_stores_collection_is_never_dropped_by_a_worker_that_also_created_it(
@@ -2592,7 +2598,7 @@ def test_an_embedding_answer_whose_indexes_do_not_match_its_inputs_writes_nothin
     assert job.last_error is None
 
 
-def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_embeds_nothing(
+def test_a_collection_gone_before_a_retry_keeps_its_ids_and_embeds_nothing(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -2601,25 +2607,19 @@ def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_e
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch landed without a checkpoint, and its collection is deleted before the next attempt clears it,
-    under a store that still exists. The attempt stops before embedding, and the ids stay recorded so that
-    removing the file later still finds them."""
+    """A batch landed without a checkpoint, and its collection is deleted before the next attempt, under a store
+    that still exists. The attempt stops before embedding, and the ids stay recorded so that removing the file
+    later still finds them."""
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     with monkeypatch.context() as patched:
         _crash_before_checkpoint(patched, after_ordinal=3)
         assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
-    recorded = set(
-        test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars()
-    )
+    recorded = _recorded(test_db, file_id)
     assert len(recorded) == 4
     embedded = len(embeddings.embedded)
 
-    def collection_deleted() -> None:
-        fake_db.state.before_delete = None
-        fake_db.state.collections.clear()
-
-    fake_db.state.before_delete = collection_deleted
+    fake_db.state.collections.clear()
     clock.now += timedelta(minutes=1)
     assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
 
@@ -2627,9 +2627,100 @@ def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_e
         "The store's collection is missing from its vector database."
     )
     assert len(embeddings.embedded) == embedded
-    test_db.expire_all()
-    kept = set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
-    assert kept == recorded
+    assert _recorded(test_db, file_id) == recorded
+
+
+def test_a_batch_cut_otherwise_after_kept_ones_starts_the_file_over(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second batch lands whole without a checkpoint, and the next attempt's model takes it only in parts. The
+    file is ingested again from its first chunk under a new generation, which holds each chunk once."""
+    file_id = _attach(client, api_key_header, ready)
+    first = _published(test_db, file_id)[1].generation
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=1)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    assert len(_points(fake_db, ready)) == 2
+
+    embeddings.max_chars = 200
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) != first
+    row, job = _published(test_db, file_id)
+    assert job.checkpoint is not None and job.checkpoint["usage_bytes"] == row.usage_bytes
+
+
+def test_attributes_edited_before_any_checkpoint_are_never_published_beside_the_old_ones(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first batch is on its way when the attempt dies, and the file's attributes are edited before the next one.
+    That write lands once the file completed: under the first generation, not over the new chunks."""
+    file_id = _attach(client, api_key_header, ready, attributes={"team": "docs"})
+    fake_db.state.held_upserts = 1
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=0)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    assert fake_db.state.held
+
+    test_db.execute(
+        update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(attributes={"team": "search"})
+    )
+    test_db.commit()
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    fake_db.state.land_held()
+
+    published = _assert_published_exactly(fake_db, test_db, ready, file_id)
+    teams = {
+        point.metadata["team"]
+        for point in _points(fake_db, ready).values()
+        if point.metadata["ingestion_id"] == str(published)
+    }
+    assert teams == {"search"}
+
+
+def test_a_write_of_an_earlier_attempt_that_lands_after_the_file_failed_goes_with_the_file(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """The second attempt fails for good and deletes the file's chunks, and only then does the first one's write
+    land. Its id is still on record, so removing the file deletes it."""
+    fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    fake_db.state.held_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+
+    embeddings.error = ProviderError("No such model", provider_name="openai", status_code=400)
+    clock.now += timedelta(minutes=1)
+    assert _run(client, worker) is True
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    fake_db.state.land_held()
+    assert len(_points(fake_db, ready)) == 1
+
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
+    assert _points(fake_db, ready) == {}
 
 
 def test_a_write_unconfirmed_before_a_confirmed_retry_still_moves_the_next_attempt_on(
@@ -2693,36 +2784,41 @@ def test_a_write_whose_outcome_is_unknown_is_never_published_beside_its_retry(
     assert any(point.metadata["ingestion_id"] != str(published) for point in _points(fake_db, ready).values())
 
 
-def test_a_job_whose_write_failed_for_good_starts_over_under_a_new_generation(
+@pytest.mark.parametrize("lands_late", [False, True], ids=["never-landed", "lands-once-published"])
+def test_a_write_that_failed_every_try_costs_the_next_attempt_only_that_batch(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    lands_late: bool,
 ) -> None:
-    """A write that failed every try may still land, so the next attempt does not carry on in its generation."""
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
-    calls = {"n": 0}
+    tries = len(_ingestion._WRITE_RETRY_WAITS) + 1
 
     def fail_second_write() -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+        if len(embeddings.inputs) == 2:
+            setattr(fake_db.state, "held_upserts" if lands_late else "failing_upserts", tries)
 
     first = _published(test_db, file_id)[1].generation
     embeddings.before = fail_second_write
     assert _run(client, worker) is True
     embeddings.before = None
     handed_on = _published(test_db, file_id)[1]
-    assert handed_on.generation != first and handed_on.checkpoint is None
+    assert (handed_on.status, handed_on.generation) == ("queued", first)
+    assert handed_on.checkpoint is not None and handed_on.checkpoint["next_ordinal"] == 1
 
     clock.now += timedelta(minutes=1)
     assert _run(client, worker) is True
+    published = _points(fake_db, ready)
+    fake_db.state.land_held()
 
-    assert _assert_published_exactly(fake_db, test_db, ready, file_id) != first
+    assert _points(fake_db, ready) == published
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(published) + 1
 
 
 def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
@@ -3313,6 +3409,8 @@ def test_superseded_chunks_a_completed_file_could_not_delete_go_with_the_file(
         raise ProviderTimeoutError("fake")
 
     fake_db.state.before_delete = fail_the_cleanup
+    # Cut otherwise, so ingested again under a new generation.
+    embeddings.max_chars = 200
     clock.now += timedelta(hours=1)
     assert _run(client, worker) is True
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
@@ -4789,7 +4887,7 @@ def test_a_write_refused_before_it_is_sent_is_not_in_flight(
     assert test_db.execute(select(VectorStoreChunk)).scalars().all() == []
 
 
-def test_a_refused_delete_before_a_resume_keeps_what_was_paid_for(
+def test_a_resume_deletes_nothing_and_keeps_what_was_paid_for(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -4798,44 +4896,30 @@ def test_a_refused_delete_before_a_resume_keeps_what_was_paid_for(
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A resume first deletes what was written past the checkpoint. A key refused there is an answer, so nothing is
-    in flight and the next resume still carries on after the kept batch."""
+    """A key refused half way through a batch leaves that batch past the checkpoint. The resume writes it again
+    under the same ids: a delete of them could land late, on top of the new write."""
     monkeypatch.setattr(_ingestion, "_WRITE_VALUES", _DIMENSION)
     file_id = _attach(client, api_key_header, ready)
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)
 
-    def refuse() -> None:
-        raise AuthenticationError("fake", 401)
-
     def refuse_half_way_through_the_second_batch() -> None:
         if fake_db.state.upserts == 4:
-            refuse()
-
-    def job() -> VectorStoreJob:
-        test_db.expire_all()
-        return test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-
-    def resume() -> None:
-        resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
-        assert resumed.status_code == 200, resumed.text
-        assert _run(client, worker) is True
+            raise AuthenticationError("fake", 401)
 
     fake_db.state.before_upsert = refuse_half_way_through_the_second_batch
     assert _run(client, worker) is True
     fake_db.state.before_upsert = None
-    generation = job().generation
-    assert (job().checkpoint or {}).get("next_ordinal") == 2
+    job = _published(test_db, file_id)[1]
+    generation = job.generation
+    assert (job.checkpoint or {}).get("next_ordinal") == 2
     first_batch = embeddings.inputs[0]
 
-    fake_db.state.before_delete = refuse
-    resume()
-    assert fake_db.state.deleted_by_id != []
-    assert (job().status, job().generation) == ("failed", generation)
-    assert (job().checkpoint or {}).get("next_ordinal") == 2
+    resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert resumed.status_code == 200, resumed.text
+    assert _run(client, worker) is True
 
-    fake_db.state.before_delete = None
-    resume()
-    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == generation
+    assert fake_db.state.deleted_by_id == [] and fake_db.state.filtered_deletes == []
     assert embeddings.inputs.count(first_batch) == 1
 
 

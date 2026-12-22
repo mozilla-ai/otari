@@ -148,9 +148,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     async def claim_next(
         self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
     ) -> VectorStoreJob | None:
-        """A taken-over job gets a new generation and loses its checkpoint, so a write still in
-        flight lands under a generation nothing publishes.
-        """
         for _ in range(3):
             row = None
             # A preference, not a limit: with nothing waiting below the cap, any waiting job will do.
@@ -160,9 +157,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     break
             if row is None:
                 return None
-            takeover = (
-                {"generation": uuid.uuid4(), "checkpoint": None} if row.status == VectorStoreJobStatus.RUNNING else {}
-            )
             claimed = await self.db.execute(
                 update(VectorStoreJob)
                 .where(
@@ -177,7 +171,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     heartbeat_at=now,
                     attempts=row.attempts + 1,
                     updated_at=now,
-                    **takeover,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -223,7 +216,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, new_generation: bool = False) -> bool:
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
         """The attempt is counted as uncounted rather than taken back, so a late step of the
         released attempt cannot pass for the next claim's.
         """
@@ -241,7 +234,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 heartbeat_at=None,
                 run_after=now,
                 updated_at=now,
-                **({"generation": uuid.uuid4(), "checkpoint": None} if new_generation else {}),
             )
             .execution_options(synchronize_session=False)
         )
