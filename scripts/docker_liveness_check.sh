@@ -136,12 +136,14 @@ if ! curl -sf http://localhost:8000/dashboard-build.json; then
 fi
 echo ""
 
-# Judged by the image's own HEALTHCHECK, which is what a deployment sees.
+# Judged by the image's own HEALTHCHECK, which is what a deployment sees, on a
+# port of its own, which that check has to follow.
 echo "Starting a worker from the same image on the same database..."
 docker run -d --name "$WORKER_CONTAINER" \
     --add-host=host.docker.internal:host-gateway \
     -e OTARI_PROVIDER_ACCOUNT_PEPPER="$PEPPER" \
-    -p 8001:8000 \
+    -e OTARI_PORT=8001 \
+    -p 8001:8001 \
     -v "$CONFIG_FILE":/app/config.yml \
     "$IMAGE_TAG" \
     otari worker --config /app/config.yml

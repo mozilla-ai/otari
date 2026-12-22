@@ -177,11 +177,12 @@ inside the `otari` container. Files uploaded before you add it are not moved.
   wins over the file.
 - **It never migrates the database.** It refuses to start until the database is
   at its own version, so start an API instance of that version or run
-  `otari migrate` first. An orchestrator that restarts it needs no other order.
+  `otari migrate` first. Until then it exits with an error and relies on
+  whatever supervises it to start it again: a restart policy in Docker, which
+  the example inherits, or the default on Kubernetes and ECS.
 - **It listens on the same port as `otari serve`** unless told otherwise. On one
-  host, give it another with `--port`.
-- **It creates no credentials.** The first API instance generates the master
-  key and the first API key.
+  host, give it another with `OTARI_PORT` or `--port`.
+- **It creates no master key and no API key.** The first API instance does.
 - **It still runs the background jobs every instance runs**, such as budget
   sweeps and catalog refreshes.
 
@@ -198,9 +199,9 @@ An idle worker takes about 500 MB of memory. Each file is read whole, up to
 the file size limit.
 
 Most of the time goes on waiting for the embedding provider, whose rate limits
-cap what more workers can do. The setting's maximum is 32 files at once, near
-where a process has used up the one CPU core it can use. Beyond that, add
-workers.
+cap what more workers can do. To ingest more than 8 files at once, add workers
+rather than raise the concurrency: reading and cutting files shares one CPU core
+with everything else in the process, its health checks included.
 
 ### Scale the workers
 
@@ -290,11 +291,33 @@ back loses nothing, but the file waits for its lease to run out
 
 | Path | Answers 503 when |
 | --- | --- |
-| `/api/v1/health`, `/api/v1/health/liveness` | Ingestion has stopped for good in this process, so it needs a restart |
+| `/api/v1/health`, `/api/v1/health/liveness` | Ingestion has stopped for good in this process |
 | `/api/v1/health/readiness` | The same, or the database cannot be reached |
 
-A database outage alone does not fail liveness: the worker carries on by itself
-when the database is back. The image's own health check works unchanged.
+If ingestion stops for good, the worker also exits with an error, so a restart
+policy brings it back. A database outage alone does not fail liveness: the
+worker carries on by itself when the database is back.
+
+Large files can slow the answer to a probe past Kubernetes' default timeout of 1
+second, so raise it:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /api/v1/health/liveness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+readinessProbe:
+  httpGet:
+    path: /api/v1/health/readiness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+```
+
+The image's own health check follows `OTARI_PORT`. It does not see a port set
+with `--port`, so in a container change the port with the variable.
 
 ## Upgrading from hosted or hybrid mode
 
