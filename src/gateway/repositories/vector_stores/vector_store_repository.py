@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
@@ -47,6 +47,11 @@ def ordering(created: Any, key: Any, *, ascending: bool) -> tuple[Any, Any]:
     if ascending:
         return created.asc(), key.asc()
     return created.desc(), key.desc()
+
+
+def stores_on(connection_id: uuid.UUID | None) -> Select[str]:
+    """The ids of the stores on that connection, or on the deployment's database for None."""
+    return select(VectorStore.id).where(VectorStore.connection_id.is_not_distinct_from(connection_id))
 
 
 def past(created: Any, key: Any, cursor: tuple[datetime, str | uuid.UUID], *, ascending: bool) -> ColumnElement[bool]:

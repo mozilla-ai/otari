@@ -39,6 +39,7 @@ from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
 from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import VectorStoreCreators, VectorStoreRemovals
@@ -768,6 +769,298 @@ def test_only_a_failure_of_the_whole_database_holds_back_the_others_on_it(
     assert held.failures == (1 if held_back else 0)
 
 
+def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While one loop waits on a database, the other passes over that database's records, however long they are
+    due, and works on the next database's. Once the first answers, its records are worked again."""
+    stuck_at, other_at = "https://1.1.1.1:6333", "https://8.8.8.8:6333"
+    _connect(client, master_key_header, workspace_id, stuck_at)
+    stuck = [_attached_file(client, api_key_header, test_db, fake_db)[0] for _ in range(2)]
+    for store_id in stuck:
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    _connect(client, master_key_header, workspace_id, other_at)
+    other, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{other}", headers=api_key_header).status_code == 200
+
+    original = _removals_module.VectorStoreRemovals._delete
+    reached: list[tuple[str, str]] = []
+
+    async def work() -> list[bool]:
+        waiting, answer = asyncio.Event(), asyncio.Event()
+
+        async def hang_on_the_first(self: Any, database: Any, claims: Any) -> str | None:
+            reached.append((database.api_base, claims[0].store_id))
+            if database.api_base == stuck_at:
+                waiting.set()
+                await answer.wait()
+            return await original(self, database, claims)
+
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", hang_on_the_first)
+        now = datetime.now(UTC)
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work,
+            databases=fake_db,
+            config=cast(Any, client.app).state.config,
+            clock=lambda: now,
+        )
+        first = asyncio.create_task(removals.run_one())
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+            meanwhile = [await asyncio.wait_for(removals.run_one(), timeout=10) for _ in range(2)]
+        finally:
+            answer.set()
+        return [*meanwhile, await asyncio.wait_for(first, timeout=10), await removals.run_one()]
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(work) == [True, False, True, True]
+    assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
+
+
+def _due(test_db: Session, workspace_id: str, now: datetime, removals: dict[str, dict[str, Any]]) -> None:
+    """Records due in the order given, the first due longest."""
+    for minutes, (store_id, where) in enumerate(removals.items()):
+        test_db.add(
+            VectorStoreLeftover(
+                workspace_id=uuid.UUID(workspace_id),
+                vector_store_id=store_id,
+                provider="qdrant",
+                collection_names=[],
+                run_after=now - timedelta(hours=1) + timedelta(minutes=minutes),
+                **where,
+            )
+        )
+    test_db.commit()
+
+
+def _worked_while_the_first_hangs(
+    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch, now: datetime, **settings: Any
+) -> tuple[list[str], list[str]]:
+    """The stores a second loop works on while the first waits on its database, then those worked once it answers."""
+    worked: list[str] = []
+    config = cast(Any, client.app).state.config.model_copy(update=settings)
+
+    async def work() -> int:
+        working, finish = asyncio.Event(), asyncio.Event()
+
+        async def hang_on_the_first(self: Any, claims: Any, started: datetime) -> None:
+            worked.append(claims[0].store_id)
+            if len(worked) == 1:
+                working.set()
+                await finish.wait()
+
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", hang_on_the_first)
+        removals = VectorStoreRemovals(units=create_unit_of_work, databases=fake_db, config=config, clock=lambda: now)
+        first = asyncio.create_task(removals.run_one())
+        try:
+            await asyncio.wait_for(working.wait(), timeout=10)
+            while await asyncio.wait_for(removals.run_one(), timeout=10):
+                pass
+            meanwhile = len(worked)
+        finally:
+            finish.set()
+        await asyncio.wait_for(first, timeout=10)
+        while await removals.run_one():
+            pass
+        return meanwhile
+
+    portal = client.portal
+    assert portal is not None
+    meanwhile = portal.call(work)
+    return worked[1:meanwhile], worked[meanwhile:]
+
+
+def test_one_address_written_two_ways_is_one_database_to_the_removal_loops(
+    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    _due(
+        test_db,
+        workspace_id,
+        now,
+        {
+            "vs_first": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+            "vs_same": {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com"},
+            "vs_other_port": {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com:6333"},
+        },
+    )
+    assert _worked_while_the_first_hangs(client, fake_db, monkeypatch, now) == (["vs_other_port"], ["vs_same"])
+
+
+@pytest.mark.parametrize("first", ["deployment", "connection"])
+def test_the_deployments_database_and_a_connection_to_its_address_are_one_to_the_removal_loops(
+    client: TestClient,
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+) -> None:
+    now = datetime.now(UTC)
+    records: dict[str, dict[str, Any]] = {
+        "deployment": {"operator_database": "qdrant:name=main"},
+        "connection": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+    }
+    second = next(name for name in records if name != first)
+    elsewhere = {"connection_id": uuid.uuid4(), "api_base": "https://other.example.com"}
+    _due(test_db, workspace_id, now, {first: records[first], second: records[second], "elsewhere": elsewhere})
+    worked = _worked_while_the_first_hangs(
+        client,
+        fake_db,
+        monkeypatch,
+        now,
+        vector_store_database_provider="qdrant",
+        vector_store_database_url="https://qdrant.example.com",
+        vector_store_database_name="main",
+    )
+    assert worked == (["elsewhere"], [second])
+
+
+def test_a_removal_recorded_for_a_busy_server_as_a_loop_claims_is_left_unclaimed(
+    client: TestClient, workspace_id: str, fake_db: FakeDatabases, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    elsewhere = {"connection_id": uuid.uuid4(), "api_base": "https://other.example.com"}
+    _due(
+        test_db,
+        workspace_id,
+        now,
+        {
+            "vs_first": {"connection_id": uuid.uuid4(), "api_base": "https://Qdrant.Example.com:443/"},
+            "vs_elsewhere": elsewhere,
+        },
+    )
+    original = VectorStoreLeftoverRepository.any_due
+    looks: list[bool] = []
+
+    async def another_is_recorded_after(self: Any, *args: Any, **kwargs: Any) -> bool:
+        due = await original(self, *args, **kwargs)
+        looks.append(due)
+        if len(looks) == 2:
+            late = {"connection_id": uuid.uuid4(), "api_base": "https://qdrant.example.com"}
+            _due(test_db, workspace_id, now - timedelta(hours=1), {"vs_late": late})
+        return due
+
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "any_due", another_is_recorded_after)
+    assert _worked_while_the_first_hangs(client, fake_db, monkeypatch, now) == (["vs_elsewhere"], ["vs_late"])
+    test_db.expire_all()
+    # The claim that was undone counts as no try.
+    assert {record.vector_store_id: record.attempts for record in _leftovers(test_db)}["vs_late"] == 1
+
+
+@pytest.mark.parametrize("ending", ["error", "cancelled"])
+def test_a_removal_that_ends_badly_frees_its_database_for_the_next(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    first, second = (_attached_file(client, api_key_header, test_db, fake_db)[0] for _ in range(2))
+    for store_id in (first, second):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    original = _removals_module.VectorStoreRemovals._work
+
+    async def work() -> None:
+        working = asyncio.Event()
+
+        async def end_badly(self: Any, claims: Any, now: datetime) -> None:
+            assert claims[0].store_id == first
+            working.set()
+            if ending == "error":
+                raise RuntimeError("the outcome could not be read")
+            await asyncio.Event().wait()
+
+        now = datetime.now(UTC)
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
+        )
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", end_badly)
+        trying = asyncio.create_task(removals.run_one())
+        await asyncio.wait_for(working.wait(), timeout=10)
+        if ending == "cancelled":
+            assert not await removals.run_one()
+            trying.cancel()
+        with pytest.raises(RuntimeError if ending == "error" else asyncio.CancelledError):
+            await asyncio.wait_for(trying, timeout=10)
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", original)
+        assert await removals.run_one()
+
+    portal = client.portal
+    assert portal is not None
+    portal.call(work)
+    assert f"otari_{second}_v1" not in fake_db.state.collections
+    assert f"otari_{first}_v1" in fake_db.state.collections
+
+
+def test_an_orphan_sweep_that_was_rolled_back_runs_again_at_the_next_look(
+    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweeps: list[bool] = []
+    any_due = VectorStoreLeftoverRepository.any_due
+
+    async def sweep(self: Any) -> None:
+        sweeps.append(True)
+
+    async def fail_the_first(self: Any, *args: Any, **kwargs: Any) -> bool:
+        if len(sweeps) == 1:
+            raise RuntimeError("the connection was lost")
+        return await any_due(self, *args, **kwargs)
+
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "erase_orphaned", sweep)
+    monkeypatch.setattr(VectorStoreLeftoverRepository, "any_due", fail_the_first)
+    now = datetime.now(UTC)
+    removals = VectorStoreRemovals(
+        units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
+    )
+    portal = client.portal
+    assert portal is not None
+    with pytest.raises(RuntimeError):
+        portal.call(removals.run_one)
+    assert [portal.call(removals.run_one) for _ in range(2)] == [False, False]
+    assert len(sweeps) == 2
+
+
+def test_a_removal_reads_the_time_once_its_turn_to_claim_comes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    reads: list[bool] = []
+
+    async def work() -> bool:
+        def clock() -> datetime:
+            reads.append(removals._claiming.locked())
+            return datetime.now(UTC)
+
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=clock
+        )
+        return await removals.run_one()
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(work)
+    assert reads[0]
+
+
 def test_a_worker_never_waits_on_a_removal_another_transaction_holds(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -1147,7 +1440,8 @@ def test_a_removal_an_older_instance_writes_is_carried_out_at_its_connection(
     test_db.commit()
     assert f"otari_{store_id}_v1" in fake_db.state.collections
 
-    assert run_removals(client, fake_db) == 1
+    # The insert's ``run_after`` is the database's clock, which may be ahead of this one.
+    assert run_removals(client, fake_db, later=timedelta(seconds=1)) == 1
     assert f"otari_{store_id}_v1" not in fake_db.state.collections
     # It records no window for late writes, so it is kept for the window counted from its removal.
     (waiting,) = _leftovers(test_db)
@@ -1227,7 +1521,8 @@ def test_a_removal_an_older_instance_wrote_is_given_up_once_an_older_instance_mo
     test_db.commit()
     opened = len(fake_db.state.opened)
 
-    run_removals(client, fake_db)
+    # The insert's ``run_after`` is the database's clock, which may be ahead of this one.
+    run_removals(client, fake_db, later=timedelta(seconds=1))
     assert fake_db.state.opened[opened:] == []
     assert [(record.vector_store_id, record.reason) for record in _given_up(test_db)] == [
         (store_id, "database_changed")
