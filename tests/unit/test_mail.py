@@ -489,10 +489,23 @@ def test_build_mime_sets_date_and_message_id() -> None:
     assembled = build_mime(envelope)
 
     assert parsedate_to_datetime(assembled["Date"]) is not None
+    assert assembled["Date"].endswith(" +0000")
     assert assembled["Message-ID"] is not None
     assert assembled["Message-ID"].endswith("@example.com>")
     assert build_mime(envelope)["Message-ID"] != assembled["Message-ID"]
     assert assembled.as_string()
+
+
+@pytest.mark.parametrize(
+    ("sender", "unused"), [("not-an-address", "not-an-address"), ("otari@bad..example", "bad..example")]
+)
+def test_a_malformed_sender_is_not_the_message_id_domain(sender: str, unused: str) -> None:
+    envelope = MailEnvelope(to="support@example.com", sender_email=sender, sender_name="Otari", message=MESSAGE)
+
+    domain = build_mime(envelope)["Message-ID"].rpartition("@")[2].rstrip(">")
+
+    assert domain
+    assert domain != unused
 
 
 @pytest.mark.parametrize(
