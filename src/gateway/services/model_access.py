@@ -704,16 +704,20 @@ def provider_filtered_detail(
     *,
     through_alias: bool,
     levels: Collection[FilterLevel] = (),
+    is_label: bool = False,
 ) -> str:
     """Names the rule that refused and whose it is, but never a provider behind an alias or policy:
     that is named as the caller sent it and nothing behind it, as everywhere else. A maker is a rule
-    about the model, so it is named either way. ``levels`` stands in where no single rule is named.
+    about the model, so it is named either way, except behind a label (``is_label``), whose model is
+    hidden too. ``levels`` stands in where no single rule is named.
     """
     refused_by: list[FilterLevel] = [refusal.level] if refusal is not None else sorted(levels) or ["organization"]
     subject = " and ".join(f"this {level}" for level in refused_by)
     opening = subject[0].upper() + subject[1:]
     review = " ".join(_FILTER_REVIEW[level] for level in refused_by)
     if refusal is not None and refusal.kind == "vendor":
+        if is_label:
+            return f"{opening}'s model maker rules don't allow '{selector}'. {review}"
         if refusal.side == "blocked":
             return f"{opening} blocks models made by {refusal.name}, so it can't call '{selector}'. {review}"
         return (

@@ -43,6 +43,10 @@ class Quote:
     served_by: str | None = None
     served_model: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.served_by is not None and self.served_model is None:
+            raise ValueError("A quote that names served_by must name served_model, or the maker filters can't judge it")
+
 
 @dataclass(frozen=True)
 class RecommendationUsage:

@@ -176,6 +176,11 @@ def test_the_quote_is_the_stored_router_at_the_most_a_call_can_cost() -> None:
     assert recommender.quoted.model == "stored-decider"
 
 
+def test_a_quote_cannot_hide_a_model_from_the_maker_filters() -> None:
+    with pytest.raises(ValueError, match="served_model"):
+        Quote(provider="otari", model="subagent-router", served_by="openrouter")
+
+
 def test_a_free_router_quotes_and_charges_nothing() -> None:
     apply_agent_recommenders([_stored(input_price=Decimal(0))])
 
