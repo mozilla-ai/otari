@@ -149,9 +149,13 @@ async def stage_store_removal(
     await repos.stores.remove(store)
 
 
+def _operator_provider(operator_database: str | None) -> str | None:
+    return (operator_database or "").partition(":")[0] or None
+
+
 async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[str, object]:
     shared = store.visibility == VectorStoreVisibility.WORKSPACE.value
-    provider, api_base = (store.operator_database or "").partition(":")[0] or None, None
+    provider, api_base = _operator_provider(store.operator_database), None
     if store.connection_id is not None:
         connection = await repos.connections.in_workspace(store.connection_id, store.workspace_id)
         if connection is not None:
@@ -257,6 +261,15 @@ class _Claimed:
             f"vector store {self.store_id}"
             if self.file_id is None
             else f"file {self.file_id} of vector store {self.store_id}"
+        )
+
+    @property
+    def database(self) -> RemovalDatabase:
+        return RemovalDatabase(
+            connection_id=self.connection_id,
+            operator_database=self.operator_database,
+            kept_database_id=self.kept_database_id,
+            api_base=self.api_base,
         )
 
 
@@ -482,12 +495,7 @@ class VectorStoreRemovals:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
         held = {claimed.id for claimed in claims}
-        database = RemovalDatabase(
-            connection_id=lead.connection_id,
-            operator_database=lead.operator_database,
-            kept_database_id=lead.kept_database_id,
-            api_base=lead.api_base,
-        )
+        database = lead.database
         # Before the hold back, which moves them out of due: a record not due is one a worker has claimed.
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held
@@ -559,7 +567,7 @@ async def _record_given_up(
     The provider and address are those recorded with the removal, so the record names the server even once the
     connection, or the workspace with it, is gone.
     """
-    provider = claimed.provider or (claimed.operator_database or "").partition(":")[0] or "unknown"
+    provider = claimed.provider or _operator_provider(claimed.operator_database) or "unknown"
     await repos.forgotten.add(
         workspace_id=claimed.workspace_id,
         vector_store_id=claimed.store_id,

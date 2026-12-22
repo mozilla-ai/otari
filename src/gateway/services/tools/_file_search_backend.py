@@ -179,13 +179,13 @@ class FileSearchBackend:
         if self.tally is not None:
             # The embedding is the port's own row; the call is counted here at no cost of its own.
             self.tally.record_result(FILE_SEARCH_TOOL_NAME, text, cost=Decimal(0), deployment_paid=False)
-        failure = last.failure_tag if last is not None else INTERNAL_ERROR_TAG
+        errored = is_tool_error(text)
         # Never the arguments or the result: one is the query, the other the caller's documents.
         ToolSpans(self.trace, FILE_SEARCH_TOOL_NAME, FILE_SEARCH_TOOL_NAME).record(
             started,
-            ok=not is_tool_error(text),
+            ok=not errored,
             arguments=None,
-            error_type=failure if is_tool_error(text) else None,
+            error_type=(last.failure_tag if last is not None else INTERNAL_ERROR_TAG) if errored else None,
         )
         return text
 
@@ -209,8 +209,9 @@ class FileSearchBackend:
             # The class alone: an exception's text can carry the query or a database's message.
             logger.warning("A file search failed: %s", type(exc).__name__)
             return self._failed(query, INTERNAL_ERROR_TAG, f"[tool error] file search failed ({INTERNAL_ERROR_TAG})")
+        answered = [result for result in results if result.failure_tag is None]
         failed = [result.failure_tag for result in results if result.failure_tag is not None]
-        served = [list(result.hits) for result in results if result.failure_tag is None]
+        served = [list(result.hits) for result in answered]
         tags = ", ".join(dict.fromkeys(failed))
         if failed:
             logger.warning("File search stores failed: %s of %s (%s)", len(failed), len(results), tags)
@@ -218,7 +219,6 @@ class FileSearchBackend:
             return self._failed(
                 query, failed[0] if failed else INTERNAL_ERROR_TAG, f"[tool error] file search failed ({tags})"
             )
-        answered = [result for result in results if result.failure_tag is None]
         hits = _merged(served, options.max_num_results)
         short = any(result.incomplete for result in answered)
         self._last = FileSearchCall(query=query, hits=tuple(hits), partial=bool(failed) or short)
