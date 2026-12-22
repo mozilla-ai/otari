@@ -373,8 +373,8 @@ decision call billed to the machine's key. See
 
 ### Subagent routers
 
-Which decision model answers is set on the **Subagent router** page of the
-deployment view (`/api/v1/routing/recommenders`, operator-only), and nowhere
+Which decision model answers is set on the **Subagent router** page, under
+**Deployment** in **Settings** (`/api/v1/routing/recommenders`, operator-only), and nowhere
 else: `config.yml` has no setting for it. A router is a
 decision provider (TypeSafe, OpenRouter or a llama.cpp server), a model, an
 optional API base, a key stored encrypted under `OTARI_SECRET_KEY`, and the
@@ -513,9 +513,15 @@ a message's `output_config.format` are never left off; check each candidate's
 `supported_parameters` on `GET /api/v1/models` when building a policy that
 sends them.
 
-When a LiteLLM proxy rejects only `reasoning_effort` for Together AI before
-a chat completion starts, Otari retries that candidate once without the
-setting. The model then uses its default reasoning behavior.
+Whatever the plan, a candidate whose provider takes no reasoning level for
+the model it serves is sent the request once more without one, instead of
+failing over, and the model uses its default reasoning behavior. This covers
+Bedrock models outside the few families it maps a level for, such as Claude
+and gpt-oss; Cohere models without reasoning, when the request is not
+streamed; and Together AI behind a LiteLLM proxy that rejects
+`reasoning_effort`. It applies to chat completions, messages, and responses
+Otari serves through chat completions. A level the model lacks while it takes
+others, such as `none` on Gemini 2.5 Pro, is still refused.
 
 ## Failure behavior
 
@@ -571,8 +577,8 @@ The Routing page manages stored policies.
   order shown.
 - **Spill over at rate limits**
   ([priority routing](#spill-over-when-a-model-is-full-priority-routing)): order
-  the models with the arrows, and add the limit under Settings, Rate limit
-  rules, counted for "Each model". On an existing policy, pick "Spill over" in
+  the models with the arrows, and add the limit on the Gateway page, under Rate
+  limit rules, counted for "Each model". On an existing policy, pick "Spill over" in
   its Main selection section.
 - **Combining kinds**: open the policy from the list once it exists. Its page
   has a section each for the main selection, the fallback chain, a budget
