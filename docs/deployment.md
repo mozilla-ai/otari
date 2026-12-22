@@ -310,6 +310,10 @@ file over.
    SELECT count(*) FROM vector_store_files WHERE status = 'in_progress';
    ```
 
+   This does not count failed files kept for resuming. One attached again after
+   the rollback carries the same one-batch risk as a file still waiting,
+   described below, and the query there lists it.
+
 2. Restart the new instances with `vector_store_ingestion_enabled: false`.
 3. Once all of them run that way, start the older version with ingestion
    enabled. Files can be attached again.
