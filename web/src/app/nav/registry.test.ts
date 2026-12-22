@@ -216,7 +216,7 @@ describe("nav registry", () => {
     expect(navContextForPath("/account")).toBe("workspace")
   })
 
-  it("places providers above Org settings in General", () => {
+  it("places providers above General in its section", () => {
     const path = "/organization/provider-keys"
     const visible = (item: NavItem) =>
       item.surface === "organization_providers" ||

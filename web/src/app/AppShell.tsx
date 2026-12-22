@@ -202,6 +202,7 @@ function NavRowLink({
   params,
   search,
   isRecorded = true,
+  collapsedLabel = label,
   onNavigate,
 }: {
   to: NavPath
@@ -210,6 +211,8 @@ function NavRowLink({
   /** False for a destination `TAB_CHANGED` has never named. */
   isRecorded?: boolean
   label: string
+  /** Its name with the rail collapsed, where no heading says which group it is in. */
+  collapsedLabel?: string
   icon?: IconType
   isActive: boolean
   isCollapsed?: boolean
@@ -236,8 +239,8 @@ function NavRowLink({
       // match is exact on the path and its search, so on a detail page or an
       // address with a query string it said nothing.
       aria-current={isActive ? "page" : undefined}
-      aria-label={isCollapsed ? label : undefined}
-      title={isCollapsed ? label : undefined}
+      aria-label={isCollapsed ? collapsedLabel : undefined}
+      title={isCollapsed ? collapsedLabel : undefined}
     >
       {/* A nested row draws no glyph: the indent is what marks it as one, and
           repeating the parent's lane would undo that. The flyout a collapsed
@@ -603,7 +606,7 @@ function AppShellChrome() {
   // Set when the page on screen is one of the rail's two workspace rows.
   const currentWorkspaceTab =
     managedWorkspaceId !== undefined &&
-    pathname.replace(/\/$/, "") === `/workspaces/${managedWorkspaceId}`
+    pathname === `/workspaces/${managedWorkspaceId}`
       ? workspaceTab
       : undefined
 
@@ -832,6 +835,11 @@ function AppShellChrome() {
         key={item.to}
         to={item.to}
         label={item.label}
+        collapsedLabel={
+          item.to === "/organization"
+            ? `Organization: ${item.label}`
+            : undefined
+        }
         icon={item.icon}
         isActive={activePath === item.to}
         isCollapsed={effectiveCollapsed}
@@ -877,6 +885,7 @@ function AppShellChrome() {
       params={{ workspaceId }}
       search={tab === "general" ? undefined : { tab }}
       label={label}
+      collapsedLabel={`Workspace: ${label}`}
       icon={icon}
       isActive={currentWorkspaceTab === tab}
       isCollapsed={effectiveCollapsed}

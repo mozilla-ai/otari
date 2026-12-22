@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
@@ -851,7 +852,7 @@ describe("AppShell surface gating", () => {
     expect(
       within(sidebar).getByRole("link", { name: "Web search" }),
     ).toHaveAttribute("href", "/organization/web-search-keys")
-    // MCP servers, Guardrails then Org settings after them, read off the
+    // MCP servers, Guardrails then General after them, read off the
     // rendered order rather than off the registry.
     expect(
       within(sidebar)
@@ -1105,7 +1106,7 @@ describe("AppShell entitlement gating", () => {
     mockMatchMedia(false)
     // Same prefix collision, seen from the panel: resolving the parent would
     // tell someone who followed a /organization/members link that
-    // "Org settings" is not available here.
+    // "General" is not available here.
     await renderShell(bootstrap({ surfaces: ["models"] }), {
       url: "/organization/members",
     })
@@ -2328,6 +2329,41 @@ describe("the settings rail", () => {
     expect(
       await screen.findByRole("link", { name: "Settings" }),
     ).toHaveAttribute("href", "/account")
+  })
+
+  it.each([
+    ["/Workspaces/ws-platform", "General"],
+    ["/Organization/Members", "Members & roles"],
+    ["/Account/", "Account settings"],
+  ])("draws itself on %s, which the router serves", async (url, row) => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      ...asRole("admin"),
+      page: <Link to={url as "/account"}>ODD ADDRESS</Link>,
+    })
+    await user.click(await screen.findByRole("link", { name: "ODD ADDRESS" }))
+
+    await screen.findByRole("region", { name: "Workspace" })
+    expect(
+      screen
+        .getAllByRole("link")
+        .filter((one) => one.getAttribute("aria-current") === "page")
+        .map((one) => one.textContent),
+    ).toEqual([row])
+  })
+
+  it("names the two General rows apart when the rail is collapsed", async () => {
+    window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
+    mockMatchMedia(false)
+    await renderShell(bootstrap(), { url: "/account", ...asRole("admin") })
+
+    expect(
+      await screen.findByRole("link", { name: "Workspace: General" }),
+    ).toHaveAttribute("title", "Workspace: General")
+    expect(
+      screen.getByRole("link", { name: "Organization: General" }),
+    ).toHaveAttribute("title", "Organization: General")
   })
 
   it("is still offered when the rail is collapsed", async () => {
