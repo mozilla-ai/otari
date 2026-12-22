@@ -29,6 +29,7 @@ import {
   listOf,
   mixedFilters,
   modeHasItems,
+  modeSwitchWarning,
   type RestrictionMode,
   refusesEverything,
   restrictionMode,
@@ -199,6 +200,7 @@ function ProviderAccessEditor({
   const [open, setOpen] = useState<OpenList>()
   const [opening, setOpening] = useState(0)
   const [refusing, setRefusing] = useState<Removal>()
+  const [switchingTo, setSwitchingTo] = useState<RestrictionMode>()
   const isLoading = policy.isPending && !policy.data
   const isUnread = !policy.data
   const isDisabled = isUnread || checking || setFilters.isPending
@@ -223,9 +225,13 @@ function ProviderAccessEditor({
     const next: RestrictionMode =
       value === "only_allow" ? "only_allow" : "allow_all_except"
     if (next === mode) return
+    if (modeHasItems(mode, stored)) setSwitchingTo(next)
+    else setEmptyMode(next)
+  }
+
+  const clearAndSwitch = (next: RestrictionMode) => {
     const previous = mode
     setEmptyMode(next)
-    if (!modeHasItems(previous, stored)) return
     const nextCount =
       next === "only_allow"
         ? (stored.allowed_providers?.length ?? 0) +
@@ -408,6 +414,20 @@ function ProviderAccessEditor({
             )
           }
           setRefusing(undefined)
+        }}
+      />
+      <ConfirmDialog
+        isOpen={switchingTo !== undefined}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setSwitchingTo(undefined)
+        }}
+        heading="Switch mode and clear your lists?"
+        body={modeSwitchWarning(mode, stored, scope.kind)}
+        confirmLabel="Clear and switch"
+        isPending={false}
+        onConfirm={() => {
+          if (switchingTo) clearAndSwitch(switchingTo)
+          setSwitchingTo(undefined)
         }}
       />
       {open ? (
