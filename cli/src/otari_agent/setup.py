@@ -1272,6 +1272,10 @@ def _start_waiter(
     )
 
 
+class _SettingsChanged(SetupError):
+    pass
+
+
 class _Refused(NamedTuple):
     """What a first pass did before its model was refused for funds, for the pass on the own-key model."""
 
@@ -1321,7 +1325,7 @@ def _connect(
             if refused is not None:
                 try:
                     _current_settings(refused.manifest, refused.key, store=store)
-                except SetupError:
+                except _SettingsChanged:
                     raise refused.error from None
         key: str | None
         expires_at: str | None = None
@@ -1431,7 +1435,7 @@ def _connect(
                 _forget_snapshots(previous, key)
             raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
         chat = picker.chat_models(rows)
-        if refused is not None and (model is None or chat.get(model, {}).get("own_key") is not True):
+        if refused is not None and (model is None or not picker.starts_on_own_key(chat.get(model, {}))):
             raise refused.error
         same_gateway = previous.get("url") == base
         preferences = _preferences(previous) if same_gateway else {}
@@ -1504,10 +1508,8 @@ def _connect(
         with _state_lock():
             try:
                 current = _current_settings(previous, stored, store=store)
-            except SetupError:
-                if refused is not None:
-                    raise refused.error from None
-                raise
+            except _SettingsChanged as error:
+                raise (refused.error if refused is not None else error) from None
             if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
                 raise SetupError("Otari settings changed during discovery. Run otari setup again.")
             with publish_profiles(pending) as rollback:
@@ -1887,7 +1889,7 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
         or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
         or any(k in manifest and k not in current for k in cache)
     ):
-        raise SetupError("Otari settings changed during discovery. Launch again.")
+        raise _SettingsChanged("Otari settings changed during discovery. Launch again.")
     return current
 
 

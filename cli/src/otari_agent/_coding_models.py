@@ -36,18 +36,20 @@ def is_coding(model: str) -> bool:
     return _CODING.search(name) is not None
 
 
+def starts_on_own_key(row: dict[str, Any]) -> bool:
+    return (
+        row.get("own_key") is True
+        and (row.get("supported_parameters") is None or "tools" in row["supported_parameters"])
+        # The test request and OpenCode call chat completions.
+        and row.get("endpoints") != ["/responses"]
+    )
+
+
 def own_key_start(chat: Catalog) -> str | None:
     """The model to start on that the organization's own provider key pays for: a coding model if it
     serves one, then a priced one, then the newest.
     """
-    own = [
-        name
-        for name, row in chat.items()
-        if row.get("own_key") is True
-        and (row.get("supported_parameters") is None or "tools" in row["supported_parameters"])
-        # The test request and OpenCode call chat completions.
-        and row.get("endpoints") != ["/responses"]
-    ]
+    own = [name for name, row in chat.items() if starts_on_own_key(row)]
     return max(
         own,
         key=lambda name: (

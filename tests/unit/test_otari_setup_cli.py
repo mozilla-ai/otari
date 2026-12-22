@@ -5751,7 +5751,7 @@ def test_an_own_key_that_fails_after_the_switch_still_names_the_billing_page(
     assert BILLING in body["message"]
 
 
-@pytest.mark.parametrize("change", ["model gone", "key refused", "other setup", "other setup later"])
+@pytest.mark.parametrize("change", ["model gone", "tools gone", "key refused", "other setup", "other setup later"])
 def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     home: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -5767,6 +5767,8 @@ def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     def post(*arguments: object, **kwargs: Any) -> httpx.Response:
         if change == "model gone":
             gateway.rows.pop()
+        elif change == "tools gone":
+            gateway.rows[-1] = {**gateway.rows[-1], "supported_parameters": ["temperature"]}
         elif change == "key refused":
             gateway.get = lambda *_, **__: httpx.Response(401, json={"detail": "bad key"})  # type: ignore[method-assign]
         elif change == "other setup":
@@ -5784,3 +5786,28 @@ def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     assert json.loads(result.stdout)["next"] == BILLING
     assert gateway.tested[-1] == "aaa/coder"
     assert _starts_on(home) == "aaa/coder"
+
+
+def test_a_switch_that_cannot_read_the_stored_key_says_so(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+    check = otari_setup._current_settings  # noqa: SLF001
+
+    def unreadable(*arguments: Any, **kwargs: Any) -> dict[str, Any]:
+        monkeypatch.setattr(otari_setup.KeyStore, "load", _keychain_refuses)
+        return check(*arguments, **kwargs)
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        monkeypatch.setattr(otari_setup, "_current_settings", unreadable)
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert "The Keychain refused" in json.loads(result.stdout)["message"]
+
+
+def _keychain_refuses(_: object) -> None:
+    raise otari_setup.SetupError("The Keychain refused")
