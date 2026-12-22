@@ -1319,7 +1319,10 @@ def _connect(
             previous = _read_manifest()
             stored = store.load()
             if refused is not None:
-                _current_settings(refused.manifest, refused.key, store=store)
+                try:
+                    _current_settings(refused.manifest, refused.key, store=store)
+                except SetupError:
+                    raise refused.error from None
         key: str | None
         expires_at: str | None = None
         manage_url = refused.manage_url if refused is not None else ""

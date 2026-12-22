@@ -5774,8 +5774,7 @@ def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     result = _own_key_setup(monkeypatch, gateway)
 
     assert result.exit_code != 0
-    if change != "other setup":
-        assert json.loads(result.stdout)["reason"] == "no_funds"
-        assert json.loads(result.stdout)["next"] == BILLING
+    assert json.loads(result.stdout)["reason"] == "no_funds"
+    assert json.loads(result.stdout)["next"] == BILLING
     assert gateway.tested[-1] == "aaa/coder"
     assert _starts_on(home) == "aaa/coder"
