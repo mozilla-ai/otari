@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import click
@@ -899,7 +899,10 @@ def _read_adopted_key() -> str:
     type=click.Choice(EXPIRATIONS),
     help="Key lifetime to suggest. You can change both on the approval page.",
 )
-@click.option("--model", help="The model the tools start on. Default: the first coding model your workspace serves.")
+@click.option(
+    "--model",
+    help="The model the tools start on. Default: one your own provider key serves, else the first coding model.",
+)
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
 @click.option(
     "--key",
@@ -1269,6 +1272,20 @@ def _start_waiter(
     )
 
 
+class _SettingsChanged(SetupError):
+    pass
+
+
+class _Refused(NamedTuple):
+    """What a first pass did before its model was refused for funds, for the pass on the own-key model."""
+
+    reused: bool
+    manage_url: str
+    key: str
+    manifest: dict[str, Any]
+    error: SetupError
+
+
 def _connect(
     *,
     url: str | None,
@@ -1284,6 +1301,7 @@ def _connect(
     verbose: bool = False,
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
+    refused: _Refused | None = None,
 ) -> str:
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
@@ -1304,9 +1322,14 @@ def _connect(
         with _state_lock():
             previous = _read_manifest()
             stored = store.load()
+            if refused is not None:
+                try:
+                    _current_settings(refused.manifest, refused.key, store=store)
+                except _SettingsChanged:
+                    raise refused.error from None
         key: str | None
         expires_at: str | None = None
-        manage_url = ""
+        manage_url = refused.manage_url if refused is not None else ""
         reused = replaced = False
         served_to_stored: list[dict[str, Any]] | None = None
         if adopted is not None:
@@ -1328,6 +1351,8 @@ def _connect(
                 if served_to_stored is None and previous.get("url") == base:
                     previous = _forget_snapshots(previous, stored)
             working = served_to_stored is not None
+            if refused is not None and not working:
+                raise refused.error
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
                     say(
@@ -1346,7 +1371,7 @@ def _connect(
             replaced = working and new_key
             if reused and key is not None:
                 unset = click.core.ParameterSource.DEFAULT
-                mismatch = _asks_for_other_key(
+                mismatch = refused is None and _asks_for_other_key(
                     client,
                     base,
                     key,
@@ -1410,11 +1435,18 @@ def _connect(
                 _forget_snapshots(previous, key)
             raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
         chat = picker.chat_models(rows)
+        if refused is not None and (model is None or not picker.starts_on_own_key(chat.get(model, {}))):
+            raise refused.error
         same_gateway = previous.get("url") == base
         preferences = _preferences(previous) if same_gateway else {}
         if model and model in chat and not picker.is_coding(model):
             preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
         wanted = model or (previous.get("model") if same_gateway else None)
+        own = picker.own_key_start(chat)
+        if own is not None and wanted not in chat:
+            wanted = own
+            if not picker.is_coding(own):
+                preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), own]))
         chosen = picker.selection(chat, wanted, preferences)
         opencode_snapshot = None
         offered = list(chosen)
@@ -1474,7 +1506,10 @@ def _connect(
         otari = _invocation()
         messages: list[str] = []
         with _state_lock():
-            current = _current_settings(previous, stored, store=store)
+            try:
+                current = _current_settings(previous, stored, store=store)
+            except _SettingsChanged as error:
+                raise (refused.error if refused is not None else error) from None
             if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
                 raise SetupError("Otari settings changed during discovery. Run otari setup again.")
             with publish_profiles(pending) as rollback:
@@ -1508,6 +1543,7 @@ def _connect(
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
                 )
+            written_manifest = _read_manifest()
         # A package update cannot be rolled back with the profiles.
         if pi_record is not None:
             _update_pi_picker(say)
@@ -1545,6 +1581,8 @@ def _connect(
                 say(ui.dim(f"  {_tilde(path) if polished else path}"))
             say()
 
+        if refused is not None:
+            reused = refused.reused
         result: TestResult | None = None
         hosted = _is_hosted(base)
         billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
@@ -1583,12 +1621,34 @@ def _connect(
     if result is not None and not result.ok:
         if result.no_funds:
             message = result.error
-            if result.funding_url is None:
+            funding_url = result.funding_url or (refused.error.next if refused is not None else None)
+            if funding_url is None:
                 message = f"{result.error} {NO_FUNDS_NEXT}"
-            raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
+            unfunded = SetupError(message, reason="no_funds", next=funding_url or NO_FUNDS_NEXT)
+            if model is not None or own is None or own == offered[0]:
+                raise unfunded
+            say(ui.warn(f"Your balance cannot pay for {offered[0]}, so your tools start on {own} instead."))
+            say("  It runs on your own provider key.")
+            say()
+            return _connect(
+                url=base,
+                tools=tools,
+                limit=limit,
+                expiration=expiration,
+                model=own,
+                new_key=False,
+                adopt=False,
+                no_browser=no_browser,
+                no_test=no_test,
+                as_json=as_json,
+                verbose=verbose,
+                refused=_Refused(reused, manage_url, key, written_manifest, unfunded),
+            )
         said = (
             _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
         )
+        if refused is not None and (refused.error.next or "").startswith(("http://", "https://")):
+            said = f"{said.rstrip('.')}. To use models your balance pays for, add funds at {refused.error.next}"
         raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(
@@ -1829,7 +1889,7 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
         or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
         or any(k in manifest and k not in current for k in cache)
     ):
-        raise SetupError("Otari settings changed during discovery. Launch again.")
+        raise _SettingsChanged("Otari settings changed during discovery. Launch again.")
     return current
 
 

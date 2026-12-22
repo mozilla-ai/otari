@@ -78,6 +78,7 @@ from gateway.services.workspace_scope import (
     organization_for_workspace_id,
 )
 from gateway.types.key_scope import KeyScope
+from gateway.types.model_endpoint import ModelEndpoint
 from gateway.types.models_dev import ModelsDevCatalog
 from gateway.types.price_rates import RatesDocument, stored_rates
 from gateway.types.price_unit import PriceUnit
@@ -171,6 +172,21 @@ class ModelObject(BaseModel):
     deployment_managed: bool = False
     private_inference: "list[PrivateOffering] | None" = None
     private_only: bool | None = None
+    own_key: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a request for this model is tried first on the organization's own provider key. It can still "
+            "fall back to an offering that needs funds here, as when the key is failing. Sent only where it is true, "
+            "to a caller acting in one workspace."
+        ),
+    )
+    endpoints: list[ModelEndpoint] | None = Field(
+        default=None,
+        description=(
+            "The routes, below the API base, that models.dev says the offering tried first takes. Listed under a "
+            "catalog id only."
+        ),
+    )
 
 
 class PrivateOffering(PrivateInference):

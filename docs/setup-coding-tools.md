@@ -135,7 +135,7 @@ If you upgrade from a version without picker preferences, your previous
 starting model stays selected as a personal addition if it needs one.
 A key restriction always wins.
 
-If your key serves only other chat models, run `otari models --browse` after
+If your key serves only other chat models, none of them on your own provider key, run `otari models --browse` after
 connecting, then `otari setup --model <id>` to finish configuring your tools.
 Choosing a model this way also adds it to your picker.
 
@@ -188,7 +188,11 @@ link and wait until `otari status` says connected.
 otari setup --model z-ai/glm-5.3
 ```
 
-sets the model the tools start on. To change it later, pass `--model` to a
+sets the model the tools start on. Without it, a first setup starts them on a
+model your organization's [own provider key](model-providers.md) serves, when it
+has one, so they work without funds or a plan. If the test request is refused for
+insufficient funds and you did not pass `--model`, setup switches the tools to
+such a model and tests again. To change it later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`
@@ -416,7 +420,7 @@ failure, and a raise adds 3 and 4.
 | `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass the EU region's address for an EU account (see [Base URL](api-reference.md#base-url)), or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
-| `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
+| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else the first coding model your workspace serves. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode`, `pi` or `hermes`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 | `--new-key` | Ask for a new key even when a working one is stored. |

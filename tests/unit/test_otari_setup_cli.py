@@ -5596,3 +5596,218 @@ def test_recovery_retries_after_failed_rollback_and_locked_keychain(
     catalog.status = 503
     assert runner.invoke(cli, ["claude"]).exit_code == 0
     assert settings.read_bytes() == original and not journal.exists() and len(launched) == 2
+
+
+class _OwnKeyGateway(_Gateway):
+    """Serves a hosted coding model first and one on the organization's own key; the balance is empty."""
+
+    def __init__(self, own: str = "vendor/own-coder") -> None:
+        super().__init__(key=KEY)
+        self.own = own
+        self.rows: list[dict[str, Any]] = [{"id": "aaa/coder"}, {"id": own, "own_key": True}]
+        self.tested: list[str] = []
+
+    def get(self, url: str, headers: dict[str, str] | None = None, **kwargs: object) -> httpx.Response:
+        if headers and url.endswith("/models"):
+            return httpx.Response(200, json={"data": self.rows})
+        return super().get(url, headers, **kwargs)
+
+    def post(self, *_: object, **kwargs: Any) -> httpx.Response:
+        model = kwargs["json"]["model"]
+        self.tested.append(model)
+        if model != self.own:
+            refused = {"Otari-Error-Code": "insufficient_funds", "Otari-Billing-Url": BILLING}
+            return httpx.Response(402, json={"detail": UNFUNDED}, headers=refused)
+        return httpx.Response(200, json={"model": model, "choices": [{"message": {"content": "hi"}}]})
+
+
+def _own_key_setup(monkeypatch: pytest.MonkeyPatch, gateway: _OwnKeyGateway, *arguments: str) -> Any:
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    approvals: list[object] = []
+
+    def approve(*_: object, **__: object) -> tuple[str, list[str], str]:
+        approvals.append(None)
+        return KEY, [], ""
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    result = CliRunner().invoke(
+        cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json", *arguments], catch_exceptions=False
+    )
+    assert len(approvals) <= 1
+    return result
+
+
+def _starts_on(home: Path) -> str:
+    environment = json.loads(_settings_path(home).read_text())["env"]
+    return str(environment["ANTHROPIC_MODEL"])
+
+
+@pytest.mark.parametrize("own", ["vendor/own-coder", "vendor/own-chat"])
+def test_a_first_setup_starts_and_tests_on_the_own_key_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    gateway = _OwnKeyGateway(own)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code == 0, result.output
+    assert gateway.tested == [own]
+    assert json.loads(result.stdout)["model"] == own
+    assert _starts_on(home) == own
+
+
+def test_a_saved_hosted_model_the_balance_cannot_pay_for_gives_way_to_the_own_key_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+    own_row = gateway.rows.pop()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 7
+    gateway.rows.append(own_row)
+    gateway.tested.clear()
+
+    result = _own_key_setup(monkeypatch, gateway, "--expiration", "30-days")
+
+    assert result.exit_code == 0, result.output
+    assert gateway.tested == ["aaa/coder", gateway.own]
+    assert _starts_on(home) == gateway.own
+    assert json.loads(otari_setup.result_path().read_text())["ok"] is True  # noqa: SLF001
+
+
+def test_an_explicit_model_the_balance_cannot_pay_for_is_still_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+
+    result = _own_key_setup(monkeypatch, gateway, "--model", "aaa/coder")
+
+    assert result.exit_code == 7
+    assert gateway.tested == ["aaa/coder"]
+
+
+def test_a_saved_model_that_still_works_is_kept(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 0
+    gateway.rows.insert(0, {"id": "vendor/newer-coder", "own_key": True, "release_date": "2030-01-01"})
+
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 0
+    assert gateway.tested == [gateway.own, gateway.own]
+
+
+def _connect_unfunded(home: Path, monkeypatch: pytest.MonkeyPatch, gateway: _OwnKeyGateway) -> None:
+    """Leaves a saved hosted model behind, then has the own key serve a model too."""
+    own_row = gateway.rows.pop()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 7
+    gateway.rows.append(own_row)
+
+
+def test_the_switch_configures_no_tool_that_was_not_asked_for(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    _settings_path(home).unlink()
+    monkeypatch.setattr(shutil, "which", lambda name, **_: None if name == "pi" else f"/bin/{name}")
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "pi", "--wait", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["configured"] == []
+    assert not _settings_path(home).exists()
+
+
+def test_a_key_approved_before_the_switch_is_reported_as_new(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: (KEY, [], f"{URL}/keys"))
+
+    result = CliRunner().invoke(
+        cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json", "--new-key"], catch_exceptions=False
+    )
+
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.stdout)
+    assert (body["key_reused"], body["already_connected"], body["manage_url"]) == (False, False, f"{URL}/keys")
+
+
+def test_an_own_key_that_fails_after_the_switch_still_names_the_billing_page(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        if kwargs["json"]["model"] == gateway.own:
+            return httpx.Response(401, json={"detail": "The provider refused the key"})
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    body = json.loads(result.stdout)
+    assert body["reason"] == "test_failed"
+    assert "The provider refused the key" in body["message"]
+    assert BILLING in body["message"]
+
+
+@pytest.mark.parametrize("change", ["model gone", "tools gone", "key refused", "other setup", "other setup later"])
+def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+    manifest = otari_setup._read_manifest  # noqa: SLF001
+
+    def other_setup(*_: object) -> str:
+        monkeypatch.setattr(otari_setup, "_read_manifest", lambda: {**manifest(), "model": "someone/else"})
+        return gateway.own
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        if change == "model gone":
+            gateway.rows.pop()
+        elif change == "tools gone":
+            gateway.rows[-1] = {**gateway.rows[-1], "supported_parameters": ["temperature"]}
+        elif change == "key refused":
+            gateway.get = lambda *_, **__: httpx.Response(401, json={"detail": "bad key"})  # type: ignore[method-assign]
+        elif change == "other setup":
+            other_setup()
+        else:
+            monkeypatch.setattr("otari_agent._coding_models.own_key_start", other_setup)
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code != 0
+    assert json.loads(result.stdout)["reason"] == "no_funds"
+    assert json.loads(result.stdout)["next"] == BILLING
+    assert gateway.tested[-1] == "aaa/coder"
+    assert _starts_on(home) == "aaa/coder"
+
+
+def test_a_switch_that_cannot_read_the_stored_key_says_so(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    _connect_unfunded(home, monkeypatch, gateway)
+    refuse = gateway.post
+    check = otari_setup._current_settings  # noqa: SLF001
+
+    def unreadable(*arguments: Any, **kwargs: Any) -> dict[str, Any]:
+        monkeypatch.setattr(otari_setup.KeyStore, "load", _keychain_refuses)
+        return check(*arguments, **kwargs)
+
+    def post(*arguments: object, **kwargs: Any) -> httpx.Response:
+        monkeypatch.setattr(otari_setup, "_current_settings", unreadable)
+        return refuse(*arguments, **kwargs)
+
+    monkeypatch.setattr(gateway, "post", post)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert "The Keychain refused" in json.loads(result.stdout)["message"]
+
+
+def _keychain_refuses(_: object) -> None:
+    raise otari_setup.SetupError("The Keychain refused")

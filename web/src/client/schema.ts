@@ -3620,6 +3620,9 @@ export interface paths {
          *     encrypted for the enclave, and a plain request never reaches it. A model only
          *     such offerings serve is marked `private_only`. They are listed where the
          *     caller's organization allows private inference.
+         *
+         *     A model a request tries first on the organization's own provider key is marked
+         *     `own_key`, for a caller acting in one workspace.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -19583,6 +19586,11 @@ export interface components {
             deployment_managed: boolean;
             /** Description */
             description?: string | null;
+            /**
+             * Endpoints
+             * @description The routes, below the API base, that models.dev says the offering tried first takes. Listed under a catalog id only.
+             */
+            endpoints?: ("/chat/completions" | "/responses" | "/messages" | "/images/generations" | "/images/edits" | "/embeddings" | "/audio/speech" | "/audio/transcriptions" | "/systemone" | "/rerank" | "/decisions" | "/moderations" | "/videos")[] | null;
             /** Id */
             id: string;
             /** Knowledge Cutoff */
@@ -19596,6 +19604,11 @@ export interface components {
              * @default model
              */
             object: string;
+            /**
+             * Own Key
+             * @description Whether a request for this model is tried first on the organization's own provider key. It can still fall back to an offering that needs funds here, as when the key is failing. Sent only where it is true, to a caller acting in one workspace.
+             */
+            own_key?: boolean | null;
             /** Owned By */
             owned_by: string;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;
