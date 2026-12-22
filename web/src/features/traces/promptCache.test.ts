@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { TraceSpan } from "@/client"
 import { traceSpan } from "@/tests/traceFixtures"
 
-import { buildPromptCache, labeledCalls, lowestReuse } from "./promptCache"
+import { buildPromptCache, labeledCalls } from "./promptCache"
 
 const base = Date.parse("2026-12-01T00:00:00Z")
 const at = (seconds: number) => new Date(base + seconds * 1000).toISOString()
@@ -29,7 +29,7 @@ describe("buildPromptCache", () => {
       traceSpan({ span_id: "tool-1", kind: "tool", tool_name: "Read" }),
     ])
     expect(data.calls).toEqual([])
-    expect(data.lowest).toBeNull()
+    expect(data.outlier).toBeNull()
     expect(data.hasUsableSplit).toBe(false)
   })
 
@@ -160,38 +160,54 @@ describe("buildPromptCache", () => {
     expect(data.hasUsableSplit).toBe(true)
   })
 
-  it("names the second call lowest when it reads least from cache", () => {
-    const data = buildPromptCache([
-      llm(1, {
-        span_id: "high",
-        input_tokens: 90_000,
-        cache_read_tokens: 90_000,
-      }),
-      llm(2, { span_id: "low", input_tokens: 10_000, cache_read_tokens: 0 }),
-      llm(3, {
-        span_id: "low-tie",
-        input_tokens: 10_000,
-        cache_read_tokens: 0,
-      }),
-    ])
+  // Reads per call out of 100 input tokens; null for a call that failed.
+  const session = (reads: (number | null)[], models?: string[]) =>
+    buildPromptCache(
+      reads.map((read, i) =>
+        llm(i + 1, {
+          model: models?.[i] ?? "model-a",
+          input_tokens: read === null ? null : 100,
+          cache_read_tokens: read,
+        }),
+      ),
+    )
 
-    expect(data.lowest?.spanId).toBe("low")
-    expect(data.lowest?.callNumber).toBe(2)
+  it("names the call that broke reuse, not the cold first call it ties with", () => {
+    const data = session([0, 95, 95, 95, 95, 0, 95, 95, 95, 95])
+    expect(data.outlier?.callNumber).toBe(6)
   })
 
-  it("finds the lowest-reuse call among usable calls, earliest on ties", () => {
-    const calls = buildPromptCache([
-      llm(1, { cache_read_tokens: null }),
-      llm(2, { span_id: "half", cache_read_tokens: 50 }),
-      llm(3, { span_id: "tenth", cache_read_tokens: 10 }),
-      llm(4, { span_id: "tenth-later", cache_read_tokens: 10 }),
-    ]).calls
-
-    expect(lowestReuse(calls)?.spanId).toBe("tenth")
-    expect(lowestReuse(calls.slice(0, 1))).toBeNull()
+  it("names nobody when only the first call missed the cache", () => {
+    expect(session([0, 93, 95, 96, 94, 95, 96, 93, 95, 94]).outlier).toBeNull()
   })
 
-  it("never treats an unreported call as the lowest, zero-read call", () => {
+  it("names nobody when nothing is cached at all", () => {
+    expect(session([0, 0, 0, 0]).outlier).toBeNull()
+  })
+
+  it("names nobody for a single call", () => {
+    expect(session([0]).outlier).toBeNull()
+  })
+
+  it("needs the call 20 points below the typical call", () => {
+    expect(session([0, 95, 95, 76, 95]).outlier).toBeNull()
+    expect(session([0, 95, 95, 75, 95]).outlier?.callNumber).toBe(4)
+  })
+
+  it("skips each model's first call, since every model starts cold", () => {
+    const data = session([0, 0, 90, 90, 10], ["a", "b", "a", "b", "a"])
+    expect(data.outlier?.callNumber).toBe(5)
+  })
+
+  it("treats the call after a failed first call as the cold one", () => {
+    expect(session([null, 0, 95, 95, 0]).outlier?.callNumber).toBe(5)
+  })
+
+  it("picks the earliest of tied outliers", () => {
+    expect(session([0, 95, 10, 95, 10, 95]).outlier?.callNumber).toBe(3)
+  })
+
+  it("keeps unreported calls out of the outlier search", () => {
     const data = buildPromptCache([
       llm(1, { input_tokens: 100, cache_read_tokens: 40 }),
       llm(2, { cache_read_tokens: null }),
@@ -205,7 +221,7 @@ describe("buildPromptCache", () => {
       "invalid",
       "not-reported",
     ])
-    expect(data.lowest?.callNumber).toBe(1)
+    expect(data.outlier).toBeNull()
   })
 
   it("numbers 1,000 calls without grouping them", () => {
@@ -225,7 +241,7 @@ describe("buildPromptCache", () => {
     expect(data.truncated).toBe(true)
     expect(data.calls).toHaveLength(2)
     expect(data.hasUsableSplit).toBe(false)
-    expect(data.lowest).toBeNull()
+    expect(data.outlier).toBeNull()
   })
 })
 

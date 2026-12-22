@@ -159,7 +159,7 @@ export function PromptCache({
   onSelect,
 }: {
   data: PromptCacheData
-  /** The call last opened from the chart, which the strip returns to; null for the lowest-reuse call. */
+  /** The call last opened from the chart, which the strip returns to; null for the outlier, or else the first call. */
   callId: string | null
   onCallChange: (spanId: string) => void
   onSelect: (spanId: string) => void
@@ -189,7 +189,7 @@ export function PromptCache({
   const chosen =
     (focusedId ? byId.get(focusedId) : undefined) ??
     (callId ? byId.get(callId) : undefined) ??
-    data.lowest ??
+    data.outlier ??
     calls[0] ??
     null
   const chosenId = chosen?.spanId ?? null
@@ -259,19 +259,19 @@ export function PromptCache({
     (width - BAR_GAP * (calls.length - 1)) / calls.length,
   )
   const chosenNumber = chosen?.callNumber
-  const lowestNumber = data.lowest?.callNumber
+  const outlierNumber = data.outlier?.callNumber
   const labels = useMemo(
     () =>
       labeledCalls(
         calls.map((call) => call.callNumber),
         {
           barWidth,
-          marked: [chosenNumber, lowestNumber].filter(
+          marked: [chosenNumber, outlierNumber].filter(
             (n): n is number => n !== undefined,
           ),
         },
       ),
-    [calls, barWidth, chosenNumber, lowestNumber],
+    [calls, barWidth, chosenNumber, outlierNumber],
   )
 
   if (calls.length === 0) return null
@@ -289,7 +289,7 @@ export function PromptCache({
         <p className="text-body text-muted">No usable cache token breakdown</p>
       ) : (
         <>
-          <LowestReuse call={data.lowest} onJump={focusCall} />
+          <LowestReuse call={data.outlier} onJump={focusCall} />
           <ul
             aria-label="Cache token legend"
             className="flex flex-wrap items-center gap-x-4 gap-y-1"

@@ -23,7 +23,8 @@ export interface PromptCacheCall {
 
 export interface PromptCacheData {
   calls: PromptCacheCall[]
-  lowest: PromptCacheCall | null
+  /** The call that read clearly less from cache than the session's others; null when none did. */
+  outlier: PromptCacheCall | null
   hasUsableSplit: boolean
   truncated: boolean
 }
@@ -71,18 +72,46 @@ function splitOf(span: TraceSpan): {
   }
 }
 
-/** The usable call with the smallest read share, the earliest on a tie. */
-export function lowestReuse(
+/** How far below the median share a call must read to be named, in share points. */
+const OUTLIER_GAP = 0.2
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+/**
+ * The earliest call with the smallest read share, if it reads at least
+ * OUTLIER_GAP below the median. Each model's first usable call is left out:
+ * caches are per model, so that call had nothing to read yet.
+ */
+export function cacheOutlier(
   calls: readonly PromptCacheCall[],
 ): PromptCacheCall | null {
-  let lowest: PromptCacheCall | null = null
+  const warmed = new Set<string>()
+  const eligible: (PromptCacheCall & { split: CacheSplit })[] = []
   for (const call of calls) {
     if (!call.split) continue
-    if (!lowest?.split || call.split.readShare < lowest.split.readShare) {
-      lowest = call
+    const model = call.model ?? ""
+    if (!warmed.has(model)) {
+      warmed.add(model)
+      continue
     }
+    eligible.push({ ...call, split: call.split })
   }
-  return lowest
+  if (eligible.length === 0) return null
+  let lowest = eligible[0]
+  for (const call of eligible) {
+    if (call.split.readShare < lowest.split.readShare) lowest = call
+  }
+  const typical = median(eligible.map((call) => call.split.readShare))
+  // Rounded to whole points so float error cannot decide a call on the line.
+  const gap = Math.round((typical - lowest.split.readShare) * 100)
+  if (gap < OUTLIER_GAP * 100) return null
+  return calls.find((call) => call.spanId === lowest.spanId) ?? null
 }
 
 /** Two instrumentations of one call count once, as in the session stats. */
@@ -98,11 +127,10 @@ export function buildPromptCache(
     model: span.model ?? undefined,
     ...splitOf(span),
   }))
-  const lowest = lowestReuse(calls)
   return {
     calls,
-    lowest,
-    hasUsableSplit: lowest !== null,
+    outlier: cacheOutlier(calls),
+    hasUsableSplit: calls.some((call) => call.split),
     truncated,
   }
 }

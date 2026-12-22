@@ -62,7 +62,7 @@ describe("PromptCache", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("splits reads only, starts the readout on the lowest-reuse call, and opens a call", async () => {
+  it("splits reads only, starts the readout on the first call when none stands out, and opens a call", async () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
     const spans = [
@@ -95,27 +95,31 @@ describe("PromptCache", () => {
       "Call 1 · opus · 100,000 input tokens · 90,000 from cache (90%) · 10,000 not from cache",
     )
     expect(first).not.toHaveAttribute("title")
-    expect(readout()).toHaveTextContent(
-      "Call 2 · sonnet · 10,000 input tokens · 0 from cache (0%) · 10,000 not from cache",
-    )
+    expect(screen.queryByText(/Lowest cache reuse/)).not.toBeInTheDocument()
+    expect(readout()).toHaveTextContent(/^Call 1 · opus/)
     expect(readout()).not.toHaveAttribute("aria-live")
 
-    await user.hover(first)
-    expect(readout()).toHaveTextContent(/^Call 1 · opus/)
-    await user.unhover(first)
+    const second = screen.getByRole("button", { name: /^Call 2 · sonnet/ })
+    expect(second).toHaveAccessibleName(
+      "Call 2 · sonnet · 10,000 input tokens · 0 from cache (0%) · 10,000 not from cache",
+    )
+    await user.hover(second)
     expect(readout()).toHaveTextContent(/^Call 2 · sonnet/)
+    await user.unhover(second)
+    expect(readout()).toHaveTextContent(/^Call 1 · opus/)
 
     await user.click(screen.getByRole("button", { name: /^Call 2 · sonnet/ }))
     expect(onSelect).toHaveBeenCalledWith("call-2")
   })
 
-  it("names only the lowest-reuse call above the strip, as a jump to it", async () => {
+  it("names the outlier above the strip, as a jump to it", async () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
     const spans = [
-      llm(1, { input_tokens: 90_000, cache_read_tokens: 90_000 }),
-      llm(2, { input_tokens: 10_000, cache_read_tokens: 0 }),
-      llm(3, { input_tokens: 10_000, cache_read_tokens: 0 }),
+      llm(1, { cache_read_tokens: 0 }),
+      llm(2, { cache_read_tokens: 95 }),
+      llm(3, { cache_read_tokens: 95 }),
+      llm(4, { cache_read_tokens: 0 }),
     ]
     render(<Chart spans={spans} initialCall="llm-0001" onSelect={onSelect} />)
 
@@ -124,10 +128,10 @@ describe("PromptCache", () => {
     expect(screen.queryByText(/usable split/)).not.toBeInTheDocument()
     expect(readout()).toHaveTextContent(/^Call 1 ·/)
 
-    await user.click(screen.getByRole("button", { name: "Call 2 (0%)" }))
-    expect(readout()).toHaveTextContent(/^Call 2 ·/)
+    await user.click(screen.getByRole("button", { name: "Call 4 (0%)" }))
+    expect(readout()).toHaveTextContent(/^Call 4 ·/)
     expect(
-      screen.getByRole("button", { name: /^Call 2 · model-a/ }),
+      screen.getByRole("button", { name: /^Call 4 · model-a/ }),
     ).toHaveFocus()
     expect(onSelect).not.toHaveBeenCalled()
   })
