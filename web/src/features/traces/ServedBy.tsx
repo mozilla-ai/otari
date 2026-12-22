@@ -13,7 +13,7 @@ function movesPhrase({ counts }: ServedBySummary): string {
       ? `${formatNumber(counts.pinned)} stayed where the last answer came from, for its cache`
       : null,
     counts.routed
-      ? `${formatNumber(counts.routed)} went elsewhere with nothing failing`
+      ? `${formatNumber(counts.routed)} ${count(counts.routed, "was", "were")} routed elsewhere`
       : null,
   ].filter((part) => part !== null)
   return parts.length > 1
@@ -227,8 +227,8 @@ function Sentence({ served }: { served: ServedBySummary }) {
   if (!served.crossModel) {
     return (
       <p className="text-body text-pretty">
-        {firstChoice} has no price on file, so what leaving it cost can't be
-        shown: {movesPhrase(served)}.
+        {movesPhrase(served)}. Otari has no estimate of what {firstChoice} would
+        have cost.
       </p>
     )
   }

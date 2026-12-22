@@ -169,6 +169,37 @@ describe("describeMoveBanner", () => {
     })
   })
 
+  it.each([
+    [
+      "behind_own_key",
+      "attempts",
+      /^Your own key for Fireworks AI goes first, so it answered\. /,
+    ],
+    [
+      "region",
+      "attempts",
+      /^DeepSeek is outside your region, so Fireworks AI answered\. /,
+    ],
+    ["cooling", "dropped", /^DeepSeek was cooling down after recent failures/],
+  ])(
+    "explains a first choice that is %s, among the %s",
+    (reason, list, body) => {
+      const first = { selector: "deepseek:deepseek-v3.2", reason, detail: "" }
+      const routed = served({
+        routing_move: "routed",
+        routing_plan: {
+          first_choice: first.selector,
+          same_model: true,
+          pinned: false,
+          attempts: [],
+          dropped: [],
+          [list]: [first],
+        },
+      })
+      expect(describeMoveBanner(routed, undefined)?.body).toMatch(body)
+    },
+  )
+
   it("says why the ranker passed over a first choice that was cooling down", () => {
     const routed = served({
       routing_move: "routed",

@@ -4,7 +4,7 @@ import { FiChevronRight } from "react-icons/fi"
 import { htmlPageTitle } from "./failure"
 
 // The provider's own text, behind a disclosure. It is a third party's words, so
-// it is labelled as such and only ever rendered as text, never as a link.
+// it is labeled as such and only ever rendered as text, never as a link.
 export function ProviderMessage({
   source,
   message,

@@ -493,6 +493,13 @@ class AutomaticRouter:
         first_choice = plan.ranking.first_choice if plan.ranking is not None else plan.attempts[0].selector
         pinned = bound is not None and bound.selector != first_choice
 
+        def first_choice_reason(attempt: Attempt) -> str:
+            _, _, _, foreign, locality = group(attempt)
+            _, _, _, head_foreign, head_locality = group(ordered[0])
+            if foreign and not head_foreign:
+                return "behind_own_key"
+            return "region" if locality > head_locality else "first_choice"
+
         def reason(attempt: Attempt) -> str:
             selector = attempt.selector
             refusing, unpriced, _, foreign, locality = group(attempt)
@@ -502,7 +509,7 @@ class AutomaticRouter:
                 (refusing, "refused"),
                 (selector in cooling, "cooling"),
                 (unpriced, "unpriced"),
-                (selector == first_choice, "behind_pin" if pinned else "first_choice"),
+                (selector == first_choice, "behind_pin" if pinned else first_choice_reason(attempt)),
                 (not foreign, "own_key"),
                 (locality, "region"),
             ):
@@ -514,6 +521,7 @@ class AutomaticRouter:
             first_choice=first_choice,
             same_model=plan.ranking.same_model if plan.ranking is not None else True,
             pinned=pinned,
+            passed_over=next((a for a in ranked[limit:] if a.selector == first_choice), None),
             reasons={a.selector: reason(a) for a in ordered},
         )
         return replace(

@@ -41,6 +41,7 @@ const PLAN_REASONS: Record<string, string> = {
   first_choice: "first choice",
   pinned: "answered last, kept for its cache",
   behind_pin: "skipped to keep the cache",
+  behind_own_key: "your own key went first",
   cooling: "cooling down after failures",
   refused: "refused recent requests",
   unpriced: "no price on file",
@@ -179,8 +180,9 @@ function describeReroute(
   served: string,
 ) {
   const plan = entry.routing_plan
-  const reason = plan?.attempts?.find(
-    (attempt) => attempt.selector === plan.first_choice,
+  // A first choice past the candidate limit is only among the dropped.
+  const reason = [...(plan?.attempts ?? []), ...(plan?.dropped ?? [])].find(
+    (candidate) => candidate.selector === plan?.first_choice,
   )?.reason
   switch (reason) {
     case "cooling":
@@ -189,7 +191,7 @@ function describeReroute(
       return `${firstChoice} refused recent requests, so ${served} answered.`
     case "region":
       return `${firstChoice} is outside your region, so ${served} answered.`
-    case "own_key":
+    case "behind_own_key":
       return `Your own key for ${served} goes first, so it answered.`
     default:
       return `Nothing failed: ${served} ranked ahead of ${firstChoice}.`

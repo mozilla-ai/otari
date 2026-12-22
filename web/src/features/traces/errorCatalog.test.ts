@@ -39,6 +39,16 @@ describe("the error catalog", () => {
       "Send max_completion_tokens instead of max_tokens.",
     ],
     [
+      "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.",
+      "response-format-rejected",
+      "Simplify the JSON schema in response_format to what Amazon Bedrock supports.",
+    ],
+    [
+      "Unsupported value: 'minimal' is not supported with the 'gpt-5.1-codex' model.",
+      "value-unsupported-openai",
+      "Remove minimal from your agent's request, so the model uses its default.",
+    ],
+    [
       "messages.0: `tool_use` ids were found without `tool_result` blocks immediately after",
       "tool-call-without-result",
       "Make your agent send a result for every tool call before the next message.",

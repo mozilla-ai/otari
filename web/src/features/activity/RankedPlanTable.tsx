@@ -47,8 +47,13 @@ function describeCost(
   { row, isNotNeeded }: PlanRow,
   isComplete: boolean,
 ): string {
-  if (row)
-    return isSkippedAttempt(row) ? "no charge" : formatCostOrNoPrice(row.cost)
+  if (row) {
+    if (isSkippedAttempt(row)) return "no charge"
+    // A failed attempt has no cost to price, so a null there says nothing of its rates.
+    return row.cost === null && row.status !== "success"
+      ? "not recorded"
+      : formatCostOrNoPrice(row.cost)
+  }
   if (!isComplete) return "—"
   return isNotNeeded ? "" : "not tried"
 }

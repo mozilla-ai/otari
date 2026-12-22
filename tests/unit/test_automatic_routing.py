@@ -946,7 +946,7 @@ def test_a_ranked_plan_records_the_catalog_first_choice(router: AutomaticRouter)
     assert ranked.ranking.first_choice == "us:model"
     assert ranked.ranking.same_model
     assert not ranked.ranking.pinned
-    assert ranked.ranking.reasons == {"eu:model": "ranked", "us:model": "first_choice"}
+    assert ranked.ranking.reasons == {"eu:model": "ranked", "us:model": "region"}
 
 
 def test_a_session_pin_ahead_of_the_first_choice_is_recorded(router: AutomaticRouter) -> None:
@@ -978,3 +978,17 @@ def test_a_cooling_first_choice_says_why_the_next_one_leads(router: AutomaticRou
     assert ranked.head.instance == "eu"
     assert ranked.ranking is not None
     assert ranked.ranking.reasons == {"eu:model": "ranked", "us:model": "cooling"}
+
+
+def test_a_first_choice_behind_the_callers_own_key_says_so(router: AutomaticRouter) -> None:
+    ranked = _rank(router, own=frozenset({"eu:model"}))
+    assert ranked.ranking is not None
+    assert ranked.ranking.reasons == {"eu:model": "own_key", "us:model": "behind_own_key"}
+
+
+def test_a_first_choice_past_the_cap_keeps_its_place_among_the_rated(router: AutomaticRouter) -> None:
+    plan = replace(_plan(), attempts=[Attempt(i, f"p{i}", LLMProvider.OPENAI, "model") for i in range(1, 9)])
+    costs = {f"p{i}:model": Decimal(20 - i) for i in range(1, 9)}
+    ranked = _rank(router, plan=plan, costs=costs)
+    assert "p1" not in [attempt.instance for attempt in ranked.attempts]
+    assert ("p1", "model", False) in ranked.rated_candidates

@@ -581,11 +581,13 @@ function fallbackEvent(
   const from = providerOf(failed) ?? modelName(failed)
   const to = providerOf(answer) ?? modelName(answer)
   const firstChoice = firstChoiceOf(answer)
+  const firstRates = firstChoiceRates(answer)
+  const firstCost = firstChoiceCostOf(answer)
   const rows = [
     rateRow(
       firstChoice ?? from,
-      firstChoiceRates(answer),
-      sameModel ? firstChoiceCostOf(answer) : null,
+      firstRates,
+      sameModel ? firstCost : null,
       true,
     ),
     rateRow(to, servedRates(answer), answer.cost ?? null, false),
@@ -614,7 +616,9 @@ function fallbackEvent(
     rates: rows.length ? rows : undefined,
     ratesNote: rows.length
       ? sameModel
-        ? `The ${firstChoice ?? from} figure estimates the same request at ${firstChoice ?? from}'s rates, keeping any tool charges fixed.`
+        ? firstRates === null || firstCost === null
+          ? undefined
+          : `The ${firstChoice ?? from} figure estimates the same request at ${firstChoice ?? from}'s rates, keeping any tool charges fixed.`
         : 'Different models tokenize and answer differently, so there is no "would have cost" figure. Only the rates are compared.'
       : undefined,
   }
@@ -632,7 +636,10 @@ function firstChoiceOf(span: TraceSpan): string | null {
 
 const STAY: Record<
   Exclude<RoutingMove, "fallback">,
-  { word: string; detail: (to: string, from: string) => string }
+  {
+    word: string
+    detail: (to: string, from: string, isPricier: boolean) => string
+  }
 > = {
   pinned: {
     word: "Pinned",
@@ -641,8 +648,8 @@ const STAY: Record<
   },
   routed: {
     word: "Routed",
-    detail: (to, from) =>
-      `The ranker put ${to} ahead of ${from} with nothing failing, at a higher price.`,
+    detail: (to, from, isPricier) =>
+      `The ranker put ${to} ahead of ${from}${isPricier ? ", at a higher price" : ""}.`,
   },
 }
 
@@ -677,7 +684,7 @@ function stayEvents(
         move === "pinned"
           ? `Stayed on ${to} for ${run.length === 1 ? "the next request" : `${run.length} requests`}`
           : `Routed to ${to} for ${run.length === 1 ? "one request" : `${run.length} requests`}`,
-      detail: STAY[move].detail(to, from),
+      detail: STAY[move].detail(to, from, extra > 0),
       extra: extra > 0 ? extra : undefined,
       firstChoice: firstChoiceOf(first),
       requests:

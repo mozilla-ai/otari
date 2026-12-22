@@ -285,6 +285,7 @@ async def resolve_dispatch_provider(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=INVALID_MODEL,
         )
         _raise_for_unresolvable_model(model_selector, exc)
     return await _prepare_for_dispatch(
@@ -1244,6 +1245,7 @@ async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: Re
         endpoint=adapter.endpoint,
         detail=unpriced_tool_detail(tool.name, rate_key, enrichment=tool.enrichment),
         status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        error_code=GatewayToolPricingRequiredError.error_code,
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,

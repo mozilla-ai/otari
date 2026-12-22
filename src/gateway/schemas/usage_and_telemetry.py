@@ -229,8 +229,8 @@ class PlanAttemptRecord(BaseModel):
     selector: str = Field(description="The offering, as `instance:model`.")
     reason: str | None = Field(
         default=None,
-        description="Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `cooling`, `refused`, "
-        "`unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
+        description="Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `behind_own_key`, "
+        "`cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
     )
     rates: OfferingRatesRecord | None = Field(default=None, description="Null where no price is on file.")
 

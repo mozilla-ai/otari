@@ -51,6 +51,19 @@ describe("classifyFailure", () => {
     expect(failure.action?.label).toBe("Open Billing")
   })
 
+  it("says a spend limit refused a 403, not that access was denied", () => {
+    expect(
+      classifyFailure(
+        facts({ statusCode: 403, errorCode: "budget_exceeded" }),
+        true,
+      ),
+    ).toMatchObject({
+      kind: "budget",
+      title: "Spend limit reached",
+      isOtariRefusal: true,
+    })
+  })
+
   it("reads a 402 with no code as payment required", () => {
     const failure = classifyFailure(facts({ statusCode: 402 }), true)
     expect(failure).toMatchObject({

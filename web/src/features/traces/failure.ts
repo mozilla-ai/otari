@@ -285,6 +285,19 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
       isMessageOpen: !missing,
     }
   }
+  if (facts.errorCode !== null && BUDGET_CODES.has(facts.errorCode)) {
+    return {
+      ...base,
+      kind: "budget",
+      isOtariRefusal: true,
+      title: "Spend limit reached",
+      short: "Limit reached",
+      tone: "danger",
+      origin: "Refused by Otari, not the provider",
+      copy: "A spend limit set in Otari refused this request. Raise the limit, or wait for its period to reset.",
+      charge: NOT_CHARGED,
+    }
+  }
   if (status === 403 && facts.errorCode !== "provider_credential_rejected") {
     const policy = [
       "country_not_supported",
@@ -373,19 +386,6 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
       tone: "danger",
       origin: fromProvider,
       copy: `The request was longer than ${facts.model ?? "the model"} accepts. Compact or shorten the conversation, or switch to a model with a larger context window.`,
-    }
-  }
-  if (facts.errorCode !== null && BUDGET_CODES.has(facts.errorCode)) {
-    return {
-      ...base,
-      kind: "budget",
-      isOtariRefusal: true,
-      title: "Spend limit reached",
-      short: "Limit reached",
-      tone: "danger",
-      origin: "Refused by Otari, not the provider",
-      copy: "A spend limit set in Otari refused this request. Raise the limit, or wait for its period to reset.",
-      charge: NOT_CHARGED,
     }
   }
   if (status !== null && status >= 400 && status < 500) {

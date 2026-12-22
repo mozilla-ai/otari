@@ -56,12 +56,6 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
     next: "Send max_completion_tokens instead of max_tokens.",
   },
   {
-    id: "parameter-unsupported-quoted",
-    message: /'(?<param>[\w.[\]-]+)' is not supported/i,
-    explanation: "{provider} doesn't accept the {param} parameter for {model}.",
-    next: "Remove {param} from your agent's request.",
-  },
-  {
     id: "parameter-unsupported-openai",
     message: /Unsupported parameter: '(?<param>[^']+)'/i,
     explanation: "{model} doesn't accept the {param} parameter.",
@@ -77,7 +71,7 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
   {
     id: "extra-inputs-not-permitted",
     message: /(?<param>[\w.]+): Extra inputs are not permitted/i,
-    explanation: "{provider} doesn't recognise the {param} field.",
+    explanation: "{provider} doesn't recognize the {param} field.",
     next: "Remove {param} from your agent's request.",
   },
   {
@@ -124,6 +118,12 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
     explanation:
       "{provider} rejected the response format this request asked for.",
     next: "Simplify the JSON schema in response_format to what {provider} supports.",
+  },
+  {
+    id: "parameter-unsupported-quoted",
+    message: /(?<!Unsupported value: )'(?<param>[\w.[\]-]+)' is not supported/i,
+    explanation: "{provider} doesn't accept the {param} parameter for {model}.",
+    next: "Remove {param} from your agent's request.",
   },
   // Conversation shape.
   {

@@ -406,9 +406,7 @@ describe("ServedBy", () => {
     const summary = servedBy(detail)
     if (!summary) throw new Error("expected a summary")
     render(<ServedBy served={summary} />)
-    expect(
-      screen.getByText(/: 1 went elsewhere with nothing failing\.$/),
-    ).toBeInTheDocument()
+    expect(screen.getByText(/: 1 was routed elsewhere\.$/)).toBeInTheDocument()
   })
 })
 
@@ -449,4 +447,27 @@ it("compares the plan's first choice even if the pinned provider failed", () => 
   expect(event.title).toContain("OpenAI failed")
   expect(event.rates?.[0].provider).toBe("DeepSeek")
   expect(event.ratesNote).toContain("DeepSeek")
+})
+
+it("never claims a missing price for a policy that does not record an estimate", () => {
+  const detail = traceDetail({
+    spans: [
+      served("1", 1, "fireworks", 0.0243, {
+        "otari.routing.move": "routed",
+        "otari.routing.first_choice": "deepseek:deepseek-v3.2",
+        "otari.routing.first_choice.rate.input": 0.28,
+        "otari.routing.first_choice.rate.output": 0.42,
+      }),
+    ],
+  })
+  detail.spans[0].model = "deepseek-v3.2"
+  const summary = servedBy(detail)
+  if (!summary) throw new Error("expected a summary")
+  render(<ServedBy served={summary} />)
+  expect(
+    screen.getByText(
+      /1 was routed elsewhere\. Otari has no estimate of what DeepSeek would have cost\./,
+    ),
+  ).toBeInTheDocument()
+  expect(gatewayEvents(detail)[0].detail).not.toContain("higher price")
 })

@@ -54,7 +54,9 @@ from gateway.core.error_codes import (
     PRICING_REQUIRED,
     PRIVATE_INFERENCE_NOT_ALLOWED,
     PROVIDER_CREDENTIAL_REJECTED,
+    error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.error_details import ProviderDetail
 from gateway.core.retry_after import bounded_retry_after
@@ -258,6 +260,8 @@ async def tinfoil_relay(
             started_at=started_at,
             request_id=request_id,
             source_label=source_label,
+            error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 

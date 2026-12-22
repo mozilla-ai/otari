@@ -21836,7 +21836,7 @@ export interface components {
             rates?: components["schemas"]["OfferingRatesRecord"] | null;
             /**
              * Reason
-             * @description Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.
+             * @description Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `behind_own_key`, `cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.
              */
             reason?: string | null;
             /**

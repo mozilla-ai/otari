@@ -79,6 +79,7 @@ from gateway.core.database import (
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     INVALID_REQUEST,
     body_fields_of,
     error_code_of,
@@ -739,6 +740,7 @@ _CORS_EXPOSE_HEADERS = (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     PRICING_SOURCE_HEADER,
     SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,

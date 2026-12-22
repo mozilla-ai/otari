@@ -90,9 +90,12 @@ class PlanRanking:
     same_model: bool
     pinned: bool = False
     """The session pin put the head first, ahead of the first choice."""
+    passed_over: Attempt | None = None
+    """The first choice, when the candidate limit left it out of the plan's attempts."""
     reasons: Mapping[str, str] = field(default_factory=dict)
     """Why each attempt sits where it does, by ``instance:model``: ``first_choice``, ``pinned``,
-    ``behind_pin``, ``cooling``, ``refused``, ``unpriced``, ``own_key``, ``region`` or ``ranked``."""
+    ``behind_pin``, ``behind_own_key``, ``cooling``, ``refused``, ``unpriced``, ``own_key``, ``region`` or
+    ``ranked``."""
     rates: Mapping[str, OfferingRates | None] = field(default_factory=dict)
     """By ``instance:model``; ``None`` for an offering with no price on file."""
 
@@ -138,6 +141,13 @@ class CompiledPlan:
     @property
     def head(self) -> Attempt:
         return self.attempts[0]
+
+    @property
+    def rated_candidates(self) -> list[tuple[str, str, bool]]:
+        """Every offering whose rates the plan's record needs, by instance, model and who pays."""
+        passed_over = self.ranking.passed_over if self.ranking is not None else None
+        attempts = self.attempts if passed_over is None else [*self.attempts, passed_over]
+        return [(attempt.instance, attempt.model, attempt.deployment_paid) for attempt in attempts]
 
     @property
     def selection_reason(self) -> str:

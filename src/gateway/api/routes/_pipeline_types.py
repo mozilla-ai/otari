@@ -1301,8 +1301,7 @@ def _routing_plan_record(
     if ranking is not None:
         # An attempt priced after admission, to settle or to fail over, fills a rate the ranking lacked.
         if prices is not None:
-            candidates = [(a.instance, a.model, a.deployment_paid) for a in plan.attempts]
-            known = prices.known_rates(candidates)
+            known = prices.known_rates(plan.rated_candidates)
             ranking = replace(ranking, rates={**known, **{k: v for k, v in ranking.rates.items() if v is not None}})
         record.first_choice = ranking.first_choice
         record.first_choice_rates = _rates_record(ranking.rates.get(ranking.first_choice))

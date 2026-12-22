@@ -334,6 +334,8 @@ async def _hold_at_deployment_paid_rate(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=error_code_of(exc.headers),
+            error_reason=error_reason_of(exc.headers),
         )
         kind = (
             ErrorKind.INVALID_REQUEST
@@ -733,6 +735,7 @@ async def _provider_not_configured(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=missing.code,
     )
     public = missing.behind_alias(resolved.alias)
     return adapter.error(
@@ -1166,8 +1169,7 @@ _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, a
 def _with_rates(plan: CompiledPlan, prices: RequestPrices) -> CompiledPlan:
     """Rates move, so the ones a request was routed at are kept on its plan."""
     ranking = plan.ranking or PlanRanking(first_choice=plan.head.selector, same_model=False)
-    candidates = [(a.instance, a.model, a.deployment_paid) for a in plan.attempts]
-    known = prices.known_rates(candidates)
+    known = prices.known_rates(plan.rated_candidates)
     return replace(plan, ranking=replace(ranking, rates=known))
 
 
@@ -1656,6 +1658,7 @@ async def _compile_request_plan(
             request_id=request_id,
             tags=tags,
             safety_identifier=safety_identifier,
+            error_code=exc.error_code,
         )
         headers = error_headers(exc.error_code) if exc.error_code is not None else None
         raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers) from exc
@@ -1729,6 +1732,7 @@ async def _resolve_keyed_user_id(
                 started_at=started_at,
                 request_id=request_id,
                 tags=tags,
+                error_code=error_code_of(exc.headers),
             )
         raise
     return user_id, None
@@ -2053,6 +2057,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=key_refusal.code,
         )
         raise adapter.error(
             key_refusal.status_code,
@@ -2093,6 +2098,7 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=refusal.code,
             )
             kind = ErrorKind.NOT_FOUND if refusal.status_code == status.HTTP_404_NOT_FOUND else ErrorKind.PERMISSION
             raise adapter.error(refusal.status_code, refusal.detail, kind, headers=error_headers(refusal.code))
@@ -2126,6 +2132,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=WRONG_MODEL_TYPE,
         )
         raise adapter.error(
             status.HTTP_400_BAD_REQUEST,
@@ -2313,6 +2320,8 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=error_code_of(exc.headers),
+                error_reason=error_reason_of(exc.headers),
             )
         raise
     unresolved = unresolved_model_refusal(gate_instance, selector=model)
@@ -2333,6 +2342,7 @@ async def resolve_request_context(
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
+            error_code=unresolved.code,
         )
         raise adapter.error(
             unresolved.status_code,
@@ -2372,6 +2382,8 @@ async def resolve_request_context(
                 request_id=request_id,
                 tags=tags,
                 safety_identifier=upstream_user,
+                error_code=error_code_of(exc.headers),
+                error_reason=error_reason_of(exc.headers),
             )
             raise
         except _UNUSABLE_SESSION_ERRORS:
@@ -2683,6 +2695,7 @@ async def _refuse_if_hosted_model_switched_off(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=PROVIDER_NOT_CONFIGURED,
     )
     raise adapter.error(
         status.HTTP_424_FAILED_DEPENDENCY,
@@ -2725,6 +2738,7 @@ async def _refuse_if_model_unknown(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=refusal.code,
     )
     raise adapter.error(
         refusal.status_code,

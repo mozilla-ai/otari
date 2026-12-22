@@ -267,7 +267,7 @@ describe("RoutingPlan", () => {
           .map((cell) => cell.textContent),
       ).toEqual(["#", "Provider", "Outcome", "Per 1M", "Cost"])
       expect(rows.map(cells)).toEqual([
-        ["1", "DeepSeek", "failed, HTTP 503", "$0.28$0.42", "no price"],
+        ["1", "DeepSeek", "failed, HTTP 503", "$0.28$0.42", "not recorded"],
         ["2", "Fireworks AI", "served", "$0.56$1.68", "$0.017"],
         ["3", "DeepInfra", "not needed", "no price", ""],
       ])
@@ -400,7 +400,7 @@ describe("RoutingPlan", () => {
         "DeepSeekthis row",
         "failed, HTTP 503",
         "$0.28$0.42",
-        "no price",
+        "not recorded",
       ])
     })
 
