@@ -38,11 +38,17 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
 
     async def get_by_email(self, email: str) -> User | None:
         """Matched case-insensitively because the unique index is not and rows written outside this
-        service can carry any casing; ordered so first() is stable.
+        service can carry any casing; checks both the IDNA2008 stored form and raw lower-cased
+        spelling so pre-existing Unicode rows remain discoverable. Ordered so first() is stable.
         """
+        from gateway.core.addresses import normalized_address
+
+        raw = email.strip().lower()
+        normalized = normalized_address(email)
+        candidates = (raw,) if normalized is None or normalized == raw else (normalized, raw)
         result = await self.db.execute(
             select(User)
-            .where(func.lower(col(User.email)) == email.strip().lower())
+            .where(func.lower(col(User.email)).in_(candidates))
             .order_by(col(User.created_at), col(User.id))
         )
         return result.scalars().first()
