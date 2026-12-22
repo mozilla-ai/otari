@@ -17,13 +17,17 @@ picked beside the window when there is more than one:
 
 - What the window cost, against the same span before it (**Today** against
   yesterday up to the same time of day), with spend per hour or per day.
-- How much of the organization's spend limit is used, and what the period is on
-  pace to cost. With no limit set, **Set a team budget** sets one.
-- **Failures**: the share of requests that failed.
+- **Failures**: the share of requests that failed. On otari.ai, your plan and
+  prepaid balance can take its place.
 - Billed tokens, and how much of the input was read from cache.
 - **People active**: how many members spent anything in the window, and how
   many sessions ran. **See the sessions** opens them, on the workspace Activity
   shows or on all of them.
+
+Owners and admins can [set or change a spending limit](set-a-budget-and-ceiling.md)
+under **Organization settings** > **Spend & budgets**. If the organization has
+a USD limit across all providers, expand the sidebar and select **Team budget**
+to open the same page. Provider-specific limits alone don't show this shortcut.
 
 **Where it went** then breaks the window's spend down by **People**,
 **API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
