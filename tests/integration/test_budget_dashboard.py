@@ -522,3 +522,36 @@ def test_a_cadence_change_retimes_assigned_users(
     assert (
         client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()["next_budget_reset_at"] is None
     )
+
+
+def test_a_cadence_change_keeps_a_due_reset(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A user whose period already ended keeps their due reset when the cadence changes."""
+    budget_id = _make_budget(client, master_key_header)
+    assert (
+        client.patch(
+            f"{API_ROOT}/budgets/{budget_id}", json={"budget_duration_sec": 86400}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "idle"}, headers=master_key_header).status_code == 200
+    assert (
+        client.patch(f"{API_ROOT}/users/idle", json={"budget_id": budget_id}, headers=master_key_header).status_code
+        == 200
+    )
+    user = db_session.execute(select(User).where(User.user_id == "idle")).scalar_one()
+    user.next_budget_reset_at = datetime(2020, 1, 1, tzinfo=UTC)
+    db_session.commit()
+    due = client.get(f"{API_ROOT}/users/idle", headers=master_key_header).json()["next_budget_reset_at"]
+
+    assert (
+        client.patch(
+            f"{API_ROOT}/budgets/{budget_id}", json={"budget_duration_sec": 2592000}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+
+    assert client.get(f"{API_ROOT}/users/idle", headers=master_key_header).json()["next_budget_reset_at"] == due
