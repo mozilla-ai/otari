@@ -727,6 +727,20 @@ def resolve_provider_selector(
     return resolved
 
 
+def _filtered_offering(config: GatewayConfig, model_selector: str, best: str, workspace_id: uuid.UUID) -> str:
+    """The best offering of a catalog ID the provider filters leave, or ``best`` where they leave
+    none, so the refusal names what refused it.
+    """
+    # Imported here because both import this module.
+    from gateway.services.model_access import workspace_serves_target
+    from gateway.services.providers import workspace_provider_filters
+
+    if not workspace_provider_filters(workspace_id):
+        return best
+    offerings = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    return next((offering for offering in offerings if workspace_serves_target(config, workspace_id, offering)), best)
+
+
 def _resolve_selector(
     config: GatewayConfig,
     model_selector: str,
@@ -743,6 +757,8 @@ def _resolve_selector(
         # Consulted last and only for a selector naming no offering, so nothing sent verbatim is
         # rewritten; relabeled like an alias, priced on the target.
         alias = resolve_catalog_selector(model_selector, workspace_id=workspace_id)
+        if alias is not None and workspace_id is not None:
+            alias = _filtered_offering(config, model_selector, alias, workspace_id)
     if (
         alias is None
         and (written := split_selector(model_selector)) is not None
@@ -829,7 +845,12 @@ def resolve_static_policy_target(
     spec = resolve_effective_policy(config, model_selector, user_id, workspace_id=workspace_id)
     if spec is None or spec.is_dynamic:
         return None
-    return resolve_catalog_selector(spec.default_target, workspace_id=workspace_id) or spec.default_target
+    offering = resolve_catalog_selector(spec.default_target, workspace_id=workspace_id)
+    if offering is None:
+        return spec.default_target
+    if workspace_id is None:
+        return offering
+    return _filtered_offering(config, spec.default_target, offering, workspace_id)
 
 
 def normalize_pricing_key(config: GatewayConfig, raw_key: str) -> str:

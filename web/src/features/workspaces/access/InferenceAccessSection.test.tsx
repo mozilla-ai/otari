@@ -5,16 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
   OrgProviderKey,
+  ProviderFilterPreview,
   WorkspaceHostedProvider,
   WorkspaceProviderKeyOverride,
 } from "@/client"
 import { InferenceAccessSection } from "@/features/workspaces/access/InferenceAccessSection"
 import { API_ROOT } from "@/shared/api/client"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
+  bootstrap,
   orgProviderKey,
   workspaceHostedProvider,
   workspaceProviderKeyOverride,
 } from "@/tests/fixtures"
+import { withRouter } from "@/tests/router"
 
 const WORKSPACE = "44444444-4444-4444-4444-444444444444"
 const OPENAI_KEY = "66666666-6666-6666-6666-666666666666"
@@ -59,6 +63,11 @@ function mockApi(
     policyChangedAfterRead?: { require_zero_data_retention: boolean }
     /** A refusal for the workspace's provider policy. */
     policyRefusal?: { status: number; detail: string }
+    /** The sources the provider lists keep out, and whose lists do. */
+    blockedHosted?: Record<string, "organization" | "workspace">
+    blockedKeys?: Record<string, "organization" | "workspace">
+    /** What the filter preview answers, whatever the draft. */
+    preview?: ProviderFilterPreview
   } = {},
 ) {
   const keys = opts.keys ?? [orgProviderKey()]
@@ -76,6 +85,17 @@ function mockApi(
     const url = String(input)
     const method = (init?.method ?? "GET").toUpperCase()
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    // Read-only counting, kept out of the writes the tests below assert on.
+    if (url.includes("/catalog/provider-filters/preview")) {
+      return jsonResponse(
+        opts.preview ?? {
+          total_models: 0,
+          kept_models: 0,
+          providers: [],
+          vendors: [],
+        },
+      )
+    }
     requests.push({ url, method, body })
 
     if (opts.writeRefusal && method === opts.writeRefusal.method) {
@@ -108,13 +128,30 @@ function mockApi(
         count: catalog.length,
       })
     }
+    if (url.includes("/provider-filters")) {
+      return jsonResponse({
+        version: "v1",
+        allowed_providers: null,
+        blocked_providers: [],
+        allowed_vendors: null,
+        blocked_vendors: [],
+        organization: {
+          allowed_providers: null,
+          blocked_providers: [],
+          allowed_vendors: null,
+          blocked_vendors: [],
+        },
+        blocked_hosted_providers: opts.blockedHosted ?? {},
+        blocked_keys: opts.blockedKeys ?? {},
+      })
+    }
     if (url.includes("/provider-policy")) {
       if (method !== "GET") {
         if (policyWriteRefusals > 0) {
           policyWriteRefusals -= 1
           return jsonResponse({ detail: "Policy write refused" }, 400)
         }
-        // Stored as the server stores it: an omitted list keeps the old one.
+        // Stored as the server stores it: an omitted field keeps the old one.
         policy = { ...policy, ...(body as Partial<typeof policy>) }
         return jsonResponse(policy)
       }
@@ -171,13 +208,16 @@ function renderSection({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
-    <QueryClientProvider client={client}>
-      <InferenceAccessSection
-        workspaceId={WORKSPACE}
-        canManage={canManage}
-        canManageOrganization={canManageOrganization}
-      />
-    </QueryClientProvider>,
+    <DeploymentProvider value={bootstrap()}>
+      <QueryClientProvider client={client}>
+        <InferenceAccessSection
+          workspaceId={WORKSPACE}
+          canManage={canManage}
+          canManageOrganization={canManageOrganization}
+        />
+      </QueryClientProvider>
+    </DeploymentProvider>,
+    { wrapper: withRouter() },
   )
 }
 
@@ -476,7 +516,7 @@ describe("InferenceAccessSection: the organization's own keys", () => {
     renderSection()
 
     // Two keys of one provider fold under its row, which opens in place.
-    const group = await screen.findByRole("button", { name: /^openai/ })
+    const group = await screen.findByRole("button", { name: /^OpenAI/ })
     expect(group).toHaveTextContent("2 keys")
     expect(group).toHaveAttribute("aria-expanded", "false")
     await user.click(group)
@@ -662,16 +702,19 @@ describe("InferenceAccessSection: zero data retention", () => {
         name: "Use openai / Production in this workspace",
       }),
     ).toBeDisabled()
+    // A refused source serves no model, so its row says nothing about which.
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "Models: All on openai / Production",
       }),
-    ).toBeDisabled()
+    ).toBeNull()
     expect(
-      screen.getByRole("switch", { name: "Use gemini in this workspace" }),
+      screen.getByRole("switch", {
+        name: "Use Google Gemini in this workspace",
+      }),
     ).toBeEnabled()
     expect(
-      screen.getByRole("button", { name: "Models: All on gemini" }),
+      screen.getByRole("button", { name: "Models: All on Google Gemini" }),
     ).toBeEnabled()
   })
 
@@ -738,10 +781,10 @@ describe("InferenceAccessSection: hosted providers", () => {
     mockApi({ overrides: [], hosted: [workspaceHostedProvider()] })
     renderSection()
 
-    expect(await screen.findByText("gemini")).toBeInTheDocument()
+    expect(await screen.findByText("Google Gemini")).toBeInTheDocument()
     expect(screen.getByText("Billed by deployment")).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Models: All on gemini" }),
+      screen.getByRole("button", { name: "Models: All on Google Gemini" }),
     ).toBeInTheDocument()
   })
 
@@ -767,7 +810,7 @@ describe("InferenceAccessSection: hosted providers", () => {
 
     await user.click(
       await screen.findByRole("switch", {
-        name: "Use gemini in this workspace",
+        name: "Use Google Gemini in this workspace",
       }),
     )
 
@@ -787,7 +830,9 @@ describe("InferenceAccessSection: hosted providers", () => {
     renderSection()
 
     await user.click(
-      await screen.findByRole("button", { name: "Models: All on gemini" }),
+      await screen.findByRole("button", {
+        name: "Models: All on Google Gemini",
+      }),
     )
     await user.click(
       await screen.findByRole("radio", { name: "Only these models" }),
@@ -811,7 +856,9 @@ describe("InferenceAccessSection: hosted providers", () => {
     renderSection()
 
     await user.click(
-      await screen.findByRole("button", { name: "Models: All on gemini" }),
+      await screen.findByRole("button", {
+        name: "Models: All on Google Gemini",
+      }),
     )
     await user.click(
       await screen.findByRole("radio", { name: "Only these models" }),
@@ -836,7 +883,7 @@ describe("InferenceAccessSection: hosted providers", () => {
     renderSection()
 
     await user.click(
-      await screen.findByRole("button", { name: "More for gemini" }),
+      await screen.findByRole("button", { name: "More for Google Gemini" }),
     )
     await user.click(await screen.findByRole("menuitem", { name: "Reset" }))
 
@@ -1141,5 +1188,85 @@ describe("InferenceAccessSection: allowed data locations", () => {
     )
     const put = requests.find((request) => request.method === "PUT")
     expect(put?.body).toEqual({ require_zero_data_retention: true })
+  })
+})
+
+describe("InferenceAccessSection: provider filters", () => {
+  const hosted = () => [
+    workspaceHostedProvider({ provider: "bedrock@us-east-2" }),
+    workspaceHostedProvider({ provider: "together" }),
+  ]
+
+  it("switches off and holds what either level blocks, naming the level", async () => {
+    const requests = mockApi({
+      hosted: hosted(),
+      blockedHosted: { "bedrock@us-east-2": "organization" },
+      blockedKeys: { [OPENAI_KEY]: "workspace" },
+    })
+    renderSection()
+
+    const bedrock = await screen.findByRole("switch", {
+      name: "Use bedrock@us-east-2 in this workspace",
+    })
+    expect(bedrock).toBeDisabled()
+    expect(bedrock).not.toBeChecked()
+    const key = screen.getByRole("switch", {
+      name: "Use openai / Production in this workspace",
+    })
+    expect(key).toBeDisabled()
+    expect(key).not.toBeChecked()
+    const together = screen.getByRole("switch", {
+      name: "Use Together AI in this workspace",
+    })
+    expect(together).toBeEnabled()
+    expect(together).toBeChecked()
+    expect(
+      screen.getByText("Billed by deployment · Blocked by your organization"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Your key · Blocked in this workspace"),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /on bedrock@us-east-2$/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: /on openai \/ Production$/ }),
+    ).toBeNull()
+    expect(requests.every((request) => request.method === "GET")).toBe(true)
+  })
+
+  it("marks them for a workspace admin who cannot read the organization's keys", async () => {
+    const requests = mockApi({ blockedKeys: { [OPENAI_KEY]: "organization" } })
+    renderSection({ canManageOrganization: false })
+
+    expect(
+      await screen.findByText("Your key · Blocked by your organization"),
+    ).toBeInTheDocument()
+    expect(
+      requests.some((request) => request.url.includes("/organizations/me/")),
+    ).toBe(false)
+  })
+
+  it("shows the stored switch again once nothing blocks it", async () => {
+    mockApi({ overrides: [workspaceProviderKeyOverride({ disabled: false })] })
+    renderSection()
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Use openai / Production in this workspace",
+      }),
+    ).toBeChecked()
+  })
+
+  it("describes the provider policy as the workspace's own", async () => {
+    mockApi()
+    renderSection()
+
+    expect(
+      await screen.findByText("Data handling rules for this workspace."),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "Providers and keys" }),
+    ).toBeInTheDocument()
   })
 })

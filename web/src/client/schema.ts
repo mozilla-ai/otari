@@ -1556,6 +1556,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/provider-filters/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Provider Filters
+         * @description How many models an organization or workspace keeps under filters not saved yet, for the settings dialog.
+         *
+         *     Only a signed-in caller who may change those filters may ask: an organization owner or admin, or for a
+         *     workspace also its owner or admin. The catalog is the caller's active organization's. The organization's
+         *     saved filters are counted around a workspace's draft and lifted around its own, and a workspace's saved
+         *     filters are lifted either way.
+         */
+        post: operations["catalog-preview_provider_filters"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog/providers": {
         parameters: {
             query?: never;
@@ -5277,6 +5302,36 @@ export interface paths {
          *     overrides that either way. ``null`` returns to the default.
          */
         put: operations["organizations-set_private_inference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/provider-filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Organization Provider Filters
+         * @description The provider and model maker filters the caller's organization applies to every workspace.
+         *
+         *     Organization owners and admins only.
+         */
+        get: operations["organization-provider-filters-get_organization_provider_filters"];
+        /**
+         * Set Organization Provider Filters
+         * @description Allow or block providers and model makers across every workspace in the caller's organization.
+         *
+         *     Organization owners and admins only. Lists are trimmed, lowercased and deduplicated, and a hosted
+         *     region-pinned name is stored as its provider. Omitted fields keep their stored list; an empty list
+         *     or null clears one. A provider or model maker may not be both allowed and blocked.
+         */
+        put: operations["organization-provider-filters-set_organization_provider_filters"];
         post?: never;
         delete?: never;
         options?: never;
@@ -10248,6 +10303,38 @@ export interface paths {
         patch: operations["workspaces-update_workspace_member_role"];
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/provider-filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Provider Filters
+         * @description The workspace's provider and model maker filters, with its organization's read-only.
+         *
+         *     Any member of the workspace may read it.
+         */
+        get: operations["workspace-hosted-providers-get_workspace_provider_filters"];
+        /**
+         * Set Workspace Provider Filters
+         * @description Allow or block providers and model makers for this workspace.
+         *
+         *     An organization owner/admin, or an owner/admin of this workspace, may write it. The lists only
+         *     narrow what the organization allows: its own filters always apply. Lists are trimmed, lowercased
+         *     and deduplicated, and a hosted region-pinned name is stored as its provider. Omitted fields keep
+         *     their stored list; an empty list or null clears one. A provider or model maker may not be both
+         *     allowed and blocked.
+         */
+        put: operations["workspace-hosted-providers-set_workspace_provider_filters"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/provider-keys": {
         parameters: {
             query?: never;
@@ -12886,6 +12973,12 @@ export interface components {
             /** Family */
             family?: string | null;
             /**
+             * Hidden By Provider Filters
+             * @description Whether the organization's or workspace's filters exclude every offering, so the model cannot be called. The prices are then every offering's.
+             * @default false
+             */
+            hidden_by_provider_filters: boolean;
+            /**
              * Id
              * @description The catalog id, vendor-qualified where the vendor is known: `z-ai/glm-5.3`, else the bare slug.
              */
@@ -13113,6 +13206,11 @@ export interface components {
              * @description The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. `/decisions` and `/systemone` take only a `decision_providers` selector, not this one. Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves.
              */
             endpoints?: ("/chat/completions" | "/responses" | "/messages" | "/images/generations" | "/images/edits" | "/embeddings" | "/audio/speech" | "/audio/transcriptions" | "/systemone" | "/rerank" | "/decisions" | "/moderations" | "/videos")[];
+            /**
+             * Filtered By
+             * @description Whose filters exclude a `provider_filtered` offering: the organization's wherever both do.
+             */
+            filtered_by?: ("organization" | "workspace") | null;
             /** Max Output Tokens */
             max_output_tokens?: number | null;
             /**
@@ -13142,6 +13240,12 @@ export interface components {
              * @description The provider instance the selector names.
              */
             provider: string;
+            /**
+             * Provider Filtered
+             * @description Whether the organization's or the workspace's provider or model maker filters exclude this offering. A filtered offering is listed so the page can say why it is not used, and never serves.
+             * @default false
+             */
+            provider_filtered: boolean;
             /**
              * Provider Type
              * @description The any-llm implementation behind the instance.
@@ -13317,6 +13421,12 @@ export interface components {
             defaults_as_of: string | null;
             /** @description Present when include_facets is requested. */
             facets?: components["schemas"]["CatalogFacets"] | null;
+            /**
+             * Hidden By Provider Filters
+             * @description How many models the organization's and workspace's provider and model maker filters hide, before the request's own filters. Zero where neither sets any.
+             * @default 0
+             */
+            hidden_by_provider_filters: number;
             /**
              * Metadata Available
              * @description False when models.dev could not be read; descriptions are then absent.
@@ -21393,6 +21503,59 @@ export interface components {
             /** Data */
             data: components["schemas"]["OrganizationModelPricingPublic"][];
         };
+        /** OrganizationProviderFiltersPublic */
+        OrganizationProviderFiltersPublic: {
+            /**
+             * Allowed Providers
+             * @description Null allows every provider.
+             */
+            allowed_providers?: string[] | null;
+            /**
+             * Allowed Vendors
+             * @description Null allows every model maker.
+             */
+            allowed_vendors?: string[] | null;
+            /** Blocked Providers */
+            blocked_providers?: string[];
+            /** Blocked Vendors */
+            blocked_vendors?: string[];
+            /**
+             * Version
+             * @description Identifies the organization and the saved list values.
+             */
+            version?: string | null;
+        };
+        /**
+         * OrganizationProviderFiltersRequest
+         * @description What one organization allows and blocks for every workspace in it.
+         */
+        OrganizationProviderFiltersRequest: {
+            /**
+             * Allowed Providers
+             * @description Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.
+             */
+            allowed_providers?: string[] | null;
+            /**
+             * Allowed Vendors
+             * @description Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.
+             */
+            allowed_vendors?: string[] | null;
+            /**
+             * Blocked Providers
+             * @description These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.
+             */
+            blocked_providers?: string[] | null;
+            /**
+             * Blocked Vendors
+             * @description Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.
+             */
+            blocked_vendors?: string[] | null;
+            /**
+             * Expected Version
+             * @description Version of the owner and lists being edited. A stale version returns 409.
+             */
+            expected_version?: string | null;
+        };
         /** OrganizationPublic */
         OrganizationPublic: {
             /**
@@ -22681,6 +22844,92 @@ export interface components {
             /** Data */
             data: components["schemas"]["ProviderEndpointPublic"][];
         };
+        /** ProviderFilterLists */
+        ProviderFilterLists: {
+            /**
+             * Allowed Providers
+             * @description Null allows every provider.
+             */
+            allowed_providers?: string[] | null;
+            /**
+             * Allowed Vendors
+             * @description Null allows every model maker.
+             */
+            allowed_vendors?: string[] | null;
+            /** Blocked Providers */
+            blocked_providers?: string[];
+            /** Blocked Vendors */
+            blocked_vendors?: string[];
+        };
+        /** ProviderFilterOption */
+        ProviderFilterOption: {
+            /** Display Name */
+            display_name: string;
+            /**
+             * Model Count
+             * @description Catalog models it offers this organization, before any filter.
+             */
+            model_count: number;
+            /**
+             * Name
+             * @description What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type also matches it, so a list may hold one key or every key of a type.
+             */
+            name: string;
+            /**
+             * Provider Type
+             * @description Provider type that also matches an organization key by slug.
+             */
+            provider_type?: string | null;
+            /**
+             * Sources
+             * @description Who pays for it here, sorted.
+             */
+            sources: components["schemas"]["ProviderFilterSource"][];
+        };
+        /**
+         * ProviderFilterPreview
+         * @description What the organization could call with the filters sent, and every provider and maker they can name.
+         */
+        ProviderFilterPreview: {
+            /**
+             * Kept Models
+             * @description Of those, the ones at least one offering the filters admit serves.
+             */
+            kept_models: number;
+            /** Providers */
+            providers: components["schemas"]["ProviderFilterOption"][];
+            /**
+             * Total Models
+             * @description Catalog models the organization reaches before any provider filter.
+             */
+            total_models: number;
+            /** Vendors */
+            vendors: components["schemas"]["VendorFilterOption"][];
+        };
+        /**
+         * ProviderFilterPreviewRequest
+         * @description Filters to try on an organization's catalog without saving them.
+         */
+        ProviderFilterPreviewRequest: {
+            /** Allowed Providers */
+            allowed_providers?: string[] | null;
+            /** Allowed Vendors */
+            allowed_vendors?: string[] | null;
+            /** Blocked Providers */
+            blocked_providers?: string[] | null;
+            /** Blocked Vendors */
+            blocked_vendors?: string[] | null;
+            /**
+             * Workspace Id
+             * @description Try the lists on this workspace, counting from what the organization's saved filters leave it. Omitted, they are tried on the organization.
+             */
+            workspace_id?: string | null;
+        };
+        /**
+         * ProviderFilterSource
+         * @enum {string}
+         */
+        ProviderFilterSource: "hosted" | "own_key" | "configured";
         /**
          * ProviderHealthResponse
          * @description Provider connectivity across the whole gateway, for the health monitor.
@@ -27679,6 +27928,16 @@ export interface components {
              */
             visibility?: ("private" | "workspace") | null;
         };
+        /** VendorFilterOption */
+        VendorFilterOption: {
+            /** Model Count */
+            model_count: number;
+            /**
+             * Name
+             * @description The maker as the catalog names it, which is what a maker list stores.
+             */
+            name: string;
+        };
         /** VerifyEmailRequest */
         VerifyEmailRequest: {
             /**
@@ -28773,6 +29032,75 @@ export interface components {
             count: number;
             /** Data */
             data: components["schemas"]["WorkspaceMemberPublic"][];
+        };
+        /** WorkspaceProviderFiltersPublic */
+        WorkspaceProviderFiltersPublic: {
+            /**
+             * Allowed Providers
+             * @description Null allows every provider.
+             */
+            allowed_providers?: string[] | null;
+            /**
+             * Allowed Vendors
+             * @description Null allows every model maker.
+             */
+            allowed_vendors?: string[] | null;
+            /**
+             * Blocked Hosted Providers
+             * @description Hosted providers the provider lists keep from the workspace, by name, with the level that does: the organization's wherever both do.
+             */
+            blocked_hosted_providers: {
+                [key: string]: "organization" | "workspace";
+            };
+            /**
+             * Blocked Keys
+             * @description Organization provider keys the provider lists keep from the workspace, by key id, as above.
+             */
+            blocked_keys: {
+                [key: string]: "organization" | "workspace";
+            };
+            /** Blocked Providers */
+            blocked_providers?: string[];
+            /** Blocked Vendors */
+            blocked_vendors?: string[];
+            /** @description The organization's lists, which apply to the workspace and cannot be changed here. */
+            organization: components["schemas"]["ProviderFilterLists"];
+            /**
+             * Version
+             * @description Identifies the workspace and its saved list values.
+             */
+            version: string;
+        };
+        /**
+         * WorkspaceProviderFiltersRequest
+         * @description What one workspace allows and blocks, inside what its organization allows.
+         */
+        WorkspaceProviderFiltersRequest: {
+            /**
+             * Allowed Providers
+             * @description Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.
+             */
+            allowed_providers?: string[] | null;
+            /**
+             * Allowed Vendors
+             * @description Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.
+             */
+            allowed_vendors?: string[] | null;
+            /**
+             * Blocked Providers
+             * @description These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.
+             */
+            blocked_providers?: string[] | null;
+            /**
+             * Blocked Vendors
+             * @description Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.
+             */
+            blocked_vendors?: string[] | null;
+            /**
+             * Expected Version
+             * @description Version of the owner and lists being edited. A stale version returns 409.
+             */
+            expected_version?: string | null;
         };
         /**
          * WorkspaceProviderKeyOverridePublic
@@ -31298,6 +31626,8 @@ export interface operations {
                 search?: string | null;
                 /** @description For a signed-in caller, list only what a request billed to this workspace may call, with its own disabled keys and model lists applied. A workspace the caller cannot see answers 404. Ignored for an API key, which already names its workspace. */
                 workspace_id?: string | null;
+                /** @description With `workspace_id`, `hidden` lists instead only the models the workspace's provider and model maker filters hide: those no provider it allows serves. Their prices are every provider's. */
+                provider_filters?: "apply" | "hidden";
                 /** @description Number of matching models to skip. */
                 skip?: number;
                 /** @description Maximum number of models to return. */
@@ -31362,6 +31692,8 @@ export interface operations {
             query?: {
                 /** @description For a signed-in caller, only the offerings a request billed to this workspace may call. */
                 workspace_id?: string | null;
+                /** @description Include blocked offerings to explain organization policy. They cannot serve requests. */
+                include_filtered?: boolean;
                 /** @description Fill each offering's `speed_7d`, for a caller that reads usage. */
                 include_speed?: boolean;
             };
@@ -31380,6 +31712,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogModelDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "catalog-preview_provider_filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderFilterPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderFilterPreview"];
                 };
             };
             /** @description Validation Error */
@@ -37929,6 +38294,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationMembershipContextPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organization-provider-filters-get_organization_provider_filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationProviderFiltersPublic"];
+                };
+            };
+        };
+    };
+    "organization-provider-filters-set_organization_provider_filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationProviderFiltersRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationProviderFiltersPublic"];
                 };
             };
             /** @description Validation Error */
@@ -46663,6 +47081,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationRefusal"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "workspace-hosted-providers-get_workspace_provider_filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceProviderFiltersPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "workspace-hosted-providers-set_workspace_provider_filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceProviderFiltersRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceProviderFiltersPublic"];
                 };
             };
             /** @description Validation Error */

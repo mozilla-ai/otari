@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tenancy import Organization, OrganizationCreate, OrganizationUpdate
 from gateway.repositories.base_repository import BaseRepository
@@ -60,6 +61,15 @@ class OrganizationRepository(BaseRepository[Organization, OrganizationCreate, Or
         """FOR NO KEY UPDATE, unlike FOR UPDATE, does not block a concurrent insert of a row that
         references this organization.
         """
+        if dialect_name(self.db) == "sqlite":
+            # SQLite ignores FOR UPDATE. Acquire the writer lock before reading either list.
+            await self.db.execute(
+                update(Organization)
+                .where(col(Organization.id) == organization_id)
+                .values(id=col(Organization.id), updated_at=col(Organization.updated_at))
+                .execution_options(synchronize_session=False)
+            )
+            return
         await self.db.execute(
             select(col(Organization.id)).where(col(Organization.id) == organization_id).with_for_update(key_share=True)
         )

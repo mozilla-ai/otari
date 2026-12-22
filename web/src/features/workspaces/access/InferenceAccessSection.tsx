@@ -3,6 +3,7 @@ import { useState } from "react"
 import type {
   OrgProviderKey,
   WorkspaceHostedProvider,
+  WorkspaceProviderFiltersPublic,
   WorkspaceProviderKeyOverride,
 } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -50,9 +51,11 @@ import {
   useSetWorkspaceProviderKeyOverride,
   useSetWorkspaceProviderPolicy,
   useWorkspaceHostedProviders,
+  useWorkspaceProviderFilters,
   useWorkspaceProviderKeys,
   useWorkspaceProviderPolicy,
 } from "@/shared/api/workspaces"
+import { providerDisplayName } from "@/shared/helpers/providers"
 
 /** One source in the list, with the row it renders from. */
 type Entry = AccessEntry &
@@ -60,6 +63,14 @@ type Entry = AccessEntry &
     | { kind: "key"; row: WorkspaceProviderKeyOverride }
     | { kind: "hosted"; row: WorkspaceHostedProvider }
   )
+
+/** Which level's provider lists keep a source from the workspace. */
+type BlockLevel = WorkspaceProviderFiltersPublic["blocked_keys"][string]
+
+const BLOCK_NOTE: Record<BlockLevel, string> = {
+  organization: "Blocked by your organization",
+  workspace: "Blocked in this workspace",
+}
 
 /** What a provider's folded row says about the sources inside it. */
 function groupSummary(entries: readonly Entry[]): string {
@@ -120,6 +131,7 @@ export function InferenceAccessSection({
   const setHosted = useSetWorkspaceHostedProvider()
   const resetHosted = useResetWorkspaceHostedProvider()
   const policy = useWorkspaceProviderPolicy(workspaceId)
+  const filters = useWorkspaceProviderFilters(workspaceId)
   const setPolicy = useSetWorkspaceProviderPolicy()
   const requiresZeroRetention =
     policy.data?.require_zero_data_retention ?? false
@@ -172,17 +184,12 @@ export function InferenceAccessSection({
     }
   }
 
-  // No dialog without the policy, in another workspace than it was opened in,
-  // or on a source the policy now blocks: each would save where the page says
-  // nothing may be changed.
   const isOpenHere = open?.workspaceId === workspaceId && policy.data
   const isUsable = (row: { zero_data_retention: boolean }) =>
     !requiresZeroRetention || row.zero_data_retention
   const openKey =
     open?.kind === "key" && isOpenHere
-      ? keyRows.find(
-          (row) => row.org_provider_key_id === open.id && isUsable(row),
-        )
+      ? keyRows.find((row) => row.org_provider_key_id === open.id)
       : undefined
   const openKeyRecord = openKey
     ? byId.get(openKey.org_provider_key_id)
@@ -193,20 +200,23 @@ export function InferenceAccessSection({
     refusesProvider(allowedLocations, row.data_locations ?? [])
   const openHosted =
     open?.kind === "hosted" && isOpenHere
-      ? hostedRows.find(
-          (row) =>
-            row.provider === open.provider &&
-            isUsable(row) &&
-            !isLocationRefused(row),
-        )
+      ? hostedRows.find((row) => row.provider === open.provider)
       : undefined
 
   // Held for the policy too: until it answers, no row knows it is blocked, and
   // a key's model dialog would offer what the workspace refuses.
+  const unreadFilters = !filters.data
   const isLoading =
+    (unreadFilters && filters.isPending) ||
     (overrides.isPending && !overrides.data) ||
     (hosted.isPending && !hosted.data) ||
     (policy.isPending && !policy.data)
+
+  // The gateway says which sources the lists keep out, so a caller who cannot
+  // read the organization's keys still sees them marked.
+  const keyBlock = (keyId: string) => filters.data?.blocked_keys[keyId]
+  const hostedBlock = (provider: string) =>
+    filters.data?.blocked_hosted_providers[provider]
 
   // One row per provider: a provider with several sources (two keys, or a key
   // and a hosted provider) folds them under a row that opens in place.
@@ -219,10 +229,15 @@ export function InferenceAccessSection({
         id: row.org_provider_key_id,
         // A key whose name this caller cannot read stands alone.
         provider: orgKey ? keyPrefix(orgKey) : row.org_provider_key_id,
+        label: orgKey
+          ? providerDisplayName(keyPrefix(orgKey))
+          : row.org_provider_key_id,
         name: keyLabel(orgKey, row.org_provider_key_id),
         isCustomized: keyIsCustomized(row),
         isOff:
-          row.disabled || (requiresZeroRetention && !row.zero_data_retention),
+          row.disabled ||
+          (requiresZeroRetention && !row.zero_data_retention) ||
+          keyBlock(row.org_provider_key_id) !== undefined,
       }
     }),
     ...hostedRows.map(
@@ -231,12 +246,14 @@ export function InferenceAccessSection({
         row,
         id: `hosted:${row.provider}`,
         provider: row.provider,
+        label: providerDisplayName(row.provider),
         name: row.provider,
         isCustomized: row.customized,
         isOff:
           !row.enabled ||
           (requiresZeroRetention && !row.zero_data_retention) ||
-          isLocationRefused(row),
+          isLocationRefused(row) ||
+          hostedBlock(row.provider) !== undefined,
       }),
     ),
   ]
@@ -254,6 +271,7 @@ export function InferenceAccessSection({
         row={entry.row}
         orgKey={byId.get(entry.row.org_provider_key_id)}
         hasSiblings={(keysPerProvider.get(entry.provider) ?? 0) > 1}
+        blockedBy={keyBlock(entry.row.org_provider_key_id)}
         isNested={isNested}
         hasChevronGutter={hasGroups}
         requiresZeroRetention={requiresZeroRetention}
@@ -281,6 +299,7 @@ export function InferenceAccessSection({
         key={entry.id}
         row={entry.row}
         allowedLocations={allowedLocations}
+        blockedBy={hostedBlock(entry.row.provider)}
         isNested={isNested}
         hasChevronGutter={hasGroups}
         requiresZeroRetention={requiresZeroRetention}
@@ -321,12 +340,16 @@ export function InferenceAccessSection({
           setPolicy.error
         }
       />
-      {/* Above the list it governs: one switch that holds every row below to
+      {/* Above the list it governs: the policy that holds every row below to
           the organization's or the deployment's declaration. */}
-      <SettingsGroup isBounded>
+      <SettingsGroup
+        isBounded
+        title="Provider policy"
+        description="Data handling rules for this workspace."
+      >
         <SettingRow
           label="Require zero data retention"
-          help="Only providers declared to keep no prompt or completion data serve this workspace. Providers configured in config.yml and endpoints this workspace registered cannot be declared, so they are blocked too."
+          help="Only providers declared to keep no prompt or completion data serve this workspace. Providers your operator configures and endpoints this workspace registered can't be declared, so they are refused too."
           control={
             <Toggle
               label="Require zero data retention"
@@ -391,8 +414,13 @@ export function InferenceAccessSection({
           }
         />
       ) : null}
+      <h2 className="mt-5 text-title">Providers and keys</h2>
       {isLoading ? (
         <span className="text-caption">Loading…</span>
+      ) : unreadFilters ? (
+        <span className="text-caption">
+          Providers are unavailable until provider access can be read.
+        </span>
       ) : !policy.data ? (
         // A failed read is not "not required": no row can say whether it is
         // blocked, so none is offered until the policy can be read.
@@ -409,7 +437,7 @@ export function InferenceAccessSection({
         <>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span className="text-caption text-subtle">
-              {summarizeGroups(groups)}
+              {summarizeGroups(shown, groups.length)}
             </span>
             {isSearchable ? (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -444,7 +472,7 @@ export function InferenceAccessSection({
                 ) : (
                   <DisclosureRow
                     key={group.provider}
-                    label={group.provider}
+                    label={group.label}
                     chevronPlacement="start"
                     trailing={
                       <span className="text-caption text-subtle">
@@ -481,6 +509,11 @@ export function InferenceAccessSection({
           between writes, which must not remount the dialog mid-save. */}
       {openKey ? (
         <KeyModelsDialog
+          isPolicyBlocked={
+            unreadFilters ||
+            !isUsable(openKey) ||
+            keyBlock(openKey.org_provider_key_id) !== undefined
+          }
           key={`${workspaceId}:${openKey.org_provider_key_id}`}
           workspaceId={workspaceId}
           keyId={openKey.org_provider_key_id}
@@ -499,6 +532,12 @@ export function InferenceAccessSection({
       ) : null}
       {openHosted ? (
         <HostedModelsDialog
+          isPolicyBlocked={
+            unreadFilters ||
+            !isUsable(openHosted) ||
+            isLocationRefused(openHosted) ||
+            hostedBlock(openHosted.provider) !== undefined
+          }
           key={`${workspaceId}:${openHosted.provider}`}
           workspaceId={workspaceId}
           row={openHosted}
@@ -534,6 +573,7 @@ function KeyRow({
   row,
   orgKey,
   hasSiblings,
+  blockedBy,
   isNested,
   hasChevronGutter,
   requiresZeroRetention,
@@ -546,6 +586,8 @@ function KeyRow({
   row: WorkspaceProviderKeyOverride
   orgKey: OrgProviderKey | undefined
   hasSiblings: boolean
+  /** Whose provider lists keep this key out, if any. */
+  blockedBy: BlockLevel | undefined
   isNested: boolean
   hasChevronGutter: boolean
   requiresZeroRetention: boolean
@@ -566,8 +608,17 @@ function KeyRow({
       : hasSiblings && row.is_effective_default && !row.disabled
         ? "In use"
         : ""
-  const isBlocked = requiresZeroRetention && !row.zero_data_retention
-  const note = [state, retentionNote(row.zero_data_retention, isBlocked)]
+  const isBlocked =
+    (requiresZeroRetention && !row.zero_data_retention) ||
+    blockedBy !== undefined
+  const note = [
+    state,
+    blockedBy && BLOCK_NOTE[blockedBy],
+    retentionNote(
+      row.zero_data_retention,
+      requiresZeroRetention && !row.zero_data_retention,
+    ),
+  ]
     .filter(Boolean)
     .join(" · ")
   return (
@@ -578,11 +629,14 @@ function KeyRow({
       isNested={isNested}
       hasChevronGutter={hasChevronGutter}
       payer="own-key"
-      isEnabled={!row.disabled}
+      // Shown off while the lists block it, with the stored switch kept.
+      isEnabled={!row.disabled && blockedBy === undefined}
       onToggle={onToggle}
       // A disabled key holds no allow-list: the gateway refuses the write and
       // deleted the rows it had.
-      scopeLabel={row.disabled ? "" : modelsScopeLabel(row.allowed_models)}
+      scopeLabel={
+        row.disabled || isBlocked ? "" : modelsScopeLabel(row.allowed_models)
+      }
       onOpenScope={onOpenScope}
       isCustomized={isCustomized}
       onReset={onReset}
@@ -594,7 +648,7 @@ function KeyRow({
       // Which credential pays rather than what the workspace may call, so it is
       // kept off the row's face, and offered only where there is a choice.
       actions={
-        hasSiblings && !row.disabled
+        hasSiblings && !row.disabled && blockedBy === undefined
           ? [
               {
                 id: "pin",
@@ -624,6 +678,7 @@ function locationRefusalNote(
 
 function HostedRow({
   row,
+  blockedBy,
   isNested,
   hasChevronGutter,
   allowedLocations,
@@ -634,6 +689,8 @@ function HostedRow({
   onReset,
 }: {
   row: WorkspaceHostedProvider
+  /** Whose provider lists keep this provider out, if any. */
+  blockedBy: BlockLevel | undefined
   isNested: boolean
   hasChevronGutter: boolean
   /** The data locations the workspace accepts; null for any. */
@@ -649,24 +706,30 @@ function HostedRow({
     row.data_locations ?? [],
   )
   const isBlocked =
-    (requiresZeroRetention && !row.zero_data_retention) || locationNote !== ""
+    (requiresZeroRetention && !row.zero_data_retention) ||
+    locationNote !== "" ||
+    blockedBy !== undefined
   return (
     <AccessRow
-      name={row.provider}
-      displayName={isNested ? "Hosted" : row.provider}
+      name={providerDisplayName(row.provider)}
+      displayName={isNested ? "Hosted" : providerDisplayName(row.provider)}
       isNested={isNested}
       hasChevronGutter={hasChevronGutter}
       payer="deployment"
-      isEnabled={row.enabled}
+      isEnabled={row.enabled && blockedBy === undefined}
       onToggle={onToggle}
-      scopeLabel={row.enabled ? modelsScopeLabel(row.models) : ""}
+      // A refused provider serves no model, so it says nothing about which.
+      scopeLabel={row.enabled && !isBlocked ? modelsScopeLabel(row.models) : ""}
       onOpenScope={onOpenScope}
       isCustomized={row.customized}
       onReset={onReset}
       // The organization's own key wins over the deployment's wherever both
       // could serve, so this row decides nothing until that key goes.
       note={[
-        row.served_by_own_key ? "Not used, your key serves this provider" : "",
+        row.served_by_own_key && blockedBy === undefined
+          ? "Not used, your key serves this provider"
+          : "",
+        blockedBy && BLOCK_NOTE[blockedBy],
         retentionNote(
           row.zero_data_retention,
           requiresZeroRetention && !row.zero_data_retention,

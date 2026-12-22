@@ -165,7 +165,13 @@ def test_the_quote_is_the_stored_router_at_the_most_a_call_can_cost() -> None:
     quote = recommender.quote()
 
     # 65,536 input tokens at $20 per million, and nothing for output.
-    assert quote == Quote(provider="otari", model="subagent-router", charge=Decimal("1.310720"), served_by="openrouter")
+    assert quote == Quote(
+        provider="otari",
+        model="subagent-router",
+        charge=Decimal("1.310720"),
+        served_by="openrouter",
+        served_model="stored-decider",
+    )
     assert recommender.quoted is not None
     assert recommender.quoted.model == "stored-decider"
 

@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import uuid
+
 from any_llm.types.completion import CompletionUsage
 
 from gateway.core.config import GatewayConfig
 from gateway.log_config import logger
 from gateway.services.inference import chat_user_fields
 from gateway.services.provider_kwargs import require_declared_credential, resolve_provider_selector
-from gateway.services.providers import CountryGate, CountryNotServedError, acompletion, ensure_provider_country
+from gateway.services.providers import (
+    CountryGate,
+    CountryNotServedError,
+    acompletion,
+    ensure_provider_country,
+    filter_names_of,
+    hosted_implementation,
+    provider_filter_refusal,
+)
 
 _DESCRIBE_PROMPT = (
     "You are assisting a text-only language model that cannot see images. "
@@ -23,6 +33,7 @@ async def describe_image(
     *,
     upstream_user: str | None,
     country_gate: CountryGate | None = None,
+    workspace_id: uuid.UUID | None = None,
 ) -> tuple[str | None, CompletionUsage | None]:
     """description is None for no model or a failed side-call, so the caller falls back to OCR or
     drop instead of failing the request.
@@ -36,6 +47,15 @@ async def describe_image(
         ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         logger.info("vision describe via %s skipped: provider_supported_countries closes it to %s", model, exc.closed)
+        return None, None
+    refusal = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(resolved.instance),
+        implementation=hosted_implementation(resolved.instance) or resolved.provider.value,
+        model=resolved.model,
+    )
+    if refusal is not None:
+        logger.info("vision describe via %s skipped: the %s's provider filters refuse it", model, refusal.level)
         return None, None
     provider, model_name = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs

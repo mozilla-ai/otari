@@ -5,11 +5,17 @@ import uuid
 import pytest
 
 from gateway.core.config import GatewayConfig
-from gateway.services.model_access import organization_key_refusal
+from gateway.repositories.providers import StoredProviderFilter
+from gateway.services.model_access import ModelRefusal, organization_key_refusal
 from gateway.services.providers import WorkspaceHostedAccessDeniedError, narrow_hosted_models
 from gateway.services.providers import _hosted_name_index as hosted_name_index
 from gateway.services.providers import _workspace_hosted_access as access
-from gateway.services.providers._workspace_hosted_access import WorkspaceHostedRule, ensure_workspace_may_use_hosted
+from gateway.services.providers._workspace_hosted_access import (
+    WorkspaceHostedRule,
+    ensure_workspace_may_use_hosted,
+    org_provider_filter,
+    workspace_provider_filters,
+)
 
 WORKSPACE = uuid.uuid4()
 OTHER = uuid.uuid4()
@@ -47,6 +53,22 @@ def test_a_narrowed_provider_serves_only_its_models() -> None:
     ensure_workspace_may_use_hosted(WORKSPACE, "openai", None)
     with pytest.raises(WorkspaceHostedAccessDeniedError):
         ensure_workspace_may_use_hosted(WORKSPACE, "openai", "gpt-4o-mini")
+
+
+def test_a_block_refuses_new_calls_and_not_work_already_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"mistral"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {OTHER: organization})
+
+    ensure_workspace_may_use_hosted(OTHER, "mistral", None)
+    with pytest.raises(access.WorkspaceProviderFilteredError):
+        ensure_workspace_may_use_hosted(OTHER, "mistral", "mistral-large")
 
 
 def test_the_catalog_is_narrowed_the_way_dispatch_is() -> None:
@@ -89,3 +111,66 @@ def test_requiring_zero_data_retention_refuses_a_configured_instance_and_an_unde
     with pytest.raises(WorkspaceHostedAccessDeniedError):
         ensure_workspace_may_use_hosted(WORKSPACE, "openai", "gpt-4o")
     assert narrow_hosted_models({"gemini": None, "openai": None}, WORKSPACE) == {"gemini": None}
+
+
+def test_an_unknown_maker_matches_the_catalog_other_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset(),
+        allowed_vendors=None,
+        blocked_vendors=frozenset({"other"}),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+    refusal = access.provider_filter_refusal(WORKSPACE, names=("alpha",), implementation="alpha", model="newlab/chat")
+    assert refusal == access.ProviderFilterRefusal("vendor", "blocked", "Other")
+
+
+def test_a_workspace_resolves_its_organizations_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"alpha"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+
+    assert org_provider_filter(organization) == stored
+    assert workspace_provider_filters(WORKSPACE) == (("organization", stored),)
+    assert workspace_provider_filters(OTHER) == ()
+    assert org_provider_filter(None) is None
+
+
+def test_a_failed_preview_restores_the_organization_rule_and_keeps_alias_targets_private(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"private-route"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
+    config = GatewayConfig(master_key="test")
+
+    def refusal() -> ModelRefusal | None:
+        return organization_key_refusal(
+            config, WORKSPACE, "private-route", "openai", "gpt-4o", selector="chat", through_alias=True
+        )
+
+    with pytest.raises(RuntimeError, match="catalog unavailable"), access.provider_filters_suspended():
+        assert refusal() is None
+        assert org_provider_filter(organization) is None
+        raise RuntimeError("catalog unavailable")
+
+    denied = refusal()
+    assert denied is not None
+    assert denied.status_code == 403
+    assert "chat" in denied.detail
+    assert "private-route" not in denied.detail
+    assert org_provider_filter(organization) == stored

@@ -35,6 +35,8 @@ INVALID_MODEL = "invalid_model"
 MODEL_NOT_ALLOWED = "model_not_allowed"
 MODEL_NOT_SERVING = "model_not_serving"
 MODEL_NOT_FOUND = "model_not_found"
+# The organization's provider or model maker filters exclude every provider that could serve the model.
+PROVIDER_FILTERED = "provider_filtered"
 COUNTRY_NOT_SUPPORTED = "country_not_supported"
 # ``ip_consent_providers`` lists the model's provider, and the person making the request has not agreed to IP storage.
 IP_CONSENT_REQUIRED = "ip_consent_required"

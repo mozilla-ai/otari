@@ -10,7 +10,7 @@ Most dashboard tools are scoped to the active workspace, including Sessions, Mod
 
 ### Provider access
 
-Provider keys are managed at the organization level. By default, a workspace can use any of them. You can pin a workspace to a specific provider key, or disable keys it shouldn't use.
+Provider keys are managed at the organization level. By default, a workspace can use any of them. You can pin a workspace to a specific provider key, disable keys it shouldn't use, or [limit which providers and model makers it can use](configure-guardrails.md#limit-one-workspace-further).
 
 ### API keys
 

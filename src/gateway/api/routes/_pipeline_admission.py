@@ -86,6 +86,7 @@ from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     INSUFFICIENT_FUNDS,
     PRICING_REQUIRED,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     USER_BLOCKED,
     USER_MISMATCH,
@@ -171,6 +172,7 @@ from gateway.services.model_access import (
     model_not_allowed_detail,
     organization_key_refusal,
     owned_endpoint_refusal,
+    provider_filtered_detail,
     resolve_request_allowlist,
     unresolved_model_refusal,
 )
@@ -202,11 +204,13 @@ from gateway.services.providers import (
     HostedRegionIndex,
     TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
+    WorkspaceProviderFilteredError,
     dispatch_on_hosted_credential,
     ensure_hosted_country,
     ensure_provider_country,
     hosted_credential_for,
     hosted_models_for,
+    load_request_provider_filter,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
@@ -821,7 +825,7 @@ def _hosted_candidate(
                 ctx.plan.automatic.refuse(attempt)
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
             raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=model_not_allowed_detail(selector))
+                _hosted_denial(exc, selector, through_alias=attempt.display_model is not None)
             ) from exc
         except CountryNotServedError as exc:
             selector = attempt.display_model or f"{attempt.instance}:{attempt.model}"
@@ -922,6 +926,13 @@ def _hosted_candidate(
     return _credential
 
 
+def _hosted_denial(exc: HostedAccessDeniedError, selector: str, *, through_alias: bool) -> HTTPException:
+    if isinstance(exc, WorkspaceProviderFilteredError):
+        detail = provider_filtered_detail(selector, exc.refusal, through_alias=through_alias)
+        return HTTPException(status.HTTP_403_FORBIDDEN, detail=detail, headers=error_headers(PROVIDER_FILTERED))
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=model_not_allowed_detail(selector))
+
+
 async def _serve_from_hosted_credential(
     ctx: RequestContext,
     resolved: ResolvedProvider,
@@ -968,7 +979,10 @@ async def _serve_from_hosted_credential(
         )
         # An alias is named as the caller wrote it, since keeping its target out of what a caller
         # sees is the point of one.
-        denied_detail = model_not_allowed_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
+        denial = _hosted_denial(
+            exc, resolved.alias or f"{resolved.instance}:{resolved.model}", through_alias=resolved.alias is not None
+        )
+        denied_detail = str(denial.detail)
         await release_reservation(ctx)
         await log_gateway_rejection(
             db=ctx.db,
@@ -985,7 +999,9 @@ async def _serve_from_hosted_credential(
             request_id=ctx.request_id,
             tags=ctx.tags,
         )
-        raise adapter.error(403, denied_detail, ErrorKind.PERMISSION) from exc
+        raise adapter.error(
+            403, denied_detail, ErrorKind.PERMISSION, headers=dict(denial.headers) if denial.headers else None
+        ) from exc
     except Exception as exc:
         # A timeout or database error in the hosted credential lookup is uncaught above and would
         # leave the reservation on users.reserved until reset.
@@ -1591,17 +1607,43 @@ async def _compile_request_plan(
     candidate reasons go to the activity log.
     """
     api_key_id = api_key.id if api_key is not None else None
+
+    async def refused(exc: NoEligibleCandidatesError) -> Exception:
+        logger.warning("%s", exc.operator_detail)
+        await log_gateway_rejection(
+            db=db,
+            log_writer=log_writer,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            model=model,
+            requested_model=model,
+            provider=None,
+            endpoint=endpoint,
+            detail=exc.operator_detail,
+            status_code=exc.status_code,
+            started_at=started_at,
+            request_id=request_id,
+            tags=tags,
+            safety_identifier=safety_identifier,
+            error_code=exc.error_code,
+        )
+        headers = error_headers(exc.error_code) if exc.error_code is not None else None
+        return adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers)
+
     spec = resolve_effective_policy(config, model, user_id, workspace_id=workspace_id)
     if spec is None:
-        return compile_catalog_plan(
-            config,
-            model,
-            user_id=user_id,
-            allowlist=allowlist,
-            workspace_id=workspace_id,
-            candidate_limit=32 if config.automatic_routing.enabled else 5,
-            country_gate=country_gate,
-        )
+        try:
+            return compile_catalog_plan(
+                config,
+                model,
+                user_id=user_id,
+                allowlist=allowlist,
+                workspace_id=workspace_id,
+                candidate_limit=32 if config.automatic_routing.enabled else 5,
+                country_gate=country_gate,
+            )
+        except NoEligibleCandidatesError as exc:
+            raise await refused(exc) from exc
 
     budget = BudgetState()
     if needs_budget_state(spec) and user_id is not None:
@@ -1642,26 +1684,7 @@ async def _compile_request_plan(
             country_gate=country_gate,
         )
     except NoEligibleCandidatesError as exc:
-        logger.warning("%s", exc.operator_detail)
-        await log_gateway_rejection(
-            db=db,
-            log_writer=log_writer,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            model=model,
-            requested_model=model,
-            provider=None,
-            endpoint=endpoint,
-            detail=exc.operator_detail,
-            status_code=exc.status_code,
-            started_at=started_at,
-            request_id=request_id,
-            tags=tags,
-            safety_identifier=safety_identifier,
-            error_code=exc.error_code,
-        )
-        headers = error_headers(exc.error_code) if exc.error_code is not None else None
-        raise adapter.error(exc.status_code, exc.caller_detail, ErrorKind.PERMISSION, headers=headers) from exc
+        raise await refused(exc) from exc
 
 
 async def _resolve_keyed_user_id(
@@ -1936,6 +1959,7 @@ async def resolve_request_context(
     organization_id = await _facade_attr(
         "organization_for_workspace_id", organization_for_workspace_id, _orig_organization_for_workspace_id
     )(db, workspace_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     country_gate = await country_gate_for(
         config,
         raw_request,
@@ -2066,11 +2090,17 @@ async def resolve_request_context(
             headers=error_headers(key_refusal.code),
         )
 
-    # The org key may narrow which models it serves; the caller's own endpoint never reaches one and
-    # is held only to zero data retention.
+    # Owned endpoints skip organization-key narrowing but still follow organization and retention rules.
     if gate_instance is not None and gate_impl is not None:
         refusal = (
-            owned_endpoint_refusal(workspace_id, selector=model)
+            owned_endpoint_refusal(
+                workspace_id,
+                selector=model,
+                instance=resolved_provider.instance,
+                implementation=resolved_provider.provider.value,
+                model=resolved_provider.model,
+                through_alias=resolved_provider.alias is not None,
+            )
             if resolved_provider is not None and resolved_provider.owned_endpoint is not None
             else organization_key_refusal(
                 config,

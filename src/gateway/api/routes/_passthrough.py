@@ -58,6 +58,7 @@ from gateway.core.error_codes import (
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     USER_MISMATCH,
     RefusalException,
@@ -127,6 +128,7 @@ from gateway.services.model_access import (
     is_model_allowed,
     model_not_allowed_detail,
     organization_key_refusal,
+    provider_filtered_detail,
     resolve_request_allowlist,
     unresolvable_selector_detail,
 )
@@ -156,12 +158,18 @@ from gateway.services.providers import (
     CountryNotServedError,
     UnknownHostedUpstreamError,
     ensure_provider_country,
+    filter_names_of,
     hosted_implementation,
+    load_request_provider_filter,
+    provider_filter_refusal,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL, stored_error_message
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 ResultT = TypeVar("ResultT")
 
@@ -413,6 +421,7 @@ async def run_passthrough(
     # Derived from the resolved workspace, not organization_for_key_id: a master-key workspace
     # lookup is never memoized, so it would cost twice.
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
     # A service key's limit is its owner's, shared by every end user it names, so the bucket is
@@ -1496,6 +1505,7 @@ class DecisionQuote:
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    served_model: str | None = None
     provider_type: str | None = None
     """The type ``provider`` is an instance of, where its name need not say it."""
 
@@ -1726,12 +1736,37 @@ async def run_decision(
         not_allowed_detail = model_not_allowed_detail(quoted)
         await log_rejection(not_allowed_detail, row_model=model, row_provider=provider_name, status_code=403)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
+    await load_request_provider_filter(db, organization_id, workspace_id)
+    upstream = quote.served_by or provider_name
+    filtered = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(upstream, quote.provider_type),
+        implementation=quote.provider_type or upstream,
+        # A label says nothing about who made the model behind it.
+        model=quote.served_model if quote.served_by is not None else model,
+    )
+    if filtered is not None:
+        # Nothing behind a label is named, its maker included.
+        named = filtered if quote.served_by is None else None
+        filtered_detail = provider_filtered_detail(quoted, named, through_alias=False, levels=(filtered.level,))
+        await log_rejection(
+            filtered_detail,
+            row_model=model,
+            row_provider=provider_name,
+            status_code=403,
+            error_code=PROVIDER_FILTERED,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=filtered_detail,
+            headers=error_headers(PROVIDER_FILTERED),
+        )
     try:
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
         ensure_provider_country(
             config,
             gate,
-            quote.served_by or provider_name,
+            upstream,
             quote.provider_type,
             type_decides=quote.provider_type is not None,
         )
