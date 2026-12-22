@@ -1334,6 +1334,32 @@ describe("ModelCatalogPage", () => {
       ).toBeInTheDocument()
     })
 
+    it("says the filters hide every model rather than that none exist", async () => {
+      mockApi({
+        context,
+        filters: { allowed_providers: ["gone"] },
+        list: () => ({
+          ...CATALOG,
+          count: 0,
+          models: [],
+          facets: undefined,
+          hidden_by_provider_filters: 2,
+        }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(
+          "Provider access hides every model here. Choose Show hidden to see them.",
+        ),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/No models yet/)).not.toBeInTheDocument()
+    })
+
     it("says nothing where the organization sets no filter", async () => {
       renderFiltered({}, 0)
 
