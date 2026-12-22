@@ -128,7 +128,9 @@ export function modeSwitchWarning(
     .join(" and ")
   const lifted = isAllowing
     ? "That limit stops applying"
-    : "Those blocks stop applying"
+    : providers + makers === 1
+      ? "That block stops applying"
+      : "Those blocks stop applying"
   const sentences = [
     `Switching clears the ${cleared} you saved.`,
     `${lifted} right away, and nothing is restricted here until you add to the new lists.`,

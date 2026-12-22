@@ -346,9 +346,12 @@ describe("ProviderAccessControl: the section", () => {
     ).toBeEnabled()
   })
 
-  it.each([{ kind: "organization", name: "Acme" } as const, PLATFORM])(
-    "asks before a $kind switch clears its lists, and cancelling keeps them",
-    async (scope) => {
+  it.each([
+    { scope: { kind: "organization", name: "Acme" } as const, ending: "" },
+    { scope: PLATFORM, ending: " Your organization's rules still apply." },
+  ])(
+    "asks before a $scope.kind switch clears its lists, and cancelling keeps them",
+    async ({ scope, ending }) => {
       const api = mockApi({
         lists: {
           blocked_providers: ["bedrock", "deepinfra"],
@@ -362,7 +365,7 @@ describe("ProviderAccessControl: the section", () => {
       await switchMode(user, "Only allow…")
       const dialog = await screen.findByRole("alertdialog")
       expect(dialog).toHaveTextContent(
-        "Switching clears the 2 blocked providers and 1 blocked model maker you saved. Those blocks stop applying right away",
+        `Switching clears the 2 blocked providers and 1 blocked model maker you saved. Those blocks stop applying right away, and nothing is restricted here until you add to the new lists.${ending}Cancel`,
       )
       await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
 
@@ -378,6 +381,28 @@ describe("ProviderAccessControl: the section", () => {
       ).toBeInTheDocument()
     },
   )
+
+  it.each([
+    {
+      lists: { allowed_providers: ["mistral"] },
+      to: "Allow all except…",
+      says: "Switching clears the 1 allowed provider you saved. That limit stops applying right away",
+    },
+    {
+      lists: { blocked_vendors: ["Meta"] },
+      to: "Only allow…",
+      says: "Switching clears the 1 blocked model maker you saved. That block stops applying right away",
+    },
+  ])("says what switching to $to lifts", async ({ lists, to, says }) => {
+    mockApi({ lists })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("list")
+    await switchMode(user, to)
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(says)
+  })
 
   it("goes back to the old mode and lists when the switch is refused", async () => {
     mockApi({
