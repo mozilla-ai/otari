@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -80,6 +82,24 @@ async def test_a_file_whose_worker_died_waits_from_the_end_of_its_lease(tmp_path
     backlog = await _read(tmp_path, _job("running", run_after=_ago(hours=3), heartbeat_at=_ago(minutes=7)))
 
     assert (backlog.files_waiting, backlog.files_running, backlog.files_oldest_seconds) == (1, 0, 120)
+
+
+@pytest.mark.asyncio
+async def test_the_file_counts_come_from_one_statement(tmp_path: Path) -> None:
+    """Under READ COMMITTED each statement has its own snapshot, so a file claimed between two would count twice."""
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if "FROM vector_store_jobs" in statement:
+            statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        await _read(tmp_path, _job("queued", run_after=_ago(seconds=1)))
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+
+    assert len(statements) == 1
 
 
 @pytest.mark.asyncio

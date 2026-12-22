@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, delete, false, func, literal_column, or_, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, delete, false, func, literal_column, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -136,22 +136,32 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         """
         stale = now - lease
 
-        def counted(status: VectorStoreJobStatus, *where: ColumnElement[bool]) -> Select[int, datetime | None]:
+        def counted(status: VectorStoreJobStatus, *where: ColumnElement[bool]) -> Subquery:
             # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
-            return select(func.count(), func.min(_READY_SINCE[status])).where(
-                VectorStoreJob.status == literal_column(f"'{status.value}'"),
-                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
-                *where,
+            return (
+                select(func.count().label("jobs"), func.min(_READY_SINCE[status]).label("since"))
+                .where(
+                    VectorStoreJob.status == literal_column(f"'{status.value}'"),
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    *where,
+                )
+                .subquery()
             )
 
         heartbeat = VectorStoreJob.heartbeat_at
-        queued, run_after = (
-            await self.db.execute(counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now))
-        ).one()
-        abandoned, last_beat = (await self.db.execute(counted(VectorStoreJobStatus.RUNNING, heartbeat < stale))).one()
-        running, _ = (await self.db.execute(counted(VectorStoreJobStatus.RUNNING, heartbeat >= stale))).one()
+        queued = counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now)
+        abandoned = counted(VectorStoreJobStatus.RUNNING, heartbeat < stale)
+        running = counted(VectorStoreJobStatus.RUNNING, heartbeat >= stale)
+        # One statement reads one snapshot, so a file claimed meanwhile is not counted twice.
+        result = await self.db.execute(
+            select(queued.c.jobs, queued.c.since, abandoned.c.jobs, abandoned.c.since, running.c.jobs)
+            .select_from(queued)
+            .join(abandoned, true())
+            .join(running, true())
+        )
+        waiting, run_after, dead, last_beat, alive = result.one()
         ready = [run_after, None if last_beat is None else last_beat + lease]
-        return JobBacklog(queued + abandoned, running, min((since for since in ready if since), default=None))
+        return JobBacklog(waiting + dead, alive, min((since for since in ready if since), default=None))
 
     async def _longest_ready(
         self, *, now: datetime, lease_expired_before: datetime, below_cap: int
