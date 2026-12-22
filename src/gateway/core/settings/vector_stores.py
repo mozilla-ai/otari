@@ -81,7 +81,9 @@ class VectorStoreSettings(BaseModel):
         default=2,
         ge=1,
         le=32,
-        description="How many workers one process runs, each ingesting one file at a time.",
+        description=(
+            "How many files one process ingests at once. Removals run apart from these, up to two at once."
+        ),
     )
     vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1,
@@ -99,7 +101,10 @@ class VectorStoreSettings(BaseModel):
         ge=0.1,
         le=300,
         allow_inf_nan=False,
-        description="How long an idle worker waits before looking for a queued file again.",
+        description=(
+            "How long a process with nothing to do waits before looking again for a queued file or a due removal. "
+            "A first removal can wait this long."
+        ),
     )
     vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=300,

@@ -285,6 +285,40 @@ status and send those items, replayed in `input`, to the provider. After a
 rollback to an older version, a client should drop `otari_fs_` items from the
 history it replays.
 
+## Upgrading to ingestion that carries on after an interruption
+
+Stop every instance of the older version before the first new one starts, as
+for any release, and nothing below applies. If you replace instances one by one
+instead, finish quickly. An older instance assumes that a file interrupted in
+the middle of a write starts over, and the new version carries it on, so a file
+that passes from one version to the other in the middle of a write can end in
+one of these states:
+
+- **Passages found twice.** An older instance picks up a file whose last write
+  by a new one is still on its way, and the embedding model now takes whole a
+  chunk it refused as too long before, or the other way round. Up to one
+  write's chunks (`vector_store_ingestion_embedding_batch`, 64 by default) are
+  then published both whole and in parts.
+- **Passages missing from a file marked completed.** An older instance stalls
+  for longer than `vector_store_ingestion_lease_sec` just before it deletes the
+  chunks of an unfinished batch, a new one takes the file over and writes them,
+  and the delete lands after. This too is at most one batch.
+- **Chunks left behind.** An older instance picks up a file a new one left with
+  a write on its way, fails it for good and forgets the chunks it had recorded,
+  then the write lands. No search returns those chunks. Removing the file
+  deletes them, except on a database that cannot delete by filter.
+
+Otari does not record which files this happened to. Among completed files, it
+can only be one of these:
+
+```sql
+SELECT vector_store_id, file_id FROM vector_store_jobs
+WHERE status = 'succeeded' AND attempts > 1 AND updated_at >= '<start of the rollout>';
+```
+
+Remove each from its store and attach it again, which embeds, and bills, the
+whole file once more.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country
