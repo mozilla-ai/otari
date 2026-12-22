@@ -101,16 +101,16 @@ def _to_async_url(database_url: str) -> tuple[str, dict[str, Any]]:
         query = dict(url.query)
         unknown = sorted(set(query) - _DRIVER_QUERY_PARAMS - _MAPPED_QUERY_PARAMS)
         if unknown:
+            # Counted, not named: no text from the URL goes into a message.
             msg = (
-                f"database_url carries PostgreSQL parameters this gateway does not translate for asyncpg: "
-                f"{', '.join(unknown)}. Supported: "
-                f"{', '.join(sorted(_MAPPED_QUERY_PARAMS | {'prepared_statement_cache_size'}))}, "
-                "and any parameter asyncpg.connect accepts."
+                f"database_url carries {len(unknown)} PostgreSQL parameter(s) this gateway does not translate for "
+                f"asyncpg. Supported: {', '.join(sorted(_MAPPED_QUERY_PARAMS | {'prepared_statement_cache_size'}))}, "
+                "and any parameter asyncpg.connect accepts. Percent-encode any special character in its password."
             )
             raise ValueError(msg)
         sslmode = query.pop("sslmode", None)
         if sslmode is not None and sslmode not in _SSLMODES:
-            msg = f"database_url sets sslmode={sslmode}, which is not one of: {', '.join(sorted(_SSLMODES))}."
+            msg = f"database_url sets an sslmode that is not one of: {', '.join(sorted(_SSLMODES))}."
             raise ValueError(msg)
         sslrootcert = query.pop("sslrootcert", None)
         if isinstance(sslrootcert, tuple):
