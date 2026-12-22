@@ -31,6 +31,9 @@ def normalized_address(value: str) -> str | None:
             domain = idna.encode(domain, uts46=True, transitional=False).decode("ascii")
         except (idna.IDNAError, UnicodeError):
             return None
+        # UTS #46 maps Unicode separators to dots and permits a trailing root label.
+        if domain.endswith("."):
+            return None
         return f"{local}@{domain}"
     return candidate
 

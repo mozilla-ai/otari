@@ -244,6 +244,25 @@ async def test_a_taken_address_creates_nothing_and_leaves_the_transaction_usable
     assert found.id == holder.id
 
 
+async def test_email_lookup_prefers_the_requested_spelling(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db)
+    repository = UserRepository(async_db)
+    unicode_email = "user@m\u00fcnchen.de"
+    ascii_email = "user@xn--mnchen-3ya.de"
+    legacy = await _identity(async_db, organization, email="user@M\u00dcNCHEN.de")
+    assert await repository.get_by_email(ascii_email) is legacy
+
+    canonical = await _identity(async_db, organization, email=ascii_email)
+    assert await repository.get_by_email(unicode_email) is legacy
+    assert await repository.get_by_email(ascii_email) is canonical
+
+
+async def test_email_lookup_finds_a_canonical_row_from_unicode(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db)
+    canonical = await _identity(async_db, organization, email="user@xn--mnchen-3ya.de")
+    assert await UserRepository(async_db).get_by_email("user@m\u00fcnchen.de") is canonical
+
+
 async def test_a_locked_identity_is_read_fresh(async_db: AsyncSession) -> None:
     organization = await _organization(async_db)
     identity = await _identity(async_db, organization, full_name="Before", email="nova@example.com")

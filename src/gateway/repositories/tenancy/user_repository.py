@@ -64,17 +64,28 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
                 escaped_local = local
                 for character in (LIKE_ESCAPE, "%", "_"):
                     escaped_local = escaped_local.replace(character, LIKE_ESCAPE + character)
+                # Only legacy non-ASCII spellings can be missing from the initial query.
+                address = col(User.email)
+                non_ascii: ColumnElement[bool]
+                if dialect_name(self.db) == "postgresql":
+                    non_ascii = func.octet_length(address) > func.length(address)
+                else:
+                    non_ascii = address.bool_op("GLOB")("*[^ -~]*")
                 fallback = await self.db.execute(
-                    select(User)
-                    .where(func.lower(col(User.email)).like(f"{escaped_local}@%", escape=LIKE_ESCAPE))
+                    select(col(User.id), address)
+                    .where(func.lower(address).like(f"{escaped_local}@%", escape=LIKE_ESCAPE), non_ascii)
                     .order_by(col(User.created_at), col(User.id))
                 )
-                fallback_rows = list(fallback.scalars().all())
-                fallback_raw = next((r for r in fallback_rows if (r.email or "").strip().lower() == raw), None)
-                if fallback_raw is not None:
-                    return fallback_raw
-                if not rows:
-                    rows = [r for r in fallback_rows if r.email is not None and normalized_address(r.email) == normalized]
+                matched_id = None
+                for user_id, spelling in fallback:
+                    if spelling is None:
+                        continue
+                    if spelling.strip().lower() == raw:
+                        return await self.db.get(User, user_id)
+                    if not rows and matched_id is None and normalized_address(spelling) == normalized:
+                        matched_id = user_id
+                if matched_id is not None:
+                    return await self.db.get(User, matched_id)
         return rows[0] if rows else None
 
     async def create_local_identity(

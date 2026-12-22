@@ -17,3 +17,4 @@ def test_idn_domain_is_punycoded_consistently() -> None:
 def test_invalid_idn_and_empty_label_are_rejected() -> None:
     assert normalized_address("user@bad..m\u00fcnchen.de") is None
     assert normalized_address("user@\u200b.de") is None
+    assert normalized_address("user@m\u00fcnchen.de\u3002") is None
