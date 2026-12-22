@@ -7,7 +7,6 @@ import {
   expectOk,
   gotoRoute,
   login,
-  nav,
   pressRowAction,
 } from "../helpers"
 import { captureScreenshot, test } from "./fixtures"
@@ -288,10 +287,15 @@ test.describe("organization rail", () => {
     // Reached through the rail, so the capture needs no workspace id up front.
     await login(page)
     await gotoRoute(page, "/workspaces")
-    // The switcher's own workspace takes its sections from the rail, not tabs.
-    await nav(page)
-      .getByRole("link", { name: "Model & provider access" })
-      .click()
+    // By address: below `md` the rail's row is inside the closed drawer.
+    // Scoped to the page body, since the rail's own links name workspaces too.
+    const href = await page
+      .getByRole("main")
+      .getByRole("link")
+      .filter({ hasText: /workspace/i })
+      .first()
+      .getAttribute("href")
+    await gotoRoute(page, `${href}?tab=providers`)
     await expect(
       page.getByRole("region", { name: "Model & provider access" }),
     ).toBeVisible()
