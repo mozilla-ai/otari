@@ -385,12 +385,12 @@ describe("ProviderAccessControl: the section", () => {
   it.each([
     {
       lists: { allowed_providers: ["mistral"] },
-      to: "Allow all except…",
+      to: "Allow all except…" as const,
       says: "Switching clears the 1 allowed provider you saved. That limit stops applying right away",
     },
     {
       lists: { blocked_vendors: ["Meta"] },
-      to: "Only allow…",
+      to: "Only allow…" as const,
       says: "Switching clears the 1 blocked model maker you saved. That block stops applying right away",
     },
   ])("says what switching to $to lifts", async ({ lists, to, says }) => {
