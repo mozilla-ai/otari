@@ -3,8 +3,10 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import warnings
 from typing import TYPE_CHECKING
 
@@ -27,8 +29,12 @@ from gateway.services.url_safety import redact_url_secrets
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-# asyncpg raises an unreachable host as a bare OSError and an unknown URL parameter as a TypeError.
-_UNREADABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError, TypeError)
+# asyncpg raises an unreachable host as a bare OSError, an unknown URL parameter as a TypeError and a port out of
+# range as an OverflowError.
+_UNREADABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError, TypeError, OverflowError)
+
+# How long a worker whose ingestion ended may take to exit once it has cleaned up.
+_EXIT_SECONDS = 5.0
 
 _LOG_LEVEL_NAMES: dict[str, int] = {
     "DEBUG": logging.DEBUG,
@@ -76,8 +82,37 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException(str(exc)) from exc
 
 
+def _exit_within(seconds: float) -> None:
+    """An extraction cannot be stopped, and Python waits for its thread before it exits. Its file is back in the
+    queue by now.
+    """
+
+    def leave() -> None:
+        logger.error("A file is still being read after shutdown; exiting without waiting for it")
+        logging.shutdown()
+        os._exit(1)
+
+    timer = threading.Timer(seconds, leave)
+    timer.daemon = True
+    timer.start()
+
+
+class _WorkerServer(uvicorn.Server):
+    ingestion_ended = False
+
+    def end(self) -> None:
+        self.ingestion_ended = True
+        self.should_exit = True
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().serve(sockets)
+        # Here, not after ``run``, which itself waits for the event loop's own threads.
+        if self.ingestion_ended:
+            _exit_within(_EXIT_SECONDS)
+
+
 def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
-    server = uvicorn.Server(
+    server = _WorkerServer(
         uvicorn.Config(
             app,
             host=config.host,
@@ -88,21 +123,14 @@ def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
             timeout_graceful_shutdown=2,
         )
     )
-    ended = False
-
-    def stop() -> None:
-        nonlocal ended
-        ended = True
-        server.should_exit = True
-
-    app.state.on_ingestion_ended = stop
+    app.state.on_ingestion_ended = server.end
     try:
         server.run()
     except KeyboardInterrupt:
         logger.info("\nShutting down Otari...")
         sys.exit(0)
     # A supervisor restarts a process that exits, and not every one acts on a failing health check.
-    if ended or not server.started:
+    if server.ingestion_ended or not server.started:
         sys.exit(1)
 
 

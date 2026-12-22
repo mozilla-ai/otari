@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import asyncpg  # type: ignore[import-untyped]
 from alembic import command
@@ -28,6 +29,7 @@ from sqlalchemy.exc import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from sqlalchemy.util import asbool
 
 from gateway.core.change_audit import install_change_audit
 from gateway.core.config import GatewayConfig
@@ -145,6 +147,20 @@ def to_sync_url(database_url: str) -> str:
     if sync_drivername is None:
         return database_url
     return url.set(drivername=sync_drivername).render_as_string(hide_password=False)
+
+
+def _sqlite_uri_file(database_url: str) -> Path | None:
+    """The file of a ``file:`` URL, which SQLite reads as a URI only with ``uri=true``."""
+    url: URL = make_url(database_url)
+    database = url.database or ""
+    if not url.drivername.startswith("sqlite") or not database.startswith("file:"):
+        return None
+    if not asbool(url.query.get("uri", False)):
+        return Path(database)
+    uri = urlsplit(database)
+    path = unquote(uri.path)
+    in_memory = path == ":memory:" or "memory" in (url.query.get("mode"), *parse_qs(uri.query).get("mode", []))
+    return None if in_memory or not path else Path(path)
 
 
 def sqlite_database_file(database_url: str) -> Path | None:
@@ -519,7 +535,7 @@ async def require_current_schema(config: GatewayConfig) -> None:
         # Not chained: the error's own text can quote part of the password.
         msg = "database_url could not be parsed. Percent-encode any special character in its password."
         raise ValueError(msg) from None
-    file = sqlite_database_file(database_url)
+    file = sqlite_database_file(database_url) or _sqlite_uri_file(database_url)
     if file is not None and not file.exists():
         # Connecting would create it.
         msg = f"There is no database at {file}. {_MIGRATE_FIRST}"

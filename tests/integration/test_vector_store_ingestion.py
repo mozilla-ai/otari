@@ -4690,6 +4690,50 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     assert (job.status, job.attempts, job.uncounted_attempts, job.claimed_by) == ("queued", 1, 1, None)
 
 
+def test_a_file_being_read_is_handed_back_when_the_loops_end_unexpectedly(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job is queued again by the time the pool ends, with the reading thread still running."""
+
+    class Died(BaseException): ...
+
+    file_id = _attach(client, api_key_header, ready)
+    reading, release = threading.Event(), threading.Event()
+
+    def extract(*_args: Any, **_kwargs: Any) -> Any:
+        reading.set()
+        release.wait(60)
+        raise RuntimeError
+
+    async def die(_self: VectorStoreIngestion) -> bool:
+        await asyncio.to_thread(reading.wait, 30)
+        raise Died
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    monkeypatch.setattr(VectorStoreIngestion, "remove_once", die)
+    worker = _worker(client, fake_db)
+
+    async def run() -> None:
+        with pytest.raises(BaseExceptionGroup):
+            await VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001)
+
+    portal = client.portal
+    assert portal is not None
+    try:
+        portal.call(run)
+        assert not release.is_set()
+        test_db.expire_all()
+        job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+        assert (job.status, job.uncounted_attempts, job.claimed_by) == ("queued", 1, None)
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("meanwhile", ["removed", "taken-over"])
 def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
     client: TestClient,

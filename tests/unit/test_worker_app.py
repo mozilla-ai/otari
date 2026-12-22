@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import os
 import socket
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +23,7 @@ from gateway import main as gateway_main
 from gateway.api.deps import get_db
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import _run_migrations, dispose_db
+from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
 
 _HEALTH = f"{API_ROOT}/health"
@@ -173,12 +176,39 @@ def test_a_worker_whose_loops_ended_cleans_up_and_exits_with_an_error(
 
     monkeypatch.setattr(gateway_main, "run_vector_store_ingestion", fail)
     monkeypatch.setattr(gateway_main, "dispose_db", record)
+    monkeypatch.setattr(gateway_cli, "_exit_within", lambda _seconds: None)
     config = _config(database, master_key="sk-test-master", host="127.0.0.1", port=0)
 
     with pytest.raises(SystemExit) as stopped:
         gateway_cli._run_worker(create_app(config, worker_only=True), config, logging.INFO)
 
     assert (stopped.value.code, disposed) == (1, [True])
+
+
+def test_a_worker_whose_loops_ended_does_not_wait_for_a_thread_that_never_returns(
+    database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released = threading.Event()
+    left: list[int] = []
+
+    async def fail(*_args: Any) -> None:
+        asyncio.get_running_loop().run_in_executor(None, released.wait)
+        raise RuntimeError
+
+    def leave(code: int) -> None:
+        left.append(code)
+        released.set()
+
+    monkeypatch.setattr(gateway_main, "run_vector_store_ingestion", fail)
+    monkeypatch.setattr(gateway_cli, "_EXIT_SECONDS", 0.05)
+    monkeypatch.setattr(os, "_exit", leave)
+    monkeypatch.setattr(logging, "shutdown", lambda *_args: None)
+    config = _config(database, master_key="sk-test-master", host="127.0.0.1", port=0)
+
+    with pytest.raises(SystemExit):
+        gateway_cli._run_worker(create_app(config, worker_only=True), config, logging.INFO)
+
+    assert left == [1]
 
 
 def test_an_ordinary_stop_does_not_count_as_ingestion_ending(database: Path, ingestion: Callable[[], None]) -> None:
@@ -218,16 +248,19 @@ def test_a_worker_refuses_a_database_at_another_version_in_one_line(
     assert started.keys() == {"log_level"}
 
 
+@pytest.mark.parametrize(
+    "url", ["sqlite:///missing.db", "sqlite+aiosqlite:///missing.db", "sqlite:///file:missing.db?uri=true"]
+)
 def test_a_worker_refuses_a_missing_sqlite_file_without_creating_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    missing = tmp_path / "missing.db"
+    monkeypatch.chdir(tmp_path)
 
-    result, _started = _start(monkeypatch, _config(missing))
+    result, _started = _start(monkeypatch, GatewayConfig(database_url=url))
 
     assert result.exit_code == 1
-    assert "There is no database at" in result.output
-    assert not missing.exists()
+    assert "There is no database at missing.db" in result.output
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -237,18 +270,25 @@ def test_a_worker_refuses_a_missing_sqlite_file_without_creating_it(
         ("postgresql://otari:hunter2@127.0.0.1:1/otari?ssl=require", "Could not read the database's revision"),
         ("postgresql+asyncpg://otari:hunter2@127.0.0.1:1/otari?no_such=1", "Could not read the database's revision"),
         ("postgresql://otari:p@ss:hunter2@127.0.0.1/otari", "database_url could not be parsed"),
+        ("postgresql://otari:p@x?hunter2=@127.0.0.1:1/otari", "1 PostgreSQL parameter"),
+        ("postgresql://otari@127.0.0.1:1/otari?password=p&hunter2=x", "1 PostgreSQL parameter"),
+        ("postgresql://otari:p@x?sslmode=hunter2@127.0.0.1:1/otari", "an sslmode that is not one of"),
+        ("postgresql://otari:hunter2@127.0.0.1:99999/otari", "Could not read the database's revision"),
         ("mysql+nosuchdriver://otari:hunter2@127.0.0.1/otari", "Could not read the database's revision"),
         ("mysql://otari:hunter2@127.0.0.1/otari", "needs the driver"),
     ],
 )
 def test_an_unusable_database_url_is_refused_in_one_line_without_its_password(
-    monkeypatch: pytest.MonkeyPatch, url: str, message: str
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, url: str, message: str
 ) -> None:
-    result, _started = _start(monkeypatch, GatewayConfig(database_url=url))
+    monkeypatch.setattr(gateway_logger, "propagate", True)
+
+    with caplog.at_level(logging.DEBUG):
+        result, _started = _start(monkeypatch, GatewayConfig(database_url=url))
 
     assert (result.exit_code, len(result.output.splitlines())) == (1, 1), result.output
     assert message in result.output
-    assert "hunter2" not in result.output
+    assert "hunter2" not in result.output + caplog.text
 
 
 def test_the_schema_check_gives_up_on_a_database_that_never_answers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,6 +330,9 @@ def _start(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, *args: str) -
 
     class Server:
         started = True
+        ingestion_ended = False
+
+        def end(self) -> None: ...
 
         def __init__(self, config: uvicorn.Config) -> None:
             started.update(uvicorn=config)
@@ -299,7 +342,7 @@ def _start(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, *args: str) -
     monkeypatch.setattr(gateway_cli, "load_config", lambda _path=None: config)
     monkeypatch.setattr(gateway_cli, "setup_logger", lambda level: started.update(log_level=level))
     monkeypatch.setattr("gateway.main.create_app", fake_create_app)
-    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(gateway_cli, "_WorkerServer", Server)
     return CliRunner().invoke(gateway_cli.worker, list(args), env={"DATABASE_URL": None}), started
 
 

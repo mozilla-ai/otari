@@ -1103,7 +1103,11 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
         config: GatewayConfig = app.state.config
         app.state.app_worker_tasks = []
 
-        def ingestion_ended(_task: asyncio.Task[None]) -> None:
+        def ingestion_ended(task: asyncio.Task[None]) -> None:
+            logger.error(
+                "Vector store ingestion stopped; this process ingests nothing until it is restarted (%s)",
+                "cancelled" if task.cancelled() else type(task.exception()).__name__,
+            )
             if (notify := getattr(app.state, "on_ingestion_ended", None)) is not None:
                 notify()
 
