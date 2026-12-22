@@ -8,6 +8,7 @@ import {
   formatTokensCompact,
 } from "@/shared/helpers/format"
 
+import { Head } from "./BandHead"
 import { ContextMapView } from "./ContextMapView"
 import {
   contextCounts,
@@ -18,6 +19,8 @@ import {
 } from "./contextMap"
 import { formatDuration, formatShare, plural } from "./format"
 import type { GuardrailVerdict } from "./gateway"
+import { PromptCache } from "./PromptCacheView"
+import type { PromptCacheData } from "./promptCache"
 import type { ServedBy as ServedBySummary } from "./routing"
 import { ServedBy } from "./ServedBy"
 import {
@@ -125,35 +128,6 @@ function Name({
         </span>
       ) : null}
     </span>
-  )
-}
-
-// A band's total said as a phrase, "Took 6m 12s", with what it counts across.
-function Head({
-  verb,
-  total,
-  counts,
-  isMissing = false,
-}: {
-  verb: string
-  total: string
-  counts: Array<string | null>
-  /** The total says there is none ("No price"), so it does not read as a figure. */
-  isMissing?: boolean
-}) {
-  const said = counts.filter((count) => count !== null)
-  return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h4 className="flex items-baseline gap-2 text-title">
-        <span className="text-subtle">{verb}</span>{" "}
-        <span className={`text-mono-title ${isMissing ? "text-subtle" : ""}`}>
-          {total}
-        </span>
-      </h4>
-      {said.length > 0 ? (
-        <p className="text-body text-subtle">{said.join(" · ")}</p>
-      ) : null}
-    </div>
   )
 }
 
@@ -591,6 +565,11 @@ export function SessionAtAGlance({
   cost,
   context,
   servedBy,
+  promptCache,
+  cacheCallId = null,
+  onCacheCallChange = () => {},
+  onSelect = () => {},
+  isReturning = false,
 }: {
   /** Who answered the session's requests; null with none answered. */
   servedBy?: ServedBySummary | null
@@ -598,6 +577,12 @@ export function SessionAtAGlance({
   /** The session's total as recorded; the parts split what of it was priced. */
   cost: number
   context?: SessionRequests
+  promptCache?: PromptCacheData
+  /** Held by the peek so it survives opening a call and coming back. */
+  cacheCallId?: string | null
+  onCacheCallChange?: (spanId: string) => void
+  onSelect?: (spanId: string) => void
+  isReturning?: boolean
 }) {
   const time = timeBreakdown(stats)
   return (
@@ -606,6 +591,15 @@ export function SessionAtAGlance({
       <div className="flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
         <Cost stats={stats} total={cost} />
+        {promptCache ? (
+          <PromptCache
+            data={promptCache}
+            callId={cacheCallId}
+            onCallChange={onCacheCallChange}
+            onSelect={onSelect}
+            isReturning={isReturning}
+          />
+        ) : null}
         {servedBy ? <ServedBy served={servedBy} /> : null}
         {context ? <Context requests={context} /> : null}
         <Gates gates={stats.gates} />

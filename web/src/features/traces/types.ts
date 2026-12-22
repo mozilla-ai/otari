@@ -14,6 +14,7 @@ import type { ContextWeights, SessionRequests } from "./contextMap"
 import type { Explanation, NoInput } from "./explain"
 import type { FailureFacts } from "./failure"
 import type { GatewayEvent, GuardrailVerdict } from "./gateway"
+import type { PromptCacheData } from "./promptCache"
 import type { ServedBy, SpanRouting } from "./routing"
 import type { SessionStats } from "./sessionStats"
 import type { ToolCostBreakdown } from "./toolCostBreakdown"
@@ -163,6 +164,7 @@ export interface Trace {
     servedBy: ServedBy | null
     /** Its last model request with any input, and its fullest, which the context map is read from. */
     context?: SessionRequests
+    promptCache: PromptCacheData
   }
 }
 

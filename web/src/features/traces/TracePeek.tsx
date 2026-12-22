@@ -366,6 +366,17 @@ export function TracePeek({
   }
   const showTree = () =>
     setSelection({ traceId: trace.id, id: selectedId, isDetailShown: false })
+  // Lives here, not in the chart, which unmounts while a call it opened is shown.
+  const [cacheCall, setCacheCall] = useState<{
+    traceId: string
+    spanId: string
+  } | null>(null)
+  const cacheCallId = cacheCall?.traceId === trace.id ? cacheCall.spanId : null
+  // Child effects run first, so the chart reads this before it is cleared.
+  const [isReturning, setIsReturning] = useState(false)
+  useEffect(() => {
+    if (isReturning) setIsReturning(false)
+  }, [isReturning])
   const observation =
     trace.observations.find((o) => o.id === selectedId) ?? null
   const gates = trace.gateway?.gates ?? []
@@ -821,6 +832,20 @@ export function TracePeek({
                   Back to the spans
                 </Button>
               </div>
+              {observation && trace.gateway ? (
+                <div className="-mx-4 -mt-4 border-b border-border px-2 py-1 max-md:hidden">
+                  <Button
+                    size="sm"
+                    onPress={() => {
+                      setIsReturning(true)
+                      setSelectedId(null)
+                    }}
+                  >
+                    <FiChevronLeft aria-hidden="true" className="size-4" />
+                    Back to the session
+                  </Button>
+                </div>
+              ) : null}
               {activeTab === "attributes" && observation ? (
                 <Attributes trace={trace} observation={observation} />
               ) : !observation && trace.gateway ? (
@@ -828,6 +853,11 @@ export function TracePeek({
                   gateway={trace.gateway}
                   trace={trace}
                   onSelect={reveal}
+                  cacheCallId={cacheCallId}
+                  onCacheCallChange={(spanId) =>
+                    setCacheCall({ traceId: trace.id, spanId })
+                  }
+                  isReturning={isReturning}
                 />
               ) : observation?.gate ? (
                 <GateCard gate={observation.gate} />
