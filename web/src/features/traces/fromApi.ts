@@ -28,6 +28,7 @@ import {
   laterCalls,
   mcpServer,
 } from "./gateway"
+import { buildPromptCache } from "./promptCache"
 import { gatewayOutcome, servedBy, spanRouting } from "./routing"
 import { inSubagentOf, sessionStats } from "./sessionStats"
 import { toolCostBreakdown } from "./toolCostBreakdown"
@@ -648,8 +649,9 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           stats: sessionStats(summary, detail),
           servedBy: servedBy(detail),
           context: sessionRequests(observations, inSubagentOf(detail.spans)),
-          modelSpans: detail.spans.filter((span) => span.kind === "llm"),
-          truncated: detail.truncated,
+          promptCache: buildPromptCache(detail.spans, {
+            truncated: detail.truncated,
+          }),
         }
       : undefined,
   }

@@ -6,6 +6,37 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { traceDetail, traceSpan, traceSummary } from "@/tests/traceFixtures"
 import { toTrace } from "./fromApi"
 import { TracePeek } from "./TracePeek"
+import type { Trace } from "./types"
+
+function manyCalls(traceId: string, count: number): Trace {
+  const start = Date.parse("2026-10-07T12:00:00Z")
+  const at = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+  const spans = Array.from({ length: count }, (_, i) =>
+    traceSpan({
+      span_id: `${traceId}-llm-${String(i + 1).padStart(3, "0")}`,
+      kind: "llm",
+      name: "chat",
+      model: "gpt-5",
+      input_tokens: 1_000,
+      cache_read_tokens: 500,
+      start_time: at(i + 1),
+      end_time: at(i + 2),
+    }),
+  )
+  return toTrace(traceSummary({ trace_id: traceId }), traceDetail({ spans }))
+}
+
+function Peek({ trace }: { trace: Trace }) {
+  return (
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TracePeek trace={trace} onClose={() => {}} />
+    </QueryClientProvider>
+  )
+}
 
 afterEach(() => {
   window.localStorage.clear()
@@ -33,7 +64,6 @@ describe("TracePeek prompt cache", () => {
           model: "gpt-5",
           input_tokens: 100_000,
           cache_read_tokens: 90_000,
-          cache_write_tokens: 0,
           start_time: "2026-10-07T12:00:01Z",
           end_time: "2026-10-07T12:00:02Z",
         }),
@@ -45,7 +75,6 @@ describe("TracePeek prompt cache", () => {
           model: "gpt-5-mini",
           input_tokens: 10_000,
           cache_read_tokens: 0,
-          cache_write_tokens: 0,
           start_time: "2026-10-07T12:00:03Z",
           end_time: "2026-10-07T12:00:04Z",
         }),
@@ -90,5 +119,34 @@ describe("TracePeek prompt cache", () => {
     expect(
       screen.queryByRole("heading", { name: "Prompt cache by model call" }),
     ).not.toBeInTheDocument()
+  })
+
+  it("keeps the open group across opening a call and returning to the session", async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Peek trace={manyCalls("trace-a", 60)} />)
+
+    await user.click(screen.getByRole("button", { name: /^Calls 3–4:/ }))
+    await user.click(screen.getByRole("button", { name: /^Call 4 · gpt-5/ }))
+    expect(
+      screen.queryByRole("heading", { name: "Prompt cache by model call" }),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /^Trace, / }))
+    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+
+    rerender(<Peek trace={manyCalls("trace-a", 60)} />)
+    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+
+    rerender(<Peek trace={manyCalls("trace-b", 60)} />)
+    expect(screen.getByRole("button", { name: /^Calls 3–4:/ })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    )
   })
 })

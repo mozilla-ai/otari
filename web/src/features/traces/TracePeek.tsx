@@ -366,6 +366,13 @@ export function TracePeek({
   }
   const showTree = () =>
     setSelection({ traceId: trace.id, id: selectedId, isDetailShown: false })
+  // Lives here, not in the chart, which unmounts while a call it opened is shown.
+  const [cacheGroup, setCacheGroup] = useState<{
+    traceId: string
+    index: number | null
+  } | null>(null)
+  const openCacheGroup =
+    cacheGroup?.traceId === trace.id ? cacheGroup.index : null
   const observation =
     trace.observations.find((o) => o.id === selectedId) ?? null
   const gates = trace.gateway?.gates ?? []
@@ -828,6 +835,10 @@ export function TracePeek({
                   gateway={trace.gateway}
                   trace={trace}
                   onSelect={reveal}
+                  openCacheGroup={openCacheGroup}
+                  onOpenCacheGroup={(index) =>
+                    setCacheGroup({ traceId: trace.id, index })
+                  }
                 />
               ) : observation?.gate ? (
                 <GateCard gate={observation.gate} />

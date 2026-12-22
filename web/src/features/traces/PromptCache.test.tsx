@@ -1,10 +1,11 @@
 import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import type { TraceSpan } from "@/client"
 import { traceSpan } from "@/tests/traceFixtures"
-
 import { PromptCache } from "./PromptCacheView"
+import { buildPromptCache } from "./promptCache"
 
 const base = Date.parse("2026-12-01T00:00:00Z")
 const at = (seconds: number) => new Date(base + seconds * 1000).toISOString()
@@ -20,23 +21,44 @@ function llm(index: number, overrides: Partial<TraceSpan> = {}): TraceSpan {
     input_tokens: 100,
     output_tokens: 10,
     cache_read_tokens: 40,
-    cache_write_tokens: 10,
+    cache_write_tokens: null,
     ...overrides,
   })
 }
 
+function Chart({
+  spans,
+  truncated = false,
+  initialGroup = null,
+  onSelect = () => {},
+}: {
+  spans: TraceSpan[]
+  truncated?: boolean
+  initialGroup?: number | null
+  onSelect?: (spanId: string) => void
+}) {
+  const [openGroup, setOpenGroup] = useState(initialGroup)
+  return (
+    <PromptCache
+      data={buildPromptCache(spans, { truncated })}
+      openGroup={openGroup}
+      onOpenGroup={setOpenGroup}
+      onSelect={onSelect}
+    />
+  )
+}
+
+const readout = () => screen.getByTestId("prompt-cache-call-readout")
+
 describe("PromptCache", () => {
   it("is omitted when there are no model calls", () => {
     const { container } = render(
-      <PromptCache
-        spans={[traceSpan({ span_id: "tool", kind: "tool" })]}
-        onSelect={vi.fn()}
-      />,
+      <Chart spans={[traceSpan({ span_id: "tool", kind: "tool" })]} />,
     )
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("renders a legend, exact call readout, and opens an individual call", async () => {
+  it("splits reads only, opens the lowest-reuse call in the readout, and opens a call", async () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
     const spans = [
@@ -52,82 +74,97 @@ describe("PromptCache", () => {
         model: "sonnet",
         input_tokens: 10_000,
         cache_read_tokens: 0,
-        cache_write_tokens: 0,
       }),
     ]
-    render(<PromptCache spans={spans} onSelect={onSelect} />)
+    render(<Chart spans={spans} onSelect={onSelect} />)
 
     expect(
       screen.getByRole("heading", { name: "Prompt cache by model call" }),
     ).toBeInTheDocument()
     const legend = screen.getByRole("list", { name: "Cache token legend" })
-    expect(within(legend).getByText("Fresh input")).toBeInTheDocument()
-    expect(within(legend).getByText("Cache read")).toBeInTheDocument()
-    expect(within(legend).getByText("Cache write")).toBeInTheDocument()
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["From cache", "Not from cache"])
+    expect(screen.queryByText(/cache write/i)).not.toBeInTheDocument()
 
-    const first = screen.getByRole("button", { name: /Call 1 · opus/ })
-    const second = screen.getByRole("button", { name: /Call 2 · sonnet/ })
+    const first = screen.getByRole("button", { name: /^Call 1 · opus/ })
     expect(first).toHaveAccessibleName(
-      /100,000 input tokens · 5,000 fresh input · 90,000 cache read \(90%\) · 5,000 cache write/,
+      "Call 1 · opus · 100,000 input tokens · 90,000 from cache (90%) · 10,000 not from cache",
     )
-    expect(screen.getByTestId("prompt-cache-call-readout")).toHaveTextContent(
-      "Call 1 · opus · 100,000 input tokens · 5,000 fresh input · 90,000 cache read (90%) · 5,000 cache write",
+    expect(first).not.toHaveAttribute("title")
+    expect(readout()).toHaveTextContent(
+      "Call 2 · sonnet · 10,000 input tokens · 0 from cache (0%) · 10,000 not from cache",
     )
+    expect(readout()).not.toHaveAttribute("aria-live")
 
-    await user.click(second)
-    expect(screen.getByTestId("prompt-cache-call-readout")).toHaveTextContent(
-      "Call 2 · sonnet · 10,000 input tokens · 10,000 fresh input · 0 cache read (0%) · 0 cache write",
-    )
+    await user.hover(first)
+    expect(readout()).toHaveTextContent(/^Call 1 · opus/)
+
+    await user.click(screen.getByRole("button", { name: /^Call 2 · sonnet/ }))
     expect(onSelect).toHaveBeenCalledWith("call-2")
   })
 
-  it("selects a group by keyboard, keeps it visible, and opens a call by keyboard", async () => {
+  it("selects a group by keyboard, defaults to its lowest call, and opens a call by keyboard", async () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
     const spans = Array.from({ length: 1_000 }, (_, i) => llm(i + 1))
-    render(<PromptCache spans={spans} onSelect={onSelect} />)
+    spans[406] = llm(407, { cache_read_tokens: 5 })
+    render(<Chart spans={spans} onSelect={onSelect} />)
 
     const group = screen.getByRole("button", { name: /^Calls 401–420:/ })
     expect(group).toHaveAttribute("aria-pressed", "false")
+    expect(group).not.toHaveAttribute("title")
     act(() => group.focus())
     await user.keyboard("{Enter}")
 
     expect(group).toHaveAttribute("aria-pressed", "true")
-    expect(group).toBeVisible()
     expect(
       screen.getByRole("heading", { name: "Calls 401–420" }),
     ).toBeInTheDocument()
     expect(
+      screen.getByText("Lowest cache reuse: Call 407 (5%)"),
+    ).toBeInTheDocument()
+    expect(
       screen.getByText("20 of 20 calls reported a usable split"),
     ).toBeInTheDocument()
+    expect(readout()).toHaveTextContent(/^Call 407 ·/)
 
     const calls = screen.getByRole("group", { name: "Model calls" })
     expect(within(calls).getAllByRole("button")).toHaveLength(20)
     const call = screen.getByRole("button", { name: /^Call 401 · model-a/ })
     act(() => call.focus())
+    expect(readout()).toHaveTextContent(/^Call 401 ·/)
     await user.keyboard("{Enter}")
     expect(onSelect).toHaveBeenCalledWith("llm-0401")
+
+    await user.click(group)
+    expect(group).toHaveAttribute("aria-pressed", "false")
+    expect(
+      screen.queryByRole("group", { name: "Model calls" }),
+    ).not.toBeInTheDocument()
   })
 
-  it("shows weighted group share and lowest reuse on a group readout", async () => {
+  it("opens on the group its parent holds", () => {
+    const spans = Array.from({ length: 1_000 }, (_, i) => llm(i + 1))
+    render(<Chart spans={spans} initialGroup={20} />)
+
+    expect(
+      screen.getByRole("button", { name: /^Calls 401–420:/ }),
+    ).toHaveAttribute("aria-pressed", "true")
+    expect(
+      screen.getByRole("heading", { name: "Calls 401–420" }),
+    ).toBeInTheDocument()
+  })
+
+  it("weights the group share by input and names the second call lowest", async () => {
     const user = userEvent.setup()
     const spans = Array.from({ length: 101 }, (_, i) => llm(i + 1))
-    spans[0] = llm(1, {
-      input_tokens: 90_000,
-      cache_read_tokens: 90_000,
-      cache_write_tokens: 0,
-    })
-    spans[1] = llm(2, {
-      input_tokens: 10_000,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-    })
-    spans[2] = llm(3, {
-      input_tokens: 10_000,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-    })
-    render(<PromptCache spans={spans} onSelect={vi.fn()} />)
+    spans[0] = llm(1, { input_tokens: 90_000, cache_read_tokens: 90_000 })
+    spans[1] = llm(2, { input_tokens: 10_000, cache_read_tokens: 0 })
+    spans[2] = llm(3, { input_tokens: 10_000, cache_read_tokens: 0 })
+    render(<Chart spans={spans} />)
 
     await user.click(screen.getByRole("button", { name: /^Calls 1–3:/ }))
 
@@ -147,8 +184,8 @@ describe("PromptCache", () => {
     const spans = Array.from({ length: 51 }, (_, i) => llm(i + 1))
     spans[1] = llm(2, { cache_read_tokens: null })
     spans[2] = llm(3, { input_tokens: 0 })
-    spans[3] = llm(4, { cache_read_tokens: null, cache_write_tokens: null })
-    render(<PromptCache spans={spans} onSelect={onSelect} />)
+    spans[3] = llm(4, { input_tokens: null })
+    render(<Chart spans={spans} onSelect={onSelect} />)
 
     await user.click(screen.getByRole("button", { name: /^Calls 1–2:/ }))
     expect(
@@ -163,6 +200,9 @@ describe("PromptCache", () => {
     expect(
       screen.getByText(/No usable cache token breakdown\. 2 calls loaded\./),
     ).toBeInTheDocument()
+    expect(readout()).toHaveTextContent(
+      "Call 3 · model-a · Invalid token split",
+    )
 
     const invalid = screen.getByRole("button", {
       name: "Call 3 · model-a · Invalid token split",
@@ -171,30 +211,22 @@ describe("PromptCache", () => {
       name: "Call 4 · model-a · Not reported",
     })
     expect(screen.queryByText("0% read from cache")).not.toBeInTheDocument()
-    await user.click(missing)
-    expect(screen.getByTestId("prompt-cache-call-readout")).toHaveTextContent(
-      "Call 4 · model-a · Not reported",
-    )
+    act(() => missing.focus())
+    expect(readout()).toHaveTextContent("Call 4 · model-a · Not reported")
     await user.click(invalid)
     expect(onSelect).toHaveBeenCalledWith("llm-0003")
   })
 
   it("labels a truncated trace and replaces the chart when no call has a usable split", () => {
-    const { rerender } = render(
-      <PromptCache spans={[llm(1)]} truncated onSelect={vi.fn()} />,
-    )
+    const { rerender } = render(<Chart spans={[llm(1)]} truncated />)
     expect(screen.getByText("Partial trace")).toBeInTheDocument()
-    expect(
-      screen.getByRole("heading", { name: "Prompt cache by model call" }),
-    ).toBeInTheDocument()
 
     rerender(
-      <PromptCache
+      <Chart
         spans={[
           llm(1, { cache_read_tokens: null }),
-          llm(2, { input_tokens: 0 }),
+          llm(2, { cache_read_tokens: 200 }),
         ]}
-        onSelect={vi.fn()}
       />,
     )
     expect(

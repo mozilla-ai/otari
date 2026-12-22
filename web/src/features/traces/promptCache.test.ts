@@ -3,7 +3,7 @@ import type { TraceSpan } from "@/client"
 import { traceSpan } from "@/tests/traceFixtures"
 
 import { formatShare } from "./format"
-import { buildPromptCache } from "./promptCache"
+import { buildPromptCache, lowestReuse } from "./promptCache"
 
 const base = Date.parse("2026-12-01T00:00:00Z")
 const at = (seconds: number) => new Date(base + seconds * 1000).toISOString()
@@ -19,7 +19,7 @@ function llm(index: number, overrides: Partial<TraceSpan> = {}): TraceSpan {
     input_tokens: 100,
     output_tokens: 10,
     cache_read_tokens: 40,
-    cache_write_tokens: 10,
+    cache_write_tokens: null,
     ...overrides,
   })
 }
@@ -130,40 +130,68 @@ describe("buildPromptCache", () => {
     expect(data.calls[0].callNumber).toBe(1)
   })
 
-  it("accepts explicit zeros but distinguishes missing and inconsistent splits", () => {
+  it("splits on reads alone, ignoring cache writes", () => {
     const data = buildPromptCache([
       llm(1, {
-        span_id: "zeros",
+        span_id: "write-heavy",
         input_tokens: 100,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
+        cache_read_tokens: 40,
+        cache_write_tokens: 80,
       }),
-      llm(2, { span_id: "missing-read", cache_read_tokens: null }),
-      llm(3, { span_id: "zero-input", input_tokens: 0 }),
-      llm(4, { span_id: "negative-read", cache_read_tokens: -1 }),
-      llm(5, {
-        span_id: "over-input",
+      llm(2, {
+        span_id: "no-write-field",
         input_tokens: 100,
-        cache_read_tokens: 80,
-        cache_write_tokens: 30,
+        cache_read_tokens: 25,
+        cache_write_tokens: null,
+      }),
+    ])
+
+    expect(data.calls.map((call) => call.status)).toEqual(["valid", "valid"])
+    expect(data.calls[0].split).toEqual({
+      input: 100,
+      cacheRead: 40,
+      uncached: 60,
+      readShare: 0.4,
+    })
+    expect(data.calls[1].split?.uncached).toBe(75)
+  })
+
+  it("accepts an explicit zero read but distinguishes missing and inconsistent splits", () => {
+    const data = buildPromptCache([
+      llm(1, { span_id: "zero-read", input_tokens: 100, cache_read_tokens: 0 }),
+      llm(2, { span_id: "missing-read", cache_read_tokens: null }),
+      llm(3, { span_id: "missing-input", input_tokens: null }),
+      llm(4, { span_id: "zero-input", input_tokens: 0 }),
+      llm(5, { span_id: "negative-read", cache_read_tokens: -1 }),
+      llm(6, {
+        span_id: "read-over-input",
+        input_tokens: 100,
+        cache_read_tokens: 101,
+      }),
+      llm(7, {
+        span_id: "read-equals-input",
+        input_tokens: 100,
+        cache_read_tokens: 100,
       }),
     ])
 
     expect(data.calls.map((call) => [call.spanId, call.status])).toEqual([
-      ["zeros", "valid"],
+      ["zero-read", "valid"],
       ["missing-read", "not-reported"],
+      ["missing-input", "not-reported"],
       ["zero-input", "invalid"],
       ["negative-read", "invalid"],
-      ["over-input", "invalid"],
+      ["read-over-input", "invalid"],
+      ["read-equals-input", "valid"],
     ])
     expect(data.calls[0].split).toEqual({
       input: 100,
-      fresh: 100,
       cacheRead: 0,
-      cacheWrite: 0,
+      uncached: 100,
       readShare: 0,
     })
     expect(data.calls[1].split).toBeUndefined()
+    expect(data.calls[3].split).toBeUndefined()
     expect(data.hasUsableSplit).toBe(true)
   })
 
@@ -173,19 +201,16 @@ describe("buildPromptCache", () => {
       span_id: "llm-high",
       input_tokens: 90_000,
       cache_read_tokens: 90_000,
-      cache_write_tokens: 0,
     })
     spans[1] = llm(2, {
       span_id: "llm-low",
       input_tokens: 10_000,
       cache_read_tokens: 0,
-      cache_write_tokens: 0,
     })
     spans[2] = llm(3, {
       span_id: "llm-low-tie",
       input_tokens: 10_000,
       cache_read_tokens: 0,
-      cache_write_tokens: 0,
     })
     const group = buildPromptCache(spans).groups?.[0]
 
@@ -195,13 +220,26 @@ describe("buildPromptCache", () => {
     expect(formatShare(group?.totals?.readShare ?? 0)).toBe("82%")
     expect(formatShare(0.45)).toBe("45%")
     expect(group?.lowest).toEqual({ callNumber: 2, readShare: 0 })
+    expect(lowestReuse(group?.calls ?? [])?.spanId).toBe("llm-low")
+  })
+
+  it("finds the lowest-reuse call among usable calls, earliest on ties", () => {
+    const calls = buildPromptCache([
+      llm(1, { cache_read_tokens: null }),
+      llm(2, { span_id: "half", cache_read_tokens: 50 }),
+      llm(3, { span_id: "tenth", cache_read_tokens: 10 }),
+      llm(4, { span_id: "tenth-later", cache_read_tokens: 10 }),
+    ]).calls
+
+    expect(lowestReuse(calls)?.spanId).toBe("tenth")
+    expect(lowestReuse(calls.slice(0, 1))).toBeNull()
   })
 
   it("reports coverage and leaves an all-unavailable group without totals", () => {
     const spans = Array.from({ length: 51 }, (_, i) => llm(i + 1))
     spans[1] = llm(2, { cache_read_tokens: null })
     spans[2] = llm(3, { input_tokens: 0 })
-    spans[3] = llm(4, { cache_read_tokens: null, cache_write_tokens: null })
+    spans[3] = llm(4, { input_tokens: null })
     const data = buildPromptCache(spans)
 
     expect(data.groups?.[0]).toMatchObject({

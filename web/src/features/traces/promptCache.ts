@@ -8,11 +8,11 @@ export const PROMPT_CACHE_MAX_BARS = 50
 export type CacheSplitStatus = "valid" | "not-reported" | "invalid"
 
 export interface CacheSplit {
+  /** The whole prompt, cache reads included. */
   input: number
-  fresh: number
   cacheRead: number
-  cacheWrite: number
-  /** The share of this input read from the cache, between 0 and 1. */
+  uncached: number
+  /** Between 0 and 1. */
   readShare: number
 }
 
@@ -57,24 +57,21 @@ function byCallOrder(a: TraceSpan, b: TraceSpan): number {
   return a.span_id.localeCompare(b.span_id)
 }
 
+// Cache writes are ignored: OTLP spans from OpenAI-style instrumentation report
+// cached reads but carry no write field.
 function splitOf(span: TraceSpan): {
   status: CacheSplitStatus
   split?: CacheSplit
 } {
   const input = span.input_tokens
   const cacheRead = span.cache_read_tokens
-  const cacheWrite = span.cache_write_tokens
-  if (input == null || cacheRead == null || cacheWrite == null) {
-    return { status: "not-reported" }
-  }
+  if (input == null || cacheRead == null) return { status: "not-reported" }
   if (
     !Number.isFinite(input) ||
     !Number.isFinite(cacheRead) ||
-    !Number.isFinite(cacheWrite) ||
     input <= 0 ||
     cacheRead < 0 ||
-    cacheWrite < 0 ||
-    cacheRead + cacheWrite > input
+    cacheRead > input
   ) {
     return { status: "invalid" }
   }
@@ -82,12 +79,25 @@ function splitOf(span: TraceSpan): {
     status: "valid",
     split: {
       input,
-      fresh: input - cacheRead - cacheWrite,
       cacheRead,
-      cacheWrite,
+      uncached: input - cacheRead,
       readShare: cacheRead / input,
     },
   }
+}
+
+/** The usable call with the smallest read share, the earliest on a tie. */
+export function lowestReuse(
+  calls: readonly PromptCacheCall[],
+): PromptCacheCall | null {
+  let lowest: PromptCacheCall | null = null
+  for (const call of calls) {
+    if (!call.split) continue
+    if (!lowest?.split || call.split.readShare < lowest.split.readShare) {
+      lowest = call
+    }
+  }
+  return lowest
 }
 
 function totalsOf(calls: readonly PromptCacheCall[]): {
@@ -96,38 +106,30 @@ function totalsOf(calls: readonly PromptCacheCall[]): {
   lowest: { callNumber: number; readShare: number } | null
 } {
   let input = 0
-  let fresh = 0
   let cacheRead = 0
-  let cacheWrite = 0
   let reported = 0
-  let lowest: { callNumber: number; readShare: number } | null = null
   for (const call of calls) {
     if (!call.split) continue
     reported += 1
     input += call.split.input
-    fresh += call.split.fresh
     cacheRead += call.split.cacheRead
-    cacheWrite += call.split.cacheWrite
-    if (!lowest || call.split.readShare < lowest.readShare) {
-      lowest = {
-        callNumber: call.callNumber,
-        readShare: call.split.readShare,
-      }
-    }
   }
-  if (reported === 0) {
+  const lowest = lowestReuse(calls)
+  if (reported === 0 || !lowest?.split) {
     return { totals: null, reported: 0, lowest: null }
   }
   return {
     totals: {
       input,
-      fresh,
       cacheRead,
-      cacheWrite,
+      uncached: input - cacheRead,
       readShare: cacheRead / input,
     },
     reported,
-    lowest,
+    lowest: {
+      callNumber: lowest.callNumber,
+      readShare: lowest.split.readShare,
+    },
   }
 }
 
@@ -137,11 +139,7 @@ function groupLabel(calls: readonly PromptCacheCall[]): string {
   return first === last ? `Call ${first}` : `Calls ${first}–${last}`
 }
 
-/**
- * Prompt cache breakdowns for a trace's model calls. Calls are de-duplicated
- * with the same rule as SessionStats so two instrumentations of one call do
- * not become two bars.
- */
+/** Two instrumentations of one call count once, as in the session stats. */
 export function buildPromptCache(
   spans: readonly TraceSpan[],
   { truncated = false }: { truncated?: boolean } = {},

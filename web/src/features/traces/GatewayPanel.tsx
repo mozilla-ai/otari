@@ -177,10 +177,14 @@ export function GatewayPanel({
   gateway,
   trace,
   onSelect,
+  openCacheGroup,
+  onOpenCacheGroup,
 }: {
   gateway: Gateway
   trace: Trace
   onSelect: (spanId: string) => void
+  openCacheGroup: number | null
+  onOpenCacheGroup: (index: number | null) => void
 }) {
   return (
     <>
@@ -189,8 +193,9 @@ export function GatewayPanel({
         cost={gateway.cost}
         context={gateway.context}
         servedBy={gateway.servedBy}
-        modelSpans={gateway.modelSpans}
-        truncated={gateway.truncated}
+        promptCache={gateway.promptCache}
+        openCacheGroup={openCacheGroup}
+        onOpenCacheGroup={onOpenCacheGroup}
         onSelect={onSelect}
       />
       <Spend

@@ -1,28 +1,30 @@
-import { useMemo, useState } from "react"
+import { useState } from "react"
 
-import type { TraceSpan } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { Chip } from "@/design-system/indicators/Chip"
 import { formatNumber } from "@/shared/helpers/format"
 
 import { formatShare, plural } from "./format"
 import {
-  buildPromptCache,
   type CacheSplit,
   type CacheSplitStatus,
+  lowestReuse,
   type PromptCacheCall,
+  type PromptCacheData,
   type PromptCacheGroup,
 } from "./promptCache"
 
-const FRESH = "bg-chart-cat-1"
-const CACHE_READ = "bg-chart-ramp-3"
-const CACHE_WRITE = "bg-chart-ramp-4"
+const FROM_CACHE = "bg-chart-ramp-3"
+const NOT_FROM_CACHE = "bg-chart-cat-1"
 const BAR_HEIGHT = "h-24"
 const BAND = "flex flex-col gap-3 pt-5 pb-6"
+// Clears the design-system button's own size and padding so it can be a bar.
+const BAR_BUTTON =
+  "h-auto min-h-0 flex-1 flex-col items-center gap-1 rounded-sm p-0"
 
 const LEGEND: { label: string; swatch: string }[] = [
-  { label: "Fresh input", swatch: FRESH },
-  { label: "Cache read", swatch: CACHE_READ },
-  { label: "Cache write", swatch: CACHE_WRITE },
+  { label: "From cache", swatch: FROM_CACHE },
+  { label: "Not from cache", swatch: NOT_FROM_CACHE },
 ]
 
 function statusLabel(status: CacheSplitStatus): string {
@@ -34,22 +36,26 @@ function callDescription(call: PromptCacheCall): string {
   if (!call.split) {
     return `Call ${call.callNumber}${model} · ${statusLabel(call.status)}`
   }
-  const { input, fresh, cacheRead, cacheWrite, readShare } = call.split
-  return `Call ${call.callNumber}${model} · ${formatNumber(input)} input tokens · ${formatNumber(fresh)} fresh input · ${formatNumber(cacheRead)} cache read (${formatShare(readShare)}) · ${formatNumber(cacheWrite)} cache write`
+  const { input, cacheRead, uncached, readShare } = call.split
+  return `Call ${call.callNumber}${model} · ${formatNumber(input)} input tokens · ${formatNumber(cacheRead)} from cache (${formatShare(readShare)}) · ${formatNumber(uncached)} not from cache`
 }
 
 function groupDescription(group: PromptCacheGroup): string {
-  if (!group.totals || !group.lowest) {
+  if (!group.totals) {
     return `${group.label}: no usable cache token breakdown`
   }
   return `${group.label}: ${formatNumber(group.totals.input)} input tokens, ${formatShare(group.totals.readShare)} read from cache, ${group.reported} of ${plural(group.total, "call")} reported a usable split`
+}
+
+function maxInputOf(splits: readonly (CacheSplit | null | undefined)[]) {
+  return Math.max(0, ...splits.map((split) => split?.input ?? 0))
 }
 
 function StackedBar({
   split,
   heightPct,
 }: {
-  split?: CacheSplit
+  split?: CacheSplit | null
   heightPct: number
 }) {
   if (!split) {
@@ -69,22 +75,16 @@ function StackedBar({
         className="flex w-full flex-col-reverse overflow-hidden rounded-t-sm"
         style={{ height: `${Math.max(heightPct * 100, 3)}%` }}
       >
-        {split.fresh > 0 ? (
-          <span
-            className={FRESH}
-            style={{ flexGrow: split.fresh, flexBasis: 0 }}
-          />
-        ) : null}
         {split.cacheRead > 0 ? (
           <span
-            className={CACHE_READ}
+            className={FROM_CACHE}
             style={{ flexGrow: split.cacheRead, flexBasis: 0 }}
           />
         ) : null}
-        {split.cacheWrite > 0 ? (
+        {split.uncached > 0 ? (
           <span
-            className={CACHE_WRITE}
-            style={{ flexGrow: split.cacheWrite, flexBasis: 0 }}
+            className={NOT_FROM_CACHE}
+            style={{ flexGrow: split.uncached, flexBasis: 0 }}
           />
         ) : null}
       </span>
@@ -94,129 +94,108 @@ function StackedBar({
 
 function CallBars({
   calls,
-  maxInput,
-  activeCallNumber,
+  activeSpanId,
   onActivate,
   onSelect,
 }: {
   calls: readonly PromptCacheCall[]
-  maxInput: number
-  activeCallNumber: number | null
-  onActivate: (callNumber: number) => void
+  activeSpanId: string | null
+  onActivate: (spanId: string) => void
   onSelect: (spanId: string) => void
 }) {
   const showNumbers = calls.length <= 20
-  const active = activeCallNumber ?? calls[0]?.callNumber ?? null
+  const maxInput = maxInputOf(calls.map((call) => call.split))
   return (
-    <div className="flex flex-col gap-1">
-      <fieldset
-        className={`m-0 min-w-0 border-0 p-0 ${showNumbers ? "" : "overflow-x-auto pb-1"}`}
-        aria-label="Model calls"
+    <fieldset
+      className={`m-0 min-w-0 border-0 p-0 ${showNumbers ? "" : "overflow-x-auto pb-1"}`}
+      aria-label="Model calls"
+    >
+      <div
+        className={`flex items-end gap-1 ${showNumbers ? "min-w-full" : "min-w-max"}`}
       >
-        <div
-          className={
-            showNumbers
-              ? "flex min-w-full items-end gap-1"
-              : "flex min-w-max items-end gap-1"
-          }
-        >
-          {calls.map((call) => {
-            const heightPct =
-              call.split && maxInput > 0 ? call.split.input / maxInput : 1
-            return (
-              <button
-                key={call.spanId}
-                type="button"
-                aria-label={callDescription(call)}
-                title={callDescription(call)}
-                onMouseEnter={() => onActivate(call.callNumber)}
-                onFocus={() => onActivate(call.callNumber)}
-                onClick={() => {
-                  onActivate(call.callNumber)
-                  onSelect(call.spanId)
-                }}
-                className={`group flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring ${
-                  active === call.callNumber ? "bg-surface-alt" : ""
-                }`}
-              >
-                <span
-                  className={`flex ${BAR_HEIGHT} w-full items-end justify-center rounded-t-sm`}
-                >
-                  <StackedBar split={call.split} heightPct={heightPct} />
-                </span>
-                {showNumbers ? (
-                  <span className="text-mono-caption text-subtle">
-                    {call.callNumber}
-                  </span>
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-        {!showNumbers ? (
-          <div
-            aria-hidden="true"
-            className="flex justify-between pt-1 text-mono-caption text-subtle"
+        {calls.map((call) => (
+          <Button
+            key={call.spanId}
+            aria-label={callDescription(call)}
+            onHoverStart={() => onActivate(call.spanId)}
+            onFocus={() => onActivate(call.spanId)}
+            onPress={() => onSelect(call.spanId)}
+            className={`${BAR_BUTTON} min-w-[1.125rem] ${
+              activeSpanId === call.spanId ? "bg-surface-alt" : ""
+            }`}
           >
-            <span>Call {calls[0]?.callNumber}</span>
-            <span>Call {calls.at(-1)?.callNumber}</span>
-          </div>
-        ) : null}
-      </fieldset>
-    </div>
+            <span className={`flex ${BAR_HEIGHT} w-full items-end`}>
+              <StackedBar
+                split={call.split}
+                heightPct={
+                  call.split && maxInput > 0 ? call.split.input / maxInput : 1
+                }
+              />
+            </span>
+            {showNumbers ? (
+              <span className="text-mono-caption text-subtle">
+                {call.callNumber}
+              </span>
+            ) : null}
+          </Button>
+        ))}
+      </div>
+      {!showNumbers ? (
+        <div
+          aria-hidden="true"
+          className="flex justify-between pt-1 text-mono-caption text-subtle"
+        >
+          <span>Call {calls[0]?.callNumber}</span>
+          <span>Call {calls.at(-1)?.callNumber}</span>
+        </div>
+      ) : null}
+    </fieldset>
   )
 }
 
 function GroupOverview({
   groups,
-  maxInput,
-  selectedIndex,
-  onSelect,
+  openGroup,
+  onToggle,
 }: {
   groups: readonly PromptCacheGroup[]
-  maxInput: number
-  selectedIndex: number | null
-  onSelect: (index: number) => void
+  openGroup: number | null
+  onToggle: (index: number) => void
 }) {
+  const maxInput = maxInputOf(groups.map((group) => group.totals))
   return (
-    <div className="overflow-x-auto pb-1">
-      <fieldset
-        className="m-0 flex min-w-full items-end gap-1 border-0 p-0"
-        aria-label="Model call groups"
-      >
-        {groups.map((group) => {
-          const heightPct =
-            group.totals && maxInput > 0 ? group.totals.input / maxInput : 1
-          const selected = selectedIndex === group.index
-          return (
-            <button
-              key={group.index}
-              type="button"
-              aria-pressed={selected}
-              aria-label={groupDescription(group)}
-              title={groupDescription(group)}
-              onClick={() => onSelect(group.index)}
-              className={`flex min-w-[0.75rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring ${
-                selected ? "bg-surface-alt" : ""
-              }`}
-            >
-              <span
-                className={`flex ${BAR_HEIGHT} w-full items-end justify-center rounded-t-sm`}
-              >
-                <StackedBar
-                  split={group.totals ?? undefined}
-                  heightPct={heightPct}
-                />
-              </span>
-              <span
-                aria-hidden="true"
-                className={`h-0.5 w-full rounded ${selected ? "bg-primary" : "bg-transparent"}`}
+    <fieldset
+      className="m-0 flex min-w-0 items-end gap-1 overflow-x-auto border-0 p-0 pb-1"
+      aria-label="Model call groups"
+    >
+      {groups.map((group) => {
+        const isOpen = openGroup === group.index
+        return (
+          <Button
+            key={group.index}
+            aria-pressed={isOpen}
+            aria-label={groupDescription(group)}
+            onPress={() => onToggle(group.index)}
+            className={`${BAR_BUTTON} min-w-[0.75rem] ${isOpen ? "bg-surface-alt" : ""}`}
+          >
+            <span className={`flex ${BAR_HEIGHT} w-full items-end`}>
+              <StackedBar
+                split={group.totals}
+                heightPct={
+                  group.totals && maxInput > 0
+                    ? group.totals.input / maxInput
+                    : 1
+                }
               />
-            </button>
-          )
-        })}
-      </fieldset>
-    </div>
+            </span>
+            <span
+              aria-hidden="true"
+              className={`h-0.5 w-full rounded ${isOpen ? "bg-primary" : "bg-transparent"}`}
+            />
+          </Button>
+        )
+      })}
+    </fieldset>
   )
 }
 
@@ -224,7 +203,6 @@ function CallReadout({ call }: { call: PromptCacheCall | null }) {
   if (!call) return null
   return (
     <p
-      aria-live="polite"
       className="text-caption text-subtle"
       data-testid="prompt-cache-call-readout"
     >
@@ -264,55 +242,52 @@ function GroupReadout({ group }: { group: PromptCacheGroup }) {
 }
 
 export function PromptCache({
-  spans,
-  truncated = false,
+  data,
+  openGroup,
+  onOpenGroup,
   onSelect,
 }: {
-  spans?: readonly TraceSpan[]
-  truncated?: boolean
-  onSelect?: (spanId: string) => void
+  data: PromptCacheData
+  openGroup: number | null
+  onOpenGroup: (index: number | null) => void
+  onSelect: (spanId: string) => void
 }) {
-  const data = useMemo(
-    () => buildPromptCache(spans ?? [], { truncated }),
-    [spans, truncated],
-  )
-  const [selectedGroupIndex, setSelectedGroupIndex] = useState<number | null>(
-    null,
-  )
-  const [activeCallNumber, setActiveCallNumber] = useState<number | null>(null)
-  const [previous, setPrevious] = useState({ spans, truncated })
-  if (previous.spans !== spans || previous.truncated !== truncated) {
-    setPrevious({ spans, truncated })
-    setSelectedGroupIndex(null)
-    setActiveCallNumber(null)
-  }
+  const [activeSpanId, setActiveSpanId] = useState<string | null>(null)
 
   if (data.calls.length === 0) return null
 
-  const groups = data.groups
-  const selectedGroup =
-    groups && selectedGroupIndex !== null
-      ? (groups[selectedGroupIndex] ?? null)
-      : null
-  const visibleCalls = groups ? (selectedGroup?.calls ?? []) : data.calls
-  const maxInput = groups
-    ? Math.max(0, ...groups.map((group) => group.totals?.input ?? 0))
-    : Math.max(0, ...visibleCalls.map((call) => call.split?.input ?? 0))
+  const { groups } = data
+  const openedGroup =
+    groups && openGroup !== null ? (groups[openGroup] ?? null) : null
+  const visibleCalls = groups ? (openedGroup?.calls ?? []) : data.calls
   const activeCall =
-    visibleCalls.find((call) => call.callNumber === activeCallNumber) ??
+    visibleCalls.find((call) => call.spanId === activeSpanId) ??
+    lowestReuse(visibleCalls) ??
     visibleCalls[0] ??
     null
 
-  const selectGroup = (index: number) => {
-    setSelectedGroupIndex(index)
-    setActiveCallNumber(null)
+  const toggleGroup = (index: number) => {
+    onOpenGroup(openGroup === index ? null : index)
+    setActiveSpanId(null)
   }
+
+  const calls = (
+    <>
+      <CallBars
+        calls={visibleCalls}
+        activeSpanId={activeCall?.spanId ?? null}
+        onActivate={setActiveSpanId}
+        onSelect={onSelect}
+      />
+      <CallReadout call={activeCall} />
+    </>
+  )
 
   return (
     <section aria-label="Prompt cache by model call" className={BAND}>
       <div className="flex flex-wrap items-center gap-2">
         <h4 className="text-title">Prompt cache by model call</h4>
-        {truncated ? <Chip tone="neutral">Partial trace</Chip> : null}
+        {data.truncated ? <Chip tone="neutral">Partial trace</Chip> : null}
       </div>
 
       {!data.hasUsableSplit ? (
@@ -337,47 +312,25 @@ export function PromptCache({
             ))}
           </ul>
 
-          {groups ? (
+          {!groups ? (
+            calls
+          ) : (
             <>
               <GroupOverview
                 groups={groups}
-                maxInput={maxInput}
-                selectedIndex={selectedGroupIndex}
-                onSelect={selectGroup}
+                openGroup={openGroup}
+                onToggle={toggleGroup}
               />
-              {selectedGroup ? (
+              {openedGroup ? (
                 <div className="flex flex-col gap-3 rounded-sm border border-border bg-surface-subtle p-3">
-                  <GroupReadout group={selectedGroup} />
-                  <CallBars
-                    calls={selectedGroup.calls}
-                    maxInput={Math.max(
-                      0,
-                      ...selectedGroup.calls.map(
-                        (call) => call.split?.input ?? 0,
-                      ),
-                    )}
-                    activeCallNumber={activeCallNumber}
-                    onActivate={setActiveCallNumber}
-                    onSelect={(spanId) => onSelect?.(spanId)}
-                  />
-                  <CallReadout call={activeCall} />
+                  <GroupReadout group={openedGroup} />
+                  {calls}
                 </div>
               ) : (
                 <p className="text-caption text-subtle">
                   Select a group to see its individual model calls.
                 </p>
               )}
-            </>
-          ) : (
-            <>
-              <CallBars
-                calls={data.calls}
-                maxInput={maxInput}
-                activeCallNumber={activeCallNumber}
-                onActivate={setActiveCallNumber}
-                onSelect={(spanId) => onSelect?.(spanId)}
-              />
-              <CallReadout call={activeCall} />
             </>
           )}
         </>
