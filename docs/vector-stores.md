@@ -480,13 +480,11 @@ stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
 
 The workers that do this are the ingestion workers below, so a process with
 `vector_store_ingestion_enabled` off never runs a removal. With it off in every
-process, removals wait in the gateway's database until one is turned on. A
-worker with no file to ingest works through due removals without pause. One
-busy ingesting looks for them between files, at most once a minute, so a long
-file holds them back until it is done. Each look spends about 10 seconds on
-them (up to 20 calls, each of up to 50 files of one store), apart from the 10
-seconds it spends on kept chunks; the budget is checked between calls, so one
-slow call can run past it.
+process, removals wait in the gateway's database until one is turned on. Each
+such process works through due removals two at a time, apart from the files it
+ingests, so neither holds up the other. The two never work on the same database
+at once, so one that does not answer keeps one of the two waiting, at most 25
+seconds a try, while the other goes on with other databases' removals.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up
@@ -577,21 +575,19 @@ time.
 
 Each chunk is written under an id derived from the store, the file, the job's
 current generation and the chunk's position. A generation is a random id the
-job keeps while its attempts hand over cleanly, so a retried file overwrites
-its chunks rather than adding copies. A job whose earlier attempt ended with a
-write unconfirmed (a timeout, an unconfirmed answer, a broken connection, a
-stop in the middle of the call) gets a new generation instead, since that write
-may still land, and so does a file removed and attached again, whose new set
-the old one's cleanup cannot touch. A batch that did land but whose attempt
-ended before recording it is deleted before the next attempt writes, so a
-generation only ever holds batches cut and embedded once. Its record in your
-database carries the chunk's text and, as metadata, `file_id`, `ingestion_id`
-(the generation), `vector_store_id`, `chunk_index`, `start_char` and `end_char`
-(its character span in the extracted text) and `filename`, plus the file's
-`attributes` as they were when the attempt started. An attribute whose name
-your database cannot store as a key, or whose value is a list or object, is
-left out of the chunk, and so is one that reuses a name from that list. Otari
-records the chunk ids, never the text.
+job keeps from one attempt to the next, so a retried file overwrites its chunks
+rather than adding copies, and a write of an earlier attempt that lands late
+puts the same chunk in the same place. The job gets a new generation only when
+the file would now be cut or embedded otherwise, so a generation never holds
+two versions of a chunk. A file removed and attached again gets one too, which
+the old one's cleanup cannot touch. A chunk's record in your database carries
+the chunk's text and, as metadata, `file_id`, `ingestion_id` (the generation),
+`vector_store_id`, `chunk_index`, `start_char` and `end_char` (its character
+span in the extracted text) and `filename`, plus the file's `attributes` as
+they were when the attempt started. An attribute whose name your database
+cannot store as a key, or whose value is a list or object, is left out of the
+chunk, and so is one that reuses a name from that list. Otari records the chunk
+ids, never the text.
 
 **Chunk sizes are estimated.** Otari counts tokens with an estimate rather than
 a tokenizer, since a store's model may be any provider's. Against OpenAI's
@@ -627,15 +623,15 @@ completes, nothing was embedded twice.
 
 **A later attempt carries on where it can.** It starts after the last batch
 Otari recorded as written, so only a batch that was embedded but not recorded
-is embedded, and billed, again. It starts from the first chunk instead, and
-bills every batch again, when:
+is embedded, and billed, again. That holds however the earlier attempt ended: a
+write that failed or went unconfirmed, the time limit, a shutdown, or a worker
+that died mid-file. It starts from the first chunk instead, and bills every
+batch again, when:
 
-- any write in an earlier attempt failed without your database refusing it
-  outright (a timeout, a broken connection, a 5xx or a 429), even one a second
-  try then got through, since the first may still land later;
-- the worker died mid-file and another took the file over;
 - the text extracted from the file, its chunking, its attributes, Otari's
-  chunker or the store's model is not what it was.
+  chunker or the store's model is not what it was;
+- the model now takes whole a chunk of the unrecorded batch that it refused as
+  too long before, or the other way round.
 
 **A finished file** is `completed` with `usage_bytes` set to the size of its
 chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
@@ -658,12 +654,9 @@ same file to the same store again, with no `chunking_strategy` or `attributes`
 in the request, puts it back to `in_progress` and carries on after those
 chunks; one with either is refused (409), as for any file already attached.
 
-Two of these failures keep no place: a worker that died on the file's last try,
-and an attempt in which a write went unconfirmed. The file then shows
-`usage_bytes` of 0 and its message ends "Attach the file again to try once
-more." Attaching it again is accepted, but starts from the first chunk and
-bills every chunk again, and what was written before stays in your database
-until the new attempt completes, or the worker deletes it as below.
+A file that failed this way before its first batch was recorded shows
+`usage_bytes` of 0, and its message ends "Attach the file again to try once
+more." Attaching it again starts from the first chunk.
 
 A resume carries on only when the text, how it is cut (the chunking settings
 and Otari's chunker), the file's attributes and the store's model are all as
@@ -678,12 +671,11 @@ by default), a worker deletes the kept chunks. From the moment it starts, the
 file can no longer resume: its `usage_bytes` is 0, its message says the chunks
 are being deleted, then that they were, and it must be removed and attached
 again. Only a process with `vector_store_ingestion_enabled` does this, so with
-ingestion off in every process kept chunks stay. Each worker looks for kept
-chunks that are due between files, about once a minute, cleaning up at most 10
-files each time while other files wait to be ingested. A worker busy on one
-long file looks again only once that file is done, so with every worker busy a
-deletion can wait that long. A deletion that fails is tried again a day later.
-Removing the file deletes them as described under [Deleting](#deleting).
+ingestion off in every process kept chunks stay. Such a process looks for kept
+chunks that are due about once a minute, apart from the files it ingests, and
+deletes those of one file after another. A deletion that fails is tried again a
+day later. Removing the file deletes them as described under
+[Deleting](#deleting).
 
 After every other failure Otari tries to delete what was written, and attaching
 the file again answers 409: the key is gone, revoked, expired, short of a scope
@@ -712,33 +704,28 @@ Anything else that reads your collections must do the same.
 
 A failure that may pass (your database unreachable, the provider rate limiting
 or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
-retried, from the first chunk under a new generation when the attempt ended
-with a write unconfirmed, and otherwise after the batches already written. It
-waits 15 seconds and then four times longer each time, up to 15 minutes, and
-the file fails after `vector_store_ingestion_max_attempts` tries. A write to
-your database that is under way when the time limit or a shutdown stops the
-attempt gets up to 2 more seconds to land and be recorded, so its batch is not
-embedded again. One that takes longer is stopped, but the request may still
-land later, so the next attempt cannot trust what the stopped one wrote: it
-starts from the first chunk under a new generation, embedding and billing the
-whole file again, and Otari tries to delete the earlier generation's chunks
-when it completes or fails without keeping its own. Text extraction runs on a
-small pool of threads, as many as `vector_store_ingestion_concurrency`, which
-the time limit cannot stop: an attempt stopped during it ends, but its thread
-runs on and holds its place in the pool until the extraction finishes. A retry
-of the same file in the same process waits for that thread, within its own time
-limit, before extracting again. A worker stopped at shutdown tries to hand its
-file back within those few seconds, without using up a try; if the hand-back
-fails, the file waits for its lease as below, and the try counts. One that dies
-mid-file holds it for `vector_store_ingestion_lease_sec`, after which another
-worker takes it over. The dead worker may still have writes on their way, so
-the takeover starts from the first chunk under a new generation, embedding and
-billing the whole file again; nothing the dead worker sends later can change or
-remove what the takeover publishes. A worker reports on its file every third of
-that time, stamped with its own clock, so the clocks of every process sharing
-the database must agree to well within the other two thirds (NTP does this).
-Among the files of workspaces below their cap (one file at a time by default,
-see [Limits](#limits)), workers take the one that became ready first, so a file
+retried, after the batches already written. It waits 15 seconds and then four
+times longer each time, up to 15 minutes, and the file fails after
+`vector_store_ingestion_max_attempts` tries. A write to your database that is
+under way when the time limit or a shutdown stops the attempt gets up to 2 more
+seconds to land and be recorded, so its batch is not embedded again. One that
+takes longer is stopped, and the next attempt embeds and writes that batch
+again. Text extraction runs on a small pool of threads, as many as
+`vector_store_ingestion_concurrency`, which the time limit cannot stop: an
+attempt stopped during it ends, but its thread runs on and holds its place in
+the pool until the extraction finishes. A retry of the same file in the same
+process waits for that thread, within its own time limit, before extracting
+again. A worker stopped at shutdown tries to hand its file back within those
+few seconds, without using up a try; if the hand-back fails, the file waits for
+its lease as below, and the try counts. One that dies mid-file holds it for
+`vector_store_ingestion_lease_sec`, after which another worker takes it over.
+The takeover carries on after the last batch the dead worker recorded, and
+nothing that worker sends later can change or remove what the takeover
+publishes. A worker reports on its file every third of that time, stamped with
+its own clock, so the clocks of every process sharing the database must agree
+to well within the other two thirds (NTP does this). Among the files of
+workspaces below their cap (one file at a time by default, see
+[Limits](#limits)), workers take the one that became ready first, so a file
 taken over is not left behind queued ones.
 
 A file removed from its store, or a store deleted or forgotten, while its file

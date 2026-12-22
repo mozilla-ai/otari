@@ -135,9 +135,8 @@ class VectorStoreSettings(BaseModel):
         le=365,
         description=(
             "How many days the chunks already embedded are kept for a file that failed on something that may pass, "
-            "so that attaching it again can carry on after them. A file whose worker died on its last try, or whose "
-            "last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker "
-            "deletes them; with ingestion off in every process, they stay."
+            "so that attaching it again can carry on after them. After that a worker deletes them; with ingestion off "
+            "in every process, they stay."
         ),
     )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
