@@ -324,6 +324,9 @@ function ProviderAccessEditor({
       </InfoBanner>
     ) : null
 
+  // A workspace's page or tab already carries this title.
+  const isNamedByPage = scope.kind === "workspace"
+
   const activeSides: [FilterKind, FilterSide][] = mixed
     ? [
         ["providers", "allowed"],
@@ -342,11 +345,16 @@ function ProviderAccessEditor({
         ]
 
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+    <section
+      aria-labelledby={isNamedByPage ? undefined : titleId}
+      className="flex flex-col gap-3"
+    >
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="text-title">
-          Model &amp; provider access
-        </h2>
+        {isNamedByPage ? null : (
+          <h2 id={titleId} className="text-title">
+            Model &amp; provider access
+          </h2>
+        )}
         <p className="max-w-prose text-sm text-muted">
           Control which model providers and model makers{" "}
           {scope.kind === "organization"

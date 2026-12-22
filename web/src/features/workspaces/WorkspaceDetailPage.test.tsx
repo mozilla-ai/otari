@@ -328,6 +328,24 @@ describe("WorkspaceDetailPage", () => {
     )
   })
 
+  it("names the access page once", async () => {
+    const name = "Model & provider access"
+    mockApi({
+      context: organizationContext({
+        workspace_memberships: [
+          { workspace_id: WORKSPACE, name: "Default Workspace", role: "owner" },
+        ],
+      }),
+    })
+    renderPage(`/workspaces/${WORKSPACE}?tab=providers`, WORKSPACE, {
+      withSelection: true,
+    })
+
+    expect(await screen.findByText("Restriction mode")).toBeInTheDocument()
+    expect(screen.getAllByRole("heading", { name })).toHaveLength(1)
+    expect(screen.getAllByRole("region", { name })).toHaveLength(1)
+  })
+
   it("offers only its settings and its providers", async () => {
     mockApi()
     renderPage(`/workspaces/${WORKSPACE}?tab=providers`)

@@ -96,7 +96,7 @@ A row you changed is marked Customized, and Reset in its menu returns it to the 
 
 ![A workspace's Model & provider access, with the production and backup OpenAI keys each switched on.](assets/screenshots/manage-provider-keys-workspace.png)
 
-**Model & provider access**, at the top of the page, blocks providers and model makers for this workspace, or allows only the ones you list, on top of the organization's [filters](configure-guardrails.md#limit-model-and-provider-access). A provider blocked at either level is switched off here, with a note saying which level blocked it, and keeps the switch you had set for when it is allowed again.
+**Restriction mode**, at the top of the page, chooses whether the lists below it block providers and model makers for this workspace or allow only the ones you list, on top of the organization's [filters](configure-guardrails.md#limit-model-and-provider-access). A provider blocked at either level is switched off here, with a note saying which level blocked it, and keeps the switch you had set for when it is allowed again.
 
 **Require zero data retention**, under **Provider policy**, limits the workspace to providers declared to keep no prompts or completions; see [Zero data retention](hosted-providers.md#zero-data-retention). Other providers are then refused, and the workspace's model lists show only declared ones.
 
