@@ -1,6 +1,6 @@
 import { useState } from "react"
+import { Button } from "react-aria-components"
 
-import { Button } from "@/design-system/actions/Button"
 import { Chip } from "@/design-system/indicators/Chip"
 import { formatNumber } from "@/shared/helpers/format"
 
@@ -14,13 +14,14 @@ import {
   type PromptCacheGroup,
 } from "./promptCache"
 
-const FROM_CACHE = "bg-chart-ramp-3"
-const NOT_FROM_CACHE = "bg-chart-cat-1"
+const FROM_CACHE = "bg-chart-cat-1"
+const NOT_FROM_CACHE = "bg-chart-cat-2"
 const BAR_HEIGHT = "h-24"
 const BAND = "flex flex-col gap-3 pt-5 pb-6"
-// Clears the design-system button's own size and padding so it can be a bar.
+// React Aria's unstyled Button: the design-system one carries an action's
+// border and padding, which would leave a narrow bar no room for its fill.
 const BAR_BUTTON =
-  "h-auto min-h-0 flex-1 flex-col items-center gap-1 rounded-sm p-0"
+  "flex flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring"
 
 const LEGEND: { label: string; swatch: string }[] = [
   { label: "From cache", swatch: FROM_CACHE },
