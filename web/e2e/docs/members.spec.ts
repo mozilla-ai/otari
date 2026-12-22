@@ -17,8 +17,11 @@ async function removeClaim(page: Page): Promise<void> {
 test("invite a member", async ({ page }) => {
   await login(page)
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("link", { name: "Members & roles" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Members & roles" })
+    .click()
 
   await page.getByRole("button", { name: "Invite member" }).click()
   const dialog = page.getByRole("dialog")
@@ -77,8 +80,11 @@ test("claim an email domain", async ({ page }) => {
   try {
     await login(page)
     const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Organization settings" }).click()
-    await nav(page).getByRole("link", { name: "Email domains" }).click()
+    await menu.getByRole("link", { name: "Settings", exact: true }).click()
+    await nav(page)
+      .getByRole("region", { name: "Organization" })
+      .getByRole("link", { name: "Email domains" })
+      .click()
     await page.getByRole("button", { name: "Claim domain" }).click()
     const dialog = page.getByRole("dialog")
     await dialog.getByLabel("Domain").fill(DOMAIN)
