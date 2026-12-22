@@ -268,7 +268,7 @@ def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, ro
         return root
     requested = Path(target)
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    return _hook_find_repo_root(lexical.parent, resolve=False) or _hook_find_repo_root(lexical.parent) or root
+    return _hook_find_repo_root(lexical.parent, resolve=False) or _hook_find_repo_root(lexical.resolve().parent) or root
 
 
 # `guardrails.yml` and `guardrails/` can coexist and the file composes first; `verifiers/` is a
@@ -1835,15 +1835,18 @@ def hook(
 
     event = payload.get("hook_event_name")
     repo = Path(payload.get("cwd") or Path.cwd())
-    root = _hook_target_repo_root(payload, harness, repo, _hook_find_repo_root(repo))
-    if root is None:
-        return
-    report_task(payload, harness, root, os.environ)
+    session_root = _hook_find_repo_root(repo)
+    # The task and its budget stay with the session's repository; only the gates follow the target.
+    if session_root is not None:
+        report_task(payload, harness, session_root, os.environ)
     if task_only:
         # Only this entry tells the agent its task's budget, so a repository with a guardrail does not say it twice.
-        answer = hook_answer(payload, root, os.environ)
+        answer = hook_answer(payload, session_root, os.environ) if session_root is not None else None
         if answer is not None:
             click.echo(json.dumps(answer))
+        return
+    root = _hook_target_repo_root(payload, harness, repo, session_root)
+    if root is None:
         return
 
     guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)

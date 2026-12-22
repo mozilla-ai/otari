@@ -4107,6 +4107,48 @@ def test_a_link_in_another_repo_into_the_cwd_repo_stays_with_the_cwd_repo(tmp_pa
     assert "no-env" in result.output
 
 
+@pytest.mark.parametrize("flags", [[], ["--task-only"]])
+def test_a_target_in_another_repo_leaves_the_task_with_the_cwd_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    target_repo = tmp_path / "other"
+    (target_repo / ".git").mkdir(parents=True)
+    roots: list[tuple[str, Path]] = []
+    monkeypatch.setattr(
+        "otari_agent.hook.report_task", lambda payload, harness, root, env: roots.append(("report", root))
+    )
+    monkeypatch.setattr("otari_agent.hook.hook_answer", lambda payload, root, env: roots.append(("answer", root)))
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Read",
+        "tool_input": {"file_path": str(target_repo / "README.md")},
+    }
+    result = CliRunner().invoke(hook_cli.hook, flags, input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    assert {root for _, root in roots} == {session_repo.resolve()}
+    assert [name for name, _ in roots] == (["report", "answer"] if flags else ["report"])
+
+
+def test_a_file_link_outside_any_repo_is_checked_against_the_repo_it_points_into(tmp_path: Path) -> None:
+    target_repo = tmp_path / "repo"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    (target_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (tmp_path / "alias").symlink_to(target_repo / ".env")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(tmp_path),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(tmp_path / "alias")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
 def test_a_symlink_in_target_repo_into_another_repo_keeps_lexical_repo(tmp_path: Path) -> None:
     """When cwd is outside both repos, a symlink in repo A into repo B still evaluates repo A's gates."""
     workspace = tmp_path / "workspace"
