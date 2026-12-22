@@ -120,6 +120,281 @@ A request that needs a backend you have not configured fails; ordinary
 inference is unaffected. See [Built-in tools](tools.md) and
 [Guardrails](guardrails-reference.md).
 
+## Separate ingestion workers
+
+`otari serve` ingests the files attached to [vector stores](vector-stores.md#ingestion)
+beside the API, which is enough for most deployments. To ingest more without
+slowing the API, run `otari worker` processes. A worker ingests files and
+deletes the data of removed ones, and serves no API: only `/api/v1/health` and
+its probes, and `/metrics` with `enable_metrics` on.
+
+A worker is the same image with another command. With the bundled Compose stack,
+save this as `docker-compose.worker.yml` beside `docker-compose.yml`:
+
+```yaml
+services:
+  otari:
+    volumes:
+      - otari_files:/app/otari-files
+
+  otari-worker:
+    extends:
+      file: docker-compose.yml
+      service: otari
+    command: ["otari", "worker", "--config", "/app/config.yml"]
+    ports: !reset []
+    environment:
+      - OTARI_VECTOR_STORE_INGESTION_ENABLED=true
+    volumes:
+      - otari_files:/app/otari-files
+    depends_on:
+      otari:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+volumes:
+  otari_files:
+```
+
+The shared volume holds the uploaded files, at the default `files_local_dir`.
+
+- **Files in another local directory**, either another `files_local_dir` or
+  `fsspec` with a `file://` `files_url`: mount the volume at that path in both
+  services, and use it in place of `/app/otari-files` in the commands below. Run
+  them even if nothing was uploaded, since the one that fills the volume also
+  makes it writable. `/data` alone is not shared: each container gets its own.
+- **Files in a remote store** that both services reach, either `s3` or `fsspec`
+  with a remote URL such as `gcs://`: leave out the volume and skip the copy.
+
+**Copy existing uploads first.** The bundled stack keeps uploaded files inside
+the `otari` container, and starting the example replaces that container, which
+deletes them. If anything was ever uploaded, do this before starting it. The API
+is down from the first command until the stack starts again.
+
+```bash
+docker compose stop otari
+```
+
+```bash
+mkdir -m 700 ~/otari-files-copy
+```
+
+```bash
+docker compose cp otari:/app/otari-files ~/otari-files-copy/files
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-deps --user root -v ~/otari-files-copy/files:/copy:ro otari sh -c 'cp -a /copy/. /app/otari-files/ && chown -R otari:otari /app/otari-files && diff -r /copy /app/otari-files && find /app/otari-files -type f | wc -l'
+```
+
+The second command makes a directory only you can read, since the copy holds
+every user's files. The last one compares every file and prints how many there
+are. If it prints a difference or an error, stop there: the old container still
+has the files, and `docker compose start otari` brings the API back as it was.
+If the third one says the directory does not exist, nothing was
+uploaded.
+
+Then start the stack:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
+```
+
+From now on, pass both files to every `docker compose` command. An `up` with
+`docker-compose.yml` alone starts the API without the volume, so without the
+uploaded files.
+
+Once an older file opens, delete the copy:
+
+```bash
+rm -rf ~/otari-files-copy
+```
+
+**Going back to no worker.** The uploaded files now live in the volume, so the
+API must keep mounting it. Remove the worker:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml rm --stop --force otari-worker
+```
+
+Then delete the `otari-worker` service from `docker-compose.worker.yml`, keep the
+rest, and go on passing both files to every command. If you had set
+`vector_store_ingestion_enabled: false` for the API, set it back to `true` and
+recreate the API, or attached files and removals stay in the queue:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d --force-recreate otari
+```
+
+Never delete the `otari_files` volume, as `docker compose down -v` does: it holds
+the only copy.
+
+- **Give it everything the API instances have**: the config, the database,
+  `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
+  one.
+- **It must read the same uploaded files.** With `files_backend: local`, mount
+  the same directory in both; otherwise use [object storage](files.md).
+- **To stop the API instances ingesting**, set
+  `vector_store_ingestion_enabled: false` for them. A worker that reads the
+  same setting refuses to start, so set the variable above for the worker; it
+  wins over the file.
+- **A change to `config.yml` needs new containers.** Each process reads it once,
+  at startup, and `up -d` alone does not notice the change. Add
+  `--force-recreate otari otari-worker`.
+- **It never migrates the database.** It refuses to start until the database is
+  at its own version, so start an API instance of that version or run
+  `otari migrate` first. Until then it exits with an error and relies on
+  whatever supervises it to start it again: a restart policy in Docker, which
+  the example inherits, or the default on Kubernetes and ECS.
+- **It listens on the same port as `otari serve`** unless told otherwise. On one
+  host, give it another with `OTARI_PORT` or `--port`.
+- **It generates no master key and no first API key.** The first API instance
+  does. Like any instance, it applies the budgets and API keys the config
+  declares.
+- **It still runs the background jobs every instance runs**, such as budget
+  sweeps and catalog refreshes.
+
+### Size a worker
+
+A worker ingests 8 files at once, against 2 in `otari serve`. Setting
+`vector_store_ingestion_concurrency` changes either, and applies to both if they
+share the setting.
+
+An idle worker takes about 500 MB of memory. Each file is read whole, up to
+`vector_store_ingestion_max_file_bytes` (64 MiB), so 8 of the largest add about
+512 MB, and extracting text from PDF and Office files takes more on top. Start at
+2 GB and adjust to what your files need. To use less, lower the concurrency or
+the file size limit.
+
+Most of the time goes on waiting for the embedding provider, whose rate limits
+cap what more workers can do. To ingest more than 8 files at once, add workers
+rather than raise the concurrency: reading and cutting files shares one CPU core
+with everything else in the process, its health checks included.
+
+### Scale the workers
+
+These `/metrics` series count the whole deployment, not one process:
+
+| Metric | Meaning |
+| --- | --- |
+| `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died and whose lease has run out |
+| `gateway_vector_store_ingestion_running` | Files being ingested, including those of a killed worker until their lease runs out (5 minutes by default) |
+| `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
+| `gateway_vector_store_removals_waiting` | Removals due now |
+| `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
+
+Every process with `enable_metrics` reads them from the database every 15
+seconds and reports the same numbers, API instances included, so they are there
+with no worker running. Combine them with `max`, never `sum`. Files waiting out
+a retry and removals held back after a failure are left out, since more workers
+would not help. When a process cannot read the database for a minute, its series
+disappear rather than show an old number. Each process decides which workers
+are dead by its own `vector_store_ingestion_lease_sec`, so set it the same on
+every instance.
+
+A worker's `/metrics` follows the same `metrics_require_api_key` setting as the
+API's, and is open by default: let only your scraper and your health checks reach
+the worker's port.
+
+Run as many workers as (waiting + running) divided by the files one worker takes
+at once:
+
+```promql
+ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
+```
+
+Add the two within each process before taking the `max`. Processes read at
+different moments, so one can still count as waiting the files another already
+counts as running.
+
+Counting the running files keeps workers that are still busy. Keep at least one
+process ingesting, since removals need one too. On Kubernetes,
+[KEDA](https://keda.sh) can apply the formula to a Deployment named
+`otari-worker`:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: otari-worker
+spec:
+  scaleTargetRef:
+    name: otari-worker
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
+        threshold: "1"
+        ignoreNullValues: "false"
+```
+
+The threshold is 1 because the query already answers in workers.
+`ignoreNullValues: "false"` leaves the number of workers alone when the series
+are missing, where the default reads them as 0. If one Prometheus scrapes
+several deployments, select yours by label in the query.
+
+### Alert on ingestion
+
+- **Files wait too long**: alert when
+  `gateway_vector_store_ingestion_oldest_waiting_seconds` passes the longest
+  wait you accept. It also climbs during a large upload with healthy workers, so
+  a rising value alone is not a fault.
+- **Files keep failing**: the oldest wait does not show this, since each retry
+  starts it again. Watch
+  `gateway_vector_store_ingestions_total{outcome="retried"}` and
+  `{outcome="failed"}` instead. Each process that ingests counts its own, so
+  here `sum` is right.
+
+These numbers do nothing on their own: something has to scrape `/metrics` and act
+on it. Whoever runs the deployment has to check that its platform does.
+
+### Stop and probe a worker
+
+On `SIGTERM` a worker puts the files it is on back in the queue, within about 7
+seconds, without using up one of their tries. Another worker carries on after the
+last batch written. Give it at least 30 seconds before it is killed. That is the
+default on Kubernetes (`terminationGracePeriodSeconds`) and Amazon ECS
+(`stopTimeout`); Docker's default is 10. A worker killed before it hands a file
+back loses nothing, but the file waits for its lease to run out
+(`vector_store_ingestion_lease_sec`, 5 minutes) and the try counts.
+
+The same goes for a file the worker could not hand back because the database did
+not answer in time. The worker then exits with code 1 instead of 0. A file it was
+only just taking when the stop came can wait for its lease too, with exit code 0.
+
+| Path | Answers 503 when |
+| --- | --- |
+| `/api/v1/health`, `/api/v1/health/liveness` | Ingestion has stopped for good in this process |
+| `/api/v1/health/readiness` | The same, or the database cannot be reached |
+
+If ingestion stops for good, the worker also exits with an error, so a restart
+policy brings it back. A database outage alone does not fail liveness: the
+worker carries on by itself when the database is back.
+
+Large files can slow the answer to a probe past Kubernetes' default timeout of 1
+second, so raise it:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /api/v1/health/liveness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+readinessProbe:
+  httpGet:
+    path: /api/v1/health/readiness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+```
+
+The image's own health check follows `OTARI_PORT`. It does not see a port set
+with `--port`, so in a container change the port with the variable.
+
 ## Rolling back trace diagnostics
 
 After migration `b3e1d9f4a6c2` or `e83ab24cd617`, an older gateway that

@@ -106,7 +106,7 @@ _NOTHING_IN_FLIGHT: tuple[type[AnyVectorError] | type[ValueError], ...] = (
 # worker, so the hand-back is not cut off.
 _SETTLE_SECONDS = 2.0
 _RELEASE_SECONDS = 2.0
-_UNWIND_SECONDS = 0.25
+_UNWIND_SECONDS = 0.2
 _DRAIN_SECONDS = 0.25
 # A time limit cannot stop a thread, so a running extraction holds a pool slot instead of leaving a
 # new thread per retry.
@@ -177,6 +177,10 @@ class IngestionRefusedError(Exception):
         self.code = code
         self.message = message
         self.resumable = resumable
+
+
+class FilesNotHandedBackError(Exception):
+    """A stop left a file claimed: it waits for its lease to run out, and the try counts."""
 
 
 class IngestionRetryableError(Exception):
@@ -493,6 +497,9 @@ async def _stopped(task: "asyncio.Future[Any]", *, within: float | None = None) 
 _STRAGGLERS: contextvars.ContextVar["set[asyncio.Future[Any]] | None"] = contextvars.ContextVar(
     "vector_store_ingestion_stragglers", default=None
 )
+_NOT_HANDED_BACK: contextvars.ContextVar["list[uuid.UUID] | None"] = contextvars.ContextVar(
+    "vector_store_ingestion_not_handed_back", default=None
+)
 
 
 def _pin_lost(target: "_Target") -> IngestionRefusedError:
@@ -581,6 +588,8 @@ class VectorStoreIngestion:
 
         Cleanup has loops of its own: it waits on tenants' databases, which may never
         answer, and must not hold up a file.
+
+        Stopping it raises ``FilesNotHandedBackError`` when a file could not be put back in the queue.
         """
 
         async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float) -> None:
@@ -608,6 +617,8 @@ class VectorStoreIngestion:
         # transaction while the app closes its engine.
         stragglers: set[asyncio.Future[Any]] = set()
         token = _STRAGGLERS.set(stragglers)
+        not_handed_back: list[uuid.UUID] = []
+        jobs_token = _NOT_HANDED_BACK.set(not_handed_back)
         try:
             async with asyncio.TaskGroup() as group:
                 for _ in range(concurrency):
@@ -616,8 +627,13 @@ class VectorStoreIngestion:
                 for _ in range(_REMOVAL_LOOPS):
                     group.create_task(loop("removal", cleanup.remove_once, poll_interval))
                 group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT))
+        except asyncio.CancelledError:
+            if not_handed_back:
+                raise FilesNotHandedBackError(f"{len(not_handed_back)} file(s) could not be handed back") from None
+            raise
         finally:
             _STRAGGLERS.reset(token)
+            _NOT_HANDED_BACK.reset(jobs_token)
             try:
                 async with asyncio.timeout(_DRAIN_SECONDS):
                     while stragglers:
@@ -723,10 +739,8 @@ class VectorStoreIngestion:
             await self._release(claim)
             raise
         finally:
-            beat.cancel()
-            # Waited on, not awaited: a swallowed stop of this task would have the loop claim
-            # another job during shutdown.
-            await asyncio.wait({beat})
+            # Bounded: its rollback can wait on a database that stopped answering.
+            await _stopped(beat)
 
     async def _heartbeat(self, claim: _Claim) -> None:
         interval = self._limits.lease.total_seconds() / 3
@@ -754,8 +768,13 @@ class VectorStoreIngestion:
                 released = await asyncio.shield(task)
         except (Exception, asyncio.CancelledError):
             await _stopped(task)
-            logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
-            return
+            # Cut off during its commit, it may have landed; only one that finished is known to have.
+            if not task.done() or task.cancelled() or task.exception() is not None:
+                if (not_handed_back := _NOT_HANDED_BACK.get()) is not None:
+                    not_handed_back.append(claim.job_id)
+                logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
+                return
+            released = task.result()
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 

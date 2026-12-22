@@ -178,6 +178,7 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "identity_apps.public_router": "registered app metadata is public; exchanging a grant requires its S256 PKCE proof",
     "bootstrap.router": "unauthenticated on purpose: read before a browser knows whether to sign in",
     "health.router": "unauthenticated liveness and readiness",
+    "worker_health.router": "the same unauthenticated probes, on a process that only ingests",
     "retired_root.router": "a 404 naming the API root that replaced /v1; serves nothing",
     "metrics.router": (
         "the Prometheus scrape: open by default, and checked per route for the master key or a metrics:read key "

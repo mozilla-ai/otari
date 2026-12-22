@@ -28,6 +28,8 @@ Provider resolution is the seam on the request hot path, but it is not the only 
 
 otari.ai is this shape, not a different one: it runs the same process with its overlay bound through `OTARI_BOOTSTRAP`. Billing goes through `BillingPort`, usage signals through `UsageSignalPort`, and the providers the deployment pays for through `ModelProviderPort`; nothing outside the ports, the feature registry and the capability lines below changes between the two.
 
+`otari worker` is the same process too, overlay included, for a deployment that ingests vector store files apart from its API. It builds the same app and runs the same startup and background work, and mounts only the health probes and `/metrics`: no core route and no router an overlay contributes. It leaves migrations and first-run credentials to `otari serve`.
+
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontFamily':'-apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif','fontSize':'14px','lineColor':'#5e8496'}}}%%
 flowchart LR

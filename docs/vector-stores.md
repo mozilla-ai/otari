@@ -569,10 +569,14 @@ gone.
 
 Each Otari process with `vector_store_ingestion_enabled` (the default) runs
 `vector_store_ingestion_concurrency` workers (2 by default), and each worker
-takes one queued file at a time. For each file it reads the bytes from the
-Files API, extracts the text (the same extractors the Files API uses), cuts it
-into chunks, checks your database answers, embeds the chunks in batches with
-the store's embedding model, and writes them to your database. When the store
+takes one queued file at a time. An `otari worker` process serves no API and
+takes 8 files at once by default. It also carries out removals, cleans up kept
+chunks and runs the background jobs every instance runs; see
+[Separate ingestion workers](deployment.md#separate-ingestion-workers). For each
+file, a worker reads the bytes from the Files API, extracts the text (the same
+extractors the Files API uses), cuts it into chunks, checks your database
+answers, embeds the chunks in batches with the store's embedding model, and
+writes them to your database. When the store
 has no collection yet, the first batch's vectors give its dimension and the
 collection is created then, once, even with several files ingesting at the same
 time.

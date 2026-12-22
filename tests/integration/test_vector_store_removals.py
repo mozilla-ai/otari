@@ -547,20 +547,21 @@ def test_a_failure_after_the_first_delete_waits_from_the_shortest_wait_again(
     store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
     assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
     fake_db.state.unreachable = True
+    start = datetime.now(UTC)
     for minutes in (0, 1, 5):
-        run_removals(client, fake_db, later=timedelta(minutes=minutes))
+        run_removals(client, fake_db, since=start, later=timedelta(minutes=minutes))
     fake_db.state.unreachable = False
-    run_removals(client, fake_db, later=timedelta(minutes=30))
+    run_removals(client, fake_db, since=start, later=timedelta(minutes=30))
     (leftover,) = _leftovers(test_db)
     assert leftover.deleted_once and leftover.failures == 0
 
     fake_db.state.unreachable = True
     late = timedelta(hours=1)
-    run_removals(client, fake_db, later=late)
+    run_removals(client, fake_db, since=start, later=late)
     (leftover,) = _leftovers(test_db)
     assert leftover.failures == 1
-    assert run_removals(client, fake_db, later=late + timedelta(seconds=59)) == 0
-    assert run_removals(client, fake_db, later=late + timedelta(minutes=1)) == 1
+    assert run_removals(client, fake_db, since=start, later=late + timedelta(seconds=59)) == 0
+    assert run_removals(client, fake_db, since=start, later=late + timedelta(minutes=1)) == 1
 
 
 def test_a_late_write_of_a_cancelled_ingestion_landing_between_the_two_deletes_is_deleted(
@@ -611,13 +612,14 @@ def test_an_outcome_that_cannot_be_recorded_still_waits_longer_each_time(
         raise RuntimeError("the gateway's own database refused the write")
 
     monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_record", unrecordable)
-    assert run_removals(client, fake_db) == 1
-    assert run_removals(client, fake_db, later=timedelta(seconds=30)) == 0
-    assert run_removals(client, fake_db, later=timedelta(minutes=2)) == 1
+    start = datetime.now(UTC)
+    assert run_removals(client, fake_db, since=start) == 1
+    assert run_removals(client, fake_db, since=start, later=timedelta(seconds=30)) == 0
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=2)) == 1
     (leftover,) = _leftovers(test_db)
     assert leftover.failures == 2
-    assert run_removals(client, fake_db, later=timedelta(minutes=5)) == 0
-    assert run_removals(client, fake_db, later=timedelta(minutes=7)) == 1
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=5)) == 0
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=7)) == 1
 
 
 def _keep_and_drop_the_connection(test_db: Session, workspace_id: str) -> uuid.UUID:

@@ -1,10 +1,11 @@
 import uuid
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, literal_column, or_, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, delete, false, func, literal_column, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -20,6 +21,13 @@ _READY_SINCE = {
     VectorStoreJobStatus.QUEUED: VectorStoreJob.run_after,
     VectorStoreJobStatus.RUNNING: VectorStoreJob.heartbeat_at,
 }
+
+
+@dataclass(frozen=True)
+class JobBacklog:
+    waiting: int
+    running: int
+    ready_since: datetime | None
 
 
 _CALLER_FKS = ("fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
@@ -121,6 +129,39 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         result = await self.db.execute(select(or_(*waiting)))
         return bool(result.scalar_one())
+
+    async def backlog(self, *, now: datetime, lease: timedelta) -> JobBacklog:
+        """Waiting is what ``claim_next`` could take: a running job past its lease counts there, not as running,
+        and one waiting out a retry counts nowhere.
+        """
+        stale = now - lease
+
+        def counted(status: VectorStoreJobStatus, *where: ColumnElement[bool]) -> Subquery:
+            # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
+            return (
+                select(func.count().label("jobs"), func.min(_READY_SINCE[status]).label("since"))
+                .where(
+                    VectorStoreJob.status == literal_column(f"'{status.value}'"),
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    *where,
+                )
+                .subquery()
+            )
+
+        heartbeat = VectorStoreJob.heartbeat_at
+        queued = counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now)
+        abandoned = counted(VectorStoreJobStatus.RUNNING, heartbeat < stale)
+        running = counted(VectorStoreJobStatus.RUNNING, heartbeat >= stale)
+        # One statement reads one snapshot, so a file claimed meanwhile is not counted twice.
+        result = await self.db.execute(
+            select(queued.c.jobs, queued.c.since, abandoned.c.jobs, abandoned.c.since, running.c.jobs)
+            .select_from(queued)
+            .join(abandoned, true())
+            .join(running, true())
+        )
+        waiting, run_after, dead, last_beat, alive = result.one()
+        ready = [run_after, None if last_beat is None else last_beat + lease]
+        return JobBacklog(waiting + dead, alive, min((since for since in ready if since), default=None))
 
     async def _longest_ready(
         self, *, now: datetime, lease_expired_before: datetime, below_cap: int
