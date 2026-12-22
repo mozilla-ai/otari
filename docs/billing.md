@@ -25,6 +25,47 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
+## Your free first turn
+
+The organization created when you sign up gets one free first turn if it has no
+funds, no plan, no auto top-up and no provider key of its own, so its first
+call works before anything is paid. A turn is:
+
+- **One request.** Otari answers it on `gpt-oss-120b` in place of the otari.ai
+  model the request named, with at most 32,768 characters in and 20,000 tokens
+  out. The input limit counts the system prompt and tool definitions, and a
+  longer request is refused. It covers text only, with one completion per
+  request. A request that asks for tools Otari or the provider would run, that
+  refers to content stored at the provider, or that names a routing policy is
+  not served free. Tools your own code runs are fine.
+- **Up to 2 follow-ups.** A follow-up is a request that sends back a tool's
+  result, as a coding tool does after running a tool the model asked for. It
+  is served on the same terms when it arrives within 5 minutes of the first
+  request being answered.
+
+Follow-ups go one at a time: a follow-up sent while another request of the turn
+is still running waits for it for a few seconds, then is refused. Everything in
+the turn, however many requests it holds, shares one $0.50 ceiling, and a
+request the turn cannot fit under it is refused. A request that fails before
+producing anything gives its place back, up to 3 times per turn.
+
+An answer served free carries an `Otari-Sponsored: true` response header, and
+no other answer does. Nothing is charged to the balance, though Transactions
+shows a "Free first request" row marked "Free". Each person gets one free turn,
+and creating another organization does not give you a second.
+
+When the turn is used, the next request answers `402` with the code
+`insufficient_funds`, like any request the balance cannot pay. A follow-up that
+arrives after the turn's follow-ups, 5 minutes or $0.50 are used up opens with:
+
+> Your free first turn is used. It covers one request on openai/gpt-oss-120b,
+> and up to 2 follow-ups carrying a tool's result within 5 minutes of it.
+
+The message then says the funds are insufficient and links to the Billing page,
+as in [The balance](#the-balance). Any other refused request gets the plain
+message. [Add funds](#three-ways-to-add-funds) or
+start a plan to keep going.
+
 ## Three ways to add funds
 
 | | Charges | Controlled by |
