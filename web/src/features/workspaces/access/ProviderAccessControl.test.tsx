@@ -180,6 +180,7 @@ function mockApi(
   return {
     writes,
     previews,
+    organization,
     healPolicy: () => {
       policyRefusal = false
     },
@@ -190,14 +191,13 @@ function renderGuardrail({
   canManage = true,
   organizationName = "Acme",
   scope,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   canManage?: boolean
   organizationName?: string
   scope?: FilterScope
+  client?: QueryClient
 } = {}) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
   return render(
     <QueryClientProvider client={client}>
       <ProviderAccessControl
@@ -948,6 +948,43 @@ describe("ProviderAccessControl: a workspace", () => {
         method: "PUT",
       },
     ])
+  })
+
+  it("counts an open draft again when the organization's lists change", async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const api = mockApi({ version: "v1" })
+    renderGuardrail({ scope: PLATFORM, client })
+    const add = () =>
+      screen.getByRole("button", { name: "Add blocked providers" })
+    await waitFor(() => expect(add()).toBeEnabled())
+    await user.click(add())
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      await within(dialog).findByRole("checkbox", { name: "DeepInfra" }),
+    )
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Save 1 provider" }),
+      ).toBeEnabled(),
+    )
+    const counted = api.previews.length
+
+    api.organization.blocked_providers = ["bedrock"]
+    await client.invalidateQueries({
+      predicate: ({ queryKey }) => queryKey[2] === "provider-filters",
+    })
+
+    await within(dialog).findByRole("checkbox", {
+      name: "Amazon Bedrock, blocked by your organization",
+    })
+    await waitFor(() =>
+      expect(api.previews.slice(counted)).toContainEqual(
+        api.previews[counted - 1],
+      ),
+    )
   })
 
   it("asks before a removal that would leave the workspace no model", async () => {

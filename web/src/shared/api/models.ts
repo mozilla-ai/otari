@@ -103,15 +103,17 @@ export function readProviderFilterPreview(
  * with its saved filters lifted, so the answer also lists every provider and
  * maker a list can name. Send all four lists: an omitted one counts as unset,
  * not as the stored one. The previous answer stands in while a new draft is
- * counted.
+ * counted. `within` is the organization's lists around a workspace's: the
+ * gateway reads its own copy, so here they only date the answer.
  */
 export function useProviderFilterPreview(
   request: ProviderFilterPreviewRequest,
   enabled = true,
+  within?: object,
 ) {
   return useQuery({
     ...NO_RETRY,
-    queryKey: [CATALOG, "provider-filters-preview", request],
+    queryKey: [CATALOG, "provider-filters-preview", request, within ?? null],
     queryFn: ({ signal }) => readProviderFilterPreview(request, signal),
     staleTime: 60_000,
     placeholderData: (previous) => previous,

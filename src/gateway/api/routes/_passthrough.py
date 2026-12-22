@@ -1505,6 +1505,7 @@ class DecisionQuote:
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    served_model: str | None = None
     provider_type: str | None = None
     """The type ``provider`` is an instance of, where its name need not say it."""
 
@@ -1741,11 +1742,13 @@ async def run_decision(
         workspace_id,
         names=filter_names_of(upstream, quote.provider_type),
         implementation=quote.provider_type or upstream,
-        # A recommender quotes a label, which says nothing about who made the model behind it.
-        model=model if quote.served_by is None else None,
+        # A label says nothing about who made the model behind it.
+        model=quote.served_model if quote.served_by is not None else model,
     )
     if filtered is not None:
-        filtered_detail = provider_filtered_detail(quoted, filtered, through_alias=quote.served_by is not None)
+        # Nothing behind a label is named, its maker included.
+        named = filtered if quote.served_by is None else None
+        filtered_detail = provider_filtered_detail(quoted, named, through_alias=False, levels=(filtered.level,))
         await log_rejection(
             filtered_detail,
             row_model=model,

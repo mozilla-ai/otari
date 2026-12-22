@@ -165,10 +165,18 @@ export function ProviderFilterDialog({
   const draftKey = JSON.stringify([...draft].sort())
   const counted = useDebounced(draftKey, 250)
   const countedDraft: string[] = JSON.parse(counted)
-  const preview = useProviderFilterPreview({
-    ...filterPayload(mode, withList(stored, kind, side, countedDraft), stored),
-    ...previewScope(scope),
-  })
+  const preview = useProviderFilterPreview(
+    {
+      ...filterPayload(
+        mode,
+        withList(stored, kind, side, countedDraft),
+        stored,
+      ),
+      ...previewScope(scope),
+    },
+    true,
+    inherited,
+  )
   // The count answers this draft only once the debounce has settled on it and
   // the read for it has landed; until then a fast Save waits rather than
   // trusting a count for an earlier draft.

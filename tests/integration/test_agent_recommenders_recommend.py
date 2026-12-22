@@ -357,13 +357,21 @@ def test_a_decision_that_cannot_be_recorded_is_still_answered(
     assert uuid.UUID(row["request_group_id"])
 
 
-def test_a_router_on_a_blocked_provider_is_not_asked_and_not_named(
-    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str]
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"blocked_providers": ["openrouter"]},
+        {"blocked_vendors": ["Google"]},
+        {"allowed_vendors": ["Mistral AI"]},
+    ],
+)
+def test_a_router_the_filters_block_is_not_asked_and_not_named(
+    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str], filters: dict[str, list[str]]
 ) -> None:
-    _store(client, master_key_header)
+    _store(client, master_key_header, model="google/gemini-2.5-flash")
     saved = client.put(
         f"{API_ROOT}/organizations/me/provider-filters",
-        json={"blocked_providers": ["openrouter"]},
+        json=filters,
         headers=master_key_header,
     )
     assert saved.status_code == 200, saved.text
@@ -373,5 +381,5 @@ def test_a_router_on_a_blocked_provider_is_not_asked_and_not_named(
 
     assert response.status_code == 403, response.text
     assert response.headers["Otari-Error-Code"] == "provider_filtered"
-    assert "openrouter" not in response.text
+    assert not any(name in response.text.lower() for name in ("openrouter", "google", "gemini"))
     mock.assert_not_awaited()

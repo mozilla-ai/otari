@@ -193,6 +193,7 @@ function ProviderAccessEditor({
   const preview = useProviderFilterPreview(
     { ...filterPayload(mode, stored, stored), ...previewScope(scope) },
     canManage && policy.data !== undefined,
+    inherited,
   )
   const { recordEvent } = useTelemetry()
   const [open, setOpen] = useState<OpenList>()

@@ -33,13 +33,15 @@ class SubagentSpawn:
 @dataclass(frozen=True)
 class Quote:
     """``None`` ``charge`` is pass-through (caller pays what upstream charged); ``served_by`` names
-    the provider when the label does not, so the country gate still applies.
+    the provider when the label does not, so the country gate still applies, and ``served_model``
+    the model, so the maker filters do.
     """
 
     provider: str
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    served_model: str | None = None
 
 
 @dataclass(frozen=True)
