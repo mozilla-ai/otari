@@ -684,7 +684,7 @@ class OrganizationService:
             )
             if identity is None:
                 await self.organizations.delete(organization)
-                winner = await self.users.get_by_email(address)
+                winner = await self.users.get_by_email(email)
                 if winner is None:
                     raise SignupRegistrationUnresolvedError
                 return SignupRegistration(identity=winner, created=False)

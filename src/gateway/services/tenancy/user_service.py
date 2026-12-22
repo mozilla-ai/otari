@@ -375,7 +375,7 @@ async def create_user_for_signup(
     if await blocked_addresses.blocked_among([address]):
         await verify_absent_password_async(password)
         return None
-    identity = await UserRepository(db).get_by_email(address)
+    identity = await UserRepository(db).get_by_email(submission.email)
     if identity is not None and (identity.sign_in_means is not SignInMeans.NONE or not identity.is_active):
         # Pays the bcrypt cost the claim path pays, narrowing the timing gap between a new and an
         # existing address as ``authenticate`` does.
@@ -535,7 +535,7 @@ async def resend_verification_email(
 
     address = validated_email(email)
     identity = (
-        None if await blocked_addresses.blocked_among([address]) else await UserRepository(db).get_by_email(address)
+        None if await blocked_addresses.blocked_among([address]) else await UserRepository(db).get_by_email(email)
     )
     if (
         identity is None
@@ -583,7 +583,7 @@ async def request_password_reset(
 
     address = validated_email(email)
     identity = (
-        None if await blocked_addresses.blocked_among([address]) else await UserRepository(db).get_by_email(address)
+        None if await blocked_addresses.blocked_among([address]) else await UserRepository(db).get_by_email(email)
     )
     if identity is not None and identity.is_active and identity.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
         await verify_absent_password_async(_TIMING_EQUALIZER)
@@ -754,7 +754,7 @@ async def _claimable_email(db: AsyncSession, identity: User, email: str) -> str:
     in case would both insert, and ``get_by_email`` matches case-insensitively.
     """
     candidate = validated_email(email)
-    holder = await UserRepository(db).get_by_email(candidate)
+    holder = await UserRepository(db).get_by_email(email)
     if holder is not None and holder.id != identity.id:
         raise EmailAlreadyInUseError(candidate)
     return candidate

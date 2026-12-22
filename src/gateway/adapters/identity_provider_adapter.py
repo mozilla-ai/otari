@@ -112,7 +112,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
             raise OAuthIdentityUnknownError(label) from error
 
         created = False
-        identity = await self._users.get_by_email(address)
+        identity = await self._users.get_by_email(external.email)
         if identity is None and (self._open_signup or await self._organizations.is_invited_anywhere(address)):
             registration = await self._organizations.provision_signup_tenancy(
                 email=address, full_name=external.full_name
@@ -128,7 +128,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         if identity is None or not identity.is_active:
             raise OAuthIdentityUnknownError(label)
         # The address is looked up again rather than compared here, so both lookups treat letter case alike.
-        holder = await self._users.get_by_email(address)
+        holder = await self._users.get_by_email(external.email)
         if holder is None or holder.id != identity.id:
             raise OAuthIdentityUnknownError(label)
         if not await unverified_identity_is_claimable(self._organizations, identity, open_signup=self._open_signup):

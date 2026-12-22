@@ -39,19 +39,43 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
     async def get_by_email(self, email: str) -> User | None:
         """Matched case-insensitively because the unique index is not and rows written outside this
         service can carry any casing; checks both the IDNA2008 stored form and raw lower-cased
-        spelling so pre-existing Unicode rows remain discoverable. Ordered so first() is stable.
+        spelling so pre-existing Unicode rows remain discoverable, preferring a raw match over an
+        IDNA fallback when both spellings coexist. Ordered so first() is stable.
         """
         from gateway.core.addresses import normalized_address
 
         raw = email.strip().lower()
         normalized = normalized_address(email)
-        candidates = (raw,) if normalized is None or normalized == raw else (normalized, raw)
+        candidates = (raw,) if normalized is None or normalized == raw else (raw, normalized)
         result = await self.db.execute(
             select(User)
             .where(func.lower(col(User.email)).in_(candidates))
             .order_by(col(User.created_at), col(User.id))
         )
-        return result.scalars().first()
+        rows = list(result.scalars().all())
+        exact_raw = next((r for r in rows if (r.email or "").strip().lower() == raw), None)
+        if exact_raw is not None:
+            return exact_raw
+        if normalized is not None:
+            local, _, domain = normalized.partition("@")
+            # SQLite's lower() is ASCII-only, so a legacy mixed-case Unicode domain
+            # (e.g. user@MÜNCHEN.de) won't match in_(); prefilter on the ASCII local part.
+            if (not raw.isascii() or "xn--" in domain) and local.isascii():
+                escaped_local = local
+                for character in (LIKE_ESCAPE, "%", "_"):
+                    escaped_local = escaped_local.replace(character, LIKE_ESCAPE + character)
+                fallback = await self.db.execute(
+                    select(User)
+                    .where(func.lower(col(User.email)).like(f"{escaped_local}@%", escape=LIKE_ESCAPE))
+                    .order_by(col(User.created_at), col(User.id))
+                )
+                fallback_rows = list(fallback.scalars().all())
+                fallback_raw = next((r for r in fallback_rows if (r.email or "").strip().lower() == raw), None)
+                if fallback_raw is not None:
+                    return fallback_raw
+                if not rows:
+                    rows = [r for r in fallback_rows if r.email is not None and normalized_address(r.email) == normalized]
+        return rows[0] if rows else None
 
     async def create_local_identity(
         self,
