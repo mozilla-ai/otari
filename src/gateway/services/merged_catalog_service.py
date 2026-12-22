@@ -58,7 +58,7 @@ from gateway.services.providers import (
     narrow_hosted_models,
     org_provider_filter,
     org_provider_filter_refusal,
-    workspace_provider_filter,
+    workspace_provider_filters,
     workspace_requires_zero_data_retention,
 )
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
@@ -726,7 +726,9 @@ async def build_merged_catalog(
         include_offered=include_offered,
         workspace_id=workspace_id,
     )
-    await load_request_provider_filter(db, scope.organization_id)
+    await load_request_provider_filter(
+        db, scope.organization_id, caller_workspace_id if session_identity is None else workspace_id
+    )
     pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
     # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
     # would otherwise never match their alias.
@@ -907,10 +909,9 @@ async def build_merged_catalog(
             if mid not in named or any(target_admitted(target) for target in named[mid])
         }
     # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed;
-    # nor is a model on a provider, or by a maker, the organization's filters exclude.
+    # nor is a model on a provider, or by a maker, the organization's or workspace's filters exclude.
     if narrowing_workspace is not None and (
-        workspace_requires_zero_data_retention(narrowing_workspace)
-        or workspace_provider_filter(narrowing_workspace) is not None
+        workspace_requires_zero_data_retention(narrowing_workspace) or workspace_provider_filters(narrowing_workspace)
     ):
         merged = {
             mid: obj

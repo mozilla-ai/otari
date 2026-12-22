@@ -20,7 +20,11 @@ The catalog's guardrails each need a vendor key. With none, [host your own guard
 
 An organization owner or admin can open **Guardrails** and find **Model & provider access**. A provider runs a model. A model maker publishes it. Block a provider to exclude its routes, or block a maker to exclude its models across providers.
 
-Choose **Allow all except** to block the names you select, or **Only allow** to restrict access to the selected names. Review the model count before saving. The change applies across the organization. Workspace location and zero data retention rules still apply. Open **Models** to check which routes remain available.
+Choose **Allow all except** to block the names you select, or **Only allow** to restrict access to the selected names. Review the model count before saving. The change applies to every workspace in the organization, from the next request. Workspace location and zero data retention rules still apply. Open **Models** to check which routes remain available.
+
+### Limit one workspace further
+
+An organization owner or admin, or an owner or admin of the workspace, can set the same lists for one workspace: open the workspace and select its **Providers** tab. A workspace only narrows what the organization allows. A name the organization blocks stays blocked, even where the workspace lists it as allowed, and a refused request says whether the organization or the workspace blocked it.
 
 ## Configure a guardrail
 

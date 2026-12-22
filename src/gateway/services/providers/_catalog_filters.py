@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Collection, Container, Iterable
 from typing import Protocol
 
+from gateway.repositories.providers import StoredProviderFilter
 from gateway.schemas.catalog import (
     CatalogCredential,
     ProviderFilterOption,
@@ -21,8 +22,9 @@ from gateway.services.providers._workspace_hosted_access import (
     provider_filter_admits_vendor,
     provider_filters_suspended,
     trial_provider_filter,
-    workspace_provider_filter,
+    workspace_provider_filters,
 )
+from gateway.types.filter_level import FilterLevel
 
 
 class FilterOffering(Protocol):
@@ -31,8 +33,8 @@ class FilterOffering(Protocol):
     credential: CatalogCredential
 
 
-async def unfiltered_catalog[T](load: Callable[[], Awaitable[T]]) -> T:
-    with provider_filters_suspended():
+async def unfiltered_catalog[T](load: Callable[[], Awaitable[T]], *levels: FilterLevel) -> T:
+    with provider_filters_suspended(*levels):
         return await load()
 
 
@@ -41,7 +43,7 @@ async def catalog_before_filters[T](
     workspace_id: uuid.UUID | None,
     organization_id: Callable[[], Awaitable[uuid.UUID]],
 ) -> T | None:
-    if workspace_provider_filter(workspace_id) is None and org_provider_filter(await organization_id()) is None:
+    if not workspace_provider_filters(workspace_id) and org_provider_filter(await organization_id()) is None:
         return None
     return await unfiltered_catalog(load)
 
@@ -83,20 +85,29 @@ def preview_filters(
     slug_providers: dict[str, str],
     offering_for: Callable[[str], FilterOffering],
     display_name: Callable[[str, str], str],
+    baseline: StoredProviderFilter | None = None,
 ) -> ProviderFilterPreview:
+    """``baseline`` is the filter the draft sits inside: totals and per-option counts are what it
+    leaves, while every option is still listed so a page can show the ones it blocks.
+    """
     trial = trial_provider_filter(
         allowed_providers=body.allowed_providers,
         blocked_providers=body.blocked_providers,
         allowed_vendors=body.allowed_vendors,
         blocked_vendors=body.blocked_vendors,
     )
+
+    def admits(stored: StoredProviderFilter, names: tuple[str, ...], vendor: str) -> bool:
+        return provider_filter_admits_provider(stored, *names) and provider_filter_admits_vendor(stored, vendor)
+
     providers: dict[str, tuple[str, set[ProviderFilterSource], set[str]]] = {}
     vendors: dict[str, set[str]] = {}
     kept = 0
     total = 0
     for identity in identities:
         vendor = identity.vendor or OTHER_VENDOR
-        live = False
+        offered = False
+        left = False
         admitted = False
         for selector in identity.selectors:
             offering = offering_for(selector)
@@ -105,18 +116,21 @@ def preview_filters(
             # A price set for a provider type lists it even where no key answers to it.
             if source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names:
                 continue
-            live = True
+            offered = True
             key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
             display = key_name or display_name(name, offering.provider_type)
             entry = providers.setdefault(name, (display, set(), set()))
             entry[1].add(source)
+            if baseline is not None and not admits(baseline, names, vendor):
+                continue
+            left = True
             entry[2].add(identity.id)
-            admitted = admitted or (
-                provider_filter_admits_provider(trial, *names) and provider_filter_admits_vendor(trial, vendor)
-            )
-        if live:
-            vendors.setdefault(vendor, set()).add(identity.id)
-            total += 1
+            admitted = admitted or admits(trial, names, vendor)
+        if offered:
+            models = vendors.setdefault(vendor, set())
+            if left:
+                models.add(identity.id)
+        total += left
         kept += admitted
     return ProviderFilterPreview(
         total_models=total,

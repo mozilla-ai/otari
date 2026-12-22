@@ -96,7 +96,9 @@ A row you changed is marked Customized, and Reset in its menu returns it to the 
 
 ![A workspace's Model & provider access, with the production and backup OpenAI keys each switched on.](assets/screenshots/manage-provider-keys-workspace.png)
 
-**Require zero data retention**, at the top of the page, limits the workspace to providers declared to keep no prompts or completions; see [Zero data retention](hosted-providers.md#zero-data-retention). Other providers are then refused, and the workspace's model lists show only declared ones.
+**Model & provider access**, at the top of the page, blocks providers and model makers for this workspace, or allows only the ones you list, on top of the organization's [filters](configure-guardrails.md#limit-model-and-provider-access). A provider blocked at either level is switched off here, with a note saying which level blocked it, and keeps the switch you had set for when it is allowed again.
+
+**Require zero data retention**, under **Provider policy**, limits the workspace to providers declared to keep no prompts or completions; see [Zero data retention](hosted-providers.md#zero-data-retention). Other providers are then refused, and the workspace's model lists show only declared ones.
 
 **Allowed data locations**, beside it, limits the workspace's hosted providers to regions declared to keep data in the countries or zones you choose; see [Data location](hosted-providers.md#data-location). A request is then served by the first enabled region that keeps data there and serves the request's country, and a hosted provider with no such region is refused and left out of the workspace's model lists. It applies to the deployment's hosted providers only, not to your organization's own keys.
 

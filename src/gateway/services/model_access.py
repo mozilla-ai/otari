@@ -45,6 +45,7 @@ from gateway.services.tenancy.org_provider_key_service import (
     cached_org_provider_kwargs,
     cached_org_slug_provider,
 )
+from gateway.types.filter_level import FilterLevel
 
 if TYPE_CHECKING:
     from gateway.services.providers import ProviderFilterRefusal
@@ -691,24 +692,39 @@ def organization_key_refusal(
     return org_model_refusal(workspace_id, provider, model, selector=selector, through_alias=through_alias)
 
 
-def provider_filtered_detail(selector: str, refusal: "ProviderFilterRefusal | None", *, through_alias: bool) -> str:
-    """Names the rule that refused, but never a provider behind an alias or policy: that is named as
-    the caller sent it and nothing behind it, as everywhere else. A maker is the organization's own
-    rule about the model, so it is named either way.
+_FILTER_REVIEW: dict[FilterLevel, str] = {
+    "organization": "Review your organization's Model & provider access guardrail under Guardrails.",
+    "workspace": "Review Model & provider access on this workspace's Providers tab.",
+}
+
+
+def provider_filtered_detail(
+    selector: str,
+    refusal: "ProviderFilterRefusal | None",
+    *,
+    through_alias: bool,
+    levels: Collection[FilterLevel] = (),
+) -> str:
+    """Names the rule that refused and whose it is, but never a provider behind an alias or policy:
+    that is named as the caller sent it and nothing behind it, as everywhere else. A maker is a rule
+    about the model, so it is named either way. ``levels`` stands in where no single rule is named.
     """
-    review = "Review your organization's Model & provider access guardrail under Guardrails."
+    refused_by: list[FilterLevel] = [refusal.level] if refusal is not None else sorted(levels) or ["organization"]
+    subject = " and ".join(f"this {level}" for level in refused_by)
+    opening = subject[0].upper() + subject[1:]
+    review = " ".join(_FILTER_REVIEW[level] for level in refused_by)
     if refusal is not None and refusal.kind == "vendor":
         if refusal.side == "blocked":
-            return f"This organization blocks models made by {refusal.name}, so it can't call '{selector}'. {review}"
+            return f"{opening} blocks models made by {refusal.name}, so it can't call '{selector}'. {review}"
         return (
-            f"This organization only calls models by its allowed makers, and '{selector}' is made by "
-            f"{refusal.name}. {review}"
+            f"{opening} only calls models by its allowed makers, and '{selector}' is made by {refusal.name}. {review}"
         )
     if refusal is None or through_alias:
-        return f"No provider this organization allows serves '{selector}'. {review}"
+        verb = "allows" if len(refused_by) == 1 else "allow"
+        return f"No provider {subject} {verb} serves '{selector}'. {review}"
     if refusal.side == "blocked":
-        return f"This organization blocks the provider '{refusal.name}', so it can't serve '{selector}'. {review}"
-    return f"'{refusal.name}' is not on this organization's allowed providers, so it can't serve '{selector}'. {review}"
+        return f"{opening} blocks the provider '{refusal.name}', so it can't serve '{selector}'. {review}"
+    return f"'{refusal.name}' is not on {subject}'s allowed providers, so it can't serve '{selector}'. {review}"
 
 
 def provider_filtered_refusal(selector: str, refusal: "ProviderFilterRefusal", *, through_alias: bool) -> ModelRefusal:

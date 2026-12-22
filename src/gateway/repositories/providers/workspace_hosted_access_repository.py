@@ -3,14 +3,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Never
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, literal, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.providers import (
     OrganizationProviderFilters,
+    ProviderFilterLists,
     WorkspaceHostedProviderAccess,
+    WorkspaceProviderFilters,
     WorkspaceProviderPolicy,
 )
 from gateway.repositories.base_repository import BaseRepository
@@ -162,55 +164,48 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
         return policy
 
 
-def _stored_filter(row: OrganizationProviderFilters) -> StoredProviderFilter:
-    return StoredProviderFilter(
+def _stored_filter(row: ProviderFilterLists | None) -> StoredProviderFilter | None:
+    """None where the row restricts nothing."""
+    if row is None:
+        return None
+    stored = StoredProviderFilter(
         allowed_providers=_names(row.allowed_providers),
         blocked_providers=_names(row.blocked_providers) or frozenset(),
         allowed_vendors=_names(row.allowed_vendors),
         blocked_vendors=_names(row.blocked_vendors) or frozenset(),
     )
+    return None if stored.is_empty else stored
 
 
 type ProviderFilterDatabase = UnitOfWork | AsyncSession
 
 
-class OrganizationProviderFilterRepository(BaseRepository[OrganizationProviderFilters, Never, Never]):
-    def __init__(self, db: ProviderFilterDatabase) -> None:
-        super().__init__(db, OrganizationProviderFilters)
+class _ProviderFilterRepository[RowT: (OrganizationProviderFilters, WorkspaceProviderFilters)](
+    BaseRepository[RowT, Never, Never]
+):
+    """The four lists of one owner, keyed by the owner's id."""
 
-    async def get_for(self, organization_id: uuid.UUID) -> OrganizationProviderFilters | None:
-        return await self.db.get(OrganizationProviderFilters, organization_id, populate_existing=True)
+    _owner: str
 
-    async def current(self, organization_id: uuid.UUID) -> StoredProviderFilter | None:
-        row = await self.get_for(organization_id)
-        if row is None:
-            return None
-        stored = _stored_filter(row)
-        return None if stored.is_empty else stored
+    async def get_for(self, owner_id: uuid.UUID) -> RowT | None:
+        return await self.db.get(self.model_class, owner_id, populate_existing=True)
 
     async def all_filters(self) -> dict[uuid.UUID, StoredProviderFilter]:
-        rows = (await self.db.execute(select(OrganizationProviderFilters))).scalars().all()
-        filters: dict[uuid.UUID, StoredProviderFilter] = {}
-        for row in rows:
-            stored = _stored_filter(row)
-            if not stored.is_empty:
-                filters[row.organization_id] = stored
-        return filters
+        rows = (await self.db.execute(select(self.model_class))).scalars().all()
+        return {getattr(row, self._owner): stored for row in rows if (stored := _stored_filter(row)) is not None}
 
-    async def put(
-        self, organization_id: uuid.UUID, *, lists: dict[str, list[str] | None]
-    ) -> OrganizationProviderFilters:
+    async def put(self, owner_id: uuid.UUID, *, lists: dict[str, list[str] | None]) -> RowT:
         """Two writers may both find no row; the primary key refuses the second, which applies its
         value over the winner's in a SAVEPOINT.
         """
-        filters = await self.get_for(organization_id)
+        filters = await self.get_for(owner_id)
         if filters is None:
-            filters = OrganizationProviderFilters(organization_id=organization_id)
+            filters = self.model_class(**{self._owner: owner_id})
             try:
                 async with self.db.begin_nested():
                     self.db.add(filters)
             except IntegrityError:
-                filters = await self.get_for(organization_id)
+                filters = await self.get_for(owner_id)
                 if filters is None:
                     raise  # not the race: nothing is there to have collided with
         for column, names in lists.items():
@@ -218,3 +213,37 @@ class OrganizationProviderFilterRepository(BaseRepository[OrganizationProviderFi
         await self.db.flush()
         await self.db.refresh(filters)
         return filters
+
+
+class OrganizationProviderFilterRepository(_ProviderFilterRepository[OrganizationProviderFilters]):
+    _owner = "organization_id"
+
+    def __init__(self, db: ProviderFilterDatabase) -> None:
+        super().__init__(db, OrganizationProviderFilters)
+
+    async def current(
+        self, organization_id: uuid.UUID, workspace_id: uuid.UUID | None
+    ) -> tuple[StoredProviderFilter | None, StoredProviderFilter | None]:
+        """The organization's and the workspace's filters in one read, for admission."""
+        if workspace_id is None:
+            return _stored_filter(await self.get_for(organization_id)), None
+        # Joined from a one-row anchor, so either row may be missing without losing the other.
+        anchor = select(literal(1).label("anchor")).subquery()
+        statement = (
+            select(OrganizationProviderFilters, WorkspaceProviderFilters)
+            .select_from(anchor)
+            .outerjoin(OrganizationProviderFilters, OrganizationProviderFilters.organization_id == organization_id)
+            .outerjoin(WorkspaceProviderFilters, WorkspaceProviderFilters.workspace_id == workspace_id)
+            .execution_options(populate_existing=True)
+        )
+        row = (await self.db.execute(statement)).first()
+        if row is None:
+            return None, None
+        return _stored_filter(row[0]), _stored_filter(row[1])
+
+
+class WorkspaceProviderFilterRepository(_ProviderFilterRepository[WorkspaceProviderFilters]):
+    _owner = "workspace_id"
+
+    def __init__(self, db: ProviderFilterDatabase) -> None:
+        super().__init__(db, WorkspaceProviderFilters)

@@ -318,6 +318,13 @@ class ProviderFilterPreviewRequest(BaseModel):
     blocked_providers: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
     allowed_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
     blocked_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    workspace_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Try the lists on this workspace, counting from what the organization's saved filters leave it. "
+            "Omitted, they are tried on the organization."
+        ),
+    )
 
     @field_validator("allowed_providers", "blocked_providers", "allowed_vendors", "blocked_vendors")
     @classmethod

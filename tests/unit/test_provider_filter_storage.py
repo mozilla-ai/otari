@@ -15,7 +15,7 @@ from gateway.services.providers import (
     provider_filter_refusal,
     refresh_workspace_hosted_access_cache,
     reset_workspace_hosted_access_cache,
-    workspace_provider_filter,
+    workspace_provider_filters,
 )
 
 
@@ -58,7 +58,7 @@ async def test_filter_edits_survive_reload_and_never_restrict_another_organizati
             reset_workspace_hosted_access_cache()
             await refresh_workspace_hosted_access_cache(uow)
             assert await service.get_provider_filters(user=user) == updated
-            assert workspace_provider_filter(outside_id) is None
+            assert workspace_provider_filters(outside_id) == ()
             denied = provider_filter_refusal(team_id, names=("beta",), implementation="openai", model=None)
             assert denied is not None
             assert (denied.kind, denied.side, denied.name) == ("provider", "allowed", "beta")
@@ -67,7 +67,7 @@ async def test_filter_edits_survive_reload_and_never_restrict_another_organizati
             await service.set_provider_filters(
                 user=user, request=OrganizationProviderFiltersRequest(allowed_providers=[], blocked_vendors=None)
             )
-            assert workspace_provider_filter(team_id) is None
+            assert workspace_provider_filters(team_id) == ()
     finally:
         reset_workspace_hosted_access_cache()
         await engine.dispose()

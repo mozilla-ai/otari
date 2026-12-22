@@ -4349,7 +4349,7 @@
           },
           "hidden_by_provider_filters": {
             "default": false,
-            "description": "Whether the organization's filters exclude every offering, so it cannot call the model. The prices are then every offering's.",
+            "description": "Whether the organization's or workspace's filters exclude every offering, so the model cannot be called. The prices are then every offering's.",
             "title": "Hidden By Provider Filters",
             "type": "boolean"
           },
@@ -4949,6 +4949,22 @@
             "title": "Endpoints",
             "type": "array"
           },
+          "filtered_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "organization",
+                  "workspace"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose filters exclude a `provider_filtered` offering: the organization's wherever both do.",
+            "title": "Filtered By"
+          },
           "max_output_tokens": {
             "anyOf": [
               {
@@ -5051,7 +5067,7 @@
           },
           "provider_filtered": {
             "default": false,
-            "description": "Whether the organization's provider or model maker filters exclude this offering. A filtered offering is listed so the page can say why it is not used, and never serves.",
+            "description": "Whether the organization's or the workspace's provider or model maker filters exclude this offering. A filtered offering is listed so the page can say why it is not used, and never serves.",
             "title": "Provider Filtered",
             "type": "boolean"
           },
@@ -5391,7 +5407,7 @@
           },
           "hidden_by_provider_filters": {
             "default": 0,
-            "description": "How many models the organization's provider and model maker filters hide, before the request's own filters. Zero where it sets none.",
+            "description": "How many models the organization's and workspace's provider and model maker filters hide, before the request's own filters. Zero where neither sets any.",
             "title": "Hidden By Provider Filters",
             "type": "integer"
           },
@@ -22485,7 +22501,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only these providers serve the organization, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.",
+            "description": "Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.",
             "title": "Allowed Providers"
           },
           "allowed_vendors": {
@@ -22501,7 +22517,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only models these makers built serve the organization, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.",
+            "description": "Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.",
             "title": "Allowed Vendors"
           },
           "blocked_providers": {
@@ -22517,7 +22533,7 @@
                 "type": "null"
               }
             ],
-            "description": "These providers never serve the organization, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.",
+            "description": "These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.",
             "title": "Blocked Providers"
           },
           "blocked_vendors": {
@@ -22533,7 +22549,7 @@
                 "type": "null"
               }
             ],
-            "description": "Models these makers built never serve the organization, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
+            "description": "Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
             "title": "Blocked Vendors"
           },
           "expected_version": {
@@ -22545,7 +22561,7 @@
                 "type": "null"
               }
             ],
-            "description": "Version of the organization and lists being edited. A stale version returns 409.",
+            "description": "Version of the owner and lists being edited. A stale version returns 409.",
             "title": "Expected Version"
           }
         },
@@ -25264,6 +25280,56 @@
         "title": "ProviderEndpointsPublic",
         "type": "object"
       },
+      "ProviderFilterLists": {
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every provider.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every model maker.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Providers",
+            "type": "array"
+          },
+          "blocked_vendors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Vendors",
+            "type": "array"
+          }
+        },
+        "title": "ProviderFilterLists",
+        "type": "object"
+      },
       "ProviderFilterOption": {
         "properties": {
           "display_name": {
@@ -25409,6 +25475,19 @@
               }
             ],
             "title": "Blocked Vendors"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Try the lists on this workspace, counting from what the organization's saved filters leave it. Omitted, they are tried on the organization.",
+            "title": "Workspace Id"
           }
         },
         "title": "ProviderFilterPreviewRequest",
@@ -39296,6 +39375,176 @@
         "title": "WorkspaceMembersPublic",
         "type": "object"
       },
+      "WorkspaceProviderFiltersPublic": {
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every provider.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every model maker.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_hosted_providers": {
+            "additionalProperties": {
+              "enum": [
+                "organization",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "description": "Hosted providers the provider lists keep from the workspace, by name, with the level that does: the organization's wherever both do.",
+            "title": "Blocked Hosted Providers",
+            "type": "object"
+          },
+          "blocked_keys": {
+            "additionalProperties": {
+              "enum": [
+                "organization",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "description": "Organization provider keys the provider lists keep from the workspace, by key id, as above.",
+            "title": "Blocked Keys",
+            "type": "object"
+          },
+          "blocked_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Providers",
+            "type": "array"
+          },
+          "blocked_vendors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Vendors",
+            "type": "array"
+          },
+          "organization": {
+            "$ref": "#/components/schemas/ProviderFilterLists",
+            "description": "The organization's lists, which apply to the workspace and cannot be changed here."
+          },
+          "version": {
+            "description": "Identifies the workspace and its saved list values.",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "organization"
+        ],
+        "title": "WorkspaceProviderFiltersPublic",
+        "type": "object"
+      },
+      "WorkspaceProviderFiltersRequest": {
+        "description": "What one workspace allows and blocks, inside what its organization allows.",
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.",
+            "title": "Blocked Providers"
+          },
+          "blocked_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
+            "title": "Blocked Vendors"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version of the owner and lists being edited. A stale version returns 409.",
+            "title": "Expected Version"
+          }
+        },
+        "title": "WorkspaceProviderFiltersRequest",
+        "type": "object"
+      },
       "WorkspaceProviderKeyOverridePublic": {
         "description": "The effective view for one workspace+key: raw override flags plus the resolution.",
         "properties": {
@@ -44700,7 +44949,7 @@
     },
     "/api/v1/catalog/provider-filters/preview": {
       "post": {
-        "description": "How many models the caller's organization keeps under filters it has not saved yet, for the settings dialog.\n\nOnly a signed-in caller may ask; the catalog is the caller's active organization's. Read with the\norganization's saved filters lifted, so the counts are what each provider and maker offers there before\nany filter.",
+        "description": "How many models an organization or workspace keeps under filters not saved yet, for the settings dialog.\n\nOnly a signed-in caller who may change those filters may ask: an organization owner or admin, or for a\nworkspace also its owner or admin. The catalog is the caller's active organization's. The organization's\nsaved filters are counted around a workspace's draft and lifted around its own, and a workspace's saved\nfilters are lifted either way.",
         "operationId": "catalog-preview_provider_filters",
         "requestBody": {
           "content": {
@@ -77057,6 +77306,118 @@
         "summary": "Add Workspace Member",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/provider-filters": {
+      "get": {
+        "description": "The workspace's provider and model maker filters, with its organization's read-only.\n\nAny member of the workspace may read it.",
+        "operationId": "workspace-hosted-providers-get_workspace_provider_filters",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Workspace Provider Filters",
+        "tags": [
+          "workspace-hosted-providers"
+        ]
+      },
+      "put": {
+        "description": "Allow or block providers and model makers for this workspace.\n\nAn organization owner/admin, or an owner/admin of this workspace, may write it. The lists only\nnarrow what the organization allows: its own filters always apply. Lists are trimmed, lowercased\nand deduplicated, and a hosted region-pinned name is stored as its provider. Omitted fields keep\ntheir stored list; an empty list or null clears one. A provider or model maker may not be both\nallowed and blocked.",
+        "operationId": "workspace-hosted-providers-set_workspace_provider_filters",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceProviderFiltersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Workspace Provider Filters",
+        "tags": [
+          "workspace-hosted-providers"
         ]
       }
     },

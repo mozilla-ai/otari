@@ -19,6 +19,7 @@ from gateway.api.deps import (
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
     UsageServiceDep,
+    WorkspaceHostedAccessServiceDep,
     get_config,
     get_db,
     get_session_identity,
@@ -101,6 +102,7 @@ from gateway.services.selector_index_service import (
 )
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 from gateway.services.usage_and_telemetry import OfferingSpeed, UsageService
+from gateway.types.filter_level import FilterLevel
 from gateway.types.model_endpoint import ModelEndpoint
 from gateway.types.models_dev import ModelsDevCatalog, models_dev_provider_id
 
@@ -256,9 +258,13 @@ class CatalogOffering(BaseModel):
     provider_filtered: bool = Field(
         default=False,
         description=(
-            "Whether the organization's provider or model maker filters exclude this offering. A filtered "
-            "offering is listed so the page can say why it is not used, and never serves."
+            "Whether the organization's or the workspace's provider or model maker filters exclude this offering. "
+            "A filtered offering is listed so the page can say why it is not used, and never serves."
         ),
+    )
+    filtered_by: FilterLevel | None = Field(
+        default=None,
+        description="Whose filters exclude a `provider_filtered` offering: the organization's wherever both do.",
     )
 
 
@@ -280,8 +286,8 @@ class CatalogModelDetail(CatalogModelSummary):
     hidden_by_provider_filters: bool = Field(
         default=False,
         description=(
-            "Whether the organization's filters exclude every offering, so it cannot call the model. The prices "
-            "are then every offering's."
+            "Whether the organization's or workspace's filters exclude every offering, so the model cannot be "
+            "called. The prices are then every offering's."
         ),
     )
 
@@ -303,8 +309,8 @@ class CatalogResponse(BaseModel):
     hidden_by_provider_filters: int = Field(
         default=0,
         description=(
-            "How many models the organization's provider and model maker filters hide, before the request's own "
-            "filters. Zero where it sets none."
+            "How many models the organization's and workspace's provider and model maker filters hide, before the "
+            "request's own filters. Zero where neither sets any."
         ),
     )
 
@@ -724,12 +730,24 @@ async def get_catalog_model(
     # The headline is the allowed offerings'; the table lists every offering and marks the filtered ones.
     summary = _summary(shown, allowed or members, organization_id=source.organization_id, described_by=members)
     kept = {member.wire.selector for member in allowed}
+    organization_kept = kept
+    if unfiltered is not None and workspace_id is not None and len(allowed) < len(members):
+        organization_kept = set(kept) | set((await group.without_workspace_filters()).offerings)
     if summary.resolves_to is not None and summary.resolves_to not in kept:
         ranked = resolve_catalog_offerings(shown.id, organization_id=source.organization_id)
         summary.resolves_to = next((selector for selector in ranked if selector in kept), None)
     offerings = sorted(
         (
-            offering.model_copy(update={"provider_filtered": unfiltered is not None and offering.selector not in kept})
+            offering.model_copy(
+                update={
+                    "provider_filtered": unfiltered is not None and offering.selector not in kept,
+                    "filtered_by": None
+                    if unfiltered is None or offering.selector in kept
+                    else "workspace"
+                    if offering.selector in organization_kept
+                    else "organization",
+                }
+            )
             for offering in (
                 await _with_speed(source, members, caller, usage_service=usage_service, organizations=organizations)
                 if include_speed
@@ -789,8 +807,11 @@ class _Grouper:
             workspace_id=self.workspace_id,
         )
 
+    async def without_workspace_filters(self) -> _Grouped:
+        return await unfiltered_catalog(self, "workspace")
+
     async def without_provider_filters(self) -> _Grouped | None:
-        """None unless a signed-in caller's organization sets a filter."""
+        """None unless a filter applies to a signed-in caller's organization or chosen workspace."""
         identity = self.session_identity
         if identity is None:
             return None
@@ -863,16 +884,20 @@ async def preview_provider_filters(
     hosted_providers: HostedProviderServiceDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organizations: OrganizationServiceDep,
+    provider_access: WorkspaceHostedAccessServiceDep,
 ) -> ProviderFilterPreview:
-    """How many models the caller's organization keeps under filters it has not saved yet, for the settings dialog.
+    """How many models an organization or workspace keeps under filters not saved yet, for the settings dialog.
 
-    Only a signed-in caller may ask; the catalog is the caller's active organization's. Read with the
-    organization's saved filters lifted, so the counts are what each provider and maker offers there before
-    any filter.
+    Only a signed-in caller who may change those filters may ask: an organization owner or admin, or for a
+    workspace also its owner or admin. The catalog is the caller's active organization's. The organization's
+    saved filters are counted around a workspace's draft and lifted around its own, and a workspace's saved
+    filters are lifted either way.
     """
     if session_identity is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign in to preview provider filters.")
-    organization = await organizations.get_active_organization_for_user(session_identity)
+    organization_id, baseline = await provider_access.preview_scope(
+        user=session_identity, workspace_id=body.workspace_id
+    )
     group = _Grouper(
         db,
         config,
@@ -885,8 +910,8 @@ async def preview_provider_filters(
         workspace_id=None,
     )
     grouped = await unfiltered_catalog(group)
-    key_names = await org_provider_keys.key_names(organization.id)
-    slug_providers = await org_provider_keys.slug_providers(organization.id)
+    key_names = await org_provider_keys.key_names(organization_id)
+    slug_providers = await org_provider_keys.slug_providers(organization_id)
     return preview_filters(
         body,
         grouped.identities.values(),
@@ -894,6 +919,7 @@ async def preview_provider_filters(
         slug_providers,
         lambda selector: grouped.offerings[selector].wire,
         lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
+        baseline,
     )
 
 

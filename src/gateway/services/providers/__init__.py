@@ -112,7 +112,7 @@ from gateway.services.providers._workspace_hosted_access import (
     run_workspace_hosted_access_refresher,
     trial_provider_filter,
     workspace_may_use_hosted,
-    workspace_provider_filter,
+    workspace_provider_filters,
     workspace_requires_zero_data_retention,
 )
 from gateway.types.country_gate import CountryGate
@@ -208,7 +208,7 @@ __all__ = [
     "ProviderFilterRefusal",
     "provider_filter_refusal",
     "provider_filters_suspended",
-    "workspace_provider_filter",
+    "workspace_provider_filters",
     "trial_provider_filter",
     "OTHER_VENDOR",
 ]

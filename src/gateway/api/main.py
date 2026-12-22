@@ -215,6 +215,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     model_overrides.org_router,
     workspace_hosted_providers.router,
     workspace_hosted_providers.policy_router,
+    workspace_hosted_providers.filters_router,
     budgets.router,
     scoped_budgets.router,
     overview.router,

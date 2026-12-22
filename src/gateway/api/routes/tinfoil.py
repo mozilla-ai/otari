@@ -237,7 +237,7 @@ async def tinfoil_relay(
     budget_exempt = api_key is not None and api_key.exclude_from_budget
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    await load_request_provider_filter(db, organization_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
     # The session travels in plaintext headers beside the model, so a sealed request groups with its
     # session.

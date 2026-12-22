@@ -417,7 +417,7 @@ async def run_passthrough(
     # Derived from the resolved workspace, not organization_for_key_id: a master-key workspace
     # lookup is never memoized, so it would cost twice.
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    await load_request_provider_filter(db, organization_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
     # A service key's limit is its owner's, shared by every end user it names, so the bucket is

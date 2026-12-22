@@ -39,6 +39,7 @@ from gateway.types.endpoint_auth import (
     UnreadableEndpointAuthError,
     refused_header_value_reason,
 )
+from gateway.types.filter_level import FilterLevel
 from gateway.types.model_type import ModelType, OfferedModelType
 from gateway.types.price_unit import AcceptedPriceUnit, PriceUnit
 
@@ -1606,18 +1607,18 @@ class WorkspaceProviderPolicyPublic(SQLModel):
     allowed_data_locations: list[str] | None = None
 
 
-class OrganizationProviderFiltersRequest(SQLModel):
-    """What one organization allows and blocks for every workspace in it."""
+class ProviderFiltersRequest(SQLModel):
+    """What one organization or workspace allows and blocks."""
 
     expected_version: str | None = Field(
-        default=None, description="Version of the organization and lists being edited. A stale version returns 409."
+        default=None, description="Version of the owner and lists being edited. A stale version returns 409."
     )
 
     allowed_providers: list[str] | None = Field(
         default=None,
         max_length=MAX_FILTER_NAMES,
         description=(
-            "Only these providers serve the organization, whichever source pays: a hosted provider by its name, "
+            "Only these providers serve requests here, whichever source pays: a hosted provider by its name, "
             "with a region folded to its provider, and an organization key by its provider type. A provider added "
             "later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the "
             "stored list."
@@ -1627,7 +1628,7 @@ class OrganizationProviderFiltersRequest(SQLModel):
         default=None,
         max_length=MAX_FILTER_NAMES,
         description=(
-            "These providers never serve the organization, including through the organization's own keys. Null or "
+            "These providers never serve requests here, including through the organization's own keys. Null or "
             "empty blocks none; omitting the field keeps the stored list. A name may not be on both lists."
         ),
     )
@@ -1635,7 +1636,7 @@ class OrganizationProviderFiltersRequest(SQLModel):
         default=None,
         max_length=MAX_FILTER_NAMES,
         description=(
-            "Only models these makers built serve the organization, on any provider: the catalog's `vendor`. Null "
+            "Only models these makers built are served here, on any provider: the catalog's `vendor`. Null "
             "or empty allows every maker; omitting the field keeps the stored list."
         ),
     )
@@ -1643,7 +1644,7 @@ class OrganizationProviderFiltersRequest(SQLModel):
         default=None,
         max_length=MAX_FILTER_NAMES,
         description=(
-            "Models these makers built never serve the organization, on any provider. Null or empty blocks none; "
+            "Models these makers built are never served here, on any provider. Null or empty blocks none; "
             "omitting the field keeps the stored list."
         ),
     )
@@ -1654,12 +1655,41 @@ class OrganizationProviderFiltersRequest(SQLModel):
         return filter_names(value)
 
 
-class OrganizationProviderFiltersPublic(SQLModel):
-    version: str | None = Field(default=None, description="Identifies the organization and the saved list values.")
+class OrganizationProviderFiltersRequest(ProviderFiltersRequest):
+    """What one organization allows and blocks for every workspace in it."""
+
+
+class WorkspaceProviderFiltersRequest(ProviderFiltersRequest):
+    """What one workspace allows and blocks, inside what its organization allows."""
+
+
+class ProviderFilterLists(SQLModel):
     allowed_providers: list[str] | None = Field(default=None, description="Null allows every provider.")
     blocked_providers: list[str] = Field(default_factory=list)
     allowed_vendors: list[str] | None = Field(default=None, description="Null allows every model maker.")
     blocked_vendors: list[str] = Field(default_factory=list)
+
+
+class OrganizationProviderFiltersPublic(ProviderFilterLists):
+    version: str | None = Field(default=None, description="Identifies the organization and the saved list values.")
+
+
+class WorkspaceProviderFiltersPublic(ProviderFilterLists):
+    version: str = Field(description="Identifies the workspace and its saved list values.")
+    organization: ProviderFilterLists = Field(
+        description="The organization's lists, which apply to the workspace and cannot be changed here."
+    )
+    blocked_hosted_providers: dict[str, FilterLevel] = Field(
+        default_factory=dict,
+        description=(
+            "Hosted providers the provider lists keep from the workspace, by name, with the level that does: "
+            "the organization's wherever both do."
+        ),
+    )
+    blocked_keys: dict[str, FilterLevel] = Field(
+        default_factory=dict,
+        description="Organization provider keys the provider lists keep from the workspace, by key id, as above.",
+    )
 
 
 __all__ = [
@@ -1702,6 +1732,10 @@ __all__ = [
     "OrgProviderKeysReencryptPublic",
     "OrganizationProviderFiltersPublic",
     "OrganizationProviderFiltersRequest",
+    "ProviderFilterLists",
+    "ProviderFiltersRequest",
+    "WorkspaceProviderFiltersPublic",
+    "WorkspaceProviderFiltersRequest",
     "OrgProviderModelsRefreshPublic",
     "ProviderEndpointCreateRequest",
     "ProviderEndpointPublic",

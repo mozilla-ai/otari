@@ -1,6 +1,9 @@
-"""Organization provider and model maker filters.
+"""Add the provider and model maker filters of an organization and of a workspace.
 
-A missing row and null lists both mean unrestricted access.
+Four nullable name lists on each of ``organization_provider_filters`` and
+``workspace_provider_filters``, one row per owner that sets any of them. Null on an allow list
+allows every name, and null on a block list blocks none, so an owner without a row keeps serving
+as it did.
 
 Revision ID: b4d6f8a0c2e3
 Revises: c3f8a1e6d2b9
@@ -18,23 +21,28 @@ down_revision: str | Sequence[str] | None = "c3f8a1e6d2b9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLE = "organization_provider_filters"
+_OWNERS = (
+    ("organization_provider_filters", "organization_id", "organization"),
+    ("workspace_provider_filters", "workspace_id", "workspace"),
+)
 
 
 def upgrade() -> None:
-    op.create_table(
-        _TABLE,
-        sa.Column("organization_id", sa.Uuid(), nullable=False),
-        sa.Column("allowed_providers", sa.JSON(), nullable=True),
-        sa.Column("blocked_providers", sa.JSON(), nullable=True),
-        sa.Column("allowed_vendors", sa.JSON(), nullable=True),
-        sa.Column("blocked_vendors", sa.JSON(), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
-        sa.PrimaryKeyConstraint("organization_id"),
-        sa.ForeignKeyConstraint(["organization_id"], ["organization.id"], ondelete="CASCADE"),
-    )
+    for table, owner_column, owner_table in _OWNERS:
+        op.create_table(
+            table,
+            sa.Column(owner_column, sa.Uuid(), nullable=False),
+            sa.Column("allowed_providers", sa.JSON(), nullable=True),
+            sa.Column("blocked_providers", sa.JSON(), nullable=True),
+            sa.Column("allowed_vendors", sa.JSON(), nullable=True),
+            sa.Column("blocked_vendors", sa.JSON(), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
+            sa.PrimaryKeyConstraint(owner_column),
+            sa.ForeignKeyConstraint([owner_column], [f"{owner_table}.id"], ondelete="CASCADE"),
+        )
 
 
 def downgrade() -> None:
-    op.drop_table(_TABLE)
+    for table, _, _ in reversed(_OWNERS):
+        op.drop_table(table)

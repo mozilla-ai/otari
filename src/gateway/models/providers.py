@@ -296,13 +296,11 @@ class WorkspaceProviderPolicy(Base):
     )
 
 
-class OrganizationProviderFilters(Base):
+class ProviderFilterLists:
     """Provider names (a region folded to its provider) and model makers as the catalog names them.
     An empty list is stored as SQL NULL: null allows every name, or blocks none.
     """
 
-    __tablename__ = "organization_provider_filters"
-    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
     # Recorded on the request's span when they change (core/change_audit.py).
     __audited__: ClassVar[tuple[str, ...]] = (
         "allowed_providers",
@@ -311,9 +309,6 @@ class OrganizationProviderFilters(Base):
         "blocked_vendors",
     )
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True
-    )
     allowed_providers: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
     blocked_providers: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
     allowed_vendors: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
@@ -321,6 +316,28 @@ class OrganizationProviderFilters(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None, onupdate=lambda: datetime.now(UTC)
+    )
+
+
+class OrganizationProviderFilters(ProviderFilterLists, Base):
+    """What one organization allows and blocks for every workspace in it."""
+
+    __tablename__ = "organization_provider_filters"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organization.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class WorkspaceProviderFilters(ProviderFilterLists, Base):
+    """What one workspace allows and blocks, on top of its organization's lists. It can only narrow."""
+
+    __tablename__ = "workspace_provider_filters"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
     )
 
 

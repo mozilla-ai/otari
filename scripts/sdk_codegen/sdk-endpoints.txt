@@ -592,6 +592,8 @@ PUT /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}            # d
 DELETE /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}         # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
 # The workspace's web-search configuration (otari#656) is the same shape of
 # surface for the same reason: whoever administers the workspace decides whether
 # it may search and how far, not the key-holder searching inside it. An SDK

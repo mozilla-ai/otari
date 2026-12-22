@@ -374,7 +374,7 @@ async def create_batch(
 
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    await load_request_provider_filter(db, organization_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     try:
         resolved = resolve_provider_selector(config, request.model, user_id, workspace_id=workspace_id)
     except (ValueError, AnyLLMError) as exc:

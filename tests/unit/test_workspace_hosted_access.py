@@ -14,7 +14,7 @@ from gateway.services.providers._workspace_hosted_access import (
     WorkspaceHostedRule,
     ensure_workspace_may_use_hosted,
     org_provider_filter,
-    workspace_provider_filter,
+    workspace_provider_filters,
 )
 
 WORKSPACE = uuid.uuid4()
@@ -123,8 +123,8 @@ def test_a_workspace_resolves_its_organizations_filter(monkeypatch: pytest.Monke
     monkeypatch.setattr(access, "_workspace_orgs", {WORKSPACE: organization})
 
     assert org_provider_filter(organization) == stored
-    assert workspace_provider_filter(WORKSPACE) == stored
-    assert workspace_provider_filter(OTHER) is None
+    assert workspace_provider_filters(WORKSPACE) == (("organization", stored),)
+    assert workspace_provider_filters(OTHER) == ()
     assert org_provider_filter(None) is None
 
 

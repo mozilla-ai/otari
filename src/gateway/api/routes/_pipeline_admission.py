@@ -1952,7 +1952,7 @@ async def resolve_request_context(
     organization_id = await _facade_attr(
         "organization_for_workspace_id", organization_for_workspace_id, _orig_organization_for_workspace_id
     )(db, workspace_id)
-    await load_request_provider_filter(db, organization_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     country_gate = await country_gate_for(
         config,
         raw_request,

@@ -25,6 +25,7 @@ from gateway.repositories.providers.workspace_hosted_access_repository import (
     StoredProviderFilter,
     WorkspaceHostedAccessRepository,
     WorkspacePolicyRequirements,
+    WorkspaceProviderFilterRepository,
     WorkspaceProviderPolicyRepository,
 )
 
@@ -47,5 +48,6 @@ __all__ = [
     "ProviderEndpointRepository",
     "WorkspaceHostedAccessRepository",
     "WorkspacePolicyRequirements",
+    "WorkspaceProviderFilterRepository",
     "WorkspaceProviderPolicyRepository",
 ]

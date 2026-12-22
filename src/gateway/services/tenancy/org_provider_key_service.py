@@ -1081,6 +1081,13 @@ class OrgProviderKeyService:
             by_prefix[key.selector_prefix].append(key.name)
         return {prefix: names[0] if len(names) == 1 else None for prefix, names in by_prefix.items()}
 
+    async def filter_key_names(self, organization_id: uuid.UUID) -> dict[uuid.UUID, tuple[str, ...]]:
+        """The names a provider list matches each live key by: its selector prefix and its type."""
+        return {
+            key.id: tuple(dict.fromkeys((key.selector_prefix.lower(), key.provider.lower())))
+            for key in await self.keys.list_live_keys(organization_id)
+        }
+
     async def get_workspace_byo_providers(self, *, workspace_id: uuid.UUID) -> frozenset[str]:
         """Narrowed as dispatch is: only a key active in that workspace and holding a credential,
         the one case where dispatch never asks the hosted port.

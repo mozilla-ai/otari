@@ -63,8 +63,9 @@ class NoEligibleCandidatesError(Exception):
         elif filtered_only:
             # One rule named only where every candidate fell to it; otherwise none is.
             rules = {item.provider_filter for item in dropped}
+            levels = {rule.level for rule in rules if rule is not None}
             self.caller_detail = provider_filtered_detail(
-                policy_name, rules.pop() if len(rules) == 1 else None, through_alias=True
+                policy_name, rules.pop() if len(rules) == 1 else None, through_alias=True, levels=levels
             )
         else:
             self.caller_detail = (
@@ -413,11 +414,12 @@ def _resolve_candidates(
             through_alias=resolved.alias is not None,
         )
         if refusal is not None and refusal.code == PROVIDER_FILTERED:
+            level = refusal.provider_filter.level if refusal.provider_filter else "organization"
             dropped.append(
                 DroppedCandidate(
                     selector,
                     PROVIDER_FILTERED,
-                    "is excluded by this organization's provider filters",
+                    f"is excluded by this {level}'s provider filters",
                     provider_filter=refusal.provider_filter,
                 )
             )

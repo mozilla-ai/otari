@@ -18,7 +18,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
-from gateway.models.tenancy import DashboardSession, OrganizationMember, User
+from gateway.models.providers import WorkspaceProviderFilters
+from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, WorkspaceMember
 from gateway.services import catalog as selectors
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.model_discovery_service import ProviderDiscovery
@@ -649,3 +650,344 @@ def test_stale_filter_edit_leaves_new_rules_intact(client: TestClient, signed_in
     assert _filters(client, MASTER, blocked_providers=["alpha"], expected_version=previous).status_code == 200
     assert _filters(client, MASTER, blocked_providers=[], expected_version=previous).status_code == 409
     assert _stored_filters(client, MASTER)["blocked_providers"] == ["alpha"]
+
+
+def _workspace_path(workspace_id: str) -> str:
+    return f"{API_ROOT}/workspaces/{workspace_id}/provider-filters"
+
+
+def _ws_filters(client: TestClient, workspace_id: str, **body: Any) -> Any:
+    return client.put(_workspace_path(workspace_id), json=body, headers=MASTER)
+
+
+def _ws_read(client: TestClient, workspace_id: str) -> Any:
+    response = client.get(_workspace_path(workspace_id), headers=MASTER)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _second_workspace(client: TestClient) -> tuple[str, dict[str, str]]:
+    other = client.post(f"{API_ROOT}/workspaces", json={"name": "Other"}, headers=MASTER)
+    assert other.status_code == 201, other.text
+    minted = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "other", "workspace_id": other.json()["id"]}, headers=MASTER
+    )
+    assert minted.status_code == 200, minted.text
+    return other.json()["id"], {API_KEY_HEADER: f"Bearer {minted.json()['key']}"}
+
+
+def _organization_of(client: TestClient) -> uuid.UUID:
+    workspaces = client.get(f"{API_ROOT}/workspaces", headers=MASTER).json()["data"]
+    return uuid.UUID(workspaces[0]["organization_id"])
+
+
+def _sign_in(
+    client: TestClient,
+    db_session_factory: Callable[[], Session],
+    name: str,
+    organization_id: uuid.UUID,
+    *,
+    organization_role: str = "member",
+    workspace_id: str | None = None,
+    workspace_role: str = "member",
+) -> None:
+    session = db_session_factory()
+    try:
+        user = User(email=f"{name}@filters.test", full_name=name, active_organization_id=organization_id)
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(
+            OrganizationMember(
+                organization_id=organization_id, user_id=user.id, role=organization_role, status="active"
+            )
+        )
+        if workspace_id is not None:
+            session.add(
+                WorkspaceMember(
+                    workspace_id=uuid.UUID(workspace_id), user_id=user.id, role=workspace_role, status="active"
+                )
+            )
+        session.add(
+            DashboardSession(
+                token_hash=hash_session_token(f"otari-sess-{name}"),
+                user_id=user.id,
+                created_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    client.cookies.set(SESSION_COOKIE_NAME, f"otari-sess-{name}")
+
+
+def test_a_workspace_block_applies_to_the_next_request_of_that_workspace_only(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    _, other_key = _second_workspace(client)
+    assert _chat(client, key, model=f"alpha:{MODEL}")[0].status_code == 200
+
+    assert _ws_filters(client, workspace_id, blocked_providers=["alpha"]).status_code == 200
+    refused, provider = _chat(client, key, model=f"alpha:{MODEL}")
+
+    assert refused.status_code == 403, refused.text
+    assert refused.headers["Otari-Error-Code"] == "provider_filtered"
+    assert "This workspace blocks the provider 'alpha'" in refused.json()["detail"]
+    assert "Providers tab" in refused.json()["detail"]
+    provider.assert_not_awaited()
+    assert _chat(client, other_key, model=f"alpha:{MODEL}")[0].status_code == 200
+
+    assert _ws_filters(client, workspace_id, blocked_providers=[]).status_code == 200
+    assert _chat(client, key, model=f"alpha:{MODEL}")[0].status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("organization", "workspace", "served", "refused"),
+    [
+        (
+            {"blocked_providers": ["alpha"]},
+            {"allowed_providers": ["alpha", "bravo"]},
+            {"bravo"},
+            {"alpha": "organization", "charlie": "workspace"},
+        ),
+        (
+            {"allowed_providers": ["alpha", "bravo"]},
+            {"blocked_providers": ["alpha"]},
+            {"bravo"},
+            {"alpha": "workspace", "charlie": "organization"},
+        ),
+        (
+            {"allowed_providers": ["alpha", "bravo"]},
+            {"allowed_providers": ["bravo", "charlie"]},
+            {"bravo"},
+            {"alpha": "workspace", "charlie": "organization"},
+        ),
+        (
+            {"blocked_providers": ["alpha"]},
+            {"blocked_providers": ["alpha", "bravo"]},
+            set(HOSTS[2:]),
+            {"alpha": "organization", "bravo": "workspace"},
+        ),
+    ],
+)
+def test_the_workspace_only_narrows_what_the_organization_allows(
+    client: TestClient,
+    ready: tuple[str, dict[str, str]],
+    organization: dict[str, list[str]],
+    workspace: dict[str, list[str]],
+    served: set[str],
+    refused: dict[str, str],
+) -> None:
+    workspace_id, key = ready
+    assert _filters(client, MASTER, **organization).status_code == 200
+    assert _ws_filters(client, workspace_id, **workspace).status_code == 200
+
+    for host in HOSTS:
+        response, _ = _chat(client, key, model=f"{host}:{MODEL}")
+        assert response.status_code == (200 if host in served else 403), (host, response.text)
+    for _ in range(3):
+        response, provider = _chat(client, key)
+        assert response.status_code == 200, response.text
+        assert _served_by(provider) <= served
+    for host, level in refused.items():
+        detail = _chat(client, key, model=f"{host}:{MODEL}")[0].json()["detail"]
+        assert f"this {level}" in detail.lower(), detail
+
+
+@pytest.mark.parametrize(
+    ("organization", "workspace", "level"),
+    [
+        ({"blocked_vendors": ["Mistral AI"]}, {"allowed_vendors": ["Mistral AI"]}, "organization"),
+        ({"allowed_vendors": ["Mistral AI"]}, {"blocked_vendors": ["Mistral AI"]}, "workspace"),
+        ({"allowed_providers": ["alpha"]}, {"blocked_vendors": ["Mistral AI"]}, "workspace"),
+        ({"blocked_vendors": ["Mistral AI"]}, {"blocked_providers": ["alpha"]}, "organization"),
+    ],
+)
+def test_maker_and_provider_rules_compose_across_levels(
+    client: TestClient,
+    ready: tuple[str, dict[str, str]],
+    organization: dict[str, list[str]],
+    workspace: dict[str, list[str]],
+    level: str,
+) -> None:
+    workspace_id, key = ready
+    assert _filters(client, MASTER, **organization).status_code == 200
+    assert _ws_filters(client, workspace_id, **workspace).status_code == 200
+
+    response, provider = _chat(client, key)
+
+    assert response.status_code == 403, response.text
+    assert f"this {level}" in response.json()["detail"].lower()
+    provider.assert_not_awaited()
+
+
+def test_a_workspace_block_stops_embeddings_and_the_organizations_own_key(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    workspace_id, key = ready
+    created = client.post(
+        KEYS_PATH, json={"provider": "deepseek", "name": "DeepSeek", "api_key": "sk-ds-1234"}, headers=MASTER
+    )
+    assert created.status_code == 201, created.text
+    assert client.get(f"{KEYS_PATH}/{created.json()['id']}/models", headers=MASTER).status_code == 200
+    assert client.post(f"{API_ROOT}/catalog/selectors/refresh", headers=MASTER).status_code == 200
+    assert _chat(client, key, model="deepseek:deepseek-flash")[0].status_code == 200
+
+    assert _ws_filters(client, workspace_id, blocked_providers=["deepseek", "alpha"]).status_code == 200
+    own, own_provider = _chat(client, key, model="deepseek:deepseek-flash")
+    embedding = AsyncMock()
+    with patch("gateway.api.routes.embeddings.aembedding", new=embedding):
+        embedded = client.post(f"{API_ROOT}/embeddings", json={"model": f"alpha:{MODEL}", "input": "hi"}, headers=key)
+
+    for response in (own, embedded):
+        assert response.status_code == 403, response.text
+        assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    own_provider.assert_not_awaited()
+    embedding.assert_not_awaited()
+    listed = {model["id"] for model in client.get(f"{API_ROOT}/models", headers=key).json()["data"]}
+    assert not any("deepseek" in model for model in listed)
+    assert _ws_read(client, workspace_id)["blocked_keys"] == {created.json()["id"]: "workspace"}
+
+
+def test_the_catalog_and_the_read_say_which_level_blocks(client: TestClient, signed_in: str) -> None:
+    assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    assert _ws_filters(client, signed_in, blocked_providers=["alpha", "bravo"]).status_code == 200
+
+    read = _ws_read(client, signed_in)
+    assert read["blocked_hosted_providers"] == {"alpha": "organization", "bravo": "workspace"}
+    assert read["organization"]["blocked_providers"] == ["alpha"]
+    detail = client.get(
+        f"{API_ROOT}/catalog/models/{MODEL}", params={"workspace_id": signed_in, "include_filtered": True}
+    ).json()
+    marks = {offering["provider"]: offering["filtered_by"] for offering in detail["offerings"]}
+    assert (marks["alpha"], marks["bravo"], marks["charlie"]) == ("organization", "workspace", None)
+    [entry] = [model for model in _catalog(client, signed_in)["models"] if model["id"] == MODEL]
+    assert set(entry["providers"]) == set(HOSTS) - {"alpha", "bravo"}
+
+    assert _ws_filters(client, signed_in, blocked_providers=list(HOSTS)).status_code == 200
+    assert _catalog(client, signed_in)["hidden_by_provider_filters"] == 1
+
+
+def test_a_stale_workspace_edit_is_refused(client: TestClient, ready: tuple[str, dict[str, str]]) -> None:
+    workspace_id, _ = ready
+    previous = _ws_read(client, workspace_id)["version"]
+    saved = _ws_filters(client, workspace_id, blocked_providers=["alpha"], expected_version=previous)
+    assert saved.status_code == 200, saved.text
+
+    stale = _ws_filters(client, workspace_id, blocked_providers=[], expected_version=previous)
+
+    assert stale.status_code == 409, stale.text
+    assert _ws_read(client, workspace_id)["blocked_providers"] == ["alpha"]
+
+
+def test_a_workspace_name_on_both_lists_is_refused(client: TestClient, ready: tuple[str, dict[str, str]]) -> None:
+    workspace_id, _ = ready
+
+    response = _ws_filters(client, workspace_id, allowed_providers=["alpha"], blocked_providers=["Alpha"])
+
+    assert response.status_code == 400, response.text
+    assert _ws_read(client, workspace_id)["allowed_providers"] is None
+
+
+def test_a_workspace_admin_who_manages_no_organization_edits_only_that_workspace(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = ready
+    other_id, _ = _second_workspace(client)
+    _sign_in(
+        client,
+        db_session_factory,
+        "lead",
+        _organization_of(client),
+        workspace_id=workspace_id,
+        workspace_role="admin",
+    )
+    preview = f"{API_ROOT}/catalog/provider-filters/preview"
+    try:
+        assert client.get(_workspace_path(workspace_id)).status_code == 200
+        assert client.put(_workspace_path(workspace_id), json={"blocked_providers": ["alpha"]}).status_code == 200
+        assert client.post(preview, json={"workspace_id": workspace_id}).status_code == 200
+        assert client.put(_workspace_path(other_id), json={"blocked_providers": ["alpha"]}).status_code == 404
+        assert client.get(_workspace_path(other_id)).status_code == 404
+        assert client.post(preview, json={"workspace_id": other_id}).status_code == 404
+        assert client.post(preview, json={}).status_code == 403
+        organization = f"{API_ROOT}/organizations/me/provider-filters"
+        assert client.put(organization, json={"blocked_providers": []}).status_code == 403
+    finally:
+        client.cookies.clear()
+
+
+def test_a_plain_member_reads_but_cannot_edit(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = ready
+    _sign_in(client, db_session_factory, "reader", _organization_of(client), workspace_id=workspace_id)
+    try:
+        read = client.get(_workspace_path(workspace_id))
+        write = client.put(_workspace_path(workspace_id), json={"blocked_providers": ["alpha"]})
+        preview = client.post(f"{API_ROOT}/catalog/provider-filters/preview", json={"workspace_id": workspace_id})
+    finally:
+        client.cookies.clear()
+
+    assert read.status_code == 200, read.text
+    assert write.status_code == 403, write.text
+    assert preview.status_code == 403, preview.text
+
+
+def test_another_organization_cannot_reach_the_workspace(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = ready
+    session = db_session_factory()
+    try:
+        elsewhere = Organization(name="Elsewhere", slug="elsewhere")
+        session.add(elsewhere)
+        session.commit()
+        session.refresh(elsewhere)
+        elsewhere_id = elsewhere.id
+    finally:
+        session.close()
+    _sign_in(client, db_session_factory, "outsider", elsewhere_id, organization_role="owner")
+    try:
+        read = client.get(_workspace_path(workspace_id))
+        write = client.put(_workspace_path(workspace_id), json={"blocked_providers": ["alpha"]})
+        preview = client.post(f"{API_ROOT}/catalog/provider-filters/preview", json={"workspace_id": workspace_id})
+    finally:
+        client.cookies.clear()
+
+    assert {read.status_code, write.status_code, preview.status_code} == {404}
+
+
+def test_the_workspace_preview_counts_from_what_the_organization_leaves(client: TestClient, signed_in: str) -> None:
+    assert _filters(client, MASTER, blocked_providers=list(HOSTS)).status_code == 200
+    preview = f"{API_ROOT}/catalog/provider-filters/preview"
+
+    organization = client.post(preview, json={})
+    workspace = client.post(preview, json={"workspace_id": signed_in})
+
+    assert organization.status_code == 200, organization.text
+    assert workspace.status_code == 200, workspace.text
+    assert organization.json()["total_models"] == 1
+    assert workspace.json()["total_models"] == 0
+    # Blocked names are still listed, for the dialog to show as unavailable.
+    assert {option["name"] for option in workspace.json()["providers"]} == set(HOSTS)
+
+
+def test_deleting_a_workspace_deletes_its_filters(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    other = client.post(f"{API_ROOT}/workspaces", json={"name": "Doomed"}, headers=MASTER)
+    assert other.status_code == 201, other.text
+    other_id = other.json()["id"]
+    assert _ws_filters(client, other_id, blocked_providers=["alpha"]).status_code == 200
+
+    deleted = client.delete(f"{API_ROOT}/workspaces/{other_id}", headers=MASTER)
+
+    assert deleted.status_code in (200, 204), deleted.text
+    session = db_session_factory()
+    try:
+        assert session.get(WorkspaceProviderFilters, uuid.UUID(other_id)) is None
+    finally:
+        session.close()
