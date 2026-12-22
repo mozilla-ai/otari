@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,7 @@ from gateway.services.provider_kwargs import resolve_catalog_fallback, resolve_p
 from gateway.services.providers import CountryGate, CountryNotServedError, ensure_provider_country
 from gateway.types.attempt import Attempt
 from gateway.types.budget_state import BudgetState
+from gateway.types.offering_rates import OfferingRates
 
 __all__ = [
     "BudgetState",
@@ -76,6 +78,29 @@ class DroppedCandidate:
 
 
 @dataclass(frozen=True)
+class PlanRanking:
+    """How the plan's order relates to the caller's first choice, kept for the usage row.
+
+    ``first_choice`` is the head before any health or session reordering: the catalog's own order for a
+    catalog plan, the policy's first target otherwise. ``same_model`` says every offering serves one model,
+    so served tokens can be priced at the first choice's rates.
+    """
+
+    first_choice: str
+    same_model: bool
+    pinned: bool = False
+    """The session pin put the head first, ahead of the first choice."""
+    passed_over: Attempt | None = None
+    """The first choice, when the candidate limit left it out of the plan's attempts."""
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    """Why each attempt sits where it does, by ``instance:model``: ``first_choice``, ``pinned``,
+    ``behind_pin``, ``behind_own_key``, ``cooling``, ``refused``, ``unpriced``, ``own_key``, ``region`` or
+    ``ranked``."""
+    rates: Mapping[str, OfferingRates | None] = field(default_factory=dict)
+    """By ``instance:model``; ``None`` for an offering with no price on file."""
+
+
+@dataclass(frozen=True)
 class RouterOrdering:
     selectors: list[str]
     confidence: float = 0.0
@@ -111,10 +136,18 @@ class CompiledPlan:
     """
 
     automatic: AutomaticSelection | None = None
+    ranking: PlanRanking | None = None
 
     @property
     def head(self) -> Attempt:
         return self.attempts[0]
+
+    @property
+    def rated_candidates(self) -> list[tuple[str, str, bool]]:
+        """Every offering whose rates the plan's record needs, by instance, model and who pays."""
+        passed_over = self.ranking.passed_over if self.ranking is not None else None
+        attempts = self.attempts if passed_over is None else [*self.attempts, passed_over]
+        return [(attempt.instance, attempt.model, attempt.deployment_paid) for attempt in attempts]
 
     @property
     def selection_reason(self) -> str:
@@ -299,7 +332,12 @@ def compile_catalog_plan(
     if not attempts:
         return None
     attempts = [attempts[0], *(replace(attempt, selection_reason="on_failure") for attempt in attempts[1:])]
-    return CompiledPlan(policy_name=model_selector, attempts=attempts, dropped=dropped)
+    return CompiledPlan(
+        policy_name=model_selector,
+        attempts=attempts,
+        dropped=dropped,
+        ranking=PlanRanking(first_choice=attempts[0].selector, same_model=True),
+    )
 
 
 def _merged_dropped(first: list[DroppedCandidate], second: list[DroppedCandidate]) -> list[DroppedCandidate]:

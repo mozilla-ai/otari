@@ -1,6 +1,6 @@
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
 import { DocsLink } from "@/design-system/navigation/DocsLink"
-import { formatCost, formatNumber } from "@/shared/helpers/format"
+import { formatMoney, formatNumber } from "@/shared/helpers/format"
 import { KEEPING_CONTENT } from "./explain"
 import { GATE_KIND, GATE_MOMENT, says } from "./gateWords"
 import type { GuardrailVerdict } from "./gateway"
@@ -68,7 +68,7 @@ function JudgeFacts({ judge }: { judge: JudgeCalls }) {
         <Fact term="Tokens">{judgeTokens(judge)}</Fact>
         <Fact term="Cost">
           {judge.cost != null
-            ? `${formatCost(judge.cost)}, in the session's cost`
+            ? `${formatMoney(judge.cost)}, in the session's cost`
             : "Not priced"}
         </Fact>
       </dl>

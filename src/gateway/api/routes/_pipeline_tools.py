@@ -285,6 +285,7 @@ async def resolve_dispatch_provider(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=INVALID_MODEL,
         )
         _raise_for_unresolvable_model(model_selector, exc)
     return await _prepare_for_dispatch(
@@ -858,7 +859,7 @@ async def _admit_tool_funding(
                 list(dict.fromkeys(tool.type for tool in paid)), refusal.public_message, declared=True
             )
             last_refusal = (gateway_tool_pricing_key(paid[0].name), refusal, detail)
-            headers = error_headers(INSUFFICIENT_FUNDS, billing_url=refusal.action_url)
+            headers = refusal.refusal_headers()
             unfunded[claimed] = _ToolRefusal(adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers))
     if last_refusal is not None and len(unfunded) == len(admitted):
         tool_key, refused, detail = last_refusal
@@ -869,13 +870,19 @@ async def _admit_tool_funding(
         )
         await _release_dropped_admissions(admitted, unfunded)
         await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
-            ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED, error_code=INSUFFICIENT_FUNDS
+            ctx,
+            adapter,
+            tool_key,
+            detail,
+            status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
+            error_reason=refused.reason,
         )
         raise adapter.error(
             402,
             detail,
             ErrorKind.INVALID_REQUEST,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=refused.action_url),
+            headers=refused.refusal_headers(),
         ) from refused
     # The commit also lands any credit admission granted, so a request whose admission did not
     # commit is not served on it.
@@ -909,6 +916,7 @@ async def _refuse_tool_funding(
     detail: str,
     status_code: int,
     error_code: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -927,6 +935,7 @@ async def _refuse_tool_funding(
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
         error_code=error_code,
+        error_reason=error_reason,
     )
 
 
@@ -1236,6 +1245,7 @@ async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: Re
         endpoint=adapter.endpoint,
         detail=unpriced_tool_detail(tool.name, rate_key, enrichment=tool.enrichment),
         status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        error_code=GatewayToolPricingRequiredError.error_code,
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,

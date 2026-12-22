@@ -1,6 +1,6 @@
 import type { TraceToolCost } from "@/client"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
-import { formatCost } from "@/shared/helpers/format"
+import { formatMoney } from "@/shared/helpers/format"
 
 import { plural } from "./format"
 
@@ -29,7 +29,7 @@ function Part({
           )}
         </Tooltip>
       </dt>
-      <dd className="text-right text-mono-caption">{formatCost(cost)}</dd>
+      <dd className="text-right text-mono-caption">{formatMoney(cost)}</dd>
       <dd className="text-caption text-subtle">{detail}</dd>
     </div>
   )
@@ -44,7 +44,7 @@ export function CostCard({ cost }: { cost: TraceToolCost }) {
     <section className="flex flex-col gap-2">
       <h3 className="text-overline">Cost</h3>
       <p className="text-body">
-        <span className="text-title">≈ {formatCost(cost.total)}</span>{" "}
+        <span className="text-title">≈ {formatMoney(cost.total)}</span>{" "}
         <span className="text-caption text-subtle">estimated</span>
       </p>
       <p className="text-caption text-subtle">

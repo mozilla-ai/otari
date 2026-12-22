@@ -12,7 +12,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, ParamSpec, Protocol, TypeVar
@@ -78,6 +78,7 @@ from gateway.metrics import Counter as PrometheusCounter
 from gateway.models.api_keys import APIKey
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.mcp import McpServerConfig
+from gateway.models.money import as_float
 from gateway.models.pricing import SettledSource
 from gateway.models.tools import (
     ResolvedCodeExecutionPolicy,
@@ -96,7 +97,12 @@ from gateway.rate_limit import (
     RateLimitInfo,
 )
 from gateway.schemas.inference import SettledCost
-from gateway.schemas.usage_and_telemetry import DroppedCandidateRecord, RoutingPlanRecord
+from gateway.schemas.usage_and_telemetry import (
+    DroppedCandidateRecord,
+    OfferingRatesRecord,
+    PlanAttemptRecord,
+    RoutingPlanRecord,
+)
 from gateway.services.budgets import (
     EstimateInputs,
     ReservationHandle,
@@ -184,6 +190,7 @@ from gateway.streaming import (
     StreamFormat,
 )
 from gateway.types.attempt import Attempt
+from gateway.types.offering_rates import OfferingRates
 from gateway.types.session_principal import SessionPrincipal
 
 ResultT = TypeVar("ResultT")
@@ -1267,7 +1274,9 @@ def _sandbox_error(
     return adapter.error(502, SANDBOX_UNREACHABLE_DETAIL, ErrorKind.API)
 
 
-def _routing_plan_record(plan: CompiledPlan | None) -> dict[str, Any] | None:
+def _routing_plan_record(
+    plan: CompiledPlan | None, attempt: Attempt | None = None, prices: RequestPrices | None = None
+) -> dict[str, Any] | None:
     """The reasons are not reconstructable from the policy afterward: they depend on the caller's
     allow-list, its country and what its providers resolve to.
     """
@@ -1277,15 +1286,47 @@ def _routing_plan_record(plan: CompiledPlan | None) -> dict[str, Any] | None:
     # An empty ordering is a decline, and its rationale is the only record of why
     # the policy's default target served instead.
     declined = ordering.rationale if ordering is not None and not ordering.selectors else None
-    if not plan.dropped and declined is None:
+    ranking = plan.ranking
+    if ranking is not None and (attempt is None or attempt.selector == ranking.first_choice):
+        ranking = None
+    if not plan.dropped and declined is None and ranking is None:
         return None
-    return RoutingPlanRecord(
+    record = RoutingPlanRecord(
         declined=declined,
         dropped=[
             DroppedCandidateRecord(selector=item.selector, reason=item.reason, detail=item.detail)
             for item in plan.dropped
         ],
-    ).model_dump(exclude_none=True)
+    )
+    if ranking is not None:
+        # An attempt priced after admission, to settle or to fail over, fills a rate the ranking lacked.
+        if prices is not None:
+            known = prices.known_rates(plan.rated_candidates)
+            ranking = replace(ranking, rates={**known, **{k: v for k, v in ranking.rates.items() if v is not None}})
+        record.first_choice = ranking.first_choice
+        record.first_choice_rates = _rates_record(ranking.rates.get(ranking.first_choice))
+        record.same_model = ranking.same_model
+        record.pinned = ranking.pinned
+        record.attempts = [
+            PlanAttemptRecord(
+                selector=attempt.selector,
+                reason=ranking.reasons.get(attempt.selector),
+                rates=_rates_record(ranking.rates.get(attempt.selector)),
+            )
+            for attempt in plan.attempts
+        ]
+    return record.model_dump(exclude_none=True)
+
+
+def _rates_record(rates: OfferingRates | None) -> OfferingRatesRecord | None:
+    if rates is None:
+        return None
+    return OfferingRatesRecord(
+        input_per_million=float(rates.input_per_million),
+        output_per_million=float(rates.output_per_million),
+        cache_read_per_million=as_float(rates.cache_read_per_million),
+        cache_write_per_million=as_float(rates.cache_write_per_million),
+    )
 
 
 def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = False) -> RoutingAttribution | None:
@@ -1298,7 +1339,7 @@ def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = 
         attempt_count=len(ctx.plan.attempts),
         request_group_id=ctx.request_group_id,
         absorbed=absorbed,
-        routing_plan=_routing_plan_record(ctx.plan),
+        routing_plan=_routing_plan_record(ctx.plan, attempt, ctx.prices),
     )
 
 

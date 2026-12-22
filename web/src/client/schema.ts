@@ -19827,6 +19827,20 @@ export interface components {
             issuer: string;
         };
         /**
+         * OfferingRatesRecord
+         * @description An offering's list rates in USD per million tokens when the request was routed.
+         */
+        OfferingRatesRecord: {
+            /** Cache Read Per Million */
+            cache_read_per_million?: number | null;
+            /** Cache Write Per Million */
+            cache_write_per_million?: number | null;
+            /** Input Per Million */
+            input_per_million: number;
+            /** Output Per Million */
+            output_per_million: number;
+        };
+        /**
          * OfferingSpeedInfo
          * @description How fast one offering answered the viewer's organization over the last 7 days.
          *
@@ -21814,6 +21828,24 @@ export interface components {
             requests: number;
         };
         /**
+         * PlanAttemptRecord
+         * @description One attempt of the plan, in the order the plan walked them.
+         */
+        PlanAttemptRecord: {
+            /** @description Null where no price is on file. */
+            rates?: components["schemas"]["OfferingRatesRecord"] | null;
+            /**
+             * Reason
+             * @description Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `behind_own_key`, `cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.
+             */
+            reason?: string | null;
+            /**
+             * Selector
+             * @description The offering, as `instance:model`.
+             */
+            selector: string;
+        };
+        /**
          * PlatformBreakGlassCreate
          * @description Why the deployment's operator is opening a session's content, and what asked for it.
          */
@@ -23705,10 +23737,12 @@ export interface components {
          * RoutingPlanRecord
          * @description Why a request's plan looked the way it did, as its row recorded it.
          *
-         *     Written only when there is something to say, so a routed request whose plan
-         *     dropped nothing and whose router did not decline carries null instead.
+         *     Written only when there is something to say: candidates dropped, a router's decline, or a ranked
+         *     plan's first choice. A plain policy plan that dropped nothing carries null instead.
          */
         RoutingPlanRecord: {
+            /** Attempts */
+            attempts?: components["schemas"]["PlanAttemptRecord"][];
             /**
              * Declined
              * @description The router's own reason for not choosing, when it was asked and declined.
@@ -23719,6 +23753,24 @@ export interface components {
              * @description The candidates that never became attempts, each with the reason it was left out.
              */
             dropped?: components["schemas"]["DroppedCandidateRecord"][];
+            /**
+             * First Choice
+             * @description The offering the request would have gone to before health or a session pin reordered the plan, as `instance:model`: the catalog's own first offering, or a policy's first target.
+             */
+            first_choice?: string | null;
+            first_choice_rates?: components["schemas"]["OfferingRatesRecord"] | null;
+            /**
+             * Pinned
+             * @description The session's pin put the head ahead of the first choice.
+             * @default false
+             */
+            pinned: boolean;
+            /**
+             * Same Model
+             * @description Every offering serves the same model, so served tokens can be priced at the first choice's rates.
+             * @default false
+             */
+            same_model: boolean;
         };
         /**
          * SandboxCredentialPublic
@@ -24515,6 +24567,39 @@ export interface components {
             transport: string;
         };
         /**
+         * SessionErrorsPublic
+         * @description The failures of one kind a session holds, those another attempt recovered in groups of their own.
+         */
+        SessionErrorsPublic: {
+            /**
+             * Count
+             * @description How many failures of this kind, each request counted once.
+             */
+            count: number;
+            /** Error Class */
+            error_class: string | null;
+            /**
+             * Error Code
+             * @description The `Otari-Error-Code` the failures carried, where recorded.
+             */
+            error_code: string | null;
+            /**
+             * Error Reason
+             * @description The `Otari-Error-Reason` narrowing `error_code`, where recorded.
+             */
+            error_reason: string | null;
+            /**
+             * Kind
+             * @description The kind of span that failed, such as `llm`, `guardrail` or `tool`.
+             */
+            kind: string;
+            /**
+             * Recovered
+             * @description Whether a fallback answered and the gateway recorded successful request completion.
+             */
+            recovered: boolean;
+        };
+        /**
          * SessionModelPublic
          * @description One model a session's requests named.
          */
@@ -24761,6 +24846,16 @@ export interface components {
             /** Error Class */
             error_class: string | null;
             /**
+             * Error Code
+             * @description The ``Otari-Error-Code`` a gateway LLM call failed with, where one was recorded.
+             */
+            error_code?: string | null;
+            /**
+             * Error Reason
+             * @description The ``Otari-Error-Reason`` that narrows ``error_code``, such as why funds were insufficient.
+             */
+            error_reason?: string | null;
+            /**
              * Input Tokens
              * @description The whole prompt, cached tokens included.
              */
@@ -24792,9 +24887,10 @@ export interface components {
             otel_trace_id: string | null;
             /**
              * Outcome
+             * @description ``cancelled`` is a request the client stopped waiting for; it is not counted as an error.
              * @enum {string}
              */
-            outcome: "ok" | "error" | "unknown" | "blocked";
+            outcome: "ok" | "error" | "unknown" | "blocked" | "cancelled";
             /** Output Tokens */
             output_tokens: number | null;
             /** Parent Span Id */
@@ -25785,6 +25881,17 @@ export interface components {
              */
             error_count: number;
             /**
+             * Errors
+             * @description The session's failures by kind, at most twelve: those that fail the session first, then those another attempt recovered, each the most frequent first. A failed request counts once, by the span inside it that failed.
+             */
+            errors?: components["schemas"]["SessionErrorsPublic"][];
+            /**
+             * Fallback Count
+             * @description Requests a later choice served, after the first choice failed, at a higher or uncomparable price.
+             * @default 0
+             */
+            fallback_count: number;
+            /**
              * Harness
              * @description The agent or client that sent the requests, from its User-Agent.
              */
@@ -25806,11 +25913,29 @@ export interface components {
             /** Output Tokens */
             output_tokens: number;
             /**
+             * Pinned Count
+             * @description Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.
+             * @default 0
+             */
+            pinned_count: number;
+            /**
              * Private
              * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
              * @default false
              */
             private: boolean;
+            /**
+             * Routed Count
+             * @description Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.
+             * @default 0
+             */
+            routed_count: number;
+            /**
+             * Routing Extra Cost
+             * @description USD those requests cost over the first choice's rates for the same model, where both are priced.
+             * @default 0
+             */
+            routing_extra_cost: number;
             /**
              * Session Source
              * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
@@ -25831,6 +25956,12 @@ export interface components {
             step_count: number;
             /** Trace Id */
             trace_id: string;
+            /**
+             * Unpriced Count
+             * @description Served gateway model requests omitted from cost for lack of a price.
+             * @default 0
+             */
+            unpriced_count: number;
             /** User Id */
             user_id: string | null;
             /**
@@ -25884,6 +26015,12 @@ export interface components {
              */
             error_count: number;
             /**
+             * Fallback Count
+             * @description Requests a later choice served, after the first choice failed, at a higher or uncomparable price.
+             * @default 0
+             */
+            fallback_count: number;
+            /**
              * Harness
              * @description The agent or client that sent the requests, from its User-Agent.
              */
@@ -25900,11 +26037,29 @@ export interface components {
             /** Output Tokens */
             output_tokens: number;
             /**
+             * Pinned Count
+             * @description Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.
+             * @default 0
+             */
+            pinned_count: number;
+            /**
              * Private
              * @description Whether any of its model requests was served inside an attested enclave, encrypted by the client.
              * @default false
              */
             private: boolean;
+            /**
+             * Routed Count
+             * @description Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.
+             * @default 0
+             */
+            routed_count: number;
+            /**
+             * Routing Extra Cost
+             * @description USD those requests cost over the first choice's rates for the same model, where both are priced.
+             * @default 0
+             */
+            routing_extra_cost: number;
             /**
              * Session Source
              * @description What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).
@@ -25925,6 +26080,12 @@ export interface components {
             step_count: number;
             /** Trace Id */
             trace_id: string;
+            /**
+             * Unpriced Count
+             * @description Served gateway model requests omitted from cost for lack of a price.
+             * @default 0
+             */
+            unpriced_count: number;
             /** User Id */
             user_id: string | null;
             /**
@@ -26580,8 +26741,14 @@ export interface components {
             enclave_attestation?: components["schemas"]["EnclaveAttestationRecord"] | null;
             /** Endpoint */
             endpoint: string;
+            /** Error Code */
+            error_code?: string | null;
             /** Error Message */
             error_message: string | null;
+            /** Error Reason */
+            error_reason?: string | null;
+            /** First Choice Cost */
+            first_choice_cost?: number | null;
             /** Id */
             id: string;
             /** Latency Ms */
@@ -26608,6 +26775,8 @@ export interface components {
             request_group_id?: string | null;
             /** Requested Model */
             requested_model?: string | null;
+            /** Routing Move */
+            routing_move?: ("fallback" | "pinned" | "routed") | null;
             routing_plan?: components["schemas"]["RoutingPlanRecord"] | null;
             /** Selection Reason */
             selection_reason?: string | null;

@@ -1,4 +1,4 @@
-import { formatCost, formatPct } from "@/shared/helpers/format"
+import { formatMoney, formatPct } from "@/shared/helpers/format"
 
 import { plural } from "./format"
 import type { ToolCostBreakdown, ToolCostRow } from "./toolCostBreakdown"
@@ -21,7 +21,7 @@ function Row({
     <button
       type="button"
       onClick={() => onSelect(row.spanId)}
-      aria-label={`${row.tool}, ${plural(row.calls, "call")}, about ${formatCost(row.cost)}${
+      aria-label={`${row.tool}, ${plural(row.calls, "call")}, about ${formatMoney(row.cost)}${
         total > 0 ? `, ${formatPct(row.cost / total)} of the session` : ""
       }`}
       className={`${ROW} ${PRESSABLE} outline-none hover:bg-surface-alt focus-visible:otari-focus-ring`}
@@ -32,7 +32,7 @@ function Row({
           {plural(row.calls, "call")}
         </span>
       </span>
-      <span className="text-mono-caption">≈ {formatCost(row.cost)}</span>
+      <span className="text-mono-caption">≈ {formatMoney(row.cost)}</span>
       <span className="text-right text-mono-caption text-subtle">
         {total > 0 ? formatPct(row.cost / total) : null}
       </span>
@@ -56,7 +56,7 @@ function Plain({
       <span className="min-w-0 text-body">
         {label} <span className="text-caption text-subtle">{hint}</span>
       </span>
-      <span className="text-mono-caption">≈ {formatCost(cost)}</span>
+      <span className="text-mono-caption">≈ {formatMoney(cost)}</span>
       <span className="text-right text-mono-caption text-subtle">
         {total > 0 ? formatPct(cost / total) : null}
       </span>

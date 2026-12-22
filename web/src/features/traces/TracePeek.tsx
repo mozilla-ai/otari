@@ -12,12 +12,8 @@ import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { HarnessMark } from "@/shared/components/marks/BrandMark"
 import { PeekPanel, ResizeHandle } from "@/shared/components/PeekPanel"
 import { hasHarnessMark, hasLanguageMark } from "@/shared/helpers/brandMarkKeys"
-import {
-  formatCost,
-  formatNumber,
-  formatPct,
-  formatSpend,
-} from "@/shared/helpers/format"
+import { formatMoney, formatNumber, formatPct } from "@/shared/helpers/format"
+import { agentContext } from "./agentPrompt"
 import { CostCard } from "./CostCard"
 import { ExplainCard } from "./ExplainCard"
 import type { NoInput } from "./explain"
@@ -190,7 +186,7 @@ function Attributes({
     ],
     [
       "Total cost",
-      observation.cost != null ? formatCost(observation.cost) : undefined,
+      observation.cost != null ? formatMoney(observation.cost) : undefined,
     ],
     [
       "Start",
@@ -618,12 +614,11 @@ export function TracePeek({
             </span>
           ) : null}
           {shown.totalCost > 0 ? (
-            // A session's spend reads in cents, as At a glance says it; a
-            // span's own cost keeps the four places its row shows.
             <span>
-              {observation
-                ? formatCost(shown.totalCost)
-                : formatSpend(shown.totalCost)}
+              {formatMoney(shown.totalCost)}
+              {!observation && trace.gateway?.servedBy?.unpriced
+                ? ` · ${formatNumber(trace.gateway.servedBy.unpriced)} unpriced`
+                : null}
             </span>
           ) : null}
           {shown.totalTokens > 0 ? (
@@ -831,7 +826,7 @@ export function TracePeek({
               ) : !observation && trace.gateway ? (
                 <GatewayPanel
                   gateway={trace.gateway}
-                  startedAt={trace.timestamp}
+                  trace={trace}
                   onSelect={reveal}
                 />
               ) : observation?.gate ? (
@@ -841,12 +836,15 @@ export function TracePeek({
                   {observation.requestGroupId &&
                   observation.timing !== "unavailable" ? (
                     <GatewayCall
+                      key={observation.id}
+                      context={agentContext(trace, observation)}
                       attemptId={observation.id}
                       requestGroupId={observation.requestGroupId}
                       startMs={
                         Date.parse(trace.timestamp) + observation.startMs
                       }
                       endMs={Date.parse(trace.timestamp) + observation.endMs}
+                      failure={observation.failure}
                       summary={
                         observation.explain ? (
                           <ExplainCard explanation={observation.explain} />
@@ -871,7 +869,11 @@ export function TracePeek({
                     input={observation.input}
                     output={observation.output}
                     noInput={observation.noInput}
-                    statusMessage={observation.statusMessage}
+                    statusMessage={
+                      observation.failure && observation.requestGroupId
+                        ? undefined
+                        : observation.statusMessage
+                    }
                     level={observation.level}
                     format={format}
                   />
