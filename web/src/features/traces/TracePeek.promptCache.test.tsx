@@ -96,9 +96,7 @@ describe("TracePeek prompt cache", () => {
       </QueryClientProvider>,
     )
 
-    const cacheHeading = screen.getByRole("heading", {
-      name: "Prompt cache by model call",
-    })
+    const cacheHeading = screen.getByRole("heading", { name: /^Prompt cache/ })
     expect(screen.getByText("Partial trace")).toBeInTheDocument()
     expect(
       screen.getByRole("button", {
@@ -117,7 +115,7 @@ describe("TracePeek prompt cache", () => {
 
     expect(onSpanChange).toHaveBeenCalledWith("llm-b")
     expect(
-      screen.queryByRole("heading", { name: "Prompt cache by model call" }),
+      screen.queryByRole("heading", { name: /^Prompt cache/ }),
     ).not.toBeInTheDocument()
   })
 
@@ -129,7 +127,7 @@ describe("TracePeek prompt cache", () => {
 
     await user.click(screen.getByRole("button", { name: /^Call 4 · gpt-5/ }))
     expect(
-      screen.queryByRole("heading", { name: "Prompt cache by model call" }),
+      screen.queryByRole("heading", { name: /^Prompt cache/ }),
     ).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: /^Trace, / }))
@@ -148,14 +146,14 @@ describe("TracePeek prompt cache", () => {
 
     await user.click(screen.getByRole("button", { name: /^Call 42 · gpt-5/ }))
     expect(
-      screen.queryByRole("heading", { name: "Prompt cache by model call" }),
+      screen.queryByRole("heading", { name: /^Prompt cache/ }),
     ).not.toBeInTheDocument()
 
     await user.click(
       screen.getByRole("button", { name: "Back to the session" }),
     )
     expect(
-      screen.getByRole("heading", { name: "Prompt cache by model call" }),
+      screen.getByRole("heading", { name: /^Prompt cache/ }),
     ).toBeInTheDocument()
     expect(screen.getByTestId("prompt-cache-call-readout")).toHaveTextContent(
       /^Call 42 ·/,

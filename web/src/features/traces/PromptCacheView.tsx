@@ -12,7 +12,8 @@ import { Button } from "react-aria-components"
 import { Chip } from "@/design-system/indicators/Chip"
 import { formatNumber } from "@/shared/helpers/format"
 
-import { formatShare } from "./format"
+import { Head } from "./BandHead"
+import { formatShare, plural } from "./format"
 import {
   type CacheSplit,
   type CacheSplitStatus,
@@ -49,6 +50,15 @@ function callDescription(call: PromptCacheCall): string {
   }
   const { input, cacheRead, uncached, readShare } = call.split
   return `Call ${call.callNumber}${model} · ${formatNumber(input)} input tokens · ${formatNumber(cacheRead)} from cache (${formatShare(readShare)}) · ${formatNumber(uncached)} not from cache`
+}
+
+function modelsCalled(calls: PromptCacheCall[]): string {
+  const models = new Set(
+    calls.flatMap((call) => (call.model ? [call.model] : [])),
+  )
+  if (models.size === 0) return ""
+  if (models.size === 1) return ` to ${[...models][0]}`
+  return ` to ${models.size} models`
 }
 
 function StackedBar({
@@ -286,11 +296,12 @@ export function PromptCache({
   const shown = (hoveredId ? byId.get(hoveredId) : undefined) ?? chosen
 
   return (
-    <section aria-label="Prompt cache by model call" className={BAND}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h4 className="text-title">Prompt cache by model call</h4>
-        {data.truncated ? <Chip tone="neutral">Partial trace</Chip> : null}
-      </div>
+    <section aria-label="Prompt cache" className={BAND}>
+      <Head
+        verb="Prompt cache"
+        counts={[`${plural(calls.length, "call")}${modelsCalled(calls)}`]}
+      />
+      {data.truncated ? <Chip tone="neutral">Partial trace</Chip> : null}
 
       {!data.hasUsableSplit ? (
         <p className="text-body text-muted">No usable cache token breakdown</p>

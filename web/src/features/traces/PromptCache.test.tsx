@@ -111,6 +111,21 @@ describe("PromptCache", () => {
     }
   })
 
+  it("titles the band with its call count and the model they went to", () => {
+    const { rerender } = render(<Chart spans={[llm(1), llm(2)]} />)
+    expect(
+      screen.getByRole("heading", { name: "Prompt cache" }),
+    ).toBeInTheDocument()
+    expect(screen.getByText("2 calls to model-a")).toBeInTheDocument()
+
+    rerender(
+      <Chart
+        spans={[llm(1), llm(2, { model: "model-b" }), llm(3, { model: null })]}
+      />,
+    )
+    expect(screen.getByText("3 calls to 2 models")).toBeInTheDocument()
+  })
+
   it("is omitted when there are no model calls", () => {
     const { container } = render(
       <Chart spans={[traceSpan({ span_id: "tool", kind: "tool" })]} />,
