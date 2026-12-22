@@ -113,15 +113,14 @@ function cheapest(
   return best
 }
 
-/**
- * What the organization's filters leave of a model: the cheapest rates among
- * the offerings it may call, and how many providers those are. Shown only
- * where a filter has set an offering aside, and "—" where none is left.
- */
 function isFilteredByWorkspace(offering: CatalogOffering): boolean {
   return offering.filtered_by === "workspace"
 }
 
+/**
+ * What the filters leave of a model: the cheapest rates among the offerings it
+ * may call, and how many providers those are. "—" where none is left.
+ */
 function FilteredStats({
   offerings,
 }: {

@@ -771,6 +771,9 @@ export function ModelCatalogView({
   const hiddenCount = catalog.data?.hidden_by_provider_filters ?? 0
   const workspaceFilters = useWorkspaceProviderFilters(workspaceId ?? null)
   const isNarrowed = hasFilters(storedFilters(workspaceFilters.data))
+  const allowedBy = isNarrowed
+    ? "provider allowed in this workspace"
+    : "provider your organization allows"
   const isFiltered =
     hasFilters(providerFilters) || isNarrowed || hiddenCount > 0
   // The catalog leaves out what the filters hide, so the names come from the
@@ -1021,8 +1024,8 @@ export function ModelCatalogView({
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-border py-3 text-sm text-muted">
               <p role="status">
                 {showHidden
-                  ? `Showing the ${countOf(hiddenCount, "model")} no provider your organization allows serves. Their prices are every provider's.`
-                  : `${countOf(hiddenCount, "model")} ${hiddenCount === 1 ? "has" : "have"} no provider your organization allows.`}
+                  ? `Showing the ${countOf(hiddenCount, "model")} no ${allowedBy} serves. Their prices are every provider's.`
+                  : `${countOf(hiddenCount, "model")} ${hiddenCount === 1 ? "has" : "have"} no ${allowedBy}.`}
               </p>
               <Button
                 size="sm"

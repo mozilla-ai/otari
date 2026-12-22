@@ -666,7 +666,7 @@ def organization_key_refusal(
     filtered = provider_filter_refusal(
         workspace_id,
         names=filter_names_of(instance, slug_provider),
-        implementation=hosted_implementation(instance) or slug_provider or provider,
+        implementation=slug_provider or hosted_implementation(instance) or provider,
         model=model,
     )
     if filtered is not None:

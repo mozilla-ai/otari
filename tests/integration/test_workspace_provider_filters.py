@@ -12,12 +12,24 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
+from any_llm.types.batch import Batch
+from any_llm.types.completion import (
+    ChatCompletion,
+    ChatCompletionMessage,
+    Choice,
+    CompletionUsage,
+    CreateEmbeddingResponse,
+    Embedding,
+    Usage,
+)
 from any_llm.types.model import Model
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.models.api_keys import APIKey
+from gateway.models.inference import BatchRecord
 from gateway.models.providers import WorkspaceProviderFilters
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, WorkspaceMember
 from gateway.services import catalog as selectors
@@ -973,6 +985,104 @@ def test_the_workspace_preview_counts_from_what_the_organization_leaves(client: 
     assert workspace.json()["total_models"] == 0
     # Blocked names are still listed, for the dialog to show as unavailable.
     assert {option["name"] for option in workspace.json()["providers"]} == set(HOSTS)
+
+
+def test_the_workspace_preview_leaves_out_models_the_workspace_cannot_call(client: TestClient, signed_in: str) -> None:
+    preview = f"{API_ROOT}/catalog/provider-filters/preview"
+    for name in HOSTS:
+        switched = client.put(
+            f"{API_ROOT}/workspaces/{signed_in}/hosted-providers/{name}", json={"enabled": name == "bravo"}
+        )
+        assert switched.status_code == 200, switched.text
+
+    open_draft = client.post(preview, json={"workspace_id": signed_in})
+    blocking = client.post(preview, json={"workspace_id": signed_in, "blocked_providers": ["bravo"]})
+
+    assert (open_draft.json()["total_models"], open_draft.json()["kept_models"]) == (1, 1)
+    # The switched-off hosts would otherwise hide that this draft refuses everything.
+    assert blocking.json()["kept_models"] == 0
+    assert {option["name"] for option in blocking.json()["providers"]} == set(HOSTS)
+
+
+@pytest.mark.parametrize("level", ["organization", "workspace"])
+def test_a_catalog_id_is_embedded_by_the_first_offering_the_filters_leave(
+    client: TestClient, ready: tuple[str, dict[str, str]], level: str
+) -> None:
+    workspace_id, key = ready
+    if level == "organization":
+        assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    else:
+        assert _ws_filters(client, workspace_id, blocked_providers=["alpha"]).status_code == 200
+    embedding = AsyncMock(
+        return_value=CreateEmbeddingResponse(
+            data=[Embedding(embedding=[0.1], index=0, object="embedding")],
+            model=MODEL,
+            object="list",
+            usage=Usage(prompt_tokens=1, total_tokens=1),
+        )
+    )
+    with patch("gateway.api.routes.embeddings.aembedding", new=embedding):
+        served = client.post(f"{API_ROOT}/embeddings", json={"model": MODEL, "input": "hi"}, headers=key)
+        pinned = client.post(f"{API_ROOT}/embeddings", json={"model": f"alpha:{MODEL}", "input": "hi"}, headers=key)
+
+    assert served.status_code == 200, served.text
+    assert _served_by(embedding) == {"bravo"}
+    assert pinned.status_code == 403, pinned.text
+
+
+def test_a_catalog_id_no_offering_may_serve_is_still_refused_by_the_filter(
+    client: TestClient, ready: tuple[str, dict[str, str]]
+) -> None:
+    _, key = ready
+    assert _filters(client, MASTER, blocked_providers=list(HOSTS)).status_code == 200
+    embedding = AsyncMock()
+    with patch("gateway.api.routes.embeddings.aembedding", new=embedding):
+        refused = client.post(f"{API_ROOT}/embeddings", json={"model": MODEL, "input": "hi"}, headers=key)
+    assert refused.status_code == 403, refused.text
+    assert refused.headers["Otari-Error-Code"] == "provider_filtered"
+    embedding.assert_not_awaited()
+
+
+def test_a_batch_accepted_before_a_block_can_still_be_read(
+    client: TestClient, ready: tuple[str, dict[str, str]], db_session_factory: Callable[[], Session]
+) -> None:
+    workspace_id, _ = ready
+    assert _ws_filters(client, workspace_id, blocked_providers=["alpha"]).status_code == 200
+    batch = Batch(
+        id="batch_1",
+        completion_window="24h",
+        created_at=1714502400,
+        endpoint="/v1/chat/completions",
+        input_file_id="file-1",
+        object="batch",
+        status="completed",
+    )
+    session = db_session_factory()
+    try:
+        owner = session.scalars(select(APIKey)).one()
+        session.add(
+            BatchRecord(
+                id="batch_1",
+                provider="alpha",
+                user_id=owner.user_id,
+                api_key_id=owner.id,
+                workspace_id=uuid.UUID(workspace_id),
+                model=MODEL,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    with patch("gateway.api.routes.batches.aretrieve_batch", new=AsyncMock(return_value=batch)) as retrieved:
+        response = client.get(f"{API_ROOT}/batches/batch_1?provider=alpha", headers=MASTER)
+    assert response.status_code == 200, response.text
+    retrieved.assert_awaited_once()
+
+
+def test_the_model_list_resolves_to_an_offering_the_filters_leave(client: TestClient, signed_in: str) -> None:
+    assert _filters(client, MASTER, blocked_providers=["alpha"]).status_code == 200
+    [listed] = client.get(f"{API_ROOT}/catalog/models", params={"workspace_id": signed_in}).json()["models"]
+    assert listed["resolves_to"] == f"bravo:{MODEL}"
 
 
 def test_deleting_a_workspace_deletes_its_filters(

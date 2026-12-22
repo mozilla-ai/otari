@@ -3,9 +3,10 @@ shown prices match settlement.
 """
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -654,6 +655,8 @@ async def list_catalog(
             )
             for identity in listed
         ]
+        for model in models:
+            _narrow_resolves_to(model, grouped.offerings, unfiltered.organization_id)
     page = query_catalog(models, query)
     return CatalogResponse(
         default_pricing=default_pricing_enabled(),
@@ -664,6 +667,14 @@ async def list_catalog(
         facets=page.facets,
         hidden_by_provider_filters=len(hidden),
     )
+
+
+def _narrow_resolves_to(summary: CatalogModelSummary, kept: Container[str], organization_id: uuid.UUID | None) -> None:
+    """The selector index knows no filters, so its pick may be an offering they exclude."""
+    if summary.resolves_to is None or summary.resolves_to in kept:
+        return
+    ranked = resolve_catalog_offerings(summary.id, organization_id=organization_id)
+    summary.resolves_to = next((selector for selector in ranked if selector in kept), None)
 
 
 @router.get("/models/{model_id:path}", openapi_extra=key_scope(None))
@@ -733,9 +744,7 @@ async def get_catalog_model(
     organization_kept = kept
     if unfiltered is not None and workspace_id is not None and len(allowed) < len(members):
         organization_kept = set(kept) | set((await group.without_workspace_filters()).offerings)
-    if summary.resolves_to is not None and summary.resolves_to not in kept:
-        ranked = resolve_catalog_offerings(shown.id, organization_id=source.organization_id)
-        summary.resolves_to = next((selector for selector in ranked if selector in kept), None)
+    _narrow_resolves_to(summary, kept, source.organization_id)
     offerings = sorted(
         (
             offering.model_copy(
@@ -898,7 +907,8 @@ async def preview_provider_filters(
     organization_id, baseline = await provider_access.preview_scope(
         user=session_identity, workspace_id=body.workspace_id
     )
-    group = _Grouper(
+    group = partial(
+        _Grouper,
         db,
         config,
         caller=caller,
@@ -907,9 +917,14 @@ async def preview_provider_filters(
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
         organizations=organizations,
-        workspace_id=None,
     )
-    grouped = await unfiltered_catalog(group)
+    grouped = await unfiltered_catalog(group(workspace_id=None))
+    # What the workspace's own switches and data policy leave, which the counts start from.
+    reachable = (
+        (await unfiltered_catalog(group(workspace_id=body.workspace_id))).offerings
+        if body.workspace_id is not None
+        else None
+    )
     key_names = await org_provider_keys.key_names(organization_id)
     slug_providers = await org_provider_keys.slug_providers(organization_id)
     return preview_filters(
@@ -920,6 +935,7 @@ async def preview_provider_filters(
         lambda selector: grouped.offerings[selector].wire,
         lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
         baseline,
+        reachable,
     )
 
 

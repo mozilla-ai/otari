@@ -55,6 +55,22 @@ def test_a_narrowed_provider_serves_only_its_models() -> None:
         ensure_workspace_may_use_hosted(WORKSPACE, "openai", "gpt-4o-mini")
 
 
+def test_a_block_refuses_new_calls_and_not_work_already_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    organization = uuid.uuid4()
+    stored = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"mistral"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {organization: stored})
+    monkeypatch.setattr(access, "_workspace_orgs", {OTHER: organization})
+
+    ensure_workspace_may_use_hosted(OTHER, "mistral", None)
+    with pytest.raises(access.WorkspaceProviderFilteredError):
+        ensure_workspace_may_use_hosted(OTHER, "mistral", "mistral-large")
+
+
 def test_the_catalog_is_narrowed_the_way_dispatch_is() -> None:
     hosted = {
         "openai": frozenset({"gpt-4o", "gpt-4o-mini"}),

@@ -343,8 +343,8 @@ export function UseModelDrawer({
                   </>
                 ) : !sendAs ? (
                   <p className="text-sm text-muted">
-                    No provider your organization allows serves this model, so
-                    there is no request to make.
+                    No allowed provider serves this model, so there is no
+                    request to make.
                   </p>
                 ) : (
                   <p className="text-sm text-muted">

@@ -299,18 +299,22 @@ def cached_workspace_hosted_rule(workspace_id: uuid.UUID, provider: str) -> Work
 
 
 def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: str, model: str | None) -> None:
-    """``model`` is None for a call that names no model, which only the provider's switch can
-    refuse.
+    """``model`` is None for a call on work the provider already accepted. The filters let it
+    through, or a block saved meanwhile would leave a finished batch unread and unbilled.
     """
     if workspace_id is None:
         return
     # A name pinning a region is ruled by its provider's row.
     provider = hosted_region_parent(provider) or provider
-    filtered = provider_filter_refusal(
-        workspace_id,
-        names=filter_names_of(provider),
-        implementation=hosted_implementation(provider) or provider,
-        model=model,
+    filtered = (
+        provider_filter_refusal(
+            workspace_id,
+            names=filter_names_of(provider),
+            implementation=hosted_implementation(provider) or provider,
+            model=model,
+        )
+        if model is not None
+        else None
     )
     if filtered is not None:
         raise WorkspaceProviderFilteredError(

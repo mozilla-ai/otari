@@ -86,9 +86,10 @@ def preview_filters(
     offering_for: Callable[[str], FilterOffering],
     display_name: Callable[[str, str], str],
     baseline: StoredProviderFilter | None = None,
+    reachable: Container[str] | None = None,
 ) -> ProviderFilterPreview:
-    """``baseline`` is the filter the draft sits inside: totals and per-option counts are what it
-    leaves, while every option is still listed so a page can show the ones it blocks.
+    """``baseline`` is the filter the draft sits inside, and ``reachable`` the selectors its
+    workspace can call at all. Counts are what both leave; every option is still listed.
     """
     trial = trial_provider_filter(
         allowed_providers=body.allowed_providers,
@@ -121,6 +122,8 @@ def preview_filters(
             display = key_name or display_name(name, offering.provider_type)
             entry = providers.setdefault(name, (display, set(), set()))
             entry[1].add(source)
+            if reachable is not None and selector not in reachable:
+                continue
             if baseline is not None and not admits(baseline, names, vendor):
                 continue
             left = True

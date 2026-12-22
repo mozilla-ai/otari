@@ -64,7 +64,10 @@ class OrganizationRepository(BaseRepository[Organization, OrganizationCreate, Or
         if dialect_name(self.db) == "sqlite":
             # SQLite ignores FOR UPDATE. Acquire the writer lock before reading either list.
             await self.db.execute(
-                update(Organization).where(col(Organization.id) == organization_id).values(id=col(Organization.id))
+                update(Organization)
+                .where(col(Organization.id) == organization_id)
+                .values(id=col(Organization.id), updated_at=col(Organization.updated_at))
+                .execution_options(synchronize_session=False)
             )
             return
         await self.db.execute(

@@ -883,8 +883,8 @@ async def build_merged_catalog(
             org_provider_filter_refusal(
                 organization_id,
                 names=filter_names_of(instance, slug_provider),
-                implementation=hosted_implementation(instance)
-                or slug_provider
+                implementation=slug_provider
+                or hosted_implementation(instance)
                 or config.provider_instance_type(instance),
                 model=model,
             )
