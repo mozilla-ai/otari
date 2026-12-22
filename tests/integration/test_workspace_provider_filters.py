@@ -1059,7 +1059,7 @@ def test_a_batch_accepted_before_a_block_can_still_be_read(
     )
     session = db_session_factory()
     try:
-        owner = session.scalars(select(APIKey)).one()
+        owner = session.scalars(select(APIKey).where(APIKey.key_name == "app")).one()
         session.add(
             BatchRecord(
                 id="batch_1",

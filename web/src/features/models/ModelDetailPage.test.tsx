@@ -1591,7 +1591,7 @@ describe("ModelDetailPage", () => {
 
       expect(
         await within(drawer).findByText(
-          /No provider your organization allows serves this model, so there is no request to make\./,
+          /No allowed provider serves this model, so there is no request to make\./,
         ),
       ).toBeInTheDocument()
       expect(within(drawer).queryByLabelText("cURL")).toBeNull()
