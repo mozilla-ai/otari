@@ -31,7 +31,7 @@ function InheritedNames({
   const hidden = names.length - shown.length
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <span className="text-sm text-muted">{label}</span>
+      <span className="text-caption text-subtle">{label}</span>
       <ul
         aria-label={`${label}: ${rowLabel}`}
         className="flex min-w-0 flex-wrap items-center gap-2"

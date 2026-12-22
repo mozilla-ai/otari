@@ -414,7 +414,7 @@ export function InferenceAccessSection({
           }
         />
       ) : null}
-      <h2 className="text-title">Providers and keys</h2>
+      <h2 className="mt-5 text-title">Providers and keys</h2>
       {isLoading ? (
         <span className="text-caption">Loading…</span>
       ) : unreadFilters ? (
