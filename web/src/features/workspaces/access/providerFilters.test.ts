@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest"
 import {
   clippedList,
   countOf,
-  excludesProvider,
-  exclusionNote,
   filterOptions,
   filterPayload,
   filtersSummary,
@@ -101,26 +99,6 @@ describe("storedFilters and hasFilters", () => {
   })
 })
 
-describe("excludesProvider", () => {
-  it("excludes a blocked provider, region-pinned names included", () => {
-    const filters = { ...NONE, blocked_providers: ["bedrock"] }
-    expect(excludesProvider(filters, hostedName("bedrock@eu-central-1"))).toBe(
-      true,
-    )
-    expect(excludesProvider(filters, "mistral")).toBe(false)
-  })
-
-  it("excludes every provider an allowed list leaves out", () => {
-    const filters = { ...NONE, allowed_providers: ["mistral"] }
-    expect(excludesProvider(filters, "Mistral")).toBe(false)
-    expect(excludesProvider(filters, "deepinfra")).toBe(true)
-  })
-
-  it("excludes nothing when no list is set", () => {
-    expect(excludesProvider(NONE, "openai")).toBe(false)
-  })
-})
-
 describe("providerExclusion", () => {
   it("matches a key by its slug or by its provider type", () => {
     const one = { ...NONE, blocked_providers: ["openai-team"] }
@@ -138,8 +116,6 @@ describe("providerExclusion", () => {
     expect(providerExclusion(filters, "deepseek-custom", "deepseek")).toBe(
       "allowed",
     )
-    expect(exclusionNote("allowed")).toBe("Not on allowed providers")
-    expect(exclusionNote("blocked")).toBe("Blocked by organization filters")
   })
 })
 

@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { ProviderFilterOption, ProviderFilterPreview } from "@/client"
-import { ProviderAccessGuardrail } from "@/features/guardrails/ProviderAccessGuardrail"
+import { ProviderAccessControl } from "@/features/workspaces/access/ProviderAccessControl"
+import type { FilterScope } from "@/features/workspaces/access/providerFilterScope"
 import { foldName } from "@/features/workspaces/access/providerFilters"
 
 const PROVIDERS: ProviderFilterOption[] = [
@@ -85,6 +86,8 @@ function mockApi(
     policyRefusal?: boolean
     /** The filter preview fails, for drafts naming this provider. */
     previewRefusalFor?: string
+    /** The organization's lists, as a workspace's read carries them. */
+    organization?: Partial<Lists>
   } = {},
 ) {
   let policy: Lists = {
@@ -95,12 +98,21 @@ function mockApi(
     ...opts.lists,
   }
   const writes: unknown[] = []
+  const previews: unknown[] = []
+  const organization: Lists = {
+    allowed_providers: null,
+    blocked_providers: [],
+    allowed_vendors: null,
+    blocked_vendors: [],
+    ...opts.organization,
+  }
   let policyRefusal = opts.policyRefusal ?? false
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input)
     const method = (init?.method ?? "GET").toUpperCase()
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     if (url.includes("/catalog/provider-filters/preview")) {
+      previews.push(body)
       if (
         opts.previewRefusalFor &&
         JSON.stringify(body).includes(opts.previewRefusalFor)
@@ -109,7 +121,15 @@ function mockApi(
       }
       return jsonResponse(previewOf(body, opts.providers ?? PROVIDERS))
     }
-    if (url.includes("/organizations/me/provider-filters")) {
+    const isWorkspace = /\/workspaces\/[^/]+\/provider-filters/.test(url)
+    if (isWorkspace || url.includes("/organizations/me/provider-filters")) {
+      const stored = () => ({
+        ...policy,
+        version: opts.version,
+        ...(isWorkspace
+          ? { organization, blocked_hosted_providers: {}, blocked_keys: {} }
+          : {}),
+      })
       if (method === "PUT") {
         writes.push(body)
         if (opts.writeRefusal) {
@@ -137,17 +157,18 @@ function mockApi(
               ? (next.blocked_vendors ?? [])
               : policy.blocked_vendors,
         }
-        return jsonResponse({ ...policy, version: opts.version })
+        return jsonResponse(stored())
       }
       if (policyRefusal) {
         return jsonResponse({ detail: "Unavailable" }, 503)
       }
-      return jsonResponse({ ...policy, version: opts.version })
+      return jsonResponse(stored())
     }
     return jsonResponse({})
   })
   return {
     writes,
+    previews,
     healPolicy: () => {
       policyRefusal = false
     },
@@ -157,17 +178,19 @@ function mockApi(
 function renderGuardrail({
   canManage = true,
   organizationName = "Acme",
+  scope,
 }: {
   canManage?: boolean
   organizationName?: string
+  scope?: FilterScope
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={client}>
-      <ProviderAccessGuardrail
-        organizationName={organizationName}
+      <ProviderAccessControl
+        scope={scope ?? { kind: "organization", name: organizationName }}
         canManage={canManage}
       />
     </QueryClientProvider>,
@@ -186,7 +209,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe("ProviderAccessGuardrail: the section", () => {
+describe("ProviderAccessControl: the section", () => {
   it("shows the section title, subtitle, and blocked lists by default", async () => {
     mockApi({ lists: { blocked_providers: ["bedrock"] } })
     renderGuardrail()
@@ -434,7 +457,7 @@ describe("ProviderAccessGuardrail: the section", () => {
   })
 })
 
-describe("ProviderAccessGuardrail: the dialog", () => {
+describe("ProviderAccessControl: the dialog", () => {
   it("lists providers by who pays, counts the draft, and saves it with the opposite side cleared", async () => {
     const api = mockApi()
     const user = userEvent.setup()
@@ -796,5 +819,180 @@ describe("ProviderAccessGuardrail: the dialog", () => {
     ).toBeDisabled()
     expect(within(dialog).getByRole("button", { name: "Retry" })).toBeEnabled()
     expect(api.writes).toEqual([])
+  })
+})
+
+const PLATFORM: FilterScope = {
+  kind: "workspace",
+  workspaceId: "ws-1",
+  name: "Platform",
+}
+
+function workspaceWrites(): { url: string; method: string }[] {
+  return vi.mocked(globalThis.fetch).mock.calls.map(([input, init]) => ({
+    url: String(input),
+    method: init?.method ?? "GET",
+  }))
+}
+
+describe("ProviderAccessControl: a workspace", () => {
+  it("shows what the organization blocks under each row, with no way to remove it", async () => {
+    mockApi({
+      lists: { blocked_providers: ["deepinfra"] },
+      organization: {
+        blocked_providers: ["bedrock"],
+        blocked_vendors: ["meta"],
+      },
+    })
+    renderGuardrail({ scope: PLATFORM })
+
+    const providers = await screen.findByRole("list", {
+      name: "Blocked by your organization: Blocked Providers",
+    })
+    expect(
+      await within(providers).findByText("Amazon Bedrock"),
+    ).toBeInTheDocument()
+    expect(within(providers).queryByRole("button")).toBeNull()
+    expect(
+      within(
+        screen.getByRole("list", {
+          name: "Blocked by your organization: Blocked Model Makers",
+        }),
+      ).getByText("Meta"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Remove DeepInfra" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Everything else your organization allows/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/this workspace can use\./)).toBeInTheDocument()
+  })
+
+  it("names what an organization that only allows some permits", async () => {
+    mockApi({ organization: { allowed_providers: ["mistral"] } })
+    renderGuardrail({ scope: PLATFORM })
+
+    const allowed = await screen.findByRole("list", {
+      name: "Your organization only allows: Blocked Providers",
+    })
+    expect(await within(allowed).findByText("Mistral AI")).toBeInTheDocument()
+    expect(screen.queryByText("Blocked by your organization")).toBeNull()
+  })
+
+  it("adds no organization line where the organization lists nothing", async () => {
+    mockApi()
+    renderGuardrail({ scope: PLATFORM })
+
+    await screen.findByText("Restriction mode")
+    expect(screen.queryByText(/your organization only allows/i)).toBeNull()
+    expect(screen.queryByText("Blocked by your organization")).toBeNull()
+  })
+
+  it("disables what the organization blocks in the dialog, and saves to the workspace", async () => {
+    const user = userEvent.setup()
+    const api = mockApi({
+      version: "v1",
+      organization: { blocked_providers: ["bedrock"] },
+    })
+    renderGuardrail({ scope: PLATFORM })
+    // The read's version remounts the editor, so the button is asked for again.
+    const add = () =>
+      screen.getByRole("button", { name: "Add blocked providers" })
+    await screen.findByText("Amazon Bedrock")
+    await waitFor(() => expect(add()).toBeEnabled())
+    await user.click(add())
+    const dialog = await screen.findByRole("dialog")
+
+    expect(
+      within(dialog).getByText(
+        "Platform never uses these providers, even through your own keys.",
+      ),
+    ).toBeInTheDocument()
+    const blocked = await within(dialog).findByRole("checkbox", {
+      name: "Amazon Bedrock, blocked by your organization",
+    })
+    expect(blocked).toBeDisabled()
+    expect(
+      within(dialog).getByText("Blocked by your organization"),
+    ).toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "DeepInfra" }),
+    )
+    const save = within(dialog).getByRole("button", {
+      name: "Save 1 provider",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+    expect(api.writes[0]).toMatchObject({
+      blocked_providers: ["deepinfra"],
+      expected_version: "v1",
+    })
+    expect(api.previews.at(-1)).toMatchObject({ workspace_id: "ws-1" })
+    expect(workspaceWrites().filter((call) => call.method === "PUT")).toEqual([
+      {
+        url: expect.stringContaining("/workspaces/ws-1/provider-filters"),
+        method: "PUT",
+      },
+    ])
+  })
+
+  it("asks before a removal that would leave the workspace no model", async () => {
+    const user = userEvent.setup()
+    const api = mockApi({
+      lists: { allowed_providers: ["mistral", "gone"] },
+    })
+    renderGuardrail({ scope: PLATFORM })
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Mistral AI" }),
+    )
+
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Platform keeps none of its")
+    expect(api.writes).toHaveLength(0)
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Save and refuse every model",
+      }),
+    )
+    await waitFor(() => expect(api.writes).toHaveLength(1))
+  })
+
+  it("says why when another change got there first", async () => {
+    const user = userEvent.setup()
+    mockApi({
+      version: "v1",
+      lists: { blocked_providers: ["deepinfra"] },
+      writeRefusal: {
+        status: 409,
+        detail: "The filters changed. Reload before saving.",
+      },
+    })
+    renderGuardrail({ scope: PLATFORM })
+
+    await user.click(
+      await screen.findByRole("button", { name: "Remove DeepInfra" }),
+    )
+
+    expect(
+      await screen.findByText(/The filters changed\. Reload before saving\./),
+    ).toBeInTheDocument()
+  })
+
+  it("is read-only for a member, who asks for no preview", async () => {
+    const api = mockApi({
+      lists: { blocked_providers: ["deepinfra"], blocked_vendors: ["meta"] },
+    })
+    renderGuardrail({ scope: PLATFORM, canManage: false })
+
+    expect(await screen.findByText("Meta")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull()
+    expect(
+      screen.getByRole("button", { name: "Add blocked providers" }),
+    ).toBeDisabled()
+    expect(api.previews).toHaveLength(0)
   })
 })

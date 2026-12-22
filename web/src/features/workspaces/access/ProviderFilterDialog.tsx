@@ -10,6 +10,12 @@ import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { Dot } from "@/design-system/indicators/Dot"
 import { FilterChip } from "@/features/workspaces/access/FilterChip"
 import {
+  type FilterScope,
+  isInheritedBlock,
+  previewScope,
+  useSetScopedProviderFilters,
+} from "@/features/workspaces/access/providerFilterScope"
+import {
   CHIP_LIMIT,
   countOf,
   type FilterKind,
@@ -31,7 +37,6 @@ import {
   withList,
 } from "@/features/workspaces/access/providerFilters"
 import { useProviderFilterPreview } from "@/shared/api/models"
-import { useSetOrganizationProviderFilters } from "@/shared/api/organizations"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { useDebounced } from "@/shared/hooks/useDebounced"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
@@ -41,25 +46,25 @@ const COPY: Record<
   FilterKind,
   Record<
     FilterSide,
-    { title: string; description: (organization: string) => string }
+    { title: string; description: (name: string) => string }
   > & {
     singular: string
     alreadyOn: Record<FilterSide, string>
     listLabel: string
     noneYet: string
-    noMatch: (query: string) => [string, string]
+    noMatch: (query: string, scope: FilterScope["kind"]) => [string, string]
   }
 > = {
   providers: {
     allowed: {
       title: "Allowed Providers",
-      description: (organization) =>
-        `Only these providers serve ${organization}. Leave the list empty to allow every provider.`,
+      description: (name) =>
+        `Only these providers serve ${name}. Leave the list empty to allow every provider.`,
     },
     blocked: {
       title: "Blocked Providers",
-      description: (organization) =>
-        `${organization} never uses these providers, even through your own keys.`,
+      description: (name) =>
+        `${name} never uses these providers, even through your own keys.`,
     },
     singular: "provider",
     alreadyOn: { allowed: "Already allowed", blocked: "Already blocked" },
@@ -73,21 +78,21 @@ const COPY: Record<
   vendors: {
     allowed: {
       title: "Allowed Model Makers",
-      description: (organization) =>
-        `${organization} only calls models these companies built. Leave the list empty to allow every maker.`,
+      description: (name) =>
+        `${name} only calls models these companies built. Leave the list empty to allow every maker.`,
     },
     blocked: {
       title: "Blocked Model Makers",
-      description: (organization) =>
-        `${organization} never calls models these companies built, on any provider.`,
+      description: (name) =>
+        `${name} never calls models these companies built, on any provider.`,
     },
     singular: "model maker",
     alreadyOn: { allowed: "Already allowed", blocked: "Already blocked" },
     listLabel: "Model Makers",
     noneYet: "No model makers to choose yet. Add a key under Providers.",
-    noMatch: (query) => [
+    noMatch: (query, scope) => [
       `No model maker matches "${query}".`,
-      "The list holds the makers of every model this organization reaches.",
+      `The list holds the makers of every model this ${scope} reaches.`,
     ],
   },
 }
@@ -124,7 +129,8 @@ function grouped(
 export function ProviderFilterDialog({
   isOpen,
   onClose,
-  organizationName,
+  scope,
+  inherited,
   mode,
   version,
   kind,
@@ -133,7 +139,9 @@ export function ProviderFilterDialog({
 }: {
   isOpen: boolean
   onClose: () => void
-  organizationName: string
+  scope: FilterScope
+  /** The organization's lists, where these are a workspace's. */
+  inherited?: StoredFilters
   version?: string
   mode: RestrictionMode
   kind: FilterKind
@@ -148,16 +156,17 @@ export function ProviderFilterDialog({
   const [draft, setDraft] = useState<string[]>(saved)
   const [query, setQuery] = useState("")
   const [isConfirming, setConfirming] = useState(false)
-  const save = useSetOrganizationProviderFilters()
+  const save = useSetScopedProviderFilters(scope)
   const { recordEvent } = useTelemetry()
   const { isDirty } = useDirtySnapshot([...new Set(draft.map(foldName))].sort())
 
   const draftKey = JSON.stringify([...draft].sort())
   const counted = useDebounced(draftKey, 250)
   const countedDraft: string[] = JSON.parse(counted)
-  const preview = useProviderFilterPreview(
-    filterPayload(mode, withList(stored, kind, side, countedDraft), stored),
-  )
+  const preview = useProviderFilterPreview({
+    ...filterPayload(mode, withList(stored, kind, side, countedDraft), stored),
+    ...previewScope(scope),
+  })
   // The count answers this draft only once the debounce has settled on it and
   // the read for it has landed; until then a fast Save waits rather than
   // trusting a count for an earlier draft.
@@ -174,9 +183,19 @@ export function ProviderFilterDialog({
   const shown = options.filter((option) =>
     matchesSearch(needle, option.label, option.name),
   )
+  const isAbove = (option: FilterOption) =>
+    isInheritedBlock(
+      inherited,
+      kind,
+      option.name,
+      ...(option.providerType ? [option.providerType] : []),
+    )
   const turnedOff =
     kind === "providers" && side === "allowed"
-      ? keysTurnedOff(options, draft)
+      ? keysTurnedOff(
+          options.filter((option) => !isAbove(option)),
+          draft,
+        )
       : []
   const hasNoChoices =
     preview.isSuccess && !preview.isPlaceholderData && options.length === 0
@@ -232,7 +251,7 @@ export function ProviderFilterDialog({
         }}
         size="lg"
         title={copy[side].title}
-        description={copy[side].description(organizationName)}
+        description={copy[side].description(scope.name)}
         submitLabel={submitLabel}
         onSubmit={() => (refusesAll ? setConfirming(true) : commit())}
         isPending={save.isPending}
@@ -265,7 +284,7 @@ export function ProviderFilterDialog({
                 {impactLine(
                   preview.data.kept_models,
                   preview.data.total_models,
-                  organizationName,
+                  scope.name,
                 )}
               </span>
             </p>
@@ -315,7 +334,7 @@ export function ProviderFilterDialog({
             ) : null}
             {turnedOff.length > 0 ? (
               <p role="status" className="text-caption text-warning">
-                {`This turns off your ${turnedOff.length === 1 ? "key" : "keys"} ${namedList(turnedOff, 3)}. Add ${turnedOff.length === 1 ? "it" : "them"} to keep ${turnedOff.length === 1 ? "it" : "them"} serving ${organizationName}.`}
+                {`This turns off your ${turnedOff.length === 1 ? "key" : "keys"} ${namedList(turnedOff, 3)}. Add ${turnedOff.length === 1 ? "it" : "them"} to keep ${turnedOff.length === 1 ? "it" : "them"} serving ${scope.name}.`}
               </p>
             ) : null}
             {preview.isPending ? (
@@ -324,9 +343,11 @@ export function ProviderFilterDialog({
               </p>
             ) : shown.length === 0 && needle ? (
               <div className="flex flex-col gap-1 border border-border px-4 py-4">
-                <p className="text-body">{copy.noMatch(query.trim())[0]}</p>
+                <p className="text-body">
+                  {copy.noMatch(query.trim(), scope.kind)[0]}
+                </p>
                 <p className="text-caption text-subtle">
-                  {copy.noMatch(query.trim())[1]}
+                  {copy.noMatch(query.trim(), scope.kind)[1]}
                 </p>
               </div>
             ) : (
@@ -347,29 +368,50 @@ export function ProviderFilterDialog({
                     <ul className="flex flex-col">
                       {group.options.map((option) => {
                         const isTaken = otherFolded.has(foldName(option.name))
+                        const isPicked = picked.has(foldName(option.name))
+                        // A name picked before the organization blocked it
+                        // can still be unticked.
+                        const isBlockedAbove = isAbove(option)
+                        const reason = isBlockedAbove
+                          ? "Blocked by your organization"
+                          : isTaken
+                            ? alreadyOn
+                            : ""
                         return (
                           <li
                             key={option.name}
                             className="flex min-h-11 items-center justify-between gap-3 px-3 md:min-h-9"
                           >
                             <Checkbox
-                              isSelected={picked.has(foldName(option.name))}
-                              isDisabled={isTaken || save.isPending}
+                              isSelected={isPicked}
+                              isDisabled={
+                                isTaken ||
+                                (isBlockedAbove && !isPicked) ||
+                                save.isPending
+                              }
                               ariaLabel={
-                                isTaken
-                                  ? `${option.label}, ${alreadyOn.toLowerCase()}`
+                                reason
+                                  ? `${option.label}, ${reason.toLowerCase()}`
                                   : undefined
                               }
                               onChange={(isOn) => toggle(option.name, isOn)}
                               className="min-w-0"
                             >
-                              <span className="min-w-0 break-words">
+                              <span
+                                className={`min-w-0 break-words${isBlockedAbove ? " text-subtle" : ""}`}
+                              >
                                 {option.label}
                               </span>
                             </Checkbox>
-                            <span className="shrink-0 text-mono-caption text-subtle">
-                              {isTaken
-                                ? alreadyOn
+                            <span
+                              className={
+                                isBlockedAbove
+                                  ? "text-right text-caption"
+                                  : "shrink-0 text-mono-caption text-subtle"
+                              }
+                            >
+                              {reason
+                                ? reason
                                 : option.modelCount === null
                                   ? ""
                                   : countOf(option.modelCount, "model")}
@@ -389,7 +431,7 @@ export function ProviderFilterDialog({
         isOpen={isConfirming}
         onOpenChange={setConfirming}
         heading="Refuse every model?"
-        body={`With these filters ${organizationName} keeps none of its ${countOf(preview.data?.total_models ?? 0, "model")}, so every request it sends is refused until the filters change.`}
+        body={`With these filters ${scope.name} keeps none of its ${countOf(preview.data?.total_models ?? 0, "model")}, so every request it sends is refused until the filters change.`}
         confirmLabel="Save and refuse every model"
         isPending={save.isPending}
         onConfirm={() => {

@@ -94,13 +94,13 @@ export const TELEMETRY_EVENTS = {
   CREATE_API_KEY_OPENED: "Create API Key Opened",
 
   /**
-   * A workspace's provider or model maker filter list saved, from its dialog or
-   * a chip's remove.
+   * An organization's or a workspace's provider or model maker filter list
+   * saved, from its dialog or a chip's remove.
    *
    * Carries `list` (`allowed_providers`, `blocked_providers`,
    * `allowed_vendors` or `blocked_vendors`), `count`, the names it now holds,
    * and, where the dialog counted them, `kept_models` and `total_models`.
-   * Never the names themselves or the workspace.
+   * Never the names themselves or which workspace.
    */
   PROVIDER_FILTERS_SAVED: "Provider Filters Saved",
 

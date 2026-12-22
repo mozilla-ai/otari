@@ -17,6 +17,8 @@ import type {
   WorkspaceHostedProvider,
   WorkspaceMember,
   WorkspaceMemberRole,
+  WorkspaceProviderFiltersPublic,
+  WorkspaceProviderFiltersRequest,
   WorkspaceProviderKeyOverride,
   WorkspaceProviderPolicy,
 } from "@/client"
@@ -27,6 +29,7 @@ import {
   CATALOG,
   KEYS,
   MODELS,
+  NO_RETRY,
   ORGANIZATION_MEMBERS,
   ORGANIZATIONS,
   TRACES,
@@ -715,6 +718,51 @@ export function useDeleteWorkspaceTraceContent() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [TRACES] })
+    },
+  })
+}
+
+/** A workspace's provider and model maker lists, with its organization's read-only. */
+export function useWorkspaceProviderFilters(workspaceId: string | null) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [WORKSPACES, workspaceId, "provider-filters"],
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<WorkspaceProviderFiltersPublic>(
+        `/workspaces/${encodeURIComponent(workspaceId as string)}/provider-filters`,
+      ),
+    enabled: workspaceId !== null,
+    staleTime: 60_000,
+    // Another tab can save the lists; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
+  })
+}
+
+export function useSetWorkspaceProviderFilters(workspaceId: string) {
+  const queryClient = useQueryClient()
+  const queryKey = [WORKSPACES, workspaceId, "provider-filters"]
+  return useMutation({
+    mutationFn: (body: WorkspaceProviderFiltersRequest) =>
+      apiFetch<WorkspaceProviderFiltersPublic>(
+        `/workspaces/${encodeURIComponent(workspaceId)}/provider-filters`,
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey })
+    },
+    onSuccess: (filters, body) => {
+      queryClient.setQueryData<WorkspaceProviderFiltersPublic>(
+        queryKey,
+        (current) =>
+          body.expected_version && current?.version !== body.expected_version
+            ? current
+            : filters,
+      )
+      void queryClient.invalidateQueries({ queryKey })
+      void queryClient.invalidateQueries({ queryKey: [MODELS] })
+      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
     },
   })
 }

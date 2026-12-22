@@ -196,6 +196,7 @@ function mockApi(
       params: URLSearchParams,
     ) => CatalogResponse | Response | Promise<CatalogResponse | Response>
     /** The organization's provider and model maker filter lists. */
+    workspaceFilters?: Record<string, unknown>
     filters?: Record<string, unknown>
     /** What the filter preview lists, which is where the banner's names come from. */
     preview?: Record<string, unknown>
@@ -246,6 +247,8 @@ function mockApi(
           vendors: [],
         },
       )
+    if (/\/workspaces\/[^/]+\/provider-filters/.test(url))
+      return jsonResponse(options.workspaceFilters ?? {})
     if (url.includes("/organizations/me/provider-filters"))
       return jsonResponse({
         allowed_providers: null,
@@ -1341,6 +1344,36 @@ describe("ModelCatalogPage", () => {
       expect(
         screen.queryByRole("button", { name: "Show hidden" }),
       ).not.toBeInTheDocument()
+    })
+
+    it("says which levels hide models, and sends the reader to the workspace's lists", async () => {
+      mockApi({
+        context: organizationContext({
+          role: "member",
+          workspace_memberships: [
+            { workspace_id: workspaceId, name: "Platform", role: "member" },
+          ],
+        }),
+        workspaceFilters: {
+          blocked_providers: ["nebius"],
+          organization: { blocked_providers: ["mistral"] },
+        },
+        list: () => ({ ...CATALOG, hidden_by_provider_filters: 2 }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(
+          "Your organization's and this workspace's provider filters hide 2 models.",
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Change filters" }),
+      ).toHaveAttribute("href", `/workspaces/${workspaceId}?tab=providers`)
     })
 
     it("keeps a member's Models page free of the admin read and still names the hidden count", async () => {

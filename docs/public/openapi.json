@@ -39457,7 +39457,9 @@
         },
         "required": [
           "version",
-          "organization"
+          "organization",
+          "blocked_hosted_providers",
+          "blocked_keys"
         ],
         "title": "WorkspaceProviderFiltersPublic",
         "type": "object"

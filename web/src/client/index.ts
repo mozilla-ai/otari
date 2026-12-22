@@ -719,6 +719,11 @@ export type OrganizationProviderFiltersPublic =
   Schemas["OrganizationProviderFiltersPublic"]
 export type OrganizationProviderFiltersRequest =
   Schemas["OrganizationProviderFiltersRequest"]
+export type ProviderFilterLists = Schemas["ProviderFilterLists"]
+export type WorkspaceProviderFiltersPublic =
+  Schemas["WorkspaceProviderFiltersPublic"]
+export type WorkspaceProviderFiltersRequest =
+  Schemas["WorkspaceProviderFiltersRequest"]
 // What unsaved provider and model maker filters would keep, and every name a
 // filter list can hold, counted with the saved filters lifted.
 export type ProviderFilterPreview = Schemas["ProviderFilterPreview"]

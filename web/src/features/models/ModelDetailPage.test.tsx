@@ -1462,6 +1462,29 @@ describe("ModelDetailPage", () => {
       ).toBeInTheDocument()
     })
 
+    it("names the workspace where its own lists set an offering aside", async () => {
+      renderFiltered({
+        ...GLM_DETAIL,
+        offerings: GLM_DETAIL.offerings.map((offering) => ({
+          ...offering,
+          provider_filtered: offering.provider === "fireworks",
+          filtered_by:
+            offering.provider === "fireworks" ? ("workspace" as const) : null,
+        })),
+      })
+
+      const offerings = await screen.findByRole("grid", {
+        name: "Offerings of GLM-5.3",
+      })
+      expect(
+        await within(offerings).findByText("Filtered out in this workspace"),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/1 offering this workspace can use, of 2/),
+      ).toBeInTheDocument()
+      expect(screen.getByText("allowed in this workspace")).toBeInTheDocument()
+    })
+
     it("tags an offering left off the allowed list as not allowed, not blocked", async () => {
       renderFiltered(
         {

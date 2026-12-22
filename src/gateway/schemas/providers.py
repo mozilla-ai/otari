@@ -1680,14 +1680,12 @@ class WorkspaceProviderFiltersPublic(ProviderFilterLists):
         description="The organization's lists, which apply to the workspace and cannot be changed here."
     )
     blocked_hosted_providers: dict[str, FilterLevel] = Field(
-        default_factory=dict,
         description=(
             "Hosted providers the provider lists keep from the workspace, by name, with the level that does: "
             "the organization's wherever both do."
         ),
     )
     blocked_keys: dict[str, FilterLevel] = Field(
-        default_factory=dict,
         description="Organization provider keys the provider lists keep from the workspace, by key id, as above.",
     )
 

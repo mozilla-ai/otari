@@ -35,9 +35,9 @@ import {
 } from "@/features/guardrails/guardrailRows"
 import { MandateDialog } from "@/features/guardrails/MandateDialog"
 import { MandateTestDialog } from "@/features/guardrails/MandateTestDialog"
-import { ProviderAccessGuardrail } from "@/features/guardrails/ProviderAccessGuardrail"
 import { scopeLabel } from "@/features/guardrails/WorkspaceScope"
 import { canManage } from "@/features/organization/roles"
+import { ProviderAccessControl } from "@/features/workspaces/access/ProviderAccessControl"
 import {
   useBuiltInGuardrailCatalog,
   useDeleteOrganizationGuardrailDefinition,
@@ -361,10 +361,11 @@ export function OrganizationGuardrailsPage() {
       {canEdit || context.isPending ? (
         <div className="flex flex-col gap-8">
           {canEdit ? (
-            <ProviderAccessGuardrail
-              organizationName={
-                context.data?.organization.name ?? "your organization"
-              }
+            <ProviderAccessControl
+              scope={{
+                kind: "organization",
+                name: context.data?.organization.name ?? "your organization",
+              }}
               canManage={canEdit}
             />
           ) : null}

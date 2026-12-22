@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
@@ -9,6 +9,13 @@ import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { FilterListRow } from "@/features/workspaces/access/FilterListRow"
 import { ProviderFilterDialog } from "@/features/workspaces/access/ProviderFilterDialog"
+import {
+  type FilterScope,
+  inheritedFilters,
+  previewScope,
+  useScopedProviderFilters,
+  useSetScopedProviderFilters,
+} from "@/features/workspaces/access/providerFilterScope"
 import {
   countOf,
   type FilterKind,
@@ -33,41 +40,63 @@ import {
   readProviderFilterPreview,
   useProviderFilterPreview,
 } from "@/shared/api/models"
-import {
-  useOrganizationProviderFilters,
-  useSetOrganizationProviderFilters,
-} from "@/shared/api/organizations"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
 
-const ROWS: Record<
-  FilterKind,
-  Record<FilterSide, { label: string; help: string; emptyText: string }>
-> = {
-  providers: {
-    allowed: {
-      label: "Allowed Providers",
-      help: "Only these providers serve your organization. A provider added later stays off until you add it.",
-      emptyText: "All providers",
+type RowCopy = { label: string; help: string; emptyText: string }
+
+function rowCopy(
+  scope: FilterScope,
+  kind: FilterKind,
+  side: FilterSide,
+): RowCopy {
+  const served =
+    scope.kind === "organization" ? "your organization" : "this workspace"
+  const rows: Record<FilterKind, Record<FilterSide, RowCopy>> = {
+    providers: {
+      allowed: {
+        label: "Allowed Providers",
+        help: `Only these providers serve ${served}. A provider added later stays off until you add it.`,
+        emptyText: "All providers",
+      },
+      blocked: {
+        label: "Blocked Providers",
+        help: "Never use these providers, even through your own keys.",
+        emptyText: "None",
+      },
     },
-    blocked: {
-      label: "Blocked Providers",
-      help: "Never use these providers, even through your own keys.",
-      emptyText: "None",
+    vendors: {
+      allowed: {
+        label: "Allowed Model Makers",
+        help: "Only call models these companies built.",
+        emptyText: "All model makers",
+      },
+      blocked: {
+        label: "Blocked Model Makers",
+        help: "Never call models these companies built, on any provider.",
+        emptyText: "None",
+      },
     },
-  },
-  vendors: {
-    allowed: {
-      label: "Allowed Model Makers",
-      help: "Only call models these companies built.",
-      emptyText: "All model makers",
+  }
+  return rows[kind][side]
+}
+
+/** The organization's lists of one kind, as the lines shown under a workspace's row. */
+function inheritedLists(
+  inherited: StoredFilters | undefined,
+  kind: FilterKind,
+) {
+  if (inherited === undefined) return []
+  return [
+    {
+      label: "Your organization only allows",
+      names: listOf(inherited, kind, "allowed"),
     },
-    blocked: {
-      label: "Blocked Model Makers",
-      help: "Never call models these companies built, on any provider.",
-      emptyText: "None",
+    {
+      label: "Blocked by your organization",
+      names: listOf(inherited, kind, "blocked"),
     },
-  },
+  ].filter((list) => list.names.length > 0)
 }
 
 const MODE_OPTIONS = [
@@ -75,10 +104,20 @@ const MODE_OPTIONS = [
   { value: "only_allow", label: "Only allow…" },
 ]
 
-const MODE_HELP: Record<RestrictionMode, string> = {
-  allow_all_except:
-    "Block the providers and model makers you list. Everything else stays available.",
-  only_allow: "Only the providers and model makers you list stay available.",
+const MODE_HELP: Record<
+  FilterScope["kind"],
+  Record<RestrictionMode, string>
+> = {
+  organization: {
+    allow_all_except:
+      "Block the providers and model makers you list. Everything else stays available.",
+    only_allow: "Only the providers and model makers you list stay available.",
+  },
+  workspace: {
+    allow_all_except:
+      "Block the providers and model makers you list. Everything else your organization allows stays available.",
+    only_allow: "Only the providers and model makers you list stay available.",
+  },
 }
 
 type Removal = {
@@ -90,10 +129,25 @@ type Removal = {
 
 type OpenList = { kind: FilterKind; side: FilterSide }
 
-type AccessProps = { organizationName: string; canManage: boolean }
+type AccessProps = { scope: FilterScope; canManage: boolean }
 
-export function ProviderAccessGuardrail(props: AccessProps) {
-  const policy = useOrganizationProviderFilters()
+/**
+ * The "Model & provider access" lists of an organization or of one workspace.
+ * It reads and saves on its own, so a page only has to say whose lists these
+ * are and whether the caller may change them.
+ */
+export function ProviderAccessControl(props: AccessProps) {
+  // Keyed by scope, so no draft or chosen mode carries to another workspace.
+  return (
+    <ScopedAccess
+      key={props.scope.kind === "workspace" ? props.scope.workspaceId : "org"}
+      {...props}
+    />
+  )
+}
+
+function ScopedAccess(props: AccessProps) {
+  const policy = useScopedProviderFilters(props.scope)
   const [emptyMode, setEmptyMode] =
     useState<RestrictionMode>("allow_all_except")
   // A refreshed list invalidates open drafts and pending confirmations.
@@ -109,16 +163,18 @@ export function ProviderAccessGuardrail(props: AccessProps) {
 }
 
 function ProviderAccessEditor({
-  organizationName,
+  scope,
   canManage,
   policy,
   emptyMode,
   setEmptyMode,
 }: AccessProps & {
-  policy: ReturnType<typeof useOrganizationProviderFilters>
+  policy: ReturnType<typeof useScopedProviderFilters>
   emptyMode: RestrictionMode
   setEmptyMode: (mode: RestrictionMode) => void
 }) {
+  const titleId = useId()
+  const inherited = inheritedFilters(policy.data)
   const stored = storedFilters(policy.data)
   const mode = hasFilters(stored) ? restrictionMode(stored) : emptyMode
   const mixed = mixedFilters(stored)
@@ -129,10 +185,10 @@ function ProviderAccessEditor({
   // Names a chip by what the catalog calls it; the stored name stands in
   // until it answers, or where it cannot.
   const preview = useProviderFilterPreview(
-    filterPayload(mode, stored, stored),
-    policy.data !== undefined,
+    { ...filterPayload(mode, stored, stored), ...previewScope(scope) },
+    canManage && policy.data !== undefined,
   )
-  const setFilters = useSetOrganizationProviderFilters()
+  const setFilters = useSetScopedProviderFilters(scope)
   const { recordEvent } = useTelemetry()
   const [open, setOpen] = useState<OpenList>()
   const [opening, setOpening] = useState(0)
@@ -189,7 +245,11 @@ function ProviderAccessEditor({
     return (
       <FilterListRow
         key={`${kind}:${side}`}
-        {...ROWS[kind][side]}
+        {...rowCopy(scope, kind, side)}
+        inherited={
+          // Once per kind, where a mixed policy shows both of its rows.
+          mixed && side === "blocked" ? [] : inheritedLists(inherited, kind)
+        }
         names={names}
         labelOf={(name) => labelOf(options, kind, name)}
         isLoading={isLoading}
@@ -214,7 +274,10 @@ function ProviderAccessEditor({
             removal.current = controller
             setChecking(true)
             const answer = await readProviderFilterPreview(
-              filterPayload(mode, nextStored, stored),
+              {
+                ...filterPayload(mode, nextStored, stored),
+                ...previewScope(scope),
+              },
               controller.signal,
             )
               .catch(() => undefined)
@@ -242,7 +305,7 @@ function ProviderAccessEditor({
   const loadFailed =
     policy.isError && !policy.data ? (
       <InfoBanner tone="warning">
-        Couldn't load this organization's provider access. Requests still follow
+        Couldn't load this {scope.kind}'s provider access. Requests still follow
         the saved filters.{" "}
         <Button
           size="sm"
@@ -273,17 +336,17 @@ function ProviderAccessEditor({
         ]
 
   return (
-    <section
-      aria-labelledby="model-provider-access-title"
-      className="flex flex-col gap-3"
-    >
+    <section aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <h2 id="model-provider-access-title" className="text-title">
+        <h2 id={titleId} className="text-title">
           Model &amp; provider access
         </h2>
         <p className="max-w-prose text-sm text-muted">
-          Control which model providers and model makers your organization can
-          use.
+          Control which model providers and model makers{" "}
+          {scope.kind === "organization"
+            ? "your organization"
+            : "this workspace"}{" "}
+          can use.
         </p>
       </div>
       {loadFailed}
@@ -297,7 +360,7 @@ function ProviderAccessEditor({
         ) : (
           <SettingRow
             label="Restriction mode"
-            help={MODE_HELP[mode]}
+            help={MODE_HELP[scope.kind][mode]}
             control={
               <FilterSelect
                 ariaLabel="Restriction mode"
@@ -318,7 +381,7 @@ function ProviderAccessEditor({
           if (!isOpen) setRefusing(undefined)
         }}
         heading="Refuse every model?"
-        body={`With these filters ${organizationName} keeps none of its ${countOf(refusing?.total ?? 0, "model")}, so every request it sends is refused until the filters change.`}
+        body={`With these filters ${scope.name} keeps none of its ${countOf(refusing?.total ?? 0, "model")}, so every request it sends is refused until the filters change.`}
         confirmLabel="Save and refuse every model"
         isPending={false}
         onConfirm={() => {
@@ -337,7 +400,8 @@ function ProviderAccessEditor({
           key={`${open.kind}:${open.side}:${opening}`}
           isOpen
           onClose={() => setOpen(undefined)}
-          organizationName={organizationName}
+          scope={scope}
+          inherited={inherited}
           version={expected_version}
           mode={mode}
           kind={open.kind}

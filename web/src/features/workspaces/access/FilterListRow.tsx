@@ -11,6 +11,54 @@ import {
 } from "@/features/workspaces/access/providerFilters"
 import { formatNumber } from "@/shared/helpers/format"
 
+/** One list a level above holds, and the words that introduce it. */
+export interface InheritedList {
+  label: string
+  names: readonly string[]
+}
+
+function InheritedNames({
+  label,
+  names,
+  rowLabel,
+  labelOf,
+}: InheritedList & {
+  rowLabel: string
+  labelOf: (name: string) => string
+}) {
+  const [isExpanded, setExpanded] = useState(false)
+  const shown = isExpanded ? names : names.slice(0, CHIP_LIMIT)
+  const hidden = names.length - shown.length
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span className="text-sm text-muted">{label}</span>
+      <ul
+        aria-label={`${label}: ${rowLabel}`}
+        className="flex min-w-0 flex-wrap items-center gap-2"
+      >
+        {shown.map((name) => (
+          <li
+            key={foldName(name)}
+            className="min-w-0 max-w-full break-words border border-border px-2 py-1 text-mono-caption text-muted"
+          >
+            {labelOf(name)}
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 || isExpanded ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={isExpanded}
+          onPress={() => setExpanded((open) => !open)}
+        >
+          {isExpanded ? "Show fewer" : `+${formatNumber(hidden)} more`}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 /**
  * One filter list as a settings row: what it does, the names it holds as
  * removable chips, and the Add that opens its dialog. Past eight names the
@@ -28,6 +76,7 @@ export function FilterListRow({
   isDisabled,
   onAdd,
   onRemove,
+  inherited = [],
 }: {
   label: string
   help: string
@@ -44,6 +93,8 @@ export function FilterListRow({
   isDisabled: boolean
   onAdd: () => void
   onRemove: (name: string) => void
+  /** Lists set above this scope, shown read-only under the row's own names. */
+  inherited?: readonly InheritedList[]
 }) {
   const [isExpanded, setExpanded] = useState(false)
   const shown = isExpanded ? names : names.slice(0, CHIP_LIMIT)
@@ -84,7 +135,21 @@ export function FilterListRow({
     <SettingRow
       label={label}
       help={help}
-      note={note}
+      note={
+        <>
+          {note}
+          {isLoading || isUnread
+            ? null
+            : inherited.map((list) => (
+                <InheritedNames
+                  key={list.label}
+                  {...list}
+                  rowLabel={label}
+                  labelOf={labelOf}
+                />
+              ))}
+        </>
+      }
       control={
         <Button
           size="sm"

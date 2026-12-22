@@ -19,6 +19,7 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Segmented } from "@/design-system/navigation/Segmented"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
+import { ChangeFiltersLink } from "@/features/models/ChangeFiltersLink"
 import {
   CAPABILITY_LABELS,
   credentialLabel,
@@ -42,7 +43,6 @@ import { UseModelDrawer } from "@/features/models/UseModelDrawer"
 import { canManage } from "@/features/organization/roles"
 import {
   countOf,
-  type StoredFilters,
   storedFilters,
 } from "@/features/workspaces/access/providerFilters"
 import { useCatalogModel, useSetModelOverride } from "@/shared/api/models"
@@ -51,6 +51,7 @@ import {
   useOrganizationContext,
   useOrganizationProviderFilters,
 } from "@/shared/api/organizations"
+import { useWorkspaceProviderFilters } from "@/shared/api/workspaces"
 import { BackAnchor, BackLink } from "@/shared/components/BackLink"
 import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink, routeHref } from "@/shared/helpers/appLocation"
@@ -66,7 +67,12 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
-import { FILTERED_INK, filterRule, filterTag } from "./filterNotes"
+import {
+  FILTERED_INK,
+  filterRule,
+  filterTag,
+  type LevelFilters,
+} from "./filterNotes"
 import { providerModelId } from "./modelKey"
 
 function Stat({
@@ -112,6 +118,10 @@ function cheapest(
  * the offerings it may call, and how many providers those are. Shown only
  * where a filter has set an offering aside, and "—" where none is left.
  */
+function isFilteredByWorkspace(offering: CatalogOffering): boolean {
+  return offering.filtered_by === "workspace"
+}
+
 function FilteredStats({
   offerings,
 }: {
@@ -120,6 +130,7 @@ function FilteredStats({
   const allowed = offerings.filter((offering) => !offering.provider_filtered)
   const providers = (list: readonly CatalogOffering[]) =>
     new Set(list.map((offering) => offering.provider)).size
+  const narrowed = offerings.some(isFilteredByWorkspace)
   const stat = (label: string, side: "input" | "output") => {
     const best = cheapest(allowed, side)
     return (
@@ -143,7 +154,11 @@ function FilteredStats({
       <Stat
         label="Providers"
         value={`${providers(allowed)} of ${providers(offerings)}`}
-        caption="allowed for your organization"
+        caption={
+          narrowed
+            ? "allowed in this workspace"
+            : "allowed for your organization"
+        }
       />
     </div>
   )
@@ -365,8 +380,8 @@ function offeringColumns({
   onEditDetails,
   onSetRate,
 }: {
-  /** The organization's lists, which name the rule that set an offering aside. */
-  filters: StoredFilters
+  /** The lists that name the rule which set an offering aside. */
+  filters: LevelFilters
   vendor: string | null
   canOverride: boolean
   isOperator: boolean
@@ -419,7 +434,7 @@ function offeringColumns({
             {row.provider_filtered ? (
               <span className="pt-1">
                 <Badge tone="muted">
-                  {filterTag(filterRule(filters, row, vendor))}
+                  {filterTag(filterRule(filters, row, vendor), row)}
                 </Badge>
               </span>
             ) : null}
@@ -621,7 +636,13 @@ export function ModelDetailView({
   const orgFilters = useOrganizationProviderFilters(
     !publicView && canManage(organization.data),
   )
-  const filters = storedFilters(orgFilters.data)
+  const workspaceFilters = useWorkspaceProviderFilters(
+    publicView ? null : (workspace.selected?.workspace_id ?? null),
+  )
+  const filters = {
+    organization: storedFilters(orgFilters.data),
+    workspace: storedFilters(workspaceFilters.data),
+  }
   const [quantization, setQuantization] = useState("all")
   const [useModel, setUseModel] = useState(false)
   const [editing, setEditing] = useState<CatalogOffering | undefined>(undefined)
@@ -707,6 +728,8 @@ export function ModelDetailView({
   ).length
   const isFiltered =
     !publicView && (isHidden || allowedCount < model.offerings.length)
+  const narrowed = model.offerings.some(isFilteredByWorkspace)
+  const filteredFor = narrowed ? "this workspace" : "your organization"
   const sortDescriptor: SortDescriptor = {
     column: activeSort.column,
     direction: activeSort.direction === "asc" ? "ascending" : "descending",
@@ -727,13 +750,10 @@ export function ModelDetailView({
       {selected.isError ? <ErrorBanner error={selected.error} /> : null}
       {isHidden && workspace.selected ? (
         <InfoBanner>
-          No provider your organization allows serves this model.{" "}
-          <Link
-            to="/organization/guardrails"
-            className="text-link underline hover:text-link-hover"
-          >
-            Change filters
-          </Link>
+          No provider {filteredFor} allows serves this model.{" "}
+          <ChangeFiltersLink
+            workspaceId={narrowed ? workspace.selected.workspace_id : undefined}
+          />
         </InfoBanner>
       ) : null}
 
@@ -884,7 +904,7 @@ export function ModelDetailView({
                 ? " what it costs. "
                 : ` what you pay and where that price comes from. "Use this model" has the request to send, to the gateway's pick or a provider you pin. `}
               {isFiltered
-                ? `${countOf(allowedCount, "offering")} your organization can use, of ${model.offerings.length}; its filters set aside the rest. Cheapest first.`
+                ? `${countOf(allowedCount, "offering")} ${filteredFor} can use, of ${model.offerings.length}; ${narrowed ? "provider filters" : "its filters"} set aside the rest. Cheapest first.`
                 : `${model.offering_count} on ${countOf(model.provider_count, "provider")}, cheapest first.`}
               {withSpeed
                 ? " Latency (time to first token) and throughput are your own requests over 7 days."

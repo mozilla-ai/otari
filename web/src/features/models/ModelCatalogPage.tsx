@@ -26,6 +26,7 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Segmented } from "@/design-system/navigation/Segmented"
 import { EU, GLOBAL } from "@/features/hostedProviders/dataLocations"
+import { ChangeFiltersLink } from "@/features/models/ChangeFiltersLink"
 import {
   activeFilterCount,
   CAPABILITY_FILTERS,
@@ -75,6 +76,7 @@ import {
   useOrganizationContext,
   useOrganizationProviderFilters,
 } from "@/shared/api/organizations"
+import { useWorkspaceProviderFilters } from "@/shared/api/workspaces"
 import {
   anyMakerMark,
   anyProviderMark,
@@ -685,6 +687,21 @@ function readStoredView(): CatalogView {
   }
 }
 
+/** The banner where the organization's lists are not spelled out. */
+function hiddenSummary(
+  hidden: number,
+  isNarrowed: boolean,
+  hasOrganizationFilters: boolean,
+): string {
+  const count = countOf(hidden, "model")
+  if (!isNarrowed) {
+    return `Your organization's provider filters hide ${count}.`
+  }
+  return hasOrganizationFilters
+    ? `Your organization's and this workspace's provider filters hide ${count}.`
+    : `This workspace's provider filters hide ${count}.`
+}
+
 export function ModelCatalogView({
   list,
   onListChange,
@@ -752,12 +769,15 @@ export function ModelCatalogView({
   )
   const providerFilters = storedFilters(orgFilters.data)
   const hiddenCount = catalog.data?.hidden_by_provider_filters ?? 0
-  const isFiltered = hasFilters(providerFilters) || hiddenCount > 0
+  const workspaceFilters = useWorkspaceProviderFilters(workspaceId ?? null)
+  const isNarrowed = hasFilters(storedFilters(workspaceFilters.data))
+  const isFiltered =
+    hasFilters(providerFilters) || isNarrowed || hiddenCount > 0
   // The catalog leaves out what the filters hide, so the names come from the
   // preview the filter dialog reads, which lists every provider and maker.
   const filterNames = useProviderFilterPreview(
     filterPayload(restrictionMode(providerFilters), providerFilters),
-    workspaceId !== undefined && isFiltered,
+    workspaceId !== undefined && hasFilters(providerFilters),
   ).data
   const vendorLabel = (name: string) =>
     filterNames?.vendors.find(
@@ -852,19 +872,24 @@ export function ModelCatalogView({
       {workspaceId !== undefined && isFiltered ? (
         <InfoBanner>
           {hasFilters(providerFilters)
-            ? filtersSummary(
+            ? `${filtersSummary(
                 providerFilters,
                 hiddenCount,
                 vendorLabel,
                 providerLabel,
-              )
-            : `Your organization's provider filters hide ${countOf(hiddenCount, "model")}.`}{" "}
-          <Link
-            to="/organization/guardrails"
-            className="text-link underline hover:text-link-hover"
-          >
-            Change filters
-          </Link>
+              )}${isNarrowed ? " This workspace's filters apply too." : ""}`
+            : hiddenSummary(
+                hiddenCount,
+                isNarrowed,
+                hasFilters(storedFilters(workspaceFilters.data?.organization)),
+              )}{" "}
+          <ChangeFiltersLink
+            workspaceId={
+              isNarrowed && !hasFilters(providerFilters)
+                ? workspaceId
+                : undefined
+            }
+          />
         </InfoBanner>
       ) : null}
 

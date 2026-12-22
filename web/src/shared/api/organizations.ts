@@ -748,6 +748,7 @@ function invalidateOrgProviderKeys(
       queryKey: [ORGANIZATION_PROVIDER_MODELS],
     })
   }
+  invalidateWorkspaceProviderFilters(queryClient)
   // Every key write, a default included: which key serves decides which
   // offerings a workspace requiring zero data retention may fall back to.
   void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
@@ -784,6 +785,16 @@ export function useOrgProviderKeys(enabled = true) {
       }),
     staleTime: 60_000,
     enabled,
+  })
+}
+
+// A workspace's read carries the organization's lists and which keys they keep out.
+function invalidateWorkspaceProviderFilters(
+  queryClient: ReturnType<typeof useQueryClient>,
+): void {
+  void queryClient.invalidateQueries({
+    queryKey: [WORKSPACES],
+    predicate: ({ queryKey }) => queryKey[2] === "provider-filters",
   })
 }
 
@@ -829,6 +840,7 @@ export function useSetOrganizationProviderFilters() {
       void queryClient.invalidateQueries({
         queryKey: [ORGANIZATION_PROVIDER_FILTERS],
       })
+      invalidateWorkspaceProviderFilters(queryClient)
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
       void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })

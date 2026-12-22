@@ -1,5 +1,5 @@
 import type {
-  OrganizationProviderFiltersPublic,
+  ProviderFilterLists,
   ProviderFilterPreview,
   ProviderFilterSource,
 } from "@/client"
@@ -61,7 +61,7 @@ export function hostedName(name: string): string {
   return name.split("@")[0]
 }
 
-/** The organization's four lists, with the gateway's defaults where it sent none. */
+/** A scope's four lists, with the gateway's defaults where it sent none. */
 export interface StoredFilters {
   allowed_providers: string[] | null
   blocked_providers: string[]
@@ -70,7 +70,7 @@ export interface StoredFilters {
 }
 
 export function storedFilters(
-  policy: OrganizationProviderFiltersPublic | undefined,
+  policy: ProviderFilterLists | undefined,
 ): StoredFilters {
   return {
     allowed_providers: policy?.allowed_providers?.length
@@ -213,21 +213,6 @@ export function providerExclusion(
   return null
 }
 
-/** Whether the provider lists keep a source (any spelling of any of its names) from the organization. */
-export function excludesProvider(
-  filters: StoredFilters,
-  ...names: string[]
-): boolean {
-  return providerExclusion(filters, ...names) !== null
-}
-
-/** What a row says about the provider list that keeps it out. */
-export function exclusionNote(side: FilterSide | null): string {
-  if (side === "blocked") return "Blocked by organization filters"
-  if (side === "allowed") return "Not on allowed providers"
-  return ""
-}
-
 /**
  * A name folded for search: lowercased, with spaces and punctuation dropped,
  * so "Deep Infra", "DeepInfra" and "deepinfra" all find the same provider.
@@ -287,7 +272,7 @@ export function filterOptions(
     .filter((name) => !known.has(foldName(name)))
     .map((name) => ({
       name,
-      label: kind === "providers" ? providerDisplayName(name) : name,
+      label: storedLabel(kind, name),
       modelCount: null,
       sources: [],
     }))
@@ -302,8 +287,19 @@ export function labelOf(
 ): string {
   const folded = foldName(name)
   const option = options.find((entry) => foldName(entry.name) === folded)
-  if (option) return option.label
-  return kind === "providers" ? providerDisplayName(name) : name
+  return option ? option.label : storedLabel(kind, name)
+}
+
+/**
+ * A stored name where the preview cannot say how it reads. The gateway stores
+ * names lowercased, so an unknown maker is capitalized.
+ */
+export function storedLabel(kind: FilterKind, name: string): string {
+  const known = providerDisplayName(name)
+  if (kind === "providers" || known !== name) return known
+  return name
+    .replace(/(^|\s)\p{Ll}/gu, (start) => start.toUpperCase())
+    .replace(/\bAi\b/g, "AI")
 }
 
 /**

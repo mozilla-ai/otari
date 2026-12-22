@@ -13,7 +13,6 @@ import {
   formatPricedRate,
   pricingUnitOf,
 } from "@/features/models/pricingUnit"
-import type { StoredFilters } from "@/features/workspaces/access/providerFilters"
 import { API_ROOT } from "@/shared/api/client"
 import { docsSourceHref } from "@/shared/helpers/docs"
 import {
@@ -24,7 +23,7 @@ import { formatRate } from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 
-import { filterRule, filterSentence } from "./filterNotes"
+import { filterRule, filterSentence, type LevelFilters } from "./filterNotes"
 import { providerModelId } from "./modelKey"
 
 // The way in to a model, beside the page rather than over it: a drawer from
@@ -57,7 +56,7 @@ export function UseModelDrawer({
 }: {
   /** Every offering, the organization's filtered ones marked `provider_filtered`. */
   model: CatalogModelDetail
-  filters: StoredFilters
+  filters: LevelFilters
   isOpen: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -216,7 +215,11 @@ export function UseModelDrawer({
                     is refused.{" "}
                     {sendAs
                       ? "The request below uses the default instead."
-                      : "No other provider your organization allows serves this model."}
+                      : `No other provider ${
+                          withdrawn.filtered_by === "workspace"
+                            ? "this workspace"
+                            : "your organization"
+                        } allows serves this model.`}
                   </InfoBanner>
                 ) : null}
                 {options.length > 0 ? (

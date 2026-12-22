@@ -29049,14 +29049,14 @@ export interface components {
              * Blocked Hosted Providers
              * @description Hosted providers the provider lists keep from the workspace, by name, with the level that does: the organization's wherever both do.
              */
-            blocked_hosted_providers?: {
+            blocked_hosted_providers: {
                 [key: string]: "organization" | "workspace";
             };
             /**
              * Blocked Keys
              * @description Organization provider keys the provider lists keep from the workspace, by key id, as above.
              */
-            blocked_keys?: {
+            blocked_keys: {
                 [key: string]: "organization" | "workspace";
             };
             /** Blocked Providers */

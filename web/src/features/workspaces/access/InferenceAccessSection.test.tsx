@@ -63,13 +63,9 @@ function mockApi(
     policyChangedAfterRead?: { require_zero_data_retention: boolean }
     /** A refusal for the workspace's provider policy. */
     policyRefusal?: { status: number; detail: string }
-    /** The workspace's stored provider and model maker filter lists. */
-    filters?: {
-      allowed_providers?: string[] | null
-      blocked_providers?: string[]
-      allowed_vendors?: string[] | null
-      blocked_vendors?: string[]
-    }
+    /** The sources the provider lists keep out, and whose lists do. */
+    blockedHosted?: Record<string, "organization" | "workspace">
+    blockedKeys?: Record<string, "organization" | "workspace">
     /** What the filter preview answers, whatever the draft. */
     preview?: ProviderFilterPreview
   } = {},
@@ -82,13 +78,6 @@ function mockApi(
   let policy = {
     require_zero_data_retention: opts.requireZeroRetention ?? false,
     allowed_data_locations: opts.allowedDataLocations ?? null,
-  }
-  const orgFilters = {
-    allowed_providers: null as string[] | null,
-    blocked_providers: [] as string[],
-    allowed_vendors: null as string[] | null,
-    blocked_vendors: [] as string[],
-    ...opts.filters,
   }
   let policyWriteRefusals = opts.policyWriteRefusals ?? 0
 
@@ -139,11 +128,22 @@ function mockApi(
         count: catalog.length,
       })
     }
-    if (url.includes("/organizations/me/provider-filters")) {
-      if (method !== "GET") {
-        return jsonResponse(orgFilters)
-      }
-      return jsonResponse(orgFilters)
+    if (url.includes("/provider-filters")) {
+      return jsonResponse({
+        version: "v1",
+        allowed_providers: null,
+        blocked_providers: [],
+        allowed_vendors: null,
+        blocked_vendors: [],
+        organization: {
+          allowed_providers: null,
+          blocked_providers: [],
+          allowed_vendors: null,
+          blocked_vendors: [],
+        },
+        blocked_hosted_providers: opts.blockedHosted ?? {},
+        blocked_keys: opts.blockedKeys ?? {},
+      })
     }
     if (url.includes("/provider-policy")) {
       if (method !== "GET") {
@@ -1192,117 +1192,81 @@ describe("InferenceAccessSection: allowed data locations", () => {
 })
 
 describe("InferenceAccessSection: provider filters", () => {
-  it("marks and holds every source the filter lists keep out", async () => {
-    mockApi({
-      hosted: [
-        workspaceHostedProvider({ provider: "bedrock@us-east-2" }),
-        workspaceHostedProvider({ provider: "together" }),
-      ],
-      filters: { blocked_providers: ["bedrock", "openai"] },
+  const hosted = () => [
+    workspaceHostedProvider({ provider: "bedrock@us-east-2" }),
+    workspaceHostedProvider({ provider: "together" }),
+  ]
+
+  it("switches off and holds what either level blocks, naming the level", async () => {
+    const requests = mockApi({
+      hosted: hosted(),
+      blockedHosted: { "bedrock@us-east-2": "organization" },
+      blockedKeys: { [OPENAI_KEY]: "workspace" },
     })
+    renderSection()
+
+    const bedrock = await screen.findByRole("switch", {
+      name: "Use bedrock@us-east-2 in this workspace",
+    })
+    expect(bedrock).toBeDisabled()
+    expect(bedrock).not.toBeChecked()
+    const key = screen.getByRole("switch", {
+      name: "Use openai / Production in this workspace",
+    })
+    expect(key).toBeDisabled()
+    expect(key).not.toBeChecked()
+    const together = screen.getByRole("switch", {
+      name: "Use Together AI in this workspace",
+    })
+    expect(together).toBeEnabled()
+    expect(together).toBeChecked()
+    expect(
+      screen.getByText("Billed by deployment · Blocked by your organization"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Your key · Blocked in this workspace"),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /on bedrock@us-east-2$/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: /on openai \/ Production$/ }),
+    ).toBeNull()
+    expect(requests.every((request) => request.method === "GET")).toBe(true)
+  })
+
+  it("marks them for a workspace admin who cannot read the organization's keys", async () => {
+    const requests = mockApi({ blockedKeys: { [OPENAI_KEY]: "organization" } })
+    renderSection({ canManageOrganization: false })
+
+    expect(
+      await screen.findByText("Your key · Blocked by your organization"),
+    ).toBeInTheDocument()
+    expect(
+      requests.some((request) => request.url.includes("/organizations/me/")),
+    ).toBe(false)
+  })
+
+  it("shows the stored switch again once nothing blocks it", async () => {
+    mockApi({ overrides: [workspaceProviderKeyOverride({ disabled: false })] })
     renderSection()
 
     expect(
       await screen.findByRole("switch", {
-        name: "Use bedrock@us-east-2 in this workspace",
-      }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole("switch", {
         name: "Use openai / Production in this workspace",
       }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole("switch", { name: "Use Together AI in this workspace" }),
-    ).toBeEnabled()
-    expect(screen.getAllByText(/Blocked by organization filters/)).toHaveLength(
-      2,
-    )
+    ).toBeChecked()
   })
 
-  it("keeps out every provider an allowed list leaves off", async () => {
-    mockApi({
-      hosted: [workspaceHostedProvider({ provider: "together" })],
-      filters: { allowed_providers: ["together"] },
-    })
-    renderSection()
-
-    expect(
-      await screen.findByRole("switch", {
-        name: "Use Together AI in this workspace",
-      }),
-    ).toBeEnabled()
-    expect(
-      screen.getByRole("switch", {
-        name: "Use openai / Production in this workspace",
-      }),
-    ).toBeDisabled()
-    expect(screen.getByText(/Not on allowed providers/)).toBeInTheDocument()
-    expect(screen.queryByText(/Blocked by organization filters/)).toBeNull()
-  })
-
-  it("keeps out one key named by its slug, and not its siblings", async () => {
-    mockApi({
-      keys: [
-        orgProviderKey({ slug: "openai-team", name: "Team" }),
-        orgProviderKey({
-          id: SECOND_OPENAI_KEY,
-          slug: "openai-lab",
-          name: "Lab",
-        }),
-      ],
-      overrides: [
-        workspaceProviderKeyOverride(),
-        workspaceProviderKeyOverride({
-          org_provider_key_id: SECOND_OPENAI_KEY,
-        }),
-      ],
-      filters: { blocked_providers: ["openai-team"] },
-    })
-    renderSection()
-
-    expect(
-      await screen.findByRole("switch", {
-        name: "Use openai-team / Team in this workspace",
-      }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole("switch", {
-        name: "Use openai-lab / Lab in this workspace",
-      }),
-    ).toBeEnabled()
-  })
-
-  it("links provider and model maker access to organization guardrails above the providers and keys", async () => {
+  it("describes the provider policy as the workspace's own", async () => {
     mockApi()
     renderSection()
 
     expect(
-      await screen.findByRole("heading", { name: "Provider policy" }),
+      await screen.findByText("Data handling rules for this workspace."),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole("link", { name: "Model & provider access" }),
-    ).toHaveAttribute("href", "/organization/guardrails")
     expect(
       screen.getByRole("heading", { name: "Providers and keys" }),
     ).toBeInTheDocument()
-    expect(
-      screen.queryByRole("heading", { name: "Provider filters" }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("heading", { name: "Model makers" }),
-    ).not.toBeInTheDocument()
-  })
-
-  it("does not ask for organization filters when the caller cannot manage them", async () => {
-    const requests = mockApi({ filters: { blocked_providers: ["openai"] } })
-    renderSection({ canManageOrganization: false })
-
-    expect(await screen.findByText("Unknown key 66666666")).toBeInTheDocument()
-    expect(
-      requests.some((request) =>
-        request.url.includes("/organizations/me/provider-filters"),
-      ),
-    ).toBe(false)
   })
 })
