@@ -248,6 +248,10 @@ disappear rather than show an old number. Each process decides which workers
 are dead by its own `vector_store_ingestion_lease_sec`, so set it the same on
 every instance.
 
+A worker's `/metrics` follows the same `metrics_require_api_key` setting as the
+API's, and is open by default: let only your scraper and your health checks reach
+the worker's port.
+
 Run as many workers as (waiting + running) divided by the files one worker takes
 at once:
 

@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -310,18 +310,19 @@ def test_deletes_answer_at_once_and_a_worker_retries_while_the_database_cannot_b
     assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 0
 
     # One try finds the database down, and the other removal on it waits as long without trying.
-    assert run_removals(client, fake_db) == 1
+    start = datetime.now(UTC)
+    assert run_removals(client, fake_db, since=start) == 1
     waiting = _leftovers(test_db)
     assert len(waiting) == 2
     assert sorted(row.attempts for row in waiting) == [0, 1]
     assert all(row.failures == 1 and not row.deleted_once for row in waiting)
     # Not due again before its wait has passed.
-    assert run_removals(client, fake_db, later=timedelta(seconds=30)) == 0
+    assert run_removals(client, fake_db, since=start, later=timedelta(seconds=30)) == 0
 
     fake_db.state.unreachable = False
-    assert run_removals(client, fake_db, later=timedelta(minutes=2)) == 2
+    assert run_removals(client, fake_db, since=start, later=timedelta(minutes=2)) == 2
     assert collection not in fake_db.state.collections
-    assert run_removals(client, fake_db, later=timedelta(hours=2)) == 2
+    assert run_removals(client, fake_db, since=start, later=timedelta(hours=2)) == 2
     assert _leftovers(test_db) == []
 
 
