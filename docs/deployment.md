@@ -205,6 +205,20 @@ Once an older file opens, delete the copy:
 rm -rf ~/otari-files-copy
 ```
 
+**Going back to no worker.** The uploaded files now live in the volume, and
+`docker-compose.yml` alone does not mount it: started that way, the API cannot
+read any of them. Remove the worker:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml rm --stop --force otari-worker
+```
+
+Then delete the `otari-worker` service from `docker-compose.worker.yml`, keep the
+rest, and go on passing both files to every command. If you had set
+`vector_store_ingestion_enabled: false` for the API, set it back to `true`. Never
+delete the `otari_files` volume, as `docker compose down -v` does: it holds the
+only copy.
+
 - **Give it everything the API instances have**: the config, the database,
   `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
   one.
