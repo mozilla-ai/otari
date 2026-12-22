@@ -3,7 +3,7 @@ import type { Severity } from "@/design-system/metrics/SeverityMark"
 
 /**
  * The figures an edition that holds the organization's money adds to an
- * owner's Home, such as a plan's allowance and a prepaid balance. This build
+ * owner's Home, such as a plan's usage and a prepaid balance. This build
  * holds no money, so it adds none and Home shows Failures in their place.
  *
  * A build that holds money replaces this module at build time and owns every

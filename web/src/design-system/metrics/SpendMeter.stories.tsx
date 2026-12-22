@@ -109,7 +109,7 @@ export const ValueText: Story = {
       <SpendMeter
         spent={15.61}
         allocated={30}
-        ariaLabel="Monthly allowance used"
+        ariaLabel="Otari Go used"
         valueText="52% used, $14.39 left"
       />
     </div>

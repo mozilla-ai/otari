@@ -206,8 +206,8 @@ function LimitCell({
 const GRAPHIC_SLOT = <span aria-hidden />
 
 /**
- * Home for the people who run the organization: what the window cost against
- * the limit, and where it went, with the limit each person, key and workspace
+ * Home for the people who run the organization: what the window cost
+ * and where it went, with the limit each person, key and workspace
  * works under on its own row.
  *
  * Each band answers one question:

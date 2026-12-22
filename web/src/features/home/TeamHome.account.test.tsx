@@ -99,7 +99,7 @@ describe("Home, the figures", () => {
     account.current = {
       tiles: [
         {
-          label: "Monthly allowance",
+          label: "Otari Go",
           value: "100%",
           severity: { status: "alert", word: "Used up" },
           subline: "until Jan 5",
@@ -113,7 +113,7 @@ describe("Home, the figures", () => {
       ],
     }
     await renderHome()
-    expect(await screen.findByText("Monthly allowance")).toBeVisible()
+    expect(await screen.findByText("Otari Go")).toBeVisible()
     expect(screen.getByText("USED UP")).toBeVisible()
     expect(screen.getByText("until Jan 5")).toBeVisible()
     expect(
@@ -122,7 +122,7 @@ describe("Home, the figures", () => {
     expect(screen.queryByText("Failures")).toBeNull()
     expect(labels()).toEqual([
       "Spent, 30 days",
-      "Monthly allowance",
+      "Otari Go",
       "Balance",
       "Tokens, 30 days",
       "People active",

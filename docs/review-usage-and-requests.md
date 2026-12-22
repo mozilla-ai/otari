@@ -17,7 +17,8 @@ picked beside the window when there is more than one:
 
 - What the window cost, against the same span before it (**Today** against
   yesterday up to the same time of day), with spend per hour or per day.
-- **Failures**: the share of requests that failed.
+- **Failures**: the share of requests that failed. On otari.ai, your plan and
+  prepaid balance can take its place.
 - Billed tokens, and how much of the input was read from cache.
 - **People active**: how many members spent anything in the window, and how
   many sessions ran. **See the sessions** opens them, on the workspace Activity
