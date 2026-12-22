@@ -209,7 +209,10 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
     async def retime_users_for_budget(
         self, budget_id: str, *, budget_started_at: datetime | None, next_budget_reset_at: datetime | None
     ) -> None:
-        """Set the reset schedule on every user assigned to the budget, leaving counters untouched."""
+        """Set the reset schedule on the budget's users, leaving counters untouched.
+
+        A user whose period has already ended is skipped, so their due reset is kept.
+        """
         await retime_budget_users(
             self.db, budget_id, budget_started_at=budget_started_at, next_budget_reset_at=next_budget_reset_at
         )
