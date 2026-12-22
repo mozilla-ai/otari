@@ -366,20 +366,48 @@ def _assert_refused_without_the_marker(
     assert "uvicorn" not in started
 
 
-def test_a_drivers_own_logs_and_warnings_are_not_printed_by_the_check(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, recwarn: pytest.WarningsRecorder
+def test_a_drivers_own_logs_warnings_and_threads_are_not_printed_by_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    recwarn: pytest.WarningsRecorder,
 ) -> None:
+    failing = threading.Event()
+
+    def fail_late() -> None:
+        failing.wait(0.05)
+        raise RuntimeError("MARKER")
+
     async def loud(_config: GatewayConfig) -> None:
         logging.getLogger("asyncpg").critical("MARKER")
         warnings.warn("MARKER", stacklevel=1)
+        threading.Thread(target=fail_late).start()
 
     monkeypatch.setattr(gateway_cli, "schema_problem", loud)
 
     assert gateway_cli._database_problem(GatewayConfig()) is None
 
-    assert (caplog.text, recwarn.list) == ("", [])
+    assert (caplog.text, capsys.readouterr().err, recwarn.list) == ("", "", [])
     logging.getLogger("asyncpg").critical("after")
     assert "after" in caplog.text
+
+
+def test_an_interrupted_check_exits_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Exited(BaseException): ...
+
+    def leave(code: int) -> None:
+        raise Exited(code)
+
+    async def interrupted(_config: GatewayConfig) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gateway_cli, "schema_problem", interrupted)
+    monkeypatch.setattr(os, "_exit", leave)
+
+    with pytest.raises(Exited) as exited:
+        gateway_cli._database_problem(GatewayConfig())
+
+    assert exited.value.args == (130,)
 
 
 @pytest.mark.parametrize(

@@ -74,14 +74,25 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
 
 
 def _database_problem(config: GatewayConfig) -> str | None:
-    """Silent whatever the log level: a driver's logs and warnings can quote the URL, password included."""
-    disabled = logging.root.manager.disable
+    """Silent whatever the log level: a driver's logs, warnings and threads can quote the URL, password included."""
+    disabled, report_thread_error = logging.root.manager.disable, threading.excepthook
+    running = set(threading.enumerate())
     logging.disable(sys.maxsize)
+    threading.excepthook = lambda _args: None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return asyncio.run(schema_problem(config))
+            try:
+                problem = asyncio.run(schema_problem(config))
+                # aiosqlite's thread can outlive the event loop and then fail on it.
+                for thread in set(threading.enumerate()) - running:
+                    thread.join(1)
+            except KeyboardInterrupt:
+                # Python would report what an interrupt left half closed, naming the database's address.
+                os._exit(130)
+            return problem
     finally:
+        threading.excepthook = report_thread_error
         logging.disable(disabled)
 
 
