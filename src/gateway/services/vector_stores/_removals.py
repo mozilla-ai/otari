@@ -258,6 +258,7 @@ class _Claimed:
             connection_id=self.connection_id,
             operator_database=self.operator_database,
             kept_database_id=self.kept_database_id,
+            provider=self.provider,
             api_base=self.api_base,
         )
 
@@ -293,7 +294,8 @@ class VectorStoreRemovals:
     Claiming counts a failure in advance, so a try whose outcome is never recorded still waits longer each time;
     a delete that works clears the count. A failure pushes back every other record on the same database to the
     same wait, so a dead database costs one try per wait, not one per record. Loops that share one of these never
-    work on the same database at once, so one that never answers holds up a single loop.
+    work at once on one provider and address, so a database that never answers holds up a single loop. One server
+    reached at two addresses counts as two.
     """
 
     def __init__(
@@ -321,8 +323,8 @@ class VectorStoreRemovals:
     async def run_one(self) -> bool:
         """Work on the record due longest, with the other due file records of its store, if any is due; whether
         there was one."""
-        now = self._clock()
         async with self._claiming:
+            now = self._clock()
             claims = await self._claim(now)
             if not claims:
                 return False

@@ -823,6 +823,84 @@ def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_databas
     assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
 
 
+@pytest.mark.parametrize("ending", ["error", "cancelled"])
+def test_a_removal_that_ends_badly_frees_its_database_for_the_next(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    first, second = (_attached_file(client, api_key_header, test_db, fake_db)[0] for _ in range(2))
+    for store_id in (first, second):
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    original = _removals_module.VectorStoreRemovals._work
+
+    async def work() -> None:
+        working = asyncio.Event()
+
+        async def end_badly(self: Any, claims: Any, now: datetime) -> None:
+            assert claims[0].store_id == first
+            working.set()
+            if ending == "error":
+                raise RuntimeError("the outcome could not be read")
+            await asyncio.Event().wait()
+
+        now = datetime.now(UTC)
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=lambda: now
+        )
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", end_badly)
+        trying = asyncio.create_task(removals.run_one())
+        await asyncio.wait_for(working.wait(), timeout=10)
+        if ending == "cancelled":
+            assert not await removals.run_one()
+            trying.cancel()
+        with pytest.raises(RuntimeError if ending == "error" else asyncio.CancelledError):
+            await asyncio.wait_for(trying, timeout=10)
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_work", original)
+        assert await removals.run_one()
+
+    portal = client.portal
+    assert portal is not None
+    portal.call(work)
+    assert f"otari_{second}_v1" not in fake_db.state.collections
+    assert f"otari_{first}_v1" in fake_db.state.collections
+
+
+def test_a_removal_reads_the_time_once_its_turn_to_claim_comes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    store_id, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    reads: list[bool] = []
+
+    async def work() -> bool:
+        def clock() -> datetime:
+            reads.append(removals._claiming.locked())
+            return datetime.now(UTC)
+
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work, databases=fake_db, config=cast(Any, client.app).state.config, clock=clock
+        )
+        return await removals.run_one()
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(work)
+    assert reads[0]
+
+
 def test_a_worker_never_waits_on_a_removal_another_transaction_holds(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -1202,7 +1280,8 @@ def test_a_removal_an_older_instance_writes_is_carried_out_at_its_connection(
     test_db.commit()
     assert f"otari_{store_id}_v1" in fake_db.state.collections
 
-    assert run_removals(client, fake_db) == 1
+    # The insert's ``run_after`` is the database's clock, which may be ahead of this one.
+    assert run_removals(client, fake_db, later=timedelta(seconds=1)) == 1
     assert f"otari_{store_id}_v1" not in fake_db.state.collections
     # It records no window for late writes, so it is kept for the window counted from its removal.
     (waiting,) = _leftovers(test_db)
@@ -1282,7 +1361,8 @@ def test_a_removal_an_older_instance_wrote_is_given_up_once_an_older_instance_mo
     test_db.commit()
     opened = len(fake_db.state.opened)
 
-    run_removals(client, fake_db)
+    # The insert's ``run_after`` is the database's clock, which may be ahead of this one.
+    run_removals(client, fake_db, later=timedelta(seconds=1))
     assert fake_db.state.opened[opened:] == []
     assert [(record.vector_store_id, record.reason) for record in _given_up(test_db)] == [
         (store_id, "database_changed")

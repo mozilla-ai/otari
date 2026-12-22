@@ -31,6 +31,7 @@ class RemovalDatabase:
     connection_id: uuid.UUID | None
     operator_database: str | None
     kept_database_id: uuid.UUID | None
+    provider: str | None
     api_base: str | None
 
 
@@ -49,9 +50,23 @@ def _on(database: RemovalDatabase) -> ColumnElement[bool]:
     )
 
 
+def _may_reach(database: RemovalDatabase) -> ColumnElement[bool]:
+    """Wider than ``_on``: every record that may lead to the same server, through whichever connection or kept
+    copy. A process has one deployment database, whatever name its records give it.
+    """
+    if database.connection_id is None:
+        return VectorStoreLeftover.operator_database.is_not(None)
+    if database.api_base is None:
+        return VectorStoreLeftover.connection_id == database.connection_id
+    return or_(
+        and_(VectorStoreLeftover.provider == database.provider, VectorStoreLeftover.api_base == database.api_base),
+        and_(VectorStoreLeftover.connection_id == database.connection_id, VectorStoreLeftover.api_base.is_(None)),
+    )
+
+
 def _elsewhere(busy: Collection[RemovalDatabase]) -> list[ColumnElement[bool]]:
     # A comparison with a column that is NULL is NULL, which NOT would keep NULL and so drop the row.
-    return [not_(func.coalesce(_on(database), false())) for database in busy]
+    return [not_(func.coalesce(_may_reach(database), false())) for database in busy]
 
 
 def _made_for(connection: VectorDatabaseConnection, address: str) -> ColumnElement[bool]:
@@ -103,8 +118,9 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         ``attempts`` and ``failures`` counted and ``run_after`` pushed to ``held_until(failures)`` so no other
         worker takes it meanwhile; ``attempts`` then fences what this claim records.
 
-        A record on a ``busy`` database is passed over. One another transaction holds is skipped, never waited
-        for. SQLite has no row locks, so there a write that matches no row takes the engine's one write lock first.
+        A record that may lead to a ``busy`` database is passed over. One another transaction holds is skipped,
+        never waited for. SQLite has no row locks, so there a write that matches no row takes the engine's one
+        write lock first.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreLeftover).where(false()))
