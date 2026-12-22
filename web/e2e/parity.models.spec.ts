@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test"
 
-import { gotoRoute, login, pageHeading } from "./helpers"
+import { login, openRow, pageHeading } from "./helpers"
 
 // Read-only, which is what lets this file run in two engine projects over one
 // gateway (see web/playwright.config.ts).
@@ -32,7 +32,7 @@ test.describe("models catalog filter rail", () => {
 
   test("the shell's outer box cannot be scrolled", async ({ page }) => {
     await login(page)
-    await gotoRoute(page, "/models")
+    await openRow(page, "Models")
     await expect(pageHeading(page, "Models")).toBeVisible()
     await openEveryFilterGroup(page)
 
@@ -57,7 +57,7 @@ test.describe("models catalog filter rail", () => {
     page,
   }) => {
     await login(page)
-    await gotoRoute(page, "/models")
+    await openRow(page, "Models")
     await expect(pageHeading(page, "Models")).toBeVisible()
     await openEveryFilterGroup(page)
     await page.locator("main#main-content").evaluate((element) => {
