@@ -68,6 +68,17 @@ describe("mcpAccess", () => {
     expect(
       keyAccessLabel({ ...base, tools: ["c"], allowed_tools: ["a", "b"] }),
     ).toBe("No access")
+    const blocking = { ...base, allowed_tools: null, blocked_tools: ["drop"] }
+    expect(keyAccessLabel({ ...blocking, tools: ["*"] })).toBe(
+      "All tools, except drop",
+    )
+    expect(keyAccessLabel({ ...blocking, tools: ["d*"] })).toBe(
+      "d*, except drop",
+    )
+    expect(keyAccessLabel({ ...blocking, tools: ["read", "drop"] })).toBe(
+      "read",
+    )
+    expect(keyAccessLabel({ ...blocking, tools: ["drop"] })).toBe("No access")
     expect(keyAccessLabel({ ...base, tools: [], allowed_tools: null })).toBe(
       "No access",
     )

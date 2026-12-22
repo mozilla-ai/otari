@@ -64,7 +64,7 @@ function LimitDialog({
   const [mode, setMode] = useState<AccessMode>(seed.mode)
   const [picked, setPicked] = useState<string[]>(seed.picked)
   // What a limit can usefully name: the tools the server exposes.
-  const picker = checkedTools(server, { withinAllowList: true })
+  const picker = checkedTools(server, { exposedOnly: true })
   const tools = picker.isKnown
     ? picker.tools
     : (server.allowed_tools ?? []).filter(isLiteralToolName)

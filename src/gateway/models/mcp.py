@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -66,6 +66,8 @@ class McpServerConfig(BaseModel):
     authorization_token: str | None = None
     purpose_hint: str | None = Field(default=None, max_length=2000)
     allowed_tools: list[str] | None = None
+    # A stored server's; an inline one names what it wants in ``allowed_tools``.
+    blocked_tools: SkipJsonSchema[list[str] | None] = Field(default=None, exclude=True)
     # Admission's, never the caller's: it overwrites whatever a body carries and is on neither the
     # wire nor a revision. ``None`` means every tool.
     caller_tool_patterns: SkipJsonSchema[list[str] | None] = Field(default=None, exclude=True)
@@ -79,6 +81,13 @@ class McpServerConfig(BaseModel):
     attached: SkipJsonSchema[bool] = Field(default=False, exclude=True)
     renew_token: SkipJsonSchema[TokenRenewer | None] = Field(default=None, exclude=True)
     attached_budget: SkipJsonSchema[AttachedTimeBudget | None] = Field(default=None, exclude=True)
+
+
+def is_mcp_tool_exposed(
+    name: str, *, allowed_tools: Collection[str] | None, blocked_tools: Collection[str] | None
+) -> bool:
+    """The server's own ceiling, over every access rule. ``allowed_tools`` of ``[]`` exposes nothing."""
+    return (allowed_tools is None or name in allowed_tools) and name not in (blocked_tools or ())
 
 
 class ResolvedMcpServer(BaseModel):
@@ -111,6 +120,7 @@ class ResolvedMcpServer(BaseModel):
     read_tools: list[str] = Field(default_factory=list)
     purpose_hint: str | None = Field(default=None, max_length=2000)
     allowed_tools: list[str] | None = None
+    blocked_tools: list[str] | None = None
     # On an organization's server, its limit on the workspace's callers, ``@read`` expanded. Not in
     # the revision, like ``everyone_tools``.
     tool_limit: list[str] | None = None
@@ -119,19 +129,19 @@ class ResolvedMcpServer(BaseModel):
 
     @property
     def revision(self) -> str:
-        """Pure function of the four fields that change what an execution does; ``name`` and
+        """Pure function of the fields that change what an execution does; ``name`` and
         ``purpose_hint`` are excluded and the credential contributes only a digest.
         """
-        canonical = json.dumps(
-            {
-                "url": self.url,
-                "credential": _credential_fingerprint(self.credential_revision or self.authorization_token),
-                "enabled": self.enabled,
-                "allowed_tools": None if self.allowed_tools is None else sorted(self.allowed_tools),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        fields: dict[str, object] = {
+            "url": self.url,
+            "credential": _credential_fingerprint(self.credential_revision or self.authorization_token),
+            "enabled": self.enabled,
+            "allowed_tools": None if self.allowed_tools is None else sorted(self.allowed_tools),
+        }
+        if self.blocked_tools:
+            # Left out when empty: a revision an application already holds must survive an upgrade.
+            fields["blocked_tools"] = sorted(self.blocked_tools)
+        canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()[:REVISION_LENGTH]
 
 

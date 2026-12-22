@@ -15,6 +15,11 @@ import { McpNotice } from "@/features/tools/McpNotice"
 import { isLiteralToolName } from "@/features/tools/mcpAccess"
 import { asksForOAuthClient } from "@/features/tools/mcpErrors"
 import {
+  EXPOSURE_OPTIONS,
+  exposureOf,
+  type McpExposure,
+} from "@/features/tools/mcpExposure"
+import {
   checkedTools,
   healthDetail,
   healthNeedsAttention,
@@ -29,13 +34,15 @@ import type { McpServerScope } from "@/shared/api/mcpServerScope"
 import { useUpdateMcpServer } from "@/shared/api/tools"
 import { formatDateTime } from "@/shared/helpers/format"
 
-type Exposure = "all" | "some"
-
 /** What the server exposes, in one line: "3 of 4: list_issues, get_issue, create_issue". */
 function exposedSummary(
-  stored: readonly string[] | null,
+  server: WorkspaceMcpServer,
   offered: readonly string[],
 ): string {
+  if (exposureOf(server) === "except") {
+    return `Every tool except ${(server.blocked_tools ?? []).join(", ")}`
+  }
+  const stored = server.allowed_tools
   if (stored === null) {
     return offered.length > 0
       ? `All ${offered.length} tools the server offers`
@@ -50,10 +57,10 @@ function exposedSummary(
  * Which of a server's tools otari exposes at all: the filter a call meets
  * before any ACL rule. A one-line summary with the connection's state, and a
  * checklist behind Edit. A change checks the server again, as the gateway does
- * for any change to the allow-list. The state is also refreshed by every
+ * for any change to them. The state is also refreshed by every
  * request that reaches the server, so Check is for a server nobody uses yet.
  *
- * The caller keys this on the stored allow-list, so a save re-seeds it and
+ * The caller keys this on the stored lists, so a save re-seeds it and
  * closes the editor.
  */
 export function McpExposedTools({
@@ -74,20 +81,29 @@ export function McpExposedTools({
     returnTo: mcpServerPagePath(scope, server.id),
   })
   const isPersonal = server.credential_mode === "per_user"
-  const stored = server.allowed_tools
+  const stored = exposureOf(server)
   const [isEditing, setEditing] = useState(false)
-  const [exposure, setExposure] = useState<Exposure>(
-    stored === null ? "all" : "some",
-  )
-  const [picked, setPicked] = useState<string[]>(stored ?? [])
+  const [exposure, setExposure] = useState<McpExposure>(stored)
+  // Kept apart, so changing the choice never turns a list into its opposite.
+  const [allowed, setAllowed] = useState<string[]>(server.allowed_tools ?? [])
+  const [blocked, setBlocked] = useState<string[]>(server.blocked_tools ?? [])
   const health = server.health
   const offered = (health?.tools ?? []).filter(isLiteralToolName)
   const picker = checkedTools(server)
-  const next = exposure === "all" ? null : picked
-  const isChanged = JSON.stringify(next) !== JSON.stringify(stored)
+  const next = {
+    allowed_tools: exposure === "only" ? allowed : null,
+    blocked_tools: exposure === "except" ? blocked : null,
+  }
+  const isChanged =
+    JSON.stringify(next) !==
+    JSON.stringify({
+      allowed_tools: server.allowed_tools,
+      blocked_tools: server.blocked_tools ?? null,
+    })
   // `[]` would expose nothing, which the gateway reads as a deny-all; the way
   // to stop a server answering is to disable it, so this never sends one.
-  const isComplete = exposure === "all" || picked.length > 0
+  const isComplete =
+    exposure === "all" || (exposure === "only" ? allowed : blocked).length > 0
   const missing = health?.missing_allowed_tools ?? []
 
   return (
@@ -168,21 +184,21 @@ export function McpExposedTools({
               label="Expose"
               hideLabel
               value={exposure}
-              onChange={(value) => setExposure(value as Exposure)}
-              options={[
-                { value: "all", label: "Every tool the server offers" },
-                { value: "some", label: "Only the tools I pick" },
-              ]}
+              onChange={(value) => setExposure(value as McpExposure)}
+              options={EXPOSURE_OPTIONS}
             />
-            {exposure === "some" ? (
+            {exposure !== "all" ? (
               <div className="pl-6">
                 <ToolChecklist
-                  label="Exposed tools"
+                  key={exposure}
+                  label={
+                    exposure === "only" ? "Exposed tools" : "Blocked tools"
+                  }
                   tools={picker.tools}
                   descriptions={picker.descriptions}
                   isKnown={picker.isKnown}
-                  selected={picked}
-                  onChange={setPicked}
+                  selected={exposure === "only" ? allowed : blocked}
+                  onChange={exposure === "only" ? setAllowed : setBlocked}
                   allowPatterns={false}
                   onCheck={() => check.run(server)}
                   isChecking={check.isRunning(server.id)}
@@ -197,7 +213,7 @@ export function McpExposedTools({
                   update.mutate({
                     scope,
                     serverId: server.id,
-                    body: { allowed_tools: next },
+                    body: next,
                   })
                 }
                 isPending={update.isPending}
@@ -208,8 +224,9 @@ export function McpExposedTools({
               <Button
                 onPress={() => {
                   setEditing(false)
-                  setExposure(stored === null ? "all" : "some")
-                  setPicked(stored ?? [])
+                  setExposure(stored)
+                  setAllowed(server.allowed_tools ?? [])
+                  setBlocked(server.blocked_tools ?? [])
                   update.reset()
                 }}
               >
@@ -219,7 +236,7 @@ export function McpExposedTools({
           </div>
         ) : (
           <p className="font-mono text-sm break-words">
-            {exposedSummary(stored, offered)}
+            {exposedSummary(server, offered)}
           </p>
         )}
         {missing.length > 0 ? (

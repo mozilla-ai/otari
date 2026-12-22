@@ -21,7 +21,7 @@ from gateway.exceptions.tools_exceptions import (
     McpSignInRequiredError,
 )
 from gateway.log_config import logger
-from gateway.models.mcp import AttachedTimeBudget
+from gateway.models.mcp import AttachedTimeBudget, is_mcp_tool_exposed
 from gateway.services.mcp_stateless import (
     CODE_TOOL_NOT_ALLOWED,
     DISCOVERY_MAX_PAGES,
@@ -431,7 +431,7 @@ class MCPClientPool:
         for tool in listed.tools:
             if tool.name in self._ceded:
                 continue
-            if allowed is not None and tool.name not in allowed:
+            if not is_mcp_tool_exposed(tool.name, allowed_tools=allowed, blocked_tools=cfg.blocked_tools):
                 self._deny(tool.name, cfg.name, "mcp_server", cfg.stored_server_id)
                 continue
             if cfg.caller_tool_patterns is not None and not is_mcp_tool_allowed(cfg.caller_tool_patterns, tool.name):

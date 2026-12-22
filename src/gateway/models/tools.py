@@ -96,6 +96,7 @@ class WorkspaceMcpServer(Base):
         "workspace_id",
         "name",
         "allowed_tools",
+        "blocked_tools",
         "enabled",
         "everyone_tools",
         "read_tools",
@@ -141,6 +142,8 @@ class WorkspaceMcpServer(Base):
     encrypted_token: Mapped[str | None] = mapped_column(Text, default=None)
     purpose_hint: Mapped[str | None] = mapped_column(Text, default=None)
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # Every tool but these, those the server adds later included. Never set beside ``allowed_tools``.
+    blocked_tools: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
     enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
     # Tool patterns ('*', a name, 'prefix*', or '@read' for read_tools); [] denies everyone. A grant
     # for a key or its owner overrides it.

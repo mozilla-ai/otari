@@ -17,7 +17,7 @@ There are two ways in: add a server by its URL, or pick servers from the catalog
 7. Under **Sign-in mode**, keep **Shared account** to use one account for the whole workspace, or choose **Personal accounts** to have every member connect their own account. The second is described in [Connect your account to an MCP server](connect-your-account-to-an-mcp-server.md).
 8. With **Shared account**, enter an **Authorization token** if the server takes one. If it only offers a sign-in, leave the field blank: you sign in for everyone on the server's page once it is added. See [Set up a Shared server's account](#set-up-a-shared-servers-account).
 9. Optionally, add a **Purpose hint** describing when the model should use this server, for example, “Use for repository and issue lookups.”
-10. Under **Allowed tools**, specify which tools from the MCP server the model can access. Enter the tool names separated by commas, or leave the field blank to make all tools offered by the server available. With **Shared account**, you can test the connection first and pick them from the tools the server offers instead.
+10. Under **Exposed tools**, choose **Every tool**, **Only the tools I pick** or **Every tool except the ones I pick**, and enter the tool names separated by commas. With **Shared account**, you can test the connection first and pick them from the tools the server offers instead. See [Choose which tools a server exposes](#choose-which-tools-a-server-exposes).
 11. Under **Availability**, choose who gets the server:
     - **Off**: nobody can use it. You can turn it on later without setting it up again.
     - **On request**: available to people building things, invisible to coding agents. Only requests that ask for it by its id get it; the **Server ID** is at the top of the server's page, and goes in `mcp_server_ids`.
@@ -158,13 +158,30 @@ connection to the server, if you have one, is left as it was. To use the server
 yourself, click **Connect your account** at the top of its page instead.
 
 Once a server's tools are known, from a check or from a request, the editors for
-**Exposed tools**, **Read tools** and the tools of an access rule list its tools, each with the first line of its
+**Exposed tools**, **Read tools** and the tools of an access rule list its tools, each with a preview of its
 description, to search and pick from. They list at most the first 200 tools a
 server offers; on a server with that many, saving a change to **Exposed tools**
 clears the known tools until the server is checked again. In an access rule's
 editor you can still type a pattern such as `create_*`; the editor says how many
 of the known tools it matches and flags an entry that matches none. **Exposed
 tools** and **Read tools** take whole tool names only.
+
+### Choose which tools a server exposes
+
+Under **Exposed tools**, choose **Edit**, then one of:
+
+- **Every tool**: everything the server offers, including tools it adds later.
+- **Only the tools I pick**: a fixed list. Tools the server adds later stay
+  hidden until you pick them.
+- **Every tool except the ones I pick**: hides the tools you pick and exposes
+  the rest. Tools the server adds later are exposed without review, and a tool
+  the server renames is a new tool, so use **Only the tools I pick** where each
+  one needs approval.
+
+Access rules still apply to whatever is exposed. When a workspace's server that
+hides tools is folded into an organization's, the workspace keeps the tools
+Otari last listed without the hidden ones, as a fixed limit. With no listing on
+record that limit allows nothing, so check the server before folding it.
 
 ## Add servers from the catalog
 

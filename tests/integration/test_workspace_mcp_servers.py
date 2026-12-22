@@ -17,6 +17,7 @@ import ipaddress
 import time
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fastapi import HTTPException, Response
@@ -34,6 +35,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.exceptions.tools_exceptions import (
+    McpConnectionSetupError,
     WorkspaceMcpServerAlreadyExistsError,
     WorkspaceMcpServerCheckBusyError,
     WorkspaceMcpServerCheckOriginError,
@@ -64,6 +66,7 @@ from gateway.services.tenancy.workspace_mcp_server_service import (
     MAX_MCP_SERVERS_PER_WORKSPACE,
     WorkspaceMcpServerCheckRequest,
     WorkspaceMcpServerCreate,
+    WorkspaceMcpServerPublic,
     WorkspaceMcpServers,
     WorkspaceMcpServerService,
     WorkspaceMcpServerUpdate,
@@ -1880,3 +1883,48 @@ async def test_a_key_denied_a_disabled_server_gets_the_unknown_answer(async_db: 
         await _admit(async_db, workspace.id, organization.id, key=await _key(async_db, workspace.id), ids=[shared])
         == []
     )
+
+
+async def test_a_blocked_tool_stays_hidden_while_new_tools_are_exposed(
+    async_db: AsyncSession, check: _FakeCheck
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    service = WorkspaceMcpServerService(async_db)
+    check.result = ServerCheck(tool_names=["read", "delete"])
+    created = await service.create_server(
+        user=owner, workspace_id=workspace.id, request=_create(blocked_tools=["delete"])
+    )
+    assert created.health is not None and created.health.tool_count == 1
+    check.result = ServerCheck(tool_names=["read", "delete", "new"])
+    checked = await service.check_server(user=owner, workspace_id=workspace.id, server_id=created.id)
+    assert checked.health is not None and checked.health.tool_count == 2
+
+    mine = await service.my_tools(user=owner, workspace_id=workspace.id, server_id=created.id)
+    assert (mine.access, [tool.name for tool in mine.tools]) == ("some", ["read", "new"])
+    read = await service.get_server(user=owner, workspace_id=workspace.id, server_id=created.id)
+    assert read.caller_access == "some"
+
+    async def update(**fields: Any) -> WorkspaceMcpServerPublic:
+        return await service.update_server(
+            user=owner,
+            workspace_id=workspace.id,
+            server_id=created.id,
+            request=WorkspaceMcpServerUpdate(**fields),
+        )
+
+    with pytest.raises(McpConnectionSetupError):
+        await update(allowed_tools=["read"])
+    switched = await update(allowed_tools=["read"], blocked_tools=None)
+    assert (switched.allowed_tools, switched.blocked_tools) == (["read"], None)
+    with pytest.raises(McpConnectionSetupError):
+        await update(blocked_tools=["delete"])
+
+
+@pytest.mark.parametrize(
+    "fields", [{"blocked_tools": ["delete_*"]}, {"blocked_tools": [" "]}, {"blocked_tools": ["a"], "allowed_tools": []}]
+)
+def test_a_block_list_takes_whole_names_and_no_allow_list(fields: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _create(**fields)

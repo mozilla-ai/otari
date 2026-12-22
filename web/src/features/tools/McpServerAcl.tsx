@@ -132,7 +132,7 @@ export function McpServerAcl({
     (access.error instanceof ApiError && access.error.status === 403)
   // What a rule can usefully name: the tools the server exposes, which is its
   // allow-list where it has one and what its last check listed otherwise.
-  const picker = checkedTools(server, { withinAllowList: true })
+  const picker = checkedTools(server, { exposedOnly: true })
   const tools = picker.isKnown
     ? picker.tools
     : (server.allowed_tools ?? []).filter(isLiteralToolName)

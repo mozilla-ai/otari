@@ -512,16 +512,16 @@ answered, but not as a streamable HTTP MCP server), `limits_exceeded`,
 `unsafe_url`, `credentials_unavailable` (the stored token will not decrypt), or
 `connection_failed`. `health.http_status` carries the status where the server
 refused with one. A passing check reports `tools`, every tool name the server
-offers whatever the allow-list says (up to 200), `tool_count`, the number of
-those the allow-list admits, and `missing_allowed_tools`, the allow-listed names
-the server does not offer. An `allowed_tools` edit on a server whose `tools`
+offers whether exposed or not (up to 200), `tool_count`, the number of those
+that `allowed_tools` or `blocked_tools` leaves exposed, and `missing_allowed_tools`, the allow-listed names
+the server does not offer. An `allowed_tools` or `blocked_tools` edit on a server whose `tools`
 reached 200 names clears `tool_count`, `tools`, `tool_descriptions` and
 `missing_allowed_tools` until the server is listed again.
 
 `POST /check` (on the collection, with no server id) checks connection details
 without storing anything, which is what the dashboard's **Test connection**
-button calls before a save. It takes `url`, `authorization_token` and
-`allowed_tools`, and answers with what `health` would say. Pass `server_id` and
+button calls before a save. It takes `url`, `authorization_token`,
+`allowed_tools` and `blocked_tools`, and answers with what `health` would say. Pass `server_id` and
 omit `authorization_token` to test with that server's stored token or shared
 account; `""` tests with none. A per-user server's `server_id` is refused
 with a `400`, since it holds no token to test with. A stored credential is only sent to that

@@ -16,9 +16,7 @@ describe("mcpServerHealth", () => {
     )
     expect(
       healthDetail(health({ tool_count: 1, tools: ["a", "b", "c"] })),
-    ).toBe(
-      "Connected. The allow-list admits 1 of the 3 tools the server offers.",
-    )
+    ).toBe("Connected. 1 of the 3 tools the server offers is exposed.")
     expect(healthNeedsAttention(health())).toBe(false)
   })
 
@@ -104,6 +102,16 @@ describe("healthState", () => {
     // What a tool call records on a server no check ever listed.
     const reached = health({ tool_count: null, tools: [] })
     expect(healthDetail(reached)).toBe("Connected.")
+    expect(
+      checkedTools(
+        {
+          health: { ...passing, tools: ["read", "drop"] },
+          allowed_tools: null,
+          blocked_tools: ["drop"],
+        },
+        { exposedOnly: true },
+      ).tools,
+    ).toEqual(["read"])
     expect(checkedTools({ health: reached, allowed_tools: null }).isKnown).toBe(
       false,
     )

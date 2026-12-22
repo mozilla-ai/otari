@@ -200,7 +200,7 @@ def test_a_listing_is_read_against_the_allow_list() -> None:
 
 
 def test_an_allow_list_edit_recounts_a_complete_listing() -> None:
-    health = server_health(None, LISTING).for_allow_list(["list_issues", "gone"])
+    health = server_health(None, LISTING).for_exposure(["list_issues", "gone"], None)
 
     assert (health.tool_count, health.missing_allowed_tools) == (1, ["gone"])
     assert health.tools == ["list_issues", "create_issue"]
@@ -212,7 +212,7 @@ def test_an_allow_list_edit_does_not_call_a_tool_past_the_stored_preview_missing
     stored = server_health(None, ServerCheck(tool_names=names, read_only_hinted=["tool_0", names[-1]]))
     assert len(stored.tools) == MAX_ALLOWED_TOOLS
 
-    health = stored.for_allow_list([names[-1]])
+    health = stored.for_exposure([names[-1]], None)
 
     assert (health.tool_count, health.missing_allowed_tools) == (None, [])
     assert health.read_only_hinted_tools == ["tool_0", names[-1]]
@@ -581,3 +581,11 @@ def test_a_server_that_keeps_failing_is_written_again_once_its_cooldown_is_over(
     assert _after(_failing(CheckFailure.TIMEOUT, 5), timed_out) is None
     again = _after(_failing(CheckFailure.TIMEOUT, ATTACHED_COOLDOWN_S + 1), timed_out)
     assert again is not None and WorkspaceMcpServerHealth.cooling_down(again)
+
+
+def test_a_block_list_counts_the_tools_it_leaves_and_reports_none_missing() -> None:
+    health = WorkspaceMcpServerHealth.from_check(
+        None, ServerCheck(tool_names=["read", "drop"]), blocked_tools=["drop", "gone"]
+    )
+    assert (health.tool_count, health.missing_allowed_tools) == (1, [])
+    assert health.for_exposure(None, None).tool_count == 2

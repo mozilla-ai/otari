@@ -37,7 +37,7 @@ export function McpReadTools({
   const scope = workspaceMcpScope(workspaceId)
   const stored = server.read_tools
   const isFromServer = server.read_tools_from_server
-  const picker = checkedTools(server, { withinAllowList: true })
+  const picker = checkedTools(server, { exposedOnly: true })
   const check = useMcpServerCheck({
     scope,
     returnTo: `/mcp-servers/${server.id}`,

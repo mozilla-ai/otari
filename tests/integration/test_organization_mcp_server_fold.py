@@ -780,3 +780,30 @@ async def test_a_folded_copy_attached_to_every_request_stays_attached_in_its_wor
     assert await servers.any_attached(world.workspace.id, organization_id), "its workspace's own setting, now"
     stored = (await async_db.execute(select(WorkspaceMcpServerOverride.attach_by_default))).scalars().all()
     assert stored == [True], "the copy's attach, kept as its workspace's setting"
+
+
+@pytest.mark.parametrize(
+    ("health", "limit"), [({"tools": ["list_files", "delete_file", "list*"]}, ["list_files"]), (None, [])]
+)
+async def test_a_copy_that_blocks_tools_keeps_its_workspace_from_them(
+    async_db: AsyncSession, config: GatewayConfig, health: dict[str, object] | None, limit: list[str]
+) -> None:
+    world = await _world(async_db, config, blocked_tools=["delete_file"])
+    await async_db.execute(
+        update(WorkspaceMcpServer).where(WorkspaceMcpServer.id == world.server.id).values(health=health)
+    )
+    await async_db.commit()
+    created = await _service(async_db, config).create_server(
+        user=world.owner,
+        workspace_id=None,
+        request=WorkspaceMcpServerCreate(
+            name="drive",
+            url=PUBLIC_URL,
+            credential_mode=McpCredentialMode.PER_USER,
+            fold_server_ids=[world.server.id],
+        ),
+    )
+    stored = await async_db.scalar(
+        select(WorkspaceMcpServerOverride.organization_tools).where(WorkspaceMcpServerOverride.server_id == created.id)
+    )
+    assert stored == limit

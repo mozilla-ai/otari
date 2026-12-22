@@ -338,7 +338,7 @@ export function McpServerDetailPage({
         {canManage ? (
           <>
             <McpExposedTools
-              key={JSON.stringify(server.allowed_tools)}
+              key={JSON.stringify([server.allowed_tools, server.blocked_tools])}
               scope={scope}
               server={server}
               canManage={canEditDefinition}

@@ -82,6 +82,14 @@ test("configure an MCP server", async ({ page }) => {
     await dialog
       .getByLabel("Purpose hint")
       .fill("Use for repository and issue lookups.")
+    const exposed = dialog.getByRole("radiogroup", { name: "Exposed tools" })
+    await expect(
+      exposed.getByRole("radio", { name: "Every tool", exact: true }),
+    ).toBeChecked()
+    await expect(
+      exposed.getByRole("radio", { name: "Every tool except the ones I pick" }),
+    ).toBeVisible()
+    await exposed.getByText("Only the tools I pick", { exact: true }).click()
     await dialog.getByLabel("Allowed tools").fill("search_issues, get_file")
     const availability = dialog.getByRole("radiogroup", {
       name: "Availability",

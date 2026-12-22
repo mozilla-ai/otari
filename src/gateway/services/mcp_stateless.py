@@ -534,7 +534,8 @@ async def _list_once(server: ResolvedMcpServer, contacts: ContactObserver | None
                 catalog_of(listed) if server.allowed_tools is None else None,
                 credential_mode=server.credential_mode,
             )
-        return listed
+        blocked = set(server.blocked_tools or ())
+        return [tool for tool in listed if tool.name not in blocked]
     finally:
         await _close_bounded(stack)
 

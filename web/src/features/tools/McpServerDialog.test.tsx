@@ -496,6 +496,33 @@ describe("McpServerDialog", () => {
     expect(asked.some((call) => call.url === LOOKUP)).toBe(false)
   })
 
+  it("adds a server that exposes every tool except the ones picked", async () => {
+    mockCopies([])
+    const user = userEvent.setup()
+    const onSubmit = renderDialog({ canAddForOrganization: false })
+
+    await user.click(
+      screen.getByRole("radio", { name: /^Only the tools I pick/ }),
+    )
+    await user.type(screen.getByLabelText("Allowed tools"), "get_issue")
+    await user.click(screen.getByRole("radio", { name: /^Every tool except/ }))
+    // The two lists mean opposite things, so one never seeds the other.
+    expect(screen.getByLabelText("Blocked tools")).toHaveValue("")
+    await user.type(screen.getByLabelText("Name"), "github")
+    await user.type(screen.getByLabelText("URL"), "https://mcp.example.com/gh")
+    const add = within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Add MCP server",
+    })
+    expect(add).toBeDisabled()
+    await user.type(screen.getByLabelText("Blocked tools"), "delete_repo")
+    await user.click(add)
+
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      allowed_tools: null,
+      blocked_tools: ["delete_repo"],
+    })
+  })
+
   it("stops showing a test's answer once the destination changes", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
       String(input).endsWith("/check")

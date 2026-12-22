@@ -434,6 +434,9 @@ describe("WorkspaceMcpServersCard", () => {
       screen.getByLabelText("URL"),
       "https://mcp.example.com/github",
     )
+    await user.click(
+      screen.getByRole("radio", { name: /^Only the tools I pick/ }),
+    )
     await user.type(
       screen.getByLabelText("Allowed tools"),
       "list_issues, get_issue",
@@ -889,7 +892,11 @@ describe("WorkspaceMcpServersCard", () => {
     )
     await user.click(screen.getByRole("button", { name: "Test connection" }))
 
-    const list = await screen.findByRole("list", { name: "Allowed tools" })
+    expect(await screen.findByText(/The server offers 3 tools/)).toBeVisible()
+    await user.click(
+      screen.getByRole("radio", { name: /^Only the tools I pick/ }),
+    )
+    const list = screen.getByRole("list", { name: "Allowed tools" })
     expect(within(list).getByText("Read one issue.")).toBeVisible()
     const post = writes(calls).find((call) => call.url.endsWith("/check"))
     expect(post?.body).toEqual({

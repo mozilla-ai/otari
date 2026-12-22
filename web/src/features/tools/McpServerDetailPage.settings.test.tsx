@@ -282,7 +282,42 @@ describe("McpServerDetailPage, exposed tools and settings", () => {
     await user.click(screen.getByRole("checkbox", { name: "get_issue" }))
     await user.click(screen.getByRole("button", { name: "Save exposed tools" }))
 
-    expect(await patchBody(calls)).toEqual({ allowed_tools: ["get_issue"] })
+    expect(await patchBody(calls)).toEqual({
+      allowed_tools: ["get_issue"],
+      blocked_tools: null,
+    })
+  })
+
+  it("switches from an allow-list to blocking tools, and resets on cancel", async () => {
+    const calls = mockMcpServerApi({
+      server: workspaceMcpServer({
+        ...SERVER,
+        allowed_tools: ["get_issue"],
+        health: health({ tools: ["get_issue", "delete_repo"], tool_count: 1 }),
+      }),
+    })
+    const user = userEvent.setup()
+    await openPage()
+    const edit = () =>
+      user.click(screen.getByRole("button", { name: "Edit exposed tools" }))
+    const except = () =>
+      screen.getByRole("radio", { name: /^Every tool except/ })
+    await edit()
+    await user.click(except())
+    expect(
+      screen.getByRole("checkbox", { name: "get_issue" }),
+    ).not.toBeChecked()
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await edit()
+    expect(except()).not.toBeChecked()
+
+    await user.click(except())
+    await user.click(screen.getByRole("checkbox", { name: "delete_repo" }))
+    await user.click(screen.getByRole("button", { name: "Save exposed tools" }))
+    expect(await patchBody(calls)).toEqual({
+      allowed_tools: null,
+      blocked_tools: ["delete_repo"],
+    })
   })
 
   it("starts read tools from the ones the server marks read-only, until a manager edits them", async () => {
