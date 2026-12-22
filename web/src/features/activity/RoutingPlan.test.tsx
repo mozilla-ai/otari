@@ -148,6 +148,8 @@ describe("RoutingPlan", () => {
         entry={entry({
           ...failed,
           routing_plan: {
+            same_model: false,
+            pinned: false,
             dropped: [
               {
                 selector: "openai:gpt-5",
@@ -174,7 +176,11 @@ describe("RoutingPlan", () => {
       <RoutingPlan
         entry={entry({
           ...failed,
-          routing_plan: { declined: "caller sent Otari-Router: off" },
+          routing_plan: {
+            same_model: false,
+            pinned: false,
+            declined: "caller sent Otari-Router: off",
+          },
         })}
       />,
     )
@@ -183,5 +189,237 @@ describe("RoutingPlan", () => {
     expect(screen.getByText(/The router did not choose/)).toHaveTextContent(
       "caller sent Otari-Router: off",
     )
+  })
+
+  describe("on a ranked plan", () => {
+    const rates = {
+      deepseek: { input_per_million: 0.28, output_per_million: 0.42 },
+      fireworks: { input_per_million: 0.56, output_per_million: 1.68 },
+      deepinfra: { input_per_million: 0.6, output_per_million: 1.8 },
+    }
+    const ranked = entry({
+      id: "f-2",
+      request_group_id: "grp-r",
+      policy_name: "deepseek/deepseek-v3.2",
+      provider: "fireworks",
+      model: "deepseek-v3.2",
+      status: "success",
+      attempt_position: 2,
+      attempt_count: 3,
+      cost: 0.0167,
+      first_choice_cost: 0.0076,
+      routing_move: "fallback",
+      routing_plan: {
+        first_choice: "deepseek:deepseek-v3.2",
+        first_choice_rates: rates.deepseek,
+        same_model: true,
+        pinned: false,
+        attempts: [
+          {
+            selector: "deepseek:deepseek-v3.2",
+            reason: "first_choice",
+            rates: rates.deepseek,
+          },
+          {
+            selector: "fireworks:deepseek-v3.2",
+            reason: "ranked",
+            rates: rates.fireworks,
+          },
+          {
+            selector: "deepinfra:deepseek-v3.2",
+            reason: "ranked",
+            rates: null,
+          },
+        ],
+      },
+    })
+    const firstChoice = entry({
+      id: "f-1",
+      request_group_id: "grp-r",
+      policy_name: "deepseek/deepseek-v3.2",
+      provider: "deepseek",
+      model: "deepseek-v3.2",
+      status: "absorbed",
+      status_code: 503,
+      attempt_position: 1,
+      attempt_count: 3,
+      cost: null,
+    })
+    const rankedTable = () =>
+      screen.getByRole("table", {
+        name: "Routing plan for deepseek/deepseek-v3.2",
+      })
+    const cells = (row: HTMLElement) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+
+    it("lists every ranked offering with its outcome, rates and cost", async () => {
+      mockApi({ groupRows: [firstChoice, ranked] })
+      renderPage(<RoutingPlan entry={ranked} />)
+      await flushRouter()
+
+      await screen.findByText("failed, HTTP 503")
+      const [head, ...rows] = within(rankedTable()).getAllByRole("row")
+      expect(
+        within(head)
+          .getAllByRole("columnheader")
+          .map((cell) => cell.textContent),
+      ).toEqual(["#", "Provider", "Outcome", "Per 1M", "Cost"])
+      expect(rows.map(cells)).toEqual([
+        ["1", "DeepSeek", "failed, HTTP 503", "$0.28$0.42", "not recorded"],
+        ["2", "Fireworks AI", "served", "$0.56$1.68", "$0.017"],
+        ["3", "DeepInfra", "not needed", "no price", ""],
+      ])
+      expect(rows[1]).toHaveClass("bg-primary-subtle")
+      expect(screen.queryByText(/^Served by attempt/)).not.toBeInTheDocument()
+    })
+
+    it("says why each offering sits where it does when nothing failed", async () => {
+      const pinned = entry({
+        ...ranked,
+        attempt_position: 1,
+        routing_move: "pinned",
+        cost: 0.0116,
+        routing_plan: {
+          ...ranked.routing_plan,
+          same_model: true,
+          pinned: true,
+          attempts: [
+            {
+              selector: "fireworks:deepseek-v3.2",
+              reason: "pinned",
+              rates: rates.fireworks,
+            },
+            {
+              selector: "deepseek:deepseek-v3.2",
+              reason: "behind_pin",
+              rates: rates.deepseek,
+            },
+          ],
+        },
+      })
+      mockApi({ groupRows: [pinned] })
+      renderPage(<RoutingPlan entry={pinned} />)
+      await flushRouter()
+
+      await screen.findByText("not tried")
+      const [head, ...rows] = within(rankedTable()).getAllByRole("row")
+      expect(within(head).getByText("Why here")).toBeInTheDocument()
+      expect(rows.map(cells)).toEqual([
+        [
+          "1",
+          "Fireworks AI",
+          "answered last, kept for its cache",
+          "$0.56$1.68",
+          "$0.012",
+        ],
+        [
+          "2",
+          "DeepSeek",
+          "skipped to keep the cache",
+          "$0.28$0.42",
+          "not tried",
+        ],
+      ])
+    })
+
+    it("names models, and says no price for an unpriced served row, across models", async () => {
+      const cross = entry({
+        ...ranked,
+        provider: "openai",
+        model: "gpt-5.1",
+        cost: null,
+        first_choice_cost: null,
+        routing_plan: {
+          first_choice: "anthropic:claude-sonnet-4-5",
+          same_model: false,
+          pinned: false,
+          attempts: [
+            { selector: "anthropic:claude-sonnet-4-5", reason: null },
+            { selector: "openai:gpt-5.1", reason: null },
+          ],
+        },
+      })
+      const sonnet = entry({
+        ...firstChoice,
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        status_code: 529,
+      })
+      mockApi({ groupRows: [sonnet, cross] })
+      renderPage(<RoutingPlan entry={cross} />)
+      await flushRouter()
+
+      await screen.findByText("failed, HTTP 529")
+      const [head, ...rows] = within(rankedTable()).getAllByRole("row")
+      expect(within(head).getByText("Model")).toBeInTheDocument()
+      expect(cells(rows[1])).toEqual([
+        "2",
+        "gpt-5.1",
+        "served",
+        "no price",
+        "no price",
+      ])
+    })
+
+    it("keeps the Outcome lane on a fallback whose group lookup fails", async () => {
+      const { mock } = mockApi({ groupRows: [] })
+      mock.mockImplementation(async () => new Response("boom", { status: 500 }))
+      renderPage(<RoutingPlan entry={ranked} />)
+      await flushRouter()
+
+      expect(
+        await screen.findByText(
+          "Could not load this request's other attempts.",
+        ),
+      ).toBeInTheDocument()
+      expect(
+        within(rankedTable()).getByRole("columnheader", { name: "Outcome" }),
+      ).toBeInTheDocument()
+    })
+
+    it("shows a charge retained on an interrupted attempt", async () => {
+      const partial = entry({ ...ranked, status: "incomplete", cost: 0.02 })
+      mockApi({ groupRows: [firstChoice, partial] })
+      renderPage(<RoutingPlan entry={partial} />)
+      await flushRouter()
+      expect(await screen.findByText("interrupted")).toBeInTheDocument()
+      expect(within(rankedTable()).getByText("$0.020")).toBeInTheDocument()
+    })
+
+    it("reads the plan off the served row when the first choice's row is open", async () => {
+      mockApi({ groupRows: [firstChoice, ranked] })
+      renderPage(<RoutingPlan entry={firstChoice} />)
+      await flushRouter()
+
+      await screen.findByText("served")
+      const rows = within(rankedTable()).getAllByRole("row").slice(1)
+      expect(cells(rows[0])).toEqual([
+        "1",
+        "DeepSeekthis row",
+        "failed, HTTP 503",
+        "$0.28$0.42",
+        "not recorded",
+      ])
+    })
+
+    it("keeps the attempt table when a row is missing from the ranked plan", async () => {
+      const stray = entry({
+        ...firstChoice,
+        id: "f-0",
+        provider: "novita",
+      })
+      mockApi({ groupRows: [stray, ranked] })
+      renderPage(<RoutingPlan entry={ranked} />)
+      await flushRouter()
+
+      expect(
+        await screen.findByText(
+          "Served by attempt 2 of 3: fireworks:deepseek-v3.2",
+        ),
+      ).toBeInTheDocument()
+      expect(screen.getByText("Selected as")).toBeInTheDocument()
+    })
   })
 })

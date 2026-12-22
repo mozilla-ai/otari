@@ -9,15 +9,25 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.sql import UsageScope
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.models.tenancy import MANAGEMENT_ROLES, Organization, User, Workspace
 from gateway.repositories.tenancy import (
+    OrganizationRepository,
     UserRepository,
     WorkspaceMemberRepository,
     WorkspaceRepository,
     ids_in_organization,
 )
 from gateway.services.tenancy.organization_service import OrganizationService
+
+
+async def workspace_organizations(db: AsyncSession | UnitOfWork) -> dict[uuid.UUID, uuid.UUID]:
+    return await WorkspaceRepository(db).list_workspace_organizations()
+
+
+async def lock_organization_settings(uow: UnitOfWork, organization_id: uuid.UUID) -> None:
+    await OrganizationRepository(uow).lock_settings(organization_id)
 
 
 async def resolve_visible_workspace(
@@ -123,6 +133,11 @@ class WorkspaceAccess:
         return await resolve_visible_workspace(
             self._db, user=user, workspace_id=workspace_id, organizations=self._organizations
         )
+
+    async def require_organization_management_access(self, *, user: User) -> Organization:
+        organization = await self._organizations.get_active_organization_for_user(user)
+        await self._organizations.require_active_organization_management_access(user=user, organization=organization)
+        return organization
 
     async def readable_usage(self, *, user: User, workspace_id: uuid.UUID | None) -> UsageScope:
         visible = await resolve_visible_workspace_scope(self._db, user=user, organizations=self._organizations)
@@ -262,6 +277,8 @@ async def resolve_visible_workspace_scope(
 
 
 __all__ = [
+    "workspace_organizations",
+    "lock_organization_settings",
     "VisibleWorkspaceScope",
     "WorkspaceAccess",
     "has_workspace_management_access",

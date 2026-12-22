@@ -27,6 +27,7 @@ from gateway.services.tenancy.authorization import (
     VisibleWorkspaceScope,
     resolve_visible_workspace,
     resolve_visible_workspace_scope,
+    workspace_organizations,
 )
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService, has_credential, key_is_usable
 from gateway.services.tenancy.organization_service import OrganizationService
@@ -214,11 +215,6 @@ async def resolve_all_organizations_slug_providers(db: AsyncSession) -> dict[uui
         if key.slug is not None:
             by_organization.setdefault(key.organization_id, {})[key.slug] = key.provider
     return by_organization
-
-
-async def workspace_organizations(db: AsyncSession) -> dict[uuid.UUID, uuid.UUID]:
-    rows = await db.execute(select(col(Workspace.id), col(Workspace.organization_id)))
-    return {workspace_id: organization_id for workspace_id, organization_id in rows.all()}
 
 
 async def resolve_default_workspace_offered_keys(db: AsyncSession) -> frozenset[str]:

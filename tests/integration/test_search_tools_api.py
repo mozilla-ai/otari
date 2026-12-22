@@ -8,6 +8,7 @@ read-only, and a tool added at runtime is immediately dispatchable.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ import any_search
 from gateway.api.deps import build_search_tool_service, get_web_provider_client
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.settings.tools import (
+    MAX_LIST_SEARCH_TOOLS,
     ToolInstance,
     effective_fetch_instances,
     effective_search_instances,
@@ -293,6 +295,100 @@ def test_list_reports_config_tools_and_shadowing(client: TestClient, master_key_
     after = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
     assert after["config"][0]["shadowed"] is True
     assert after["stored"][0]["shadows_config"] is True
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_list_keeps_config_shadowed_if_a_returned_tool_is_deleted_between_reads(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
+) -> None:
+    assert _create(client, master_key_header, name="from-file").status_code == 201
+    row = db_session.get(SearchToolCredential, "from-file")
+    assert row is not None
+    monkeypatch.setattr(SearchToolRepository, "list_by_kind", AsyncMock(return_value=([row], truncated)))
+    name_lookup = AsyncMock(return_value=set())
+    monkeypatch.setattr(SearchToolRepository, "stored_names_among", name_lookup)
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert listed["stored"][0]["shadows_config"] is True
+    assert listed["config"][0]["shadowed"] is True
+    if not truncated:
+        name_lookup.assert_not_awaited()
+
+
+def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_config(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(logging.getLogger("gateway"), "propagate", True)
+    warning = f"Listing the first {MAX_LIST_SEARCH_TOOLS} stored search tools by name; additional tools were omitted"
+    names = [f"entry-{index:04d}" for index in range(MAX_LIST_SEARCH_TOOLS)]
+    db_session.add_all(
+        SearchToolCredential(name=name, kind="search", provider="searxng", api_base="http://searxng:8080")
+        for name in names
+    )
+    db_session.commit()
+
+    at_cap = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+    assert [tool["name"] for tool in at_cap["stored"]] == names
+    assert at_cap["stored_total"] == len(names)
+    assert at_cap["has_more"] is False
+    assert warning not in caplog.messages
+
+    assert _create(client, master_key_header, name="from-file", provider="exa", api_base=None, api_key="k").json()[
+        "shadows_config"
+    ]
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert [tool["name"] for tool in listed["stored"]] == names
+    assert listed["stored_total"] == len(names) + 1
+    assert listed["has_more"] is True
+    assert warning in caplog.messages
+    assert listed["config"][0]["name"] == "from-file"
+    assert listed["config"][0]["shadowed"] is True
+
+    second = client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params={"skip": 1, "limit": 1}).json()
+    assert [tool["name"] for tool in second["stored"]] == names[1:2]
+    assert second["stored_total"] == len(names) + 1
+    assert second["has_more"] is True
+    assert second["config"] == listed["config"]
+
+    tail = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names), "limit": 1},
+    ).json()
+    assert [tool["name"] for tool in tail["stored"]] == ["from-file"]
+    assert tail["stored_total"] == len(names) + 1
+    assert tail["has_more"] is False
+    assert tail["config"] == listed["config"]
+
+    empty = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names) + 1, "limit": 1},
+    ).json()
+    assert empty == {
+        "stored": [],
+        "config": listed["config"],
+        "stored_total": len(names) + 1,
+        "has_more": False,
+    }
+
+
+@pytest.mark.parametrize("params", [{"skip": -1}, {"limit": 0}, {"limit": MAX_LIST_SEARCH_TOOLS + 1}])
+def test_list_rejects_invalid_paging(
+    client: TestClient, master_key_header: dict[str, str], params: dict[str, int]
+) -> None:
+    assert client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params=params).status_code == 422
 
 
 def test_provider_catalog_reports_what_each_provider_needs(

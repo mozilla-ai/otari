@@ -31,8 +31,11 @@ async function cleanUp(page: Page): Promise<void> {
 
 async function openProviders(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("button", { name: "Providers" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("button", { name: "Providers" })
+    .click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
 }
 
@@ -77,17 +80,22 @@ test("add, choose and rotate provider keys", async ({ page }) => {
     await expect(production).toContainText("DEFAULT")
     await docScreenshot(page, "manage-provider-keys-list")
 
-    await nav(page).getByRole("link", { name: "Workspaces" }).click()
-    await page
-      .getByRole("main")
-      .getByRole("link", { name: "Default workspace", exact: true })
+    // The steps send another workspace's pages through this list.
+    await nav(page)
+      .getByRole("region", { name: "Organization" })
+      .getByRole("link", { name: "Workspaces" })
       .click()
-    await page
-      .getByRole("main")
-      .getByRole("button", { name: "Providers" })
+    await expect(
+      page
+        .getByRole("main")
+        .getByRole("link", { name: "Default workspace", exact: true }),
+    ).toBeVisible()
+    await nav(page)
+      .getByRole("region", { name: "Workspace" })
+      .getByRole("link", { name: "Model & provider access" })
       .click()
     // A provider's keys fold under one row until it is opened.
-    await page.getByRole("button", { name: /^openai 2 keys/ }).click()
+    await page.getByRole("button", { name: /^OpenAI 2 keys/ }).click()
     await expect(page.getByText("backup").first()).toBeVisible()
     await docScreenshot(page, "manage-provider-keys-workspace")
 

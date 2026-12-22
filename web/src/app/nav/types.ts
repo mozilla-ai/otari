@@ -29,7 +29,7 @@ interface NavItemBase {
   /**
    * A decorative glyph: a `react-icons` component, the same Feather set and the
    * same `IconType` reference `otari-ai/frontend/src/app/nav/registry.ts`
-   * declares, so a destination that exists in both rails wears the same mark.
+   * declares, so a destination that exists in two contexts wears the same mark.
    * The shell renders it; the registry only names it.
    */
   icon: IconType
@@ -67,7 +67,7 @@ interface NavItemBase {
    * `"contributor"` for someone who may run things in the selected
    * workspace, which a viewer may not.
    *
-   * A destination on the organization rail declares nothing unless it asks
+   * A destination in the organization group declares nothing unless it asks
    * something else: that whole rail is a manager's. A page someone may not
    * open is in none of their navigation, and typing its address goes Home
    * (`useRouteAccess`).

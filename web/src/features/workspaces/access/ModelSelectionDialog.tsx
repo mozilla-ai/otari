@@ -39,6 +39,7 @@ export function ModelSelectionDialog({
   vendors,
   initial,
   onSave,
+  isPolicyBlocked,
   isPending,
   error,
   validateEntry = () => undefined,
@@ -50,6 +51,7 @@ export function ModelSelectionDialog({
   vendors: ReadonlyMap<string, string>
   initial: readonly string[] | null
   onSave: (next: string[] | null) => void
+  isPolicyBlocked?: boolean
   isPending: boolean
   error: unknown
   /** Why a typed name cannot be added, or undefined when it can. */
@@ -118,11 +120,13 @@ export function ModelSelectionDialog({
       description="Which of this provider's models requests billed to this workspace may call."
       size="lg"
       submitLabel="Save"
-      onSubmit={() => onSave(mode === "all" ? null : [...picked].sort())}
+      onSubmit={() =>
+        !isPolicyBlocked && onSave(mode === "all" ? null : [...picked].sort())
+      }
       isPending={isPending}
       error={error}
       isDirty={isDirty}
-      isSubmitDisabled={isIncomplete}
+      isSubmitDisabled={isIncomplete || isPolicyBlocked}
       footerStart={
         mode === "only" ? (
           <span className="text-caption">
@@ -131,6 +135,12 @@ export function ModelSelectionDialog({
         ) : null
       }
     >
+      {isPolicyBlocked ? (
+        <p role="alert">
+          Access changed. You can keep your selections open, but cannot save
+          while this source is blocked.
+        </p>
+      ) : null}
       <RadioGroup
         label="Models"
         hideLabel

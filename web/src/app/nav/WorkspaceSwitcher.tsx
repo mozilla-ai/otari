@@ -213,7 +213,10 @@ export function WorkspaceSwitcher({
           {isCollapsed ? null : (
             <>
               <span className="flex min-w-0 flex-1 flex-col gap-px">
-                <span className="truncate text-sm leading-[1.125rem] font-semibold tracking-[-0.01em] text-foreground">
+                <span
+                  title={workspaceName}
+                  className="truncate text-sm leading-[1.125rem] font-semibold tracking-[-0.01em] text-foreground"
+                >
                   {workspaceName}
                 </span>
                 <span className="truncate text-shell-secondary font-medium text-muted">

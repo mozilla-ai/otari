@@ -2,7 +2,7 @@
 
 A self-hosted gateway serves its dashboard at the gateway root. This page covers
 what the operator sets up there: the sign-in and encryption keys, the first run,
-the deployment view, and deployment-wide settings.
+the Deployment pages, and deployment-wide settings.
 
 Each dashboard page has its own path, such as
 `http://localhost:8000/organization/provider-keys`, so a page can be reloaded,
@@ -159,20 +159,20 @@ someone else:
    The command asks before it acts, and `--yes` skips the question. It refuses
    to send the master key over plain HTTP to any host but this machine.
 4. If someone who should no longer reset the new bootstrap operator's password
-   holds the master key, rotate it: from **Settings** for a key Otari generated,
+   holds the master key, rotate it: from the **Gateway** page for a key Otari generated,
    or by changing `OTARI_MASTER_KEY` where you set it.
 
 You stay an operator. The new bootstrap operator can remove that from
 **Accounts**.
 
-## The deployment view
+## The Deployment pages
 
-The deployment view, opened from the account menu, holds what belongs to the
-gateway process rather than to an organization:
+Open the account menu, choose **Settings**, then expand **Deployment**. Its
+pages hold what belongs to the gateway process rather than to an organization:
 
 | Page | What it is | Details |
 | --- | --- | --- |
-| Settings | The running configuration, and the Rate limit rules card | [Settings](#settings) |
+| Gateway | The running configuration, and the Rate limit rules card | [Gateway](#gateway) |
 | Accounts | Every account on the deployment | [Deployment-wide account administration](sign-in.md#deployment-wide-account-administration) |
 | Hosted providers | The provider keys the deployment serves inference on | [The Hosted providers page](hosted-providers.md#the-hosted-providers-page) |
 | Subagent router | The decision models that pick the model a coding agent's subagent runs on | [Subagent router](#subagent-router), [Subagent routers](routing.md#subagent-routers) |
@@ -185,9 +185,9 @@ Web search and Code execution pricing; anyone else who opens them is told they
 are not available.
 **Tools > Web search** links an operator to the Web search page.
 
-### Settings
+### Gateway
 
-Settings shows the effective non-secret configuration and marks which values
+Gateway shows the effective non-secret configuration and marks which values
 change at runtime and which need a restart. The **Rate limit rules** card adds,
 edits and removes limits on requests per minute, tokens per minute and requests
 in flight. Rules from `config.yml` are listed read-only (see

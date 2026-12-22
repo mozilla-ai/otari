@@ -4347,6 +4347,12 @@
             ],
             "title": "Family"
           },
+          "hidden_by_provider_filters": {
+            "default": false,
+            "description": "Whether the organization's or workspace's filters exclude every offering, so the model cannot be called. The prices are then every offering's.",
+            "title": "Hidden By Provider Filters",
+            "type": "boolean"
+          },
           "id": {
             "description": "The catalog id, vendor-qualified where the vendor is known: `z-ai/glm-5.3`, else the bare slug.",
             "title": "Id",
@@ -4943,6 +4949,22 @@
             "title": "Endpoints",
             "type": "array"
           },
+          "filtered_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "organization",
+                  "workspace"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose filters exclude a `provider_filtered` offering: the organization's wherever both do.",
+            "title": "Filtered By"
+          },
           "max_output_tokens": {
             "anyOf": [
               {
@@ -5042,6 +5064,12 @@
             "description": "The provider instance the selector names.",
             "title": "Provider",
             "type": "string"
+          },
+          "provider_filtered": {
+            "default": false,
+            "description": "Whether the organization's or the workspace's provider or model maker filters exclude this offering. A filtered offering is listed so the page can say why it is not used, and never serves.",
+            "title": "Provider Filtered",
+            "type": "boolean"
           },
           "provider_type": {
             "description": "The any-llm implementation behind the instance.",
@@ -5376,6 +5404,12 @@
               }
             ],
             "description": "Present when include_facets is requested."
+          },
+          "hidden_by_provider_filters": {
+            "default": 0,
+            "description": "How many models the organization's and workspace's provider and model maker filters hide, before the request's own filters. Zero where neither sets any.",
+            "title": "Hidden By Provider Filters",
+            "type": "integer"
           },
           "metadata_available": {
             "description": "False when models.dev could not be read; descriptions are then absent.",
@@ -19276,6 +19310,47 @@
         "title": "OIDCConnectionRequest",
         "type": "object"
       },
+      "OfferingRatesRecord": {
+        "description": "An offering's list rates in USD per million tokens when the request was routed.",
+        "properties": {
+          "cache_read_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Per Million"
+          },
+          "cache_write_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Per Million"
+          },
+          "input_per_million": {
+            "title": "Input Per Million",
+            "type": "number"
+          },
+          "output_per_million": {
+            "title": "Output Per Million",
+            "type": "number"
+          }
+        },
+        "required": [
+          "input_per_million",
+          "output_per_million"
+        ],
+        "title": "OfferingRatesRecord",
+        "type": "object"
+      },
       "OfferingSpeedInfo": {
         "description": "How fast one offering answered the viewer's organization over the last 7 days.\n\nRead from the organization's own requests, so it describes that traffic rather\nthan the provider in general: an offering that served the long prompts looks\nslower. Only a request a routing plan's first candidate served counts, and\nonly one that ran no gateway tool.",
         "properties": {
@@ -22348,6 +22423,151 @@
         "title": "OrganizationModelPricingsPublic",
         "type": "object"
       },
+      "OrganizationProviderFiltersPublic": {
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every provider.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every model maker.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Providers",
+            "type": "array"
+          },
+          "blocked_vendors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Vendors",
+            "type": "array"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Identifies the organization and the saved list values.",
+            "title": "Version"
+          }
+        },
+        "title": "OrganizationProviderFiltersPublic",
+        "type": "object"
+      },
+      "OrganizationProviderFiltersRequest": {
+        "description": "What one organization allows and blocks for every workspace in it.",
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.",
+            "title": "Blocked Providers"
+          },
+          "blocked_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
+            "title": "Blocked Vendors"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version of the owner and lists being edited. A stale version returns 409.",
+            "title": "Expected Version"
+          }
+        },
+        "title": "OrganizationProviderFiltersRequest",
+        "type": "object"
+      },
       "OrganizationPublic": {
         "properties": {
           "created_at": {
@@ -23292,6 +23512,44 @@
           "requests"
         ],
         "title": "PinnedTrafficPublic",
+        "type": "object"
+      },
+      "PlanAttemptRecord": {
+        "description": "One attempt of the plan, in the order the plan walked them.",
+        "properties": {
+          "rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfferingRatesRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null where no price is on file."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `behind_own_key`, `cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
+            "title": "Reason"
+          },
+          "selector": {
+            "description": "The offering, as `instance:model`.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "title": "PlanAttemptRecord",
         "type": "object"
       },
       "PlatformBreakGlassCreate": {
@@ -25021,6 +25279,228 @@
         ],
         "title": "ProviderEndpointsPublic",
         "type": "object"
+      },
+      "ProviderFilterLists": {
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every provider.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every model maker.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Providers",
+            "type": "array"
+          },
+          "blocked_vendors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Vendors",
+            "type": "array"
+          }
+        },
+        "title": "ProviderFilterLists",
+        "type": "object"
+      },
+      "ProviderFilterOption": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "model_count": {
+            "description": "Catalog models it offers this organization, before any filter.",
+            "title": "Model Count",
+            "type": "integer"
+          },
+          "name": {
+            "description": "What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type also matches it, so a list may hold one key or every key of a type.",
+            "title": "Name",
+            "type": "string"
+          },
+          "provider_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider type that also matches an organization key by slug.",
+            "title": "Provider Type"
+          },
+          "sources": {
+            "description": "Who pays for it here, sorted.",
+            "items": {
+              "$ref": "#/components/schemas/ProviderFilterSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "display_name",
+          "sources",
+          "model_count"
+        ],
+        "title": "ProviderFilterOption",
+        "type": "object"
+      },
+      "ProviderFilterPreview": {
+        "description": "What the organization could call with the filters sent, and every provider and maker they can name.",
+        "properties": {
+          "kept_models": {
+            "description": "Of those, the ones at least one offering the filters admit serves.",
+            "title": "Kept Models",
+            "type": "integer"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderFilterOption"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "total_models": {
+            "description": "Catalog models the organization reaches before any provider filter.",
+            "title": "Total Models",
+            "type": "integer"
+          },
+          "vendors": {
+            "items": {
+              "$ref": "#/components/schemas/VendorFilterOption"
+            },
+            "title": "Vendors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total_models",
+          "kept_models",
+          "providers",
+          "vendors"
+        ],
+        "title": "ProviderFilterPreview",
+        "type": "object"
+      },
+      "ProviderFilterPreviewRequest": {
+        "description": "Filters to try on an organization's catalog without saving them.",
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Providers"
+          },
+          "blocked_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Vendors"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Try the lists on this workspace, counting from what the organization's saved filters leave it. Omitted, they are tried on the organization.",
+            "title": "Workspace Id"
+          }
+        },
+        "title": "ProviderFilterPreviewRequest",
+        "type": "object"
+      },
+      "ProviderFilterSource": {
+        "enum": [
+          "hosted",
+          "own_key",
+          "configured"
+        ],
+        "title": "ProviderFilterSource",
+        "type": "string"
       },
       "ProviderHealthResponse": {
         "description": "Provider connectivity across the whole gateway, for the health monitor.\n\nCarries per-provider results plus the ``healthy`` / ``total`` counts and the\nmost recent ``checked_at`` so the overview page can render a summary tile\nwithout re-deriving them.",
@@ -27307,8 +27787,15 @@
         "type": "object"
       },
       "RoutingPlanRecord": {
-        "description": "Why a request's plan looked the way it did, as its row recorded it.\n\nWritten only when there is something to say, so a routed request whose plan\ndropped nothing and whose router did not decline carries null instead.",
+        "description": "Why a request's plan looked the way it did, as its row recorded it.\n\nWritten only when there is something to say: candidates dropped, a router's decline, or a ranked\nplan's first choice. A plain policy plan that dropped nothing carries null instead.",
         "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAttemptRecord"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
           "declined": {
             "anyOf": [
               {
@@ -27328,6 +27815,40 @@
             },
             "title": "Dropped",
             "type": "array"
+          },
+          "first_choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The offering the request would have gone to before health or a session pin reordered the plan, as `instance:model`: the catalog's own first offering, or a policy's first target.",
+            "title": "First Choice"
+          },
+          "first_choice_rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfferingRatesRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pinned": {
+            "default": false,
+            "description": "The session's pin put the head ahead of the first choice.",
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "same_model": {
+            "default": false,
+            "description": "Every offering serves the same model, so served tokens can be priced at the first choice's rates.",
+            "title": "Same Model",
+            "type": "boolean"
           }
         },
         "title": "RoutingPlanRecord",
@@ -28644,7 +29165,7 @@
         "type": "object"
       },
       "SearchToolsResponse": {
-        "description": "Every search instance ``POST /api/v1/search`` can name, or every fetch instance, by where it came from.",
+        "description": "A page of stored instances and all config instances for the requested kind.",
         "properties": {
           "config": {
             "items": {
@@ -28653,17 +29174,29 @@
             "title": "Config",
             "type": "array"
           },
+          "has_more": {
+            "description": "Whether more stored instances follow this page.",
+            "title": "Has More",
+            "type": "boolean"
+          },
           "stored": {
             "items": {
               "$ref": "#/components/schemas/ListedSearchToolSchema"
             },
             "title": "Stored",
             "type": "array"
+          },
+          "stored_total": {
+            "description": "Total number of stored instances of the requested kind.",
+            "title": "Stored Total",
+            "type": "integer"
           }
         },
         "required": [
           "stored",
-          "config"
+          "config",
+          "stored_total",
+          "has_more"
         ],
         "title": "SearchToolsResponse",
         "type": "object"
@@ -28740,6 +29273,71 @@
           "transport"
         ],
         "title": "SendTestMailResponse",
+        "type": "object"
+      },
+      "SessionErrorsPublic": {
+        "description": "The failures of one kind a session holds, those another attempt recovered in groups of their own.",
+        "properties": {
+          "count": {
+            "description": "How many failures of this kind, each request counted once.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `Otari-Error-Code` the failures carried, where recorded.",
+            "title": "Error Code"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `Otari-Error-Reason` narrowing `error_code`, where recorded.",
+            "title": "Error Reason"
+          },
+          "kind": {
+            "description": "The kind of span that failed, such as `llm`, `guardrail` or `tool`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "recovered": {
+            "description": "Whether a fallback answered and the gateway recorded successful request completion.",
+            "title": "Recovered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "error_class",
+          "error_code",
+          "error_reason",
+          "count",
+          "recovered"
+        ],
+        "title": "SessionErrorsPublic",
         "type": "object"
       },
       "SessionModelPublic": {
@@ -29221,6 +29819,30 @@
             ],
             "title": "Error Class"
           },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``Otari-Error-Code`` a gateway LLM call failed with, where one was recorded.",
+            "title": "Error Code"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``Otari-Error-Reason`` that narrows ``error_code``, such as why funds were insufficient.",
+            "title": "Error Reason"
+          },
           "input_tokens": {
             "anyOf": [
               {
@@ -29300,11 +29922,13 @@
             "title": "Otel Trace Id"
           },
           "outcome": {
+            "description": "``cancelled`` is a request the client stopped waiting for; it is not counted as an error.",
             "enum": [
               "ok",
               "error",
               "unknown",
-              "blocked"
+              "blocked",
+              "cancelled"
             ],
             "title": "Outcome",
             "type": "string"
@@ -31146,6 +31770,20 @@
             "title": "Error Count",
             "type": "integer"
           },
+          "errors": {
+            "description": "The session's failures by kind, at most twelve: those that fail the session first, then those another attempt recovered, each the most frequent first. A failed request counts once, by the span inside it that failed.",
+            "items": {
+              "$ref": "#/components/schemas/SessionErrorsPublic"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "fallback_count": {
+            "default": 0,
+            "description": "Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+            "title": "Fallback Count",
+            "type": "integer"
+          },
           "harness": {
             "anyOf": [
               {
@@ -31190,11 +31828,29 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "pinned_count": {
+            "default": 0,
+            "description": "Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.",
+            "title": "Pinned Count",
+            "type": "integer"
+          },
           "private": {
             "default": false,
             "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
             "title": "Private",
             "type": "boolean"
+          },
+          "routed_count": {
+            "default": 0,
+            "description": "Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.",
+            "title": "Routed Count",
+            "type": "integer"
+          },
+          "routing_extra_cost": {
+            "default": 0.0,
+            "description": "USD those requests cost over the first choice's rates for the same model, where both are priced.",
+            "title": "Routing Extra Cost",
+            "type": "number"
           },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
@@ -31224,6 +31880,12 @@
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
+          },
+          "unpriced_count": {
+            "default": 0,
+            "description": "Served gateway model requests omitted from cost for lack of a price.",
+            "title": "Unpriced Count",
+            "type": "integer"
           },
           "user_id": {
             "anyOf": [
@@ -31369,6 +32031,12 @@
             "title": "Error Count",
             "type": "integer"
           },
+          "fallback_count": {
+            "default": 0,
+            "description": "Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+            "title": "Fallback Count",
+            "type": "integer"
+          },
           "harness": {
             "anyOf": [
               {
@@ -31405,11 +32073,29 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "pinned_count": {
+            "default": 0,
+            "description": "Requests the session's earlier provider served instead of the first choice, at a higher or uncomparable price.",
+            "title": "Pinned Count",
+            "type": "integer"
+          },
           "private": {
             "default": false,
             "description": "Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
             "title": "Private",
             "type": "boolean"
+          },
+          "routed_count": {
+            "default": 0,
+            "description": "Requests the ranker sent past the first choice with no failure, at a higher or uncomparable price.",
+            "title": "Routed Count",
+            "type": "integer"
+          },
+          "routing_extra_cost": {
+            "default": 0.0,
+            "description": "USD those requests cost over the first choice's rates for the same model, where both are priced.",
+            "title": "Routing Extra Cost",
+            "type": "number"
           },
           "session_source": {
             "description": "What grouped the session's requests: the client's own id, its agent harness's id, an OTLP conversation id, or nothing (a single request).",
@@ -31439,6 +32125,12 @@
           "trace_id": {
             "title": "Trace Id",
             "type": "string"
+          },
+          "unpriced_count": {
+            "default": 0,
+            "description": "Served gateway model requests omitted from cost for lack of a price.",
+            "title": "Unpriced Count",
+            "type": "integer"
           },
           "user_id": {
             "anyOf": [
@@ -33548,6 +34240,17 @@
             "title": "Endpoint",
             "type": "string"
           },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
           "error_message": {
             "anyOf": [
               {
@@ -33558,6 +34261,28 @@
               }
             ],
             "title": "Error Message"
+          },
+          "error_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Reason"
+          },
+          "first_choice_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Choice Cost"
           },
           "id": {
             "title": "Id",
@@ -33693,6 +34418,22 @@
               }
             ],
             "title": "Requested Model"
+          },
+          "routing_move": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "pinned",
+                  "routed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Move"
           },
           "routing_plan": {
             "anyOf": [
@@ -36119,6 +36860,25 @@
           }
         },
         "title": "VectorStoreUpdateRequest",
+        "type": "object"
+      },
+      "VendorFilterOption": {
+        "properties": {
+          "model_count": {
+            "title": "Model Count",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The maker as the catalog names it, which is what a maker list stores.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "model_count"
+        ],
+        "title": "VendorFilterOption",
         "type": "object"
       },
       "VerifyEmailRequest": {
@@ -38613,6 +39373,178 @@
           "count"
         ],
         "title": "WorkspaceMembersPublic",
+        "type": "object"
+      },
+      "WorkspaceProviderFiltersPublic": {
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every provider.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null allows every model maker.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_hosted_providers": {
+            "additionalProperties": {
+              "enum": [
+                "organization",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "description": "Hosted providers the provider lists keep from the workspace, by name, with the level that does: the organization's wherever both do.",
+            "title": "Blocked Hosted Providers",
+            "type": "object"
+          },
+          "blocked_keys": {
+            "additionalProperties": {
+              "enum": [
+                "organization",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "description": "Organization provider keys the provider lists keep from the workspace, by key id, as above.",
+            "title": "Blocked Keys",
+            "type": "object"
+          },
+          "blocked_providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Providers",
+            "type": "array"
+          },
+          "blocked_vendors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Vendors",
+            "type": "array"
+          },
+          "organization": {
+            "$ref": "#/components/schemas/ProviderFilterLists",
+            "description": "The organization's lists, which apply to the workspace and cannot be changed here."
+          },
+          "version": {
+            "description": "Identifies the workspace and its saved list values.",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "organization",
+          "blocked_hosted_providers",
+          "blocked_keys"
+        ],
+        "title": "WorkspaceProviderFiltersPublic",
+        "type": "object"
+      },
+      "WorkspaceProviderFiltersRequest": {
+        "description": "What one workspace allows and blocks, inside what its organization allows.",
+        "properties": {
+          "allowed_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only these providers serve requests here, whichever source pays: a hosted provider by its name, with a region folded to its provider, and an organization key by its provider type. A provider added later stays off until it is listed. Null or empty allows every provider; omitting the field keeps the stored list.",
+            "title": "Allowed Providers"
+          },
+          "allowed_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only models these makers built are served here, on any provider: the catalog's `vendor`. Null or empty allows every maker; omitting the field keeps the stored list.",
+            "title": "Allowed Vendors"
+          },
+          "blocked_providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "These providers never serve requests here, including through the organization's own keys. Null or empty blocks none; omitting the field keeps the stored list. A name may not be on both lists.",
+            "title": "Blocked Providers"
+          },
+          "blocked_vendors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Models these makers built are never served here, on any provider. Null or empty blocks none; omitting the field keeps the stored list.",
+            "title": "Blocked Vendors"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version of the owner and lists being edited. A stale version returns 409.",
+            "title": "Expected Version"
+          }
+        },
+        "title": "WorkspaceProviderFiltersRequest",
         "type": "object"
       },
       "WorkspaceProviderKeyOverridePublic": {
@@ -43590,6 +44522,22 @@
             }
           },
           {
+            "description": "With `workspace_id`, `hidden` lists instead only the models the workspace's provider and model maker filters hide: those no provider it allows serves. Their prices are every provider's.",
+            "in": "query",
+            "name": "provider_filters",
+            "required": false,
+            "schema": {
+              "default": "apply",
+              "description": "With `workspace_id`, `hidden` lists instead only the models the workspace's provider and model maker filters hide: those no provider it allows serves. Their prices are every provider's.",
+              "enum": [
+                "apply",
+                "hidden"
+              ],
+              "title": "Provider Filters",
+              "type": "string"
+            }
+          },
+          {
             "description": "Number of matching models to skip.",
             "in": "query",
             "name": "skip",
@@ -43940,6 +44888,18 @@
             }
           },
           {
+            "description": "Include blocked offerings to explain organization policy. They cannot serve requests.",
+            "in": "query",
+            "name": "include_filtered",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Include blocked offerings to explain organization policy. They cannot serve requests.",
+              "title": "Include Filtered",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "Fill each offering's `speed_7d`, for a caller that reads usage.",
             "in": "query",
             "name": "include_speed",
@@ -43983,6 +44943,57 @@
           }
         ],
         "summary": "Get Catalog Model",
+        "tags": [
+          "catalog"
+        ],
+        "x-otari-key-scopes": []
+      }
+    },
+    "/api/v1/catalog/provider-filters/preview": {
+      "post": {
+        "description": "How many models an organization or workspace keeps under filters not saved yet, for the settings dialog.\n\nOnly a signed-in caller who may change those filters may ask: an organization owner or admin, or for a\nworkspace also its owner or admin. The catalog is the caller's active organization's. The organization's\nsaved filters are counted around a workspace's draft and lifted around its own, and a workspace's saved\nfilters are lifted either way.",
+        "operationId": "catalog-preview_provider_filters",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderFilterPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderFilterPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Preview Provider Filters",
         "tags": [
           "catalog"
         ],
@@ -56460,6 +57471,84 @@
         ]
       }
     },
+    "/api/v1/organizations/me/provider-filters": {
+      "get": {
+        "description": "The provider and model maker filters the caller's organization applies to every workspace.\n\nOrganization owners and admins only.",
+        "operationId": "organization-provider-filters-get_organization_provider_filters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Organization Provider Filters",
+        "tags": [
+          "organization-provider-filters"
+        ]
+      },
+      "put": {
+        "description": "Allow or block providers and model makers across every workspace in the caller's organization.\n\nOrganization owners and admins only. Lists are trimmed, lowercased and deduplicated, and a hosted\nregion-pinned name is stored as its provider. Omitted fields keep their stored list; an empty list\nor null clears one. A provider or model maker may not be both allowed and blocked.",
+        "operationId": "organization-provider-filters-set_organization_provider_filters",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationProviderFiltersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Organization Provider Filters",
+        "tags": [
+          "organization-provider-filters"
+        ]
+      }
+    },
     "/api/v1/organizations/me/provider-keys": {
       "get": {
         "description": "List the caller's organization's provider keys. Organization owners and admins only.",
@@ -66106,7 +67195,7 @@
     },
     "/api/v1/search-tools": {
       "get": {
-        "description": "List every search instance ``POST /api/v1/search`` can name, or with ``?kind=fetch`` every fetch instance.\n\n``stored`` are the editable rows written through this API; ``config`` are the\nconfig-file entries, which are still honored and are reported so the operator\ncan see the whole set, ``builtin_fetch`` first among the fetch instances. Keys\nare never returned, only ``last4``.",
+        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains editable rows for the requested kind in ascending name order.\nWhen ``has_more`` is true, add the number of returned stored rows to ``skip`` to\nrequest the next page. ``stored_total`` counts stored rows across all pages.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it is on another page.\nFor API keys, the response exposes only ``last4``.",
         "operationId": "search-tools-list_all_search_tools",
         "parameters": [
           {
@@ -66123,6 +67212,34 @@
               ],
               "title": "Kind",
               "type": "string"
+            }
+          },
+          {
+            "description": "Number of stored tools to skip",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of stored tools to skip",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of stored tools per page",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "description": "Maximum number of stored tools per page",
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
             }
           }
         ],
@@ -76191,6 +77308,118 @@
         "summary": "Add Workspace Member",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/provider-filters": {
+      "get": {
+        "description": "The workspace's provider and model maker filters, with its organization's read-only.\n\nAny member of the workspace may read it.",
+        "operationId": "workspace-hosted-providers-get_workspace_provider_filters",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Workspace Provider Filters",
+        "tags": [
+          "workspace-hosted-providers"
+        ]
+      },
+      "put": {
+        "description": "Allow or block providers and model makers for this workspace.\n\nAn organization owner/admin, or an owner/admin of this workspace, may write it. The lists only\nnarrow what the organization allows: its own filters always apply. Lists are trimmed, lowercased\nand deduplicated, and a hosted region-pinned name is stored as its provider. Omitted fields keep\ntheir stored list; an empty list or null clears one. A provider or model maker may not be both\nallowed and blocked.",
+        "operationId": "workspace-hosted-providers-set_workspace_provider_filters",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceProviderFiltersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProviderFiltersPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Workspace Provider Filters",
+        "tags": [
+          "workspace-hosted-providers"
         ]
       }
     },

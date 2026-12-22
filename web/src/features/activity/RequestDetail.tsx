@@ -5,7 +5,11 @@ import { isTokenChargeLine, isToolChargeLine, isUnitChargeLine } from "@/client"
 import { dataLocationLabel } from "@/features/hostedProviders/dataLocations"
 import { useMemberAttributionLabels } from "@/features/organization/attribution"
 import { userDisplay } from "@/features/users/userDisplay"
-import { formatThroughput, formatUnitRate } from "@/shared/helpers/format"
+import {
+  formatRate,
+  formatThroughput,
+  formatUnitRate,
+} from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import {
   buildTokenComposition,
@@ -24,6 +28,8 @@ import {
 } from "./activityModel"
 import { DetailField } from "./DetailField"
 import { EnclaveAttestation } from "./EnclaveAttestation"
+import { RecoveredNote } from "./RecoveredNote"
+import { RoutingMoveBanner } from "./RoutingMoveBanner"
 import { RoutingPlan } from "./RoutingPlan"
 import { apiKeyLabel } from "./requestColumns"
 
@@ -38,8 +44,11 @@ export function RequestDetail({
   entry,
   onPriceModel,
   isInset = true,
+  isErrorShown = true,
 }: {
   entry: UsageEntry
+  /** Off where a failure block above already says why the request failed. */
+  isErrorShown?: boolean
   /**
    * Whether the detail pads itself to the panel's 16px edge. Off inside a
    * trace's detail column, which already pads its contents by that much.
@@ -56,18 +65,10 @@ export function RequestDetail({
   onPriceModel?: (model: string, endpoint: string) => void
 }) {
   const memberLabels = useMemberAttributionLabels()
-  // A served request with no cost (cost IS NULL, the same test the "Priced?"
-  // filter uses) was metered without a price, and pricing the model is the fix;
-  // the row holds the selector, which a provider without model discovery would
-  // never have put in the catalog. A failed attempt carries no cost because
-  // nothing was billed, whatever the cause (a provider 404 for an unknown model,
-  // a provider 402 for an exhausted balance), so offering a price there points
-  // at the wrong fix; its error, shown above, names the cause, including the
-  // gateway's own refusal of an unpriced model. A $0 cost is a real price, so it
-  // is deliberately not treated as uncosted.
   const isUnpricedServed = entry.status === "success" && entry.cost === null
   const pricingKey = findPricingSelector(entry)
   const isSkipped = isSkippedAttempt(entry)
+  const isRecovered = entry.status === "absorbed"
   const requestId = entry.request_group_id || entry.id
   const user =
     entry.user_id === null
@@ -87,12 +88,20 @@ export function RequestDetail({
             candidate without calling this one.
           </p>
         </div>
-      ) : entry.error_message ? (
+      ) : entry.error_message && isErrorShown ? (
         <div className="flex flex-col gap-1.5">
+          {isRecovered ? <RecoveredNote entry={entry} /> : null}
           <span className="text-overline">
-            Error{entry.status_code !== null ? ` (${entry.status_code})` : ""}
+            {isRecovered ? "Provider message" : "Error"}
+            {entry.status_code !== null ? ` (${entry.status_code})` : ""}
           </span>
-          <pre className="max-h-48 overflow-auto rounded-lg border border-danger bg-danger-subtle p-3 text-xs whitespace-pre-wrap break-all text-danger">
+          <pre
+            className={`max-h-48 overflow-auto rounded-lg border p-3 text-xs whitespace-pre-wrap break-all ${
+              isRecovered
+                ? "border-border bg-surface text-foreground"
+                : "border-danger bg-danger-subtle text-danger"
+            }`}
+          >
             {entry.error_message}
           </pre>
         </div>
@@ -100,6 +109,7 @@ export function RequestDetail({
       {/* Routed requests only. Placed above the metadata grid, and above the
           per-row fields, because on a failed attempt it answers the first question
           the failure raises: what served the request instead. */}
+      {entry.routing_move ? <RoutingMoveBanner entry={entry} /> : null}
       {entry.policy_name !== null && entry.policy_name !== undefined ? (
         <RoutingPlan entry={entry} />
       ) : null}
@@ -235,21 +245,14 @@ export function RequestDetail({
             </Button>
           ) : null}
           <span className="text-caption">
-            {onPriceModel ? (
-              <>
-                This request carries no cost. Set a price for{" "}
-                <code className="break-all">{pricingKey}</code> so later
-                requests are metered and count against budgets. Rows already
-                logged keep the cost they were served with.
-              </>
-            ) : (
-              <>
-                This request carries no cost, because no price is set for{" "}
-                <code className="break-all">{pricingKey}</code>. A deployment
-                operator sets one; rows already logged keep the cost they were
-                served with.
-              </>
-            )}
+            Otari has no price for{" "}
+            <code className="break-all">{pricingKey}</code>.{" "}
+            {entry.deployment_paid === false
+              ? "Check your provider bill for charges. "
+              : null}
+            {onPriceModel
+              ? "Set a price so later requests count against budgets."
+              : "A deployment operator can set a price for future requests."}
           </span>
         </div>
       ) : null}
@@ -279,7 +282,7 @@ export function RequestDetail({
                   {isUnitChargeLine(line)
                     ? `${formatTokenCount(line.units)} at ${formatUnitRate(line.unit_rate)} each, ${formatUSD(line.cost)}`
                     : isTokenChargeLine(line)
-                      ? `${formatTokenCount(line.units)} at ${formatUSD(line.rate_per_million)} / 1M, ${formatUSD(line.cost)}`
+                      ? `${formatTokenCount(line.units)} at ${formatRate(line.rate_per_million)} / 1M, ${formatUSD(line.cost)}`
                       : formatUSD(Number(line.cost ?? 0))}
                 </DetailField>
               )

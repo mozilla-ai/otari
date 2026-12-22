@@ -375,6 +375,7 @@ describe("indexGroupOutcomes", () => {
       servedBy: "openai:gpt-4o-mini",
       servedPosition: 2,
       spilledFrom: [],
+      failures: [{ selector: "openai:gpt-4o", statusCode: null }],
     })
   })
 
@@ -443,6 +444,7 @@ describe("indexGroupOutcomes", () => {
       servedBy: null,
       servedPosition: null,
       spilledFrom: [],
+      failures: [{ selector: "openai:gpt-4o", statusCode: null }],
     })
   })
 
@@ -551,6 +553,8 @@ describe("describeAttempt", () => {
           attempt_position: 1,
           selection_reason: "on_failure",
           routing_plan: {
+            same_model: false,
+            pinned: false,
             dropped: [
               {
                 selector: "openai:gpt-5",
@@ -575,7 +579,7 @@ describe("describeAttempt", () => {
           attempt_count: 1,
           attempt_position: 1,
           selection_reason: "on_failure",
-          routing_plan: { dropped: [] },
+          routing_plan: { same_model: false, pinned: false, dropped: [] },
         }),
         null,
       ),
@@ -690,8 +694,8 @@ describe("the row formatters", () => {
     expect(formatLatencyCell(-5)).toBe("0 ms")
   })
 
-  it("show a sub-cent charge rather than rounding it to free", () => {
-    expect(formatUSD(0.000001)).toBe("$0.000001")
+  it("show a tiny charge as under the floor rather than free", () => {
+    expect(formatUSD(0.000001)).toBe("under $0.0001")
     expect(formatUSD(0.0024)).toBe("$0.0024")
   })
 

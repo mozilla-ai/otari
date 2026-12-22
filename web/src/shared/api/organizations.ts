@@ -31,6 +31,8 @@ import type {
   OrganizationInvitations,
   OrganizationMember,
   OrganizationMembers,
+  OrganizationProviderFiltersPublic,
+  OrganizationProviderFiltersRequest,
   OrganizationSso,
   OrganizationSsoEnforcementRequest,
   OrganizationSsoPreflight,
@@ -58,6 +60,7 @@ import {
   ORGANIZATION_INVITATIONS,
   ORGANIZATION_MEMBERS,
   ORGANIZATION_PROVIDER_AVAILABLE_MODELS,
+  ORGANIZATION_PROVIDER_FILTERS,
   ORGANIZATION_PROVIDER_KEYS,
   ORGANIZATION_PROVIDER_MODELS,
   ORGANIZATION_SSO,
@@ -745,6 +748,7 @@ function invalidateOrgProviderKeys(
       queryKey: [ORGANIZATION_PROVIDER_MODELS],
     })
   }
+  invalidateWorkspaceProviderFilters(queryClient)
   // Every key write, a default included: which key serves decides which
   // offerings a workspace requiring zero data retention may fall back to.
   void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
@@ -781,6 +785,66 @@ export function useOrgProviderKeys(enabled = true) {
       }),
     staleTime: 60_000,
     enabled,
+  })
+}
+
+// A workspace's read carries the organization's lists and which keys they keep out.
+function invalidateWorkspaceProviderFilters(
+  queryClient: ReturnType<typeof useQueryClient>,
+): void {
+  void queryClient.invalidateQueries({
+    queryKey: [WORKSPACES],
+    predicate: ({ queryKey }) => queryKey[2] === "provider-filters",
+  })
+}
+
+// The provider and model maker lists that apply across the organization.
+// Owner/admin-only, so a page a member can reach passes `enabled` false.
+export function useOrganizationProviderFilters(enabled = true) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+    queryFn: () =>
+      apiFetch<OrganizationProviderFiltersPublic>(
+        "/organizations/me/provider-filters",
+      ),
+    staleTime: 60_000,
+    // Another tab can save the lists; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
+    enabled,
+  })
+}
+
+/** Save the organization's provider and model maker lists. */
+export function useSetOrganizationProviderFilters() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: OrganizationProviderFiltersRequest) =>
+      apiFetch<OrganizationProviderFiltersPublic>(
+        "/organizations/me/provider-filters",
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+      })
+    },
+    onSuccess: (filters, body) => {
+      queryClient.setQueryData<OrganizationProviderFiltersPublic>(
+        [ORGANIZATION_PROVIDER_FILTERS],
+        (current) =>
+          body.expected_version && current?.version !== body.expected_version
+            ? current
+            : filters,
+      )
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+      })
+      invalidateWorkspaceProviderFilters(queryClient)
+      void queryClient.invalidateQueries({ queryKey: [MODELS] })
+      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
+    },
   })
 }
 

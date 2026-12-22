@@ -38,8 +38,10 @@ Otari keeps identities for dashboard sign-in and user records for request
 attribution and per-user budgets. Deleting or deactivating a user blocks future
 access but keeps historical usage.
 
-**Account settings** holds the name you are known by in the account menu, the
-organization's member list and the user column of Sessions. Someone invited has
+**Account settings** (account menu, then **Settings**, then **Account** →
+**Account settings**) holds your **Appearance** (light or dark) and the name you
+are known by in the account menu, the organization's member list and the user
+column of Sessions. Someone invited has
 no name until they set one; with no name, you are shown by your sign-in address.
 
 Signing in can also add you to an organization that has proven your email

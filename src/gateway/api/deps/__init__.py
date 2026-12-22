@@ -284,10 +284,12 @@ from gateway.repositories.providers import (
     HostedProviderRegionRepository,
     HostedProviderRepository,
     HostedProviderVendorRepository,
+    OrganizationProviderFilterRepository,
     OrgProviderKeyModelRepository,
     PlatformConnectRepository,
     ProviderEndpointRepository,
     WorkspaceHostedAccessRepository,
+    WorkspaceProviderFilterRepository,
     WorkspaceProviderPolicyRepository,
 )
 from gateway.repositories.rate_limits import RateLimitRuleRepository
@@ -649,9 +651,12 @@ def get_workspace_hosted_access_service(
         uow,
         rules=WorkspaceHostedAccessRepository(uow),
         policies=WorkspaceProviderPolicyRepository(uow),
+        filters=OrganizationProviderFilterRepository(uow),
+        workspace_filters=WorkspaceProviderFilterRepository(uow),
         access=access,
         hosted_models=hosted_models,
         byo_providers=byo_providers,
+        key_names=org_provider_keys.filter_key_names,
         refresh_cache=lambda: refresh_workspace_hosted_access_cache(uow),
     )
 

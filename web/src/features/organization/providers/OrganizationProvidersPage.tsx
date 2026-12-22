@@ -109,7 +109,7 @@ const URL_DEFAULTS = {
 // The organization's own upstream credentials: one BYO key per provider that
 // every workspace under the tenant inherits.
 //
-// Not the deployment rail's Hosted providers, the keys the process serves
+// Not the Deployment group's Hosted providers, the keys the process serves
 // every tenant on. The two pages look alike and are not the same thing.
 //
 // The per-workspace half of the same API (`/workspaces/{id}/provider-keys`:

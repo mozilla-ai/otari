@@ -321,6 +321,24 @@ readinessProbe:
 The image's own health check follows `OTARI_PORT`. It does not see a port set
 with `--port`, so in a container change the port with the variable.
 
+## Rolling back trace diagnostics
+
+After migration `b3e1d9f4a6c2` or `e83ab24cd617`, an older gateway that
+doesn't know the database revision cannot restart with automatic migrations
+enabled. This applies even if no new traces have been written.
+
+To return to the preceding schema, stop all gateway instances and workers
+and back up the database. From the newer release's source directory, verify
+that `OTARI_DATABASE_URL` points to the intended Otari database. Run
+`uv run alembic current` and confirm the revision is one of the two above.
+If the database has advanced further, review the intervening migrations first.
+
+Run `uv run alembic downgrade c3f8a1e6d2b9` only if the previous release
+recognizes that revision. This removes trace error codes, refusal reasons,
+routing attributes and cancellation flags added by these migrations. Usage
+logs keep their existing error codes but lose refusal reasons. Verify the
+revision with `uv run alembic current` before restarting the older release.
+
 ## Upgrading from hosted or hybrid mode
 
 From hosted mode:
@@ -587,7 +605,8 @@ country file, such as GeoLite2 Country or DB-IP Lite Country. Otari ships the
 reader but not the file.
 
 The simplest way to provide it: upload the file in the **Country file** card on
-the dashboard's **Settings** page. Otari stores it in the database, so every
+the dashboard's **Gateway** page (account menu,
+then **Settings**, then **Deployment** → **Gateway**). Otari stores it in the database, so every
 replica reads it. Upload each new release to keep it current (DB-IP Lite
 monthly, GeoLite2 twice a week).
 

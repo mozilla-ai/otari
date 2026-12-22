@@ -44,6 +44,7 @@ from gateway.services.pricing import (
     tool_rate_lookup,
 )
 from gateway.types.models_dev import pricing_document
+from gateway.types.offering_rates import OfferingRates
 from gateway.types.tool_charges import (
     GATEWAY_TOOL_PRICING_PROVIDER as GATEWAY_TOOL_PRICING_PROVIDER,
 )
@@ -779,6 +780,31 @@ class RequestPrices:
             priced = resolved is not None and has_completion_meter(resolved.pricing)
             costs[f"{provider}:{model}"] = estimate(resolved.pricing) if priced and resolved is not None else None
         return costs
+
+    def known_rates(self, candidates: Sequence[tuple[str, str, bool]]) -> dict[str, OfferingRates | None]:
+        """The token rates each candidate is listed at, by ``instance:model``, from what this request already
+        looked up, so it costs no query; ``None`` where none was, or no completion meter is priced.
+        """
+        rates: dict[str, OfferingRates | None] = {}
+        for provider, model, deployment_paid in candidates:
+            resolved = self._resolved.get((provider, model, deployment_paid))
+            pricing = resolved.pricing if resolved is not None else None
+            if pricing is None or (pricing.unit or "token") != "token" or pricing.pricing_tiers:
+                rates[f"{provider}:{model}"] = None
+                continue
+            input_rate = to_decimal(getattr(pricing, "input_price_per_million", None))
+            output_rate = to_decimal(getattr(pricing, "output_price_per_million", None))
+            rates[f"{provider}:{model}"] = (
+                OfferingRates(
+                    input_per_million=input_rate,
+                    output_per_million=output_rate,
+                    cache_read_per_million=to_decimal(getattr(pricing, "cache_read_price_per_million", None)),
+                    cache_write_per_million=to_decimal(getattr(pricing, "cache_write_price_per_million", None)),
+                )
+                if input_rate is not None and output_rate is not None
+                else None
+            )
+        return rates
 
     async def prime(self, candidates: Sequence[tuple[str, str]]) -> None:
         """Same precedence and provenance as resolve_model_pricing; these entries never populate the

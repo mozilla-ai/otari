@@ -20,8 +20,8 @@ Most organizations use a mix. Hosted providers are convenient for catalog models
 
 ## Add a provider key
 
-1. From the main dashboard, open the account menu in the bottom-left corner and choose **Organization settings**.
-2. Select **Providers**, then **Inference**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Settings**.
+2. Under **Organization**, select **Providers**, then **Inference**.
 3. Click **Add provider key** in the top-right corner.
 4. Select the **Provider** from the dropdown.
 5. Enter a **Name** to easily distinguish multiple keys for the same provider, such as `production`, `staging`, or `backup`.
@@ -85,7 +85,7 @@ This means a workspace inherits everything by default but can opt out of specifi
 
 ## Control workspace access
 
-Once a provider key has been added at the organization level, open the account menu and choose **Organization settings** → **Workspaces**, then open the relevant workspace and select its **Providers** tab to manage its provider access. It lists the keys and hosted providers the workspace can use. Click a provider to show its keys. For each key, you can:
+Once a provider key has been added at the organization level, open the account menu and choose **Settings**, then **Workspace** → **Model & provider access** to manage provider access for the workspace selected in the switcher. An organization owner or admin can also open another workspace from **Organization** → **Workspaces** and select its **Model & provider access** tab. The page lists the keys and hosted providers the workspace can use. Click a provider to show its keys. For each key, you can:
 
 * Leave it as it is to follow the organization.
 * Turn its switch off to prevent the workspace from using that provider key.
@@ -94,9 +94,11 @@ Once a provider key has been added at the organization level, open the account m
 
 A row you changed is marked Customized, and Reset in its menu returns it to the organization's settings.
 
-![A workspace's Providers tab, with the production and backup OpenAI keys each switched on.](assets/screenshots/manage-provider-keys-workspace.png)
+![A workspace's Model & provider access, with the production and backup OpenAI keys each switched on.](assets/screenshots/manage-provider-keys-workspace.png)
 
-**Require zero data retention**, at the top of the tab, limits the workspace to providers declared to keep no prompts or completions; see [Zero data retention](hosted-providers.md#zero-data-retention). Other providers are then refused, and the workspace's model lists show only declared ones.
+**Restriction mode**, at the top of the page, chooses whether the lists below it block providers and model makers for this workspace or allow only the ones you list, on top of the organization's [filters](configure-guardrails.md#limit-model-and-provider-access). A provider blocked at either level is switched off here, with a note saying which level blocked it, and keeps the switch you had set for when it is allowed again.
+
+**Require zero data retention**, under **Provider policy**, limits the workspace to providers declared to keep no prompts or completions; see [Zero data retention](hosted-providers.md#zero-data-retention). Other providers are then refused, and the workspace's model lists show only declared ones.
 
 **Allowed data locations**, beside it, limits the workspace's hosted providers to regions declared to keep data in the countries or zones you choose; see [Data location](hosted-providers.md#data-location). A request is then served by the first enabled region that keeps data there and serves the request's country, and a hosted provider with no such region is refused and left out of the workspace's model lists. It applies to the deployment's hosted providers only, not to your organization's own keys.
 
@@ -107,17 +109,17 @@ Rotate a provider key by adding its replacement first. Keep the existing key act
 Rotate a key when it has been compromised, or you suspect it has; when your organization has a periodic key rotation policy; or when you're migrating traffic to a new provider account.
 
 1. Create a new API key in your provider's dashboard. Do not revoke the existing key yet.
-2. In otari.ai, open the account menu and choose **Organization settings**, then **Providers**, then **Inference**.
+2. In otari.ai, open the account menu and choose **Settings**, then **Organization** → **Providers** → **Inference**.
 3. Click **Add provider key**. Select the same provider, enter a distinct **Name**, and paste the new API key.
 4. Set the new key as the provider's default: choose **Make default provider** from its row's menu.
-5. For each workspace that pins the old key, open it on **Workspaces**, select its **Providers** tab, and choose **Always use this key** from the new key's **More** menu.
+5. For each workspace that pins the old key, open its **Model & provider access** (from **Organization** → **Workspaces** for a workspace other than the selected one) and choose **Always use this key** from the new key's **More** menu.
 6. Send a test request from each affected workspace. Confirm it completes successfully, and not on a fallback, in the workspace's **Traces**, on its **Requests** view.
 
 ### Remove the old key
 
 Once requests are flowing through the new key, revoke the old key in the upstream provider dashboard.
 
-1. Open the account menu and choose **Organization settings** → **Providers** → **Inference**.
+1. Open the account menu and choose **Settings**, then **Organization** → **Providers** → **Inference**.
 2. Choose **Archive** from the old provider key's menu, and confirm. An archived key can then be deleted.
 
 Update every workspace that pins the old key before revoking it, and every workspace that has the new key switched off: switch it on or pin it there. A workspace can continue using a pinned key even after you change the organization default.

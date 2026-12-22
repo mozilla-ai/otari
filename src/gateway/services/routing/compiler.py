@@ -2,21 +2,29 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import IP_CONSENT_REQUIRED, MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
+from gateway.core.error_codes import (
+    IP_CONSENT_REQUIRED,
+    MODEL_NOT_ALLOWED,
+    MODEL_NOT_FOUND,
+    MODEL_NOT_SERVING,
+    PROVIDER_FILTERED,
+)
 from gateway.log_config import logger
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.routing import MAX_CANDIDATES, PolicySpec, WhenClause
-from gateway.services.model_access import is_model_allowed, organization_key_refusal
+from gateway.services.model_access import is_model_allowed, organization_key_refusal, provider_filtered_detail
 from gateway.services.provider_kwargs import resolve_catalog_fallback, resolve_provider_selector
 from gateway.services.providers import CountryGate, CountryNotServedError, ensure_provider_country
 from gateway.types.attempt import Attempt
 from gateway.types.budget_state import BudgetState
+from gateway.types.offering_rates import OfferingRates
 
 __all__ = [
     "BudgetState",
@@ -37,8 +45,11 @@ class NoEligibleCandidatesError(Exception):
         self.dropped = dropped
         unresolvable_only = bool(dropped) and all(item.reason == "unresolvable" for item in dropped)
         consent_would_open = any(item.reason == IP_CONSENT_REQUIRED for item in dropped)
+        filtered_only = bool(dropped) and all(item.reason == PROVIDER_FILTERED for item in dropped)
         self.status_code = 502 if unresolvable_only else 403
-        self.error_code: str | None = IP_CONSENT_REQUIRED if consent_would_open else None
+        self.error_code: str | None = (
+            IP_CONSENT_REQUIRED if consent_would_open else PROVIDER_FILTERED if filtered_only else None
+        )
         cause = (
             "None of its candidates resolve to a configured provider"
             if unresolvable_only
@@ -48,6 +59,13 @@ class NoEligibleCandidatesError(Exception):
             self.caller_detail = (
                 f"Routing policy '{policy_name}' needs your agreement that this deployment stores your IP "
                 "address. You can agree on your account page."
+            )
+        elif filtered_only:
+            # One rule named only where every candidate fell to it; otherwise none is.
+            rules = {item.provider_filter for item in dropped}
+            levels = {rule.level for rule in rules if rule is not None}
+            self.caller_detail = provider_filtered_detail(
+                policy_name, rules.pop() if len(rules) == 1 else None, through_alias=True, levels=levels
             )
         else:
             self.caller_detail = (
@@ -69,10 +87,34 @@ def _country_fragment(exc: CountryNotServedError) -> str:
 class DroppedCandidate:
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``ip_consent_required``,
-    ``duplicate``, ``over_cap``, ``cooling``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``provider_filtered``, ``country_not_supported``,
+    ``ip_consent_required``, ``duplicate``, ``over_cap``, ``cooling``."""
     detail: str
     """Human-readable, for an operator."""
+    provider_filter: ProviderFilterRefusal | None = None
+
+
+@dataclass(frozen=True)
+class PlanRanking:
+    """How the plan's order relates to the caller's first choice, kept for the usage row.
+
+    ``first_choice`` is the head before any health or session reordering: the catalog's own order for a
+    catalog plan, the policy's first target otherwise. ``same_model`` says every offering serves one model,
+    so served tokens can be priced at the first choice's rates.
+    """
+
+    first_choice: str
+    same_model: bool
+    pinned: bool = False
+    """The session pin put the head first, ahead of the first choice."""
+    passed_over: Attempt | None = None
+    """The first choice, when the candidate limit left it out of the plan's attempts."""
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    """Why each attempt sits where it does, by ``instance:model``: ``first_choice``, ``pinned``,
+    ``behind_pin``, ``behind_own_key``, ``cooling``, ``refused``, ``unpriced``, ``own_key``, ``region`` or
+    ``ranked``."""
+    rates: Mapping[str, OfferingRates | None] = field(default_factory=dict)
+    """By ``instance:model``; ``None`` for an offering with no price on file."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +133,7 @@ _ORG_REFUSAL_FRAGMENTS: dict[str, str] = {
 
 
 if TYPE_CHECKING:
+    from gateway.services.providers import ProviderFilterRefusal
     from gateway.services.routing._automatic import AutomaticSelection
 
 
@@ -111,10 +154,18 @@ class CompiledPlan:
     """
 
     automatic: AutomaticSelection | None = None
+    ranking: PlanRanking | None = None
 
     @property
     def head(self) -> Attempt:
         return self.attempts[0]
+
+    @property
+    def rated_candidates(self) -> list[tuple[str, str, bool]]:
+        """Every offering whose rates the plan's record needs, by instance, model and who pays."""
+        passed_over = self.ranking.passed_over if self.ranking is not None else None
+        attempts = self.attempts if passed_over is None else [*self.attempts, passed_over]
+        return [(attempt.instance, attempt.model, attempt.deployment_paid) for attempt in attempts]
 
     @property
     def selection_reason(self) -> str:
@@ -297,9 +348,18 @@ def compile_catalog_plan(
             "; ".join(f"{item.selector} ({item.reason})" for item in dropped),
         )
     if not attempts:
+        levels = {item.provider_filter.level for item in dropped if item.provider_filter is not None}
+        # Falling through would refuse on the first offering alone and name only its level.
+        if len(levels) > 1 and all(item.reason == PROVIDER_FILTERED for item in dropped):
+            raise NoEligibleCandidatesError(model_selector, dropped)
         return None
     attempts = [attempts[0], *(replace(attempt, selection_reason="on_failure") for attempt in attempts[1:])]
-    return CompiledPlan(policy_name=model_selector, attempts=attempts, dropped=dropped)
+    return CompiledPlan(
+        policy_name=model_selector,
+        attempts=attempts,
+        dropped=dropped,
+        ranking=PlanRanking(first_choice=attempts[0].selector, same_model=True),
+    )
 
 
 def _merged_dropped(first: list[DroppedCandidate], second: list[DroppedCandidate]) -> list[DroppedCandidate]:
@@ -357,6 +417,17 @@ def _resolve_candidates(
             selector=selector,
             through_alias=resolved.alias is not None,
         )
+        if refusal is not None and refusal.code == PROVIDER_FILTERED:
+            level = refusal.provider_filter.level if refusal.provider_filter else "organization"
+            dropped.append(
+                DroppedCandidate(
+                    selector,
+                    PROVIDER_FILTERED,
+                    f"is excluded by this {level}'s provider filters",
+                    provider_filter=refusal.provider_filter,
+                )
+            )
+            continue
         if refusal is not None:
             dropped.append(DroppedCandidate(selector, "not_allowed", _ORG_REFUSAL_FRAGMENTS[refusal.code]))
             continue

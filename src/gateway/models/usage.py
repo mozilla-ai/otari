@@ -161,9 +161,13 @@ class UsageLog(Base):
     # tool-loop cap, 504 timeout, 502 unreachable).
     status_code: Mapped[int | None] = mapped_column()
 
-    # The ``Otari-Error-Code`` of a gateway refusal, distinguishing refusals that share a status;
-    # null on historical rows and provider failures.
+    # The ``Otari-Error-Code`` of a gateway refusal, or the code a provider failure was classified
+    # under, distinguishing failures that share a status; null on historical rows and on provider
+    # failures no class fits.
     error_code: Mapped[str | None] = mapped_column()
+    # The ``Otari-Error-Reason`` that narrows ``error_code`` where one code has several causes, such
+    # as an empty wallet or a used-up plan behind ``insufficient_funds``. Null when none was named.
+    error_reason: Mapped[str | None] = mapped_column()
 
     # Total server-side wall-clock in milliseconds. Null on historical rows and on write paths with
     # no meaningful duration (batch jobs, provider-never-reached rejections).

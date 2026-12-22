@@ -24,7 +24,7 @@ current provider list and [Models](../models.md) for Otari's model-name format.
 
 Azure OpenAI has no default endpoint, so the provider takes the resource
 endpoint as well as the key. Add it as a hosted provider, on **Hosted
-providers** in the dashboard's deployment view (the endpoint goes in
+providers** under **Deployment** in the dashboard's **Settings** (the endpoint goes in
 **Endpoint**) or through the API:
 
 ```bash

@@ -1,7 +1,7 @@
 // The one place a sidebar row's shape is decided.
 //
 // Every row in either rail goes through `navRowClass`: the leaves, a group's
-// expand trigger, the "Back to" link at the head of the organization rail, the
+// expand trigger, the "Back to" link at the head of the settings rail, the
 // account control, and the collapsed icon buttons. Keeping them in one module
 // is what stops the rail drifting a row at a time.
 //

@@ -37,6 +37,7 @@ import { MandateDialog } from "@/features/guardrails/MandateDialog"
 import { MandateTestDialog } from "@/features/guardrails/MandateTestDialog"
 import { scopeLabel } from "@/features/guardrails/WorkspaceScope"
 import { canManage } from "@/features/organization/roles"
+import { ProviderAccessControl } from "@/features/workspaces/access/ProviderAccessControl"
 import {
   useBuiltInGuardrailCatalog,
   useDeleteOrganizationGuardrailDefinition,
@@ -359,6 +360,15 @@ export function OrganizationGuardrailsPage() {
 
       {canEdit || context.isPending ? (
         <div className="flex flex-col gap-8">
+          {canEdit ? (
+            <ProviderAccessControl
+              scope={{
+                kind: "organization",
+                name: context.data?.organization.name ?? "your organization",
+              }}
+              canManage={canEdit}
+            />
+          ) : null}
           <section className="flex flex-col gap-3">
             <h2 className="text-title">Guardrails you have configured</h2>
             <TableScrollFrame className="otari-guardrail-definitions-table">

@@ -104,8 +104,8 @@ describe("nav registry", () => {
       "Providers",
       "MCP servers",
       "Guardrails",
-      "Org settings",
-      "Settings",
+      "General",
+      "Gateway",
       "Accounts",
       "Hosted providers",
       "Subagent router",
@@ -216,7 +216,7 @@ describe("nav registry", () => {
     expect(navContextForPath("/account")).toBe("workspace")
   })
 
-  it("places providers above Org settings in General", () => {
+  it("places providers above General in its section", () => {
     const path = "/organization/provider-keys"
     const visible = (item: NavItem) =>
       item.surface === "organization_providers" ||
@@ -274,7 +274,7 @@ describe("nav registry", () => {
     expect(navItemForPath("/organization/members")?.label).toBe(
       "Members & roles",
     )
-    expect(navItemForPath("/organization")?.label).toBe("Org settings")
+    expect(navItemForPath("/organization")?.label).toBe("General")
   })
 
   it("resolves a deeper path to the deepest entry above it", () => {
@@ -463,7 +463,7 @@ describe("nav registry", () => {
       "Providers",
       "MCP servers",
       "Guardrails",
-      "Org settings",
+      "General",
     ])
     // Providers groups the organization's two kinds of provider key.
     expect(

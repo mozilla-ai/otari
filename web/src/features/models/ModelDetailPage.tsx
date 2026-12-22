@@ -11,6 +11,7 @@ import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Badge } from "@/design-system/indicators/Badge"
 import { Dot } from "@/design-system/indicators/Dot"
@@ -18,6 +19,7 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Segmented } from "@/design-system/navigation/Segmented"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
+import { ChangeFiltersLink } from "@/features/models/ChangeFiltersLink"
 import {
   CAPABILITY_LABELS,
   credentialLabel,
@@ -39,11 +41,17 @@ import {
 } from "@/features/models/publicCatalog"
 import { UseModelDrawer } from "@/features/models/UseModelDrawer"
 import { canManage } from "@/features/organization/roles"
+import {
+  countOf,
+  storedFilters,
+} from "@/features/workspaces/access/providerFilters"
 import { useCatalogModel, useSetModelOverride } from "@/shared/api/models"
 import {
   useDeploymentOperator,
   useOrganizationContext,
+  useOrganizationProviderFilters,
 } from "@/shared/api/organizations"
+import { useWorkspaceProviderFilters } from "@/shared/api/workspaces"
 import { BackAnchor, BackLink } from "@/shared/components/BackLink"
 import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink, routeHref } from "@/shared/helpers/appLocation"
@@ -59,13 +67,98 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
+import {
+  FILTERED_INK,
+  filterRule,
+  filterTag,
+  type LevelFilters,
+} from "./filterNotes"
 import { providerModelId } from "./modelKey"
 
-function Stat({ label, value }: { label: string; value: ReactNode }) {
+function Stat({
+  label,
+  value,
+  caption,
+}: {
+  label: string
+  value: ReactNode
+  caption?: string
+}) {
   return (
     <div className="flex flex-col gap-1 border border-border bg-surface px-4 py-3">
       <span className="text-overline">{label}</span>
       <span className="text-body tabular-nums">{value}</span>
+      {caption ? <span className="text-caption">{caption}</span> : null}
+    </div>
+  )
+}
+
+/** The cheapest base token rate among `offerings` on one side, and who offers it. */
+function cheapest(
+  offerings: readonly CatalogOffering[],
+  side: "input" | "output",
+): { rate: number; provider: string } | undefined {
+  let best: { rate: number; provider: string } | undefined
+  for (const offering of offerings) {
+    if (pricingUnitOf(offering.pricing?.unit) !== "token") continue
+    const rate =
+      side === "input"
+        ? offering.pricing?.input_price_per_million
+        : offering.pricing?.output_price_per_million
+    if (rate == null) continue
+    if (best === undefined || rate < best.rate) {
+      best = { rate, provider: offering.provider }
+    }
+  }
+  return best
+}
+
+function isFilteredByWorkspace(offering: CatalogOffering): boolean {
+  return offering.filtered_by === "workspace"
+}
+
+/**
+ * What the filters leave of a model: the cheapest rates among the offerings it
+ * may call, and how many providers those are. "—" where none is left.
+ */
+function FilteredStats({
+  offerings,
+}: {
+  offerings: readonly CatalogOffering[]
+}) {
+  const allowed = offerings.filter((offering) => !offering.provider_filtered)
+  const providers = (list: readonly CatalogOffering[]) =>
+    new Set(list.map((offering) => offering.provider)).size
+  const narrowed = offerings.some(isFilteredByWorkspace)
+  const stat = (label: string, side: "input" | "output") => {
+    const best = cheapest(allowed, side)
+    return (
+      <Stat
+        label={label}
+        value={best ? formatRate(best.rate) : "—"}
+        caption={
+          best
+            ? `per 1M tokens, on ${providerDisplayName(best.provider)}`
+            : allowed.length === 0
+              ? "no allowed provider"
+              : "no token price"
+        }
+      />
+    )
+  }
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {stat("Input from", "input")}
+      {stat("Output from", "output")}
+      <Stat
+        label="Providers"
+        value={`${providers(allowed)} of ${providers(offerings)}`}
+        caption={
+          narrowed
+            ? "allowed in this workspace"
+            : "allowed for your organization"
+        }
+      />
     </div>
   )
 }
@@ -281,9 +374,14 @@ function offeringColumns({
   withSpeed,
   percentile,
   withSource,
+  filters,
+  vendor,
   onEditDetails,
   onSetRate,
 }: {
+  /** The lists that name the rule which set an offering aside. */
+  filters: LevelFilters
+  vendor: string | null
   canOverride: boolean
   isOperator: boolean
   withSpeed: boolean
@@ -332,6 +430,13 @@ function offeringColumns({
             <code className="text-caption font-mono max-md:[overflow-wrap:anywhere]">
               {providerModelId(row.selector)}
             </code>
+            {row.provider_filtered ? (
+              <span className="pt-1">
+                <Badge tone="muted">
+                  {filterTag(filterRule(filters, row, vendor), row)}
+                </Badge>
+              </span>
+            ) : null}
           </span>
         </span>
       ),
@@ -427,6 +532,17 @@ function offeringColumns({
       },
     },
   ]
+  // On the subtle ink rung rather than faded, so its prices stay readable
+  // beside its tag.
+  for (const column of columns) {
+    const cell = column.cell
+    column.cell = (row) =>
+      row.offering.provider_filtered ? (
+        <span className={`contents ${FILTERED_INK}`}>{cell(row)}</span>
+      ) : (
+        cell(row)
+      )
+  }
   if (canOverride || isOperator) {
     // The gateway refuses a rate override on a deployment instance.
     columns.push({
@@ -516,6 +632,16 @@ export function ModelDetailView({
     workspace.isSettled && isSpeedRequested && !publicView,
     true,
   )
+  const orgFilters = useOrganizationProviderFilters(
+    !publicView && canManage(organization.data),
+  )
+  const workspaceFilters = useWorkspaceProviderFilters(
+    publicView ? null : (workspace.selected?.workspace_id ?? null),
+  )
+  const filters = {
+    organization: storedFilters(orgFilters.data),
+    workspace: storedFilters(workspaceFilters.data),
+  }
   const [quantization, setQuantization] = useState("all")
   const [useModel, setUseModel] = useState(false)
   const [editing, setEditing] = useState<CatalogOffering | undefined>(undefined)
@@ -595,6 +721,14 @@ export function ModelDetailView({
       ? "—"
       : list.map((model) => MODALITY_LABELS[model] ?? model).join(", ")
   const title = model.vendor ? `${model.vendor}: ${model.name}` : model.name
+  const isHidden = !publicView && model.hidden_by_provider_filters
+  const allowedCount = model.offerings.filter(
+    (offering) => !offering.provider_filtered,
+  ).length
+  const isFiltered =
+    !publicView && (isHidden || allowedCount < model.offerings.length)
+  const narrowed = model.offerings.some(isFilteredByWorkspace)
+  const filteredFor = narrowed ? "this workspace" : "your organization"
   const sortDescriptor: SortDescriptor = {
     column: activeSort.column,
     direction: activeSort.direction === "asc" ? "ascending" : "descending",
@@ -613,6 +747,14 @@ export function ModelDetailView({
       )}
 
       {selected.isError ? <ErrorBanner error={selected.error} /> : null}
+      {isHidden && workspace.selected ? (
+        <InfoBanner>
+          No provider {filteredFor} allows serves this model.{" "}
+          <ChangeFiltersLink
+            workspaceId={narrowed ? workspace.selected.workspace_id : undefined}
+          />
+        </InfoBanner>
+      ) : null}
 
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -637,7 +779,7 @@ export function ModelDetailView({
                 Providers
               </Link>
             ) : null}
-            {model.offerings.length === 0 ? null : publicView ? (
+            {model.offerings.length === 0 || isHidden ? null : publicView ? (
               // Signup where the deployment offers it, sign-in otherwise; the
               // model is reopened once the new session starts.
               <a
@@ -669,6 +811,7 @@ export function ModelDetailView({
             {model.description}
           </p>
         ) : null}
+        {isFiltered ? <FilteredStats offerings={model.offerings} /> : null}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
           <Stat
             label="Modalities"
@@ -759,9 +902,9 @@ export function ModelDetailView({
               {publicView
                 ? " what it costs. "
                 : ` what you pay and where that price comes from. "Use this model" has the request to send, to the gateway's pick or a provider you pin. `}
-              {model.offering_count} on {model.provider_count}{" "}
-              {model.provider_count === 1 ? "provider" : "providers"}, cheapest
-              first.
+              {isFiltered
+                ? `${countOf(allowedCount, "offering")} ${filteredFor} can use, of ${model.offerings.length}; ${narrowed ? "provider filters" : "its filters"} set aside the rest. Cheapest first.`
+                : `${model.offering_count} on ${countOf(model.provider_count, "provider")}, cheapest first.`}
               {withSpeed
                 ? " Latency (time to first token) and throughput are your own requests over 7 days."
                 : null}
@@ -832,6 +975,8 @@ export function ModelDetailView({
                   withSpeed,
                   percentile,
                   withSource: !publicView,
+                  filters,
+                  vendor: model.vendor,
                   onEditDetails: setEditing,
                   onSetRate: (offering) =>
                     void navigate({
@@ -894,6 +1039,7 @@ export function ModelDetailView({
       {publicView ? null : (
         <UseModelDrawer
           model={model}
+          filters={filters}
           isOpen={useModel}
           onOpenChange={setUseModel}
         />

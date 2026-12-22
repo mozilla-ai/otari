@@ -283,6 +283,8 @@ export interface CatalogListState {
   tableSort: { column: CatalogSortColumn; direction: "asc" | "desc" }
   page: number
   pageSize: number
+  /** List only the models the workspace's provider filters hide. */
+  showHidden: boolean
 }
 
 export const EMPTY_CATALOG_LIST: CatalogListState = {
@@ -291,6 +293,7 @@ export const EMPTY_CATALOG_LIST: CatalogListState = {
   tableSort: { column: "name", direction: "asc" },
   page: 0,
   pageSize: PAGE_SIZE_OPTIONS[0],
+  showHidden: false,
 }
 
 /**
@@ -317,6 +320,7 @@ export const CATALOG_URL_DEFAULTS = {
   order: "asc",
   page: "0",
   size: String(PAGE_SIZE_OPTIONS[0]),
+  hidden: "",
 }
 
 export type CatalogUrlKey = keyof typeof CATALOG_URL_DEFAULTS
@@ -377,6 +381,7 @@ export function catalogListFromUrl(
     },
     page: Math.max(0, url.getNumber("page")),
     pageSize: PAGE_SIZE_OPTIONS.includes(size) ? size : PAGE_SIZE_OPTIONS[0],
+    showHidden: url.get("hidden") === "1",
   }
 }
 
@@ -445,6 +450,7 @@ export function catalogListToUrl(
     order: list.tableSort.direction,
     page: list.page,
     size: list.pageSize,
+    hidden: list.showHidden ? "1" : "",
   }
 }
 

@@ -11,15 +11,18 @@ import { IconButton } from "@/design-system/actions/IconButton"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { TeeMarker } from "@/features/activity/TeeMarker"
 import {
-  formatCost,
+  formatMoney,
   formatNumber,
-  formatSpend,
   formatUnitRate,
 } from "@/shared/helpers/format"
+import { providerDisplayName as providerName } from "@/shared/helpers/providers"
 
+import { ExtraCost } from "./ExtraCost"
 import { formatDuration } from "./format"
 import { LevelChip } from "./LevelChip"
 import { OBSERVATION_TYPES, TypeMark } from "./observationTypes"
+import { RoutingChip } from "./RoutingChip"
+import { offeringProvider } from "./routing"
 import { moveRowFocus } from "./rowFocus"
 import { matchesSearch } from "./search"
 import {
@@ -37,8 +40,18 @@ function Metrics({
   tokens,
   estimate,
   searchCharge,
-  isSession = false,
+  provider,
+  extra,
+  firstChoice,
+  noPrice = false,
 }: {
+  /** The provider that served a model request, beside its cost. */
+  provider?: string
+  /** What a request cost over its first choice's rates. */
+  extra?: number
+  firstChoice?: string | null
+  /** A served request with no price on file. */
+  noPrice?: boolean
   durationMs?: number
   cost: number
   tokens: number
@@ -46,8 +59,6 @@ function Metrics({
   estimate?: number
   /** What settlement charged for one search, shown apart from any cost. */
   searchCharge?: number
-  /** The session's own total, which reads in cents as its header says it. */
-  isSession?: boolean
 }) {
   if (
     durationMs !== undefined &&
@@ -55,33 +66,77 @@ function Metrics({
     !cost &&
     !tokens &&
     !estimate &&
-    !searchCharge
+    !searchCharge &&
+    !noPrice
   )
     return null
   return (
-    <span className="flex items-center gap-x-3 truncate text-mono-caption whitespace-nowrap text-muted">
+    <span className="flex min-w-0 items-center gap-x-3 overflow-hidden text-mono-caption whitespace-nowrap text-muted *:shrink-0">
       {durationMs === undefined ? (
         <span>Timing unavailable</span>
       ) : durationMs > 0 ? (
         <span>{formatDuration(durationMs)}</span>
       ) : null}
-      {cost ? (
-        <span>{isSession ? formatSpend(cost) : formatCost(cost)}</span>
+      {noPrice ? (
+        <span>no price</span>
+      ) : cost ? (
+        <span>{formatMoney(cost)}</span>
       ) : estimate ? (
-        <span>≈ {formatCost(estimate)}</span>
+        <span>≈ {formatMoney(estimate)}</span>
       ) : tokens ? (
         <span>{formatNumber(tokens)} tokens</span>
       ) : null}
+      {extra !== undefined && extra > 0 ? (
+        <ExtraCost
+          value={extra}
+          firstChoice={firstChoice ?? null}
+          className="max-sm:hidden @max-[13rem]:hidden"
+        />
+      ) : null}
       {searchCharge ? <span>search {formatUnitRate(searchCharge)}</span> : null}
+      {provider ? (
+        <span className="min-w-0 shrink! truncate">{provider}</span>
+      ) : null}
     </span>
   )
+}
+
+// A model request names the provider that served it, and a request that left
+// its first choice for more money says how much more.
+function routingMetrics(obs: Observation) {
+  const extra = obs.routing?.extra ?? undefined
+  return {
+    provider:
+      obs.type === "GENERATION"
+        ? obs.provider && providerName(obs.provider)
+        : undefined,
+    extra: extra !== undefined && extra > 0 ? extra : undefined,
+    firstChoice: obs.routing?.firstChoice
+      ? offeringProvider(obs.routing.firstChoice)
+      : null,
+    noPrice: obs.noPrice ?? false,
+  }
+}
+
+// On a phone or in a narrow pane the difference rides the name line, so the
+// metrics line never clips it.
+function NameLineExtra({ obs }: { obs: Observation }) {
+  const { extra, firstChoice } = routingMetrics(obs)
+  return extra !== undefined ? (
+    <ExtraCost
+      value={extra}
+      firstChoice={firstChoice}
+      className="ml-auto hidden shrink-0 max-sm:inline @max-[13rem]:inline"
+    />
+  ) : null
 }
 
 // The row's button spans everything but the chevron, so the gutter and the type
 // mark open the span too.
 const ROW =
   "otari-trace-ring flex min-h-11 min-w-0 flex-1 items-stretch text-left"
-const TEXT = "flex min-w-0 flex-1 flex-col justify-center py-0.5 pr-1 pl-2"
+const TEXT =
+  "@container flex min-w-0 flex-1 flex-col justify-center py-0.5 pr-1 pl-2"
 
 // A level indents 16px: an 8px elbow plus half a 16px mark, so every connector
 // runs through the center of its parent's mark and meets its own at mid-height.
@@ -163,7 +218,15 @@ function useArrivals(
 
 /** What a screen reader announces for a span's row, in the tree and in search. */
 function rowLabel(obs: Observation) {
-  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
+  const state = [
+    obs.chip?.label,
+    obs.recoveredLabel,
+    obs.fellBack ? "Fallback" : obs.routing?.move,
+    obs.noPrice ? "no price" : null,
+  ]
+    .filter(Boolean)
+    .join(", ")
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${state ? `, ${state}` : ""}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
 }
 
 function DropLine() {
@@ -254,7 +317,14 @@ function TreeRow({
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-body">{obs.name}</span>
             {obs.isPrivate ? <TeeMarker /> : null}
-            <LevelChip level={obs.level} returnedError={obs.returnedError} />
+            <LevelChip
+              level={obs.level}
+              returnedError={obs.returnedError}
+              chip={obs.chip}
+              failure={obs.recoveredLabel}
+            />
+            <RoutingChip obs={obs} />
+            <NameLineExtra obs={obs} />
           </span>
           <Metrics
             durationMs={
@@ -264,6 +334,7 @@ function TreeRow({
             tokens={tokens}
             estimate={obs.estimate?.total}
             searchCharge={obs.searchCharge?.amount}
+            {...routingMetrics(obs)}
           />
           {obs.executor === "provider" ? (
             <span className="text-caption">provider-run</span>
@@ -320,11 +391,18 @@ function SearchRow({
         <span className={MARK}>
           <TypeMark type={obs.type} />
         </span>
-        <span className="flex min-w-0 flex-1 flex-col py-0.5 pl-2">
+        <span className="@container flex min-w-0 flex-1 flex-col py-0.5 pl-2">
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-body">{obs.name}</span>
             {obs.isPrivate ? <TeeMarker /> : null}
-            <LevelChip level={obs.level} returnedError={obs.returnedError} />
+            <LevelChip
+              level={obs.level}
+              returnedError={obs.returnedError}
+              chip={obs.chip}
+              failure={obs.recoveredLabel}
+            />
+            <RoutingChip obs={obs} />
+            <NameLineExtra obs={obs} />
           </span>
           <Metrics
             durationMs={
@@ -333,6 +411,7 @@ function SearchRow({
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
             searchCharge={obs.searchCharge?.amount}
+            {...routingMetrics(obs)}
           />
           {obs.executor === "provider" ? (
             <span className="text-caption">provider-run</span>
@@ -428,7 +507,6 @@ export function TraceTreeView({
               durationMs={summary.latencyMs}
               cost={trace.gateway?.cost ?? 0}
               tokens={summary.totalTokens}
-              isSession
             />
           </span>
         </button>

@@ -44,9 +44,11 @@ from gateway.schemas.usage_and_telemetry import (
     UsageSeriesPoint,
     UsageSummary,
     UsageTotals,
+    read_routing_plan,
 )
 from gateway.services.api_keys import ApiKeyService
 from gateway.services.organizations import UserAccess
+from gateway.services.pricing import routing_outcome
 from gateway.services.traces import SessionRef
 from gateway.services.usage_and_telemetry._model_groups import grouped_models
 from gateway.services.usage_and_telemetry._search_lines import search_charge_lines
@@ -435,14 +437,19 @@ class UsageService:
             names = await self._keys.key_names(
                 {row.api_key_id for row in rows if row.api_key_id is not None}, workspace_ids=None
             )
-        return [
-            UsageEntry.from_model(
-                row,
-                user_alias=aliases.get(row.user_id) if row.user_id is not None else None,
-                api_key_name=names.get(row.api_key_id) if row.api_key_id is not None else None,
+        entries = []
+        for row in rows:
+            plan = read_routing_plan(row.routing_plan)
+            entries.append(
+                UsageEntry.from_model(
+                    row,
+                    plan=plan,
+                    outcome=routing_outcome(row, plan),
+                    user_alias=aliases.get(row.user_id) if row.user_id is not None else None,
+                    api_key_name=names.get(row.api_key_id) if row.api_key_id is not None else None,
+                )
             )
-            for row in rows
-        ]
+        return entries
 
     async def count(self, filters: UsageFilters, scope: UsageScope, *, imported_only: bool = False) -> int:
         async with self._uow:

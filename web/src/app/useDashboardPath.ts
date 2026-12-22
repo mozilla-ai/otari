@@ -6,5 +6,13 @@ import { targetOf } from "@/app/nav/useNavVisibility"
 export function useDashboardPath() {
   const router = useRouter()
   const pathname = useLocation({ select: (location) => location.pathname })
-  return targetOf(router, pathname).route === undefined ? "" : pathname
+  const { route, params } = targetOf(router, pathname)
+  // Spelled as the route declares it, because the router ignores letter case
+  // and the registry does not. An id keeps the case the address gave it.
+  return (
+    route?.replace(
+      /\$(\w*)/g,
+      (segment, name) => params[name || "_splat"] ?? segment,
+    ) ?? ""
+  )
 }
