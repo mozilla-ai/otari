@@ -37,7 +37,7 @@ export function OrganizationBudgetsPage({
 /**
  * The `/budgets` route: Spend & budgets for the organization the caller is in.
  *
- * Deployment authority is not asked. The route is the organization rail's, so
+ * Deployment authority is not asked. The route is an organization one, so
  * it opens to an owner or admin (`useRouteAccess`), and an operator wanting the
  * deployment's budgets has `/admin/budgets`.
  */

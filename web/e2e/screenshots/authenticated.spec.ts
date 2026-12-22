@@ -7,6 +7,7 @@ import {
   expectOk,
   gotoRoute,
   login,
+  nav,
   pressRowAction,
 } from "../helpers"
 import { captureScreenshot, test } from "./fixtures"
@@ -119,7 +120,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   { route: "/keys", name: "keys", heading: /keys/i },
   { route: "/budgets", name: "budgets", heading: /spend & budgets/i },
   // The member roster now carries what the users page used to: model access,
-  // blocking, and per-person spend. It is on the organization rail, which this
+  // blocking, and per-person spend. It is in the Organization group, which this
   // matrix reaches by URL like every other route here.
   {
     route: "/organization/members",
@@ -165,7 +166,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
     name: "tools-mcp-servers",
     heading: /mcp servers/i,
   },
-  // The organization's own servers, on the organization rail. Captured at
+  // The organization's own servers, in the Organization group. Captured at
   // rest, an empty table on a fresh gateway; a server's own page and its
   // Workspaces table need a stored server, which the seed does not hold.
   {
@@ -284,19 +285,16 @@ test.describe("organization rail", () => {
   })
 
   test("workspace providers", async ({ page }) => {
-    // A workspace's own page on its Providers tab, reached from the list the
-    // way an admin reaches it, so the capture needs no workspace id up front.
+    // Reached through the rail, so the capture needs no workspace id up front.
     await login(page)
     await gotoRoute(page, "/workspaces")
-    // Scoped to the page body: the rail's own links name workspaces too.
-    await page
-      .getByRole("main")
-      .getByRole("link")
-      .filter({ hasText: /workspace/i })
-      .first()
+    // The switcher's own workspace takes its sections from the rail, not tabs.
+    await nav(page)
+      .getByRole("link", { name: "Model & provider access" })
       .click()
-    await page.getByRole("button", { name: "Providers" }).click()
-    await expect(page.getByRole("region", { name: "Providers" })).toBeVisible()
+    await expect(
+      page.getByRole("region", { name: "Model & provider access" }),
+    ).toBeVisible()
     await captureScreenshot(page, "workspace-providers")
   })
 

@@ -25,7 +25,6 @@ const SEAM_MODULES = [
   "app/nav/overlayMobileWalletSlot.tsx",
   "app/nav/overlaySidebarFooterSlot.tsx",
   "app/nav/overlayAccountBadge.tsx",
-  "app/nav/overlayAccountMenuRows.tsx",
   "app/overlayEntitlementResolver.tsx",
   "app/overlayPostSignInGate.tsx",
   "app/overlayShellBanner.tsx",

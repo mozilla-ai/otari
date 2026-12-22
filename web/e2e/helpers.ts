@@ -87,18 +87,27 @@ export async function login(page: Page): Promise<void> {
  */
 export async function openOrganization(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
   await expect(
     nav(page).getByRole("link", { name: "Members & roles" }),
   ).toBeVisible()
 }
 
 /**
- * Enter the deployment's own rail, from the account menu as an operator does.
+ * Enter Settings and open its Deployment group, as an operator does.
  */
 export async function openDeployment(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Deployment" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  const toggle = nav(page).getByRole("button", {
+    name: "Deployment",
+    exact: true,
+  })
+  // Already open when Settings lands on one of its pages.
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click()
+  }
   await expect(
     nav(page).getByRole("link", { name: "Deployment budgets" }),
   ).toBeVisible()
@@ -107,9 +116,8 @@ export async function openDeployment(page: Page): Promise<void> {
 /**
  * Open the account menu at the foot of the sidebar.
  *
- * The one way to the deployment's own pages: they are registry entries like any
- * other, but the shell draws them here rather than as rail rows, so a spec that
- * only walks the rails never reaches them.
+ * The one way into Settings, whose pages a spec that only walks the workspace
+ * rail never reaches.
  *
  * The trigger's accessible name carries whoever is signed in, so it is matched
  * on the prefix it always starts with rather than in full.
@@ -124,7 +132,7 @@ export async function openAccountMenu(page: Page): Promise<Locator> {
 /**
  * Expand a sidebar group and open one of the destinations nested under it.
  *
- * The organization rail's Providers nests its pages, so its row expands rather
+ * Settings' Providers nests its pages, so its row expands rather
  * than navigating; a spec reaching a child has to open the group first.
  * Idempotent on an already-open group, which is what arriving from a child
  * route leaves.

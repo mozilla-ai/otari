@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
   lastLocation,
-  lastRailContext,
+  lastSettingsLocation,
   rememberLocation,
 } from "./navigationHistory"
 import type { NavItem } from "./types"
@@ -127,41 +127,6 @@ describe("rail location memory", () => {
     expect(lastLocation("organization", showsEverything)).toBeUndefined()
   })
 
-  it("does not let a deployment page become the rail it returns to", () => {
-    // The guard that matters, and the one an obvious implementation gets wrong:
-    // written on every navigation, landing on a deployment page would record
-    // "deployment" as the place to come back to, which is the answer the back
-    // link is about to read. A state that destroys its own input.
-    rememberLocation("/organization/members", showsEverything)
-    rememberLocation("/settings", showsEverything)
-
-    expect(lastRailContext(showsEverything)).toBe("organization")
-  })
-
-  it("returns to the workspace rail when nothing has been recorded", () => {
-    // A bookmark straight to a deployment page in a fresh browser. Real, not a
-    // theoretical branch.
-    expect(lastRailContext(showsEverything)).toBe("workspace")
-  })
-
-  it("returns to the workspace rail when the remembered one has been gated off", () => {
-    // Asked of `lastLocation` rather than re-checked here, so the two answers
-    // cannot disagree. Back into a rail someone can no longer use is worse than
-    // back somewhere merely unexpected.
-    rememberLocation("/organization/members", showsEverything)
-
-    expect(lastRailContext(showsEverything)).toBe("organization")
-    expect(lastRailContext(withoutSurface("organizations"))).toBe("workspace")
-  })
-
-  it("ignores a remembered context that is not one", () => {
-    // A key left by an older build, or edited by hand, would otherwise arrive as
-    // a NavContext the compiler believes.
-    window.localStorage.setItem("otari.dashboard.lastRailContext", "billing")
-
-    expect(lastRailContext(showsEverything)).toBe("workspace")
-  })
-
   it("drops a stored value that belongs to the other rail", () => {
     // Both keys are read through the same registry check, so a destination that
     // has since moved rails cannot land you on the wrong one.
@@ -173,5 +138,68 @@ describe("rail location memory", () => {
   it("answers with nothing before anything has been recorded", () => {
     expect(lastLocation("workspace", showsEverything)).toBeUndefined()
     expect(lastLocation("organization", showsEverything)).toBeUndefined()
+  })
+})
+
+describe("the Settings landing", () => {
+  const WORKSPACE_PAGE = {
+    to: "/workspaces/$workspaceId",
+    params: { workspaceId: "ws-1" },
+    search: { tab: "providers" },
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it("is Account the first time", () => {
+    expect(lastSettingsLocation(showsEverything, "ws-1")).toEqual({
+      to: "/account",
+    })
+  })
+
+  it.each(["/account", "/budgets", "/settings"] as const)(
+    "resumes %s after a detour through the workspace",
+    (path) => {
+      rememberLocation("/organization/members", showsEverything)
+      rememberLocation(path, showsEverything)
+      rememberLocation("/keys", showsEverything)
+
+      expect(lastSettingsLocation(showsEverything, "ws-1")).toEqual({
+        to: path,
+      })
+    },
+  )
+
+  it("resumes the selected workspace's page, but not under another workspace", () => {
+    rememberLocation("/workspaces/ws-1", showsEverything, {
+      workspaceId: "ws-1",
+      tab: "providers",
+    })
+
+    expect(lastSettingsLocation(showsEverything, "ws-1")).toEqual(
+      WORKSPACE_PAGE,
+    )
+    for (const other of ["ws-2", undefined]) {
+      expect(lastSettingsLocation(showsEverything, other)).toEqual({
+        to: "/account",
+      })
+    }
+  })
+
+  it("falls back to Account for a page the caller can no longer open", () => {
+    rememberLocation("/organization/members", showsEverything)
+
+    expect(
+      lastSettingsLocation(withoutSurface("organizations"), "ws-1"),
+    ).toEqual({ to: "/account" })
+  })
+
+  it("reads the organization page an older build remembered", () => {
+    window.localStorage.setItem(ORGANIZATION_KEY, "/budgets")
+
+    expect(lastSettingsLocation(showsEverything, "ws-1")).toEqual({
+      to: "/budgets",
+    })
   })
 })

@@ -10,7 +10,7 @@ import type { NavLabelOverride } from "./types"
  * leaves the base wording alone, and editing the base wording means editing an
  * Otari source file (ARCHITECTURE.md, "cardinal rules for contributors", rule 6).
  *
- * One list for both rails, because a section id is unique across the two.
+ * One list for both contexts, because a section id is unique across the two.
  *
  * The module name, this export's name, and the type and helper behind it are
  * `otari-ai/frontend/src/app/nav/overlayLabelOverrides.ts`'s, so the two
