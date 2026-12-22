@@ -152,6 +152,8 @@ services:
 - **It never migrates the database.** It refuses to start until the database is
   at its own version, so start an API instance of that version or run
   `otari migrate` first. An orchestrator that restarts it needs no other order.
+- **It listens on the same port as `otari serve`** unless told otherwise. On one
+  host, give it another with `--port`.
 - **It creates no credentials.** The first API instance generates the master
   key and the first API key.
 - **It still runs the background jobs every instance runs**, such as budget

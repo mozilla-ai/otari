@@ -1097,12 +1097,11 @@ async def _use_local_secret_key(config: GatewayConfig) -> None:
     use_local_secret_key(key_file, may_generate=key_file.exists() or not await holds_encrypted_secrets())
 
 
-def _create_lifespan() -> Callable[[FastAPI], Any]:
+def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         config: GatewayConfig = app.state.config
-        worker_only: bool = app.state.worker_only
         app.state.automatic_router = None
         configure_default_pricing(config.default_pricing)
         configure_closed_models(
@@ -1430,7 +1429,7 @@ def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
         openapi_url=f"{API_ROOT}/openapi.json" if serves_docs else None,
         swagger_ui_oauth2_redirect_url=f"{API_ROOT}/docs/oauth2-redirect",
         generate_unique_id_function=_operation_id,
-        lifespan=_create_lifespan(),
+        lifespan=_create_lifespan(worker_only=worker_only),
     )
 
     def custom_openapi() -> dict[str, Any]:
@@ -1485,7 +1484,6 @@ def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
 
     app.openapi = custom_openapi  # type: ignore[method-assign]
 
-    app.state.worker_only = worker_only
     app.state.app_worker_tasks = []
     app.state.mcp_endpoint = None
     if not worker_only:
