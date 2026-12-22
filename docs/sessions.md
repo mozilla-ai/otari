@@ -93,7 +93,8 @@ allows it:
 
 1. Open the account menu and choose **Settings**, then **Workspace** →
    **General**, for the workspace selected in the switcher. For another
-   workspace, choose **Organization** → **Workspaces** and click it.
+   workspace, select it in the switcher first. An organization owner or admin can
+   also choose **Organization** → **Workspaces** and click it.
 2. Turn on **Keep what agent sessions were about**.
 
 Where the deployment also keeps tool output, a second switch, **Keep what tools

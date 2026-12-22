@@ -143,8 +143,9 @@ row in it:
 - **Account**: Account settings.
 - **Workspace**, with the selected workspace's name at the right of the heading:
   General, and Model & provider access. For its owner or admin, or the
-  organization's. These replace the tabs on that workspace's page; a workspace
-  opened from the Workspaces list keeps its tabs and lights Workspaces.
+  organization's. These replace the tabs on that workspace's page; any other
+  workspace, opened from the Workspaces list, keeps its tabs and lights
+  Workspaces.
 - **Organization**: the organization registry's sections under one heading.
 - **Deployment**: the deployment registry, shut until its heading is opened and
   open on one of its own pages. Collapsed, the heading is an icon.

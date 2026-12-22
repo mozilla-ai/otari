@@ -178,7 +178,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   // is: this matrix is about how a page renders, not about which control opens
   // it. Accounts is not the members roster above, which stops at this
   // organization's boundary.
-  { route: "/settings", name: "settings", heading: /settings/i },
+  { route: "/settings", name: "settings", heading: /gateway/i },
   {
     route: "/admin/accounts",
     name: "admin-accounts",
