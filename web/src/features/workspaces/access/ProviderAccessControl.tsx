@@ -148,6 +148,9 @@ export function ProviderAccessControl(props: AccessProps) {
 
 function ScopedAccess(props: AccessProps) {
   const policy = useScopedProviderFilters(props.scope)
+  // Above the keyed editor, so a refused save is still said once the refetch
+  // it causes has replaced the lists.
+  const setFilters = useSetScopedProviderFilters(props.scope)
   const [emptyMode, setEmptyMode] =
     useState<RestrictionMode>("allow_all_except")
   // A refreshed list invalidates open drafts and pending confirmations.
@@ -156,6 +159,7 @@ function ScopedAccess(props: AccessProps) {
       key={policy.data?.version ?? JSON.stringify(storedFilters(policy.data))}
       {...props}
       policy={policy}
+      setFilters={setFilters}
       emptyMode={emptyMode}
       setEmptyMode={setEmptyMode}
     />
@@ -166,10 +170,12 @@ function ProviderAccessEditor({
   scope,
   canManage,
   policy,
+  setFilters,
   emptyMode,
   setEmptyMode,
 }: AccessProps & {
   policy: ReturnType<typeof useScopedProviderFilters>
+  setFilters: ReturnType<typeof useSetScopedProviderFilters>
   emptyMode: RestrictionMode
   setEmptyMode: (mode: RestrictionMode) => void
 }) {
@@ -188,7 +194,6 @@ function ProviderAccessEditor({
     { ...filterPayload(mode, stored, stored), ...previewScope(scope) },
     canManage && policy.data !== undefined,
   )
-  const setFilters = useSetScopedProviderFilters(scope)
   const { recordEvent } = useTelemetry()
   const [open, setOpen] = useState<OpenList>()
   const [opening, setOpening] = useState(0)
@@ -257,6 +262,7 @@ function ProviderAccessEditor({
         isEditable={canManage}
         isDisabled={isDisabled}
         onAdd={() => {
+          setFilters.reset()
           setOpening((n) => n + 1)
           setOpen({ kind, side })
         }}
@@ -407,6 +413,7 @@ function ProviderAccessEditor({
           kind={open.kind}
           side={open.side}
           stored={stored}
+          save={setFilters}
         />
       ) : null}
     </section>

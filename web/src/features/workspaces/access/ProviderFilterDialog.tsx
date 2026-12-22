@@ -13,7 +13,7 @@ import {
   type FilterScope,
   isInheritedBlock,
   previewScope,
-  useSetScopedProviderFilters,
+  type useSetScopedProviderFilters,
 } from "@/features/workspaces/access/providerFilterScope"
 import {
   CHIP_LIMIT,
@@ -136,6 +136,7 @@ export function ProviderFilterDialog({
   kind,
   side,
   stored,
+  save,
 }: {
   isOpen: boolean
   onClose: () => void
@@ -147,6 +148,8 @@ export function ProviderFilterDialog({
   kind: FilterKind
   side: FilterSide
   stored: StoredFilters
+  /** The control's own write, so its refusal outlives this dialog. */
+  save: ReturnType<typeof useSetScopedProviderFilters>
 }) {
   const copy = COPY[kind]
   const field = listField(kind, side)
@@ -156,7 +159,6 @@ export function ProviderFilterDialog({
   const [draft, setDraft] = useState<string[]>(saved)
   const [query, setQuery] = useState("")
   const [isConfirming, setConfirming] = useState(false)
-  const save = useSetScopedProviderFilters(scope)
   const { recordEvent } = useTelemetry()
   const { isDirty } = useDirtySnapshot([...new Set(draft.map(foldName))].sort())
 

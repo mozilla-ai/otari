@@ -88,6 +88,8 @@ function mockApi(
     previewRefusalFor?: string
     /** The organization's lists, as a workspace's read carries them. */
     organization?: Partial<Lists>
+    /** Another caller's lists, stored by the time a refused write is read back. */
+    conflict?: Partial<Lists>
   } = {},
 ) {
   let policy: Lists = {
@@ -107,6 +109,7 @@ function mockApi(
     ...opts.organization,
   }
   let policyRefusal = opts.policyRefusal ?? false
+  let version = opts.version
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input)
     const method = (init?.method ?? "GET").toUpperCase()
@@ -125,13 +128,21 @@ function mockApi(
     if (isWorkspace || url.includes("/organizations/me/provider-filters")) {
       const stored = () => ({
         ...policy,
-        version: opts.version,
+        version,
         ...(isWorkspace
           ? { organization, blocked_hosted_providers: {}, blocked_keys: {} }
           : {}),
       })
       if (method === "PUT") {
         writes.push(body)
+        if (opts.conflict) {
+          policy = { ...policy, ...opts.conflict }
+          version = "newer"
+          return jsonResponse(
+            { detail: "The filters changed. Reload before saving." },
+            409,
+          )
+        }
         if (opts.writeRefusal) {
           return jsonResponse(
             { detail: opts.writeRefusal.detail },
@@ -961,15 +972,12 @@ describe("ProviderAccessControl: a workspace", () => {
     await waitFor(() => expect(api.writes).toHaveLength(1))
   })
 
-  it("says why when another change got there first", async () => {
+  it("shows the newer lists and says why when another change got there first", async () => {
     const user = userEvent.setup()
     mockApi({
       version: "v1",
       lists: { blocked_providers: ["deepinfra"] },
-      writeRefusal: {
-        status: 409,
-        detail: "The filters changed. Reload before saving.",
-      },
+      conflict: { blocked_providers: ["deepinfra", "mistral"] },
     })
     renderGuardrail({ scope: PLATFORM })
 
@@ -978,7 +986,10 @@ describe("ProviderAccessControl: a workspace", () => {
     )
 
     expect(
-      await screen.findByText(/The filters changed\. Reload before saving\./),
+      await screen.findByRole("button", { name: "Remove Mistral AI" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/The filters changed\. Reload before saving\./),
     ).toBeInTheDocument()
   })
 
