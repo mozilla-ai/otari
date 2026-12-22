@@ -132,7 +132,7 @@ that `OTARI_DATABASE_URL` points to the intended Otari database. Run
 `uv run alembic current` and confirm the revision is one of the two above.
 If the database has advanced further, review the intervening migrations first.
 
-Run `uv run alembic downgrade b7e2d9f4a1c3` only if the previous release
+Run `uv run alembic downgrade c3f8a1e6d2b9` only if the previous release
 recognizes that revision. This removes trace error codes, refusal reasons,
 routing attributes and cancellation flags added by these migrations. Usage
 logs keep their existing error codes but lose refusal reasons. Verify the
