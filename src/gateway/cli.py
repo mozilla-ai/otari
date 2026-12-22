@@ -17,23 +17,14 @@ from sqlalchemy.exc import SAWarning
 from uvicorn.config import logger
 
 from gateway.core.config import API_ROOT, GatewayConfig, load_config
-from gateway.core.database import (
-    DATABASE_ERRORS,
-    SchemaNotCurrentError,
-    describe_database_error,
-    require_current_schema,
-)
+from gateway.core.database import schema_problem
 from gateway.log_config import setup_logger, uvicorn_log_config
 from gateway.services.url_safety import redact_url_secrets
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-# asyncpg raises an unreachable host as a bare OSError, an unknown URL parameter as a TypeError and a port out of
-# range as an OverflowError.
-_UNREADABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError, TypeError, OverflowError)
-
-# How long a worker whose ingestion ended may take to exit once it has cleaned up.
+# How long a worker may take to exit once it has cleaned up.
 _EXIT_SECONDS = 5.0
 
 _LOG_LEVEL_NAMES: dict[str, int] = {
@@ -82,7 +73,19 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException(str(exc)) from exc
 
 
-def _exit_within(seconds: float) -> None:
+def _database_problem(config: GatewayConfig) -> str | None:
+    """Silent whatever the log level: a driver's logs and warnings can quote the URL, password included."""
+    disabled = logging.root.manager.disable
+    logging.disable(sys.maxsize)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return asyncio.run(schema_problem(config))
+    finally:
+        logging.disable(disabled)
+
+
+def _exit_within(seconds: float, code: int) -> None:
     """An extraction cannot be stopped, and Python waits for its thread before it exits. Its file is back in the
     queue by now.
     """
@@ -90,7 +93,7 @@ def _exit_within(seconds: float) -> None:
     def leave() -> None:
         logger.error("A file is still being read after shutdown; exiting without waiting for it")
         logging.shutdown()
-        os._exit(1)
+        os._exit(code)
 
     timer = threading.Timer(seconds, leave)
     timer.daemon = True
@@ -100,15 +103,21 @@ def _exit_within(seconds: float) -> None:
 class _WorkerServer(uvicorn.Server):
     ingestion_ended = False
 
+    @property
+    def exit_code(self) -> int:
+        # A supervisor restarts a process that exits, and not every one acts on a failing health check.
+        return 1 if self.ingestion_ended or not self.started else 0
+
     def end(self) -> None:
         self.ingestion_ended = True
         self.should_exit = True
 
     async def serve(self, sockets: list[socket.socket] | None = None) -> None:
-        await super().serve(sockets)
-        # Here, not after ``run``, which itself waits for the event loop's own threads.
-        if self.ingestion_ended:
-            _exit_within(_EXIT_SECONDS)
+        try:
+            await super().serve(sockets)
+        finally:
+            # Here, not after ``run``, which itself waits for the event loop's own threads.
+            _exit_within(_EXIT_SECONDS, self.exit_code)
 
 
 def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
@@ -129,9 +138,8 @@ def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
     except KeyboardInterrupt:
         logger.info("\nShutting down Otari...")
         sys.exit(0)
-    # A supervisor restarts a process that exits, and not every one acts on a failing health check.
-    if server.ingestion_ended or not server.started:
-        sys.exit(1)
+    if server.exit_code:
+        sys.exit(server.exit_code)
 
 
 @click.group()
@@ -280,15 +288,10 @@ def worker(config: str | None, host: str | None, port: int | None, database_url:
     gateway_config.auto_migrate = False
     try:
         gateway_config.prepare_worker()
-        asyncio.run(require_current_schema(gateway_config))
-    except (ValueError, SchemaNotCurrentError) as exc:
+    except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
-    except ImportError as exc:
-        msg = f"database_url needs the driver {exc.name}, which is not installed. Use a postgresql:// or sqlite:// URL."
-        raise click.ClickException(msg) from exc
-    except _UNREADABLE_DATABASE as exc:
-        msg = f"Could not read the database's revision ({describe_database_error(exc)})."
-        raise click.ClickException(msg) from exc
+    if (problem := _database_problem(gateway_config)) is not None:
+        raise click.ClickException(problem)
 
     logger.info("Starting an Otari worker, with health checks on %s:%s", gateway_config.host, gateway_config.port)
     _run_worker(create_app(gateway_config, worker_only=True), gateway_config, log_level)

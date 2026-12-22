@@ -5,7 +5,7 @@ import contextlib
 import ssl
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from inspect import signature
 from pathlib import Path
@@ -20,7 +20,6 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import column, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import (
-    ArgumentError,
     DataError,
     DisconnectionError,
     IntegrityError,
@@ -103,7 +102,7 @@ def _to_async_url(database_url: str) -> tuple[str, dict[str, Any]]:
         query = dict(url.query)
         unknown = sorted(set(query) - _DRIVER_QUERY_PARAMS - _MAPPED_QUERY_PARAMS)
         if unknown:
-            # Counted, not named: no text from the URL goes into a message.
+            # Counted, not named: this message carries no text from the URL.
             msg = (
                 f"database_url carries {len(unknown)} PostgreSQL parameter(s) this gateway does not translate for "
                 f"asyncpg. Supported: {', '.join(sorted(_MAPPED_QUERY_PARAMS | {'prepared_statement_cache_size'}))}, "
@@ -210,15 +209,6 @@ def _alembic_config(database_url: str) -> Config:
 
 def _run_migrations(database_url: str) -> None:
     command.upgrade(_alembic_config(database_url), "head")
-
-
-_MIGRATE_FIRST = (
-    "A worker never migrates: start an API instance of the same version, or run `otari migrate`, then start the "
-    "worker again."
-)
-
-
-class SchemaNotCurrentError(RuntimeError): ...
 
 
 def _configure_sqlite_pragmas(engine: AsyncEngine) -> None:
@@ -523,47 +513,84 @@ def init_db(config: GatewayConfig) -> None:
         _run_migrations(database_url)
 
 
-async def require_current_schema(config: GatewayConfig) -> None:
-    """For a process that must not migrate: raises unless the database is at this version's own revision.
+_ENCODE_PASSWORD = "Special characters in the password must be percent-encoded."
+_MIGRATE_FIRST = (
+    "A worker never migrates: start an API instance of the same version, or run `otari migrate`, then start the "
+    "worker again."
+)
+_URL_UNUSABLE = (
+    f"database_url could not be read, or asks for something Otari does not support. Use a postgresql:// or sqlite:// "
+    f"URL. {_ENCODE_PASSWORD}"
+)
 
-    On an engine of its own, which reads the URL and its timeouts as the app's does, before the app starts.
+
+def _root_error(exc: BaseException) -> BaseException:
+    orig = getattr(exc, "orig", None)
+    return getattr(orig, "__cause__", None) or orig or exc
+
+
+def _connection_problem(exc: Exception) -> str:
+    root = _root_error(exc)
+    name = type(root).__name__
+    if isinstance(root, TimeoutError):
+        return f"The database did not answer in time ({name})."
+    if str(getattr(root, "sqlstate", None) or "").startswith("28"):
+        return f"The database refused the login ({name}). {_ENCODE_PASSWORD}"
+    # What asyncpg raises for a URL it cannot use, a port out of range included.
+    if isinstance(root, ValueError | TypeError | OverflowError):
+        return f"{_URL_UNUSABLE} ({name})"
+    return (
+        f"Could not connect to the database ({name}). Check the host, port and name in database_url. {_ENCODE_PASSWORD}"
+    )
+
+
+async def schema_problem(config: GatewayConfig) -> str | None:
+    """What keeps a process that never migrates from starting, or None.
+
+    Every answer is a fixed sentence, with an exception's class name at most: an exception's own text can quote the
+    URL, password included.
     """
     database_url = config.database_url
     try:
-        make_url(database_url)
-    except (ValueError, ArgumentError):
-        # Not chained: the error's own text can quote part of the password.
-        msg = "database_url could not be parsed. Percent-encode any special character in its password."
-        raise ValueError(msg) from None
-    file = sqlite_database_file(database_url) or _sqlite_uri_file(database_url)
-    if file is not None and not file.exists():
-        # Connecting would create it.
-        msg = f"There is no database at {file}. {_MIGRATE_FIRST}"
-        raise SchemaNotCurrentError(msg)
-    script = ScriptDirectory.from_config(_alembic_config(database_url))
-    async_url, connect_args = _to_async_url(database_url)
-    is_sqlite = async_url.startswith("sqlite+aiosqlite")
-    engine = create_async_engine(async_url, **engine_kwargs(config, connect_args=connect_args, is_sqlite=is_sqlite))
+        file = sqlite_database_file(database_url) or _sqlite_uri_file(database_url)
+        if file is not None and not file.exists():
+            # Connecting would create it.
+            return f"The SQLite file named in database_url does not exist. {_MIGRATE_FIRST}"
+        script = ScriptDirectory.from_config(_alembic_config(database_url))
+        needed = set(script.get_heads())
+        known = {revision.revision for revision in script.walk_revisions()}
+        async_url, connect_args = _to_async_url(database_url)
+        is_sqlite = async_url.startswith("sqlite+aiosqlite")
+        # An engine of its own, which reads the URL and its timeouts as the app's does.
+        engine = create_async_engine(async_url, **engine_kwargs(config, connect_args=connect_args, is_sqlite=is_sqlite))
+    except Exception as exc:
+        return f"{_URL_UNUSABLE} ({type(exc).__name__})"
+
+    connected = False
     try:
         async with engine.connect() as connection:
+            connected = True
             found = await connection.run_sync(lambda sync: set(MigrationContext.configure(sync).get_current_heads()))
+    except Exception as exc:
+        if connected:
+            return (
+                f"Connected to the database but could not read its schema version ({type(_root_error(exc)).__name__})."
+            )
+        return _connection_problem(exc)
     finally:
-        await engine.dispose()
-    needed = set(script.get_heads())
+        with suppress(Exception):
+            await engine.dispose()
+
     if found == needed:
-        return
-    unknown = found - {revision.revision for revision in script.walk_revisions()}
-    if unknown:
-        msg = (
-            f"The database is at revision {', '.join(sorted(unknown))}, which this version does not know. If a newer "
-            "version migrated it, upgrade the worker to that version."
+        return None
+    if not found:
+        return f"The database has no Otari schema yet. {_MIGRATE_FIRST}"
+    if found - known:
+        return (
+            "The database is at a schema version this version does not know. If a newer version migrated it, upgrade "
+            "the worker to that version."
         )
-        raise SchemaNotCurrentError(msg)
-    msg = (
-        f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
-        f"{', '.join(sorted(needed))}. {_MIGRATE_FIRST}"
-    )
-    raise SchemaNotCurrentError(msg)
+    return f"The database schema is older than this version needs. {_MIGRATE_FIRST}"
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
