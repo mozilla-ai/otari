@@ -57,8 +57,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         user_id: str | None,
         client_country: str | None = None,
     ) -> VectorStoreJob:
-        """Its first generation is its own id; a new one is drawn only on a takeover or after an
-        unconfirmed write.
+        """Its first generation is its own id; a new one is drawn only when what was written under
+        it is abandoned.
         """
         job_id = uuid.uuid4()
         row = VectorStoreJob(
