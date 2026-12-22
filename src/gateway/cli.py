@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import re
 import shutil
@@ -205,8 +206,37 @@ def init_db(config: str | None, database_url: str | None) -> None:
 )
 @click.option("--database-url", envvar="DATABASE_URL", help="Database connection URL")
 @click.option("--revision", default="head", help="Target revision (default: head)")
-def migrate(config: str | None, database_url: str | None, revision: str) -> None:
-    """Run database migrations using Alembic."""
+@click.option(
+    "--check",
+    is_flag=True,
+    default=False,
+    help="Check that migrations are applied without running them (for init containers or readiness gates).",
+)
+@click.option(
+    "--timeout",
+    type=float,
+    default=0.0,
+    envvar="OTARI_MIGRATION_CHECK_TIMEOUT_S",
+    show_envvar=True,
+    help="Seconds to wait for migrations when --check is set (default: 0, check once).",
+)
+@click.option(
+    "--interval",
+    type=float,
+    default=5.0,
+    envvar="OTARI_MIGRATION_CHECK_INTERVAL_S",
+    show_envvar=True,
+    help="Seconds between retries while waiting with --check (default: 5).",
+)
+def migrate(
+    config: str | None,
+    database_url: str | None,
+    revision: str,
+    check: bool,
+    timeout: float,
+    interval: float,
+) -> None:
+    """Run or verify database migrations using Alembic."""
     gateway_config = _load_config_or_fail(config)
 
     if database_url:
@@ -214,6 +244,46 @@ def migrate(config: str | None, database_url: str | None, revision: str) -> None
 
     if not re.match(r"^[a-zA-Z0-9_+\-]+$", revision):
         click.echo(f"Invalid revision format: {revision}", err=True)
+        sys.exit(1)
+
+    if not check:
+        ctx = click.get_current_context()
+        for name in ("timeout", "interval"):
+            if ctx.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE:
+                raise click.UsageError(f"--{name} only applies with --check")
+
+    if check:
+        # Click parses "nan" and "inf" as floats; neither survives the bounds below.
+        if not math.isfinite(timeout) or timeout < 0:
+            raise click.BadParameter("must be a finite number >= 0", param_hint="'--timeout'")
+        if not math.isfinite(interval) or interval <= 0:
+            raise click.BadParameter("must be a finite number > 0", param_hint="'--interval'")
+
+        from alembic.util import CommandError
+
+        from gateway.core.migration_check import MigrationState, wait_for_migrations
+
+        click.echo(f"Checking migrations on: {redact_url_secrets(gateway_config.database_url)}")
+        try:
+            outcome = wait_for_migrations(
+                gateway_config.database_url,
+                revision=revision,
+                timeout_s=timeout,
+                interval_s=interval,
+                connect_timeout_s=gateway_config.db_connect_timeout,
+                on_wait=lambda pending: click.echo(f"{pending.message}; waiting..."),
+            )
+        except CommandError as exc:
+            click.echo(f"Migration check failed: {exc}", err=True)
+            sys.exit(1)
+
+        if outcome.is_ready:
+            click.echo(f"Migration check passed: {outcome.message}")
+            return
+
+        waited = timeout > 0 and outcome.state is not MigrationState.FOREIGN
+        suffix = f" after {timeout:g}s" if waited else ""
+        click.echo(f"Migration check failed{suffix}: {outcome.message}", err=True)
         sys.exit(1)
 
     alembic_path = shutil.which("alembic")

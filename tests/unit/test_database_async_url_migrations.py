@@ -37,7 +37,18 @@ def test_to_sync_url_keeps_password_and_query() -> None:
     # URL into one that cannot connect.
     url = to_sync_url("postgresql+asyncpg://user:s3cret@host:5432/db?ssl=require")
     assert "s3cret" in url
-    assert "ssl=require" in url
+    # libpq spells asyncpg's ssl mode as sslmode.
+    assert "sslmode=require" in url
+
+
+def test_to_sync_url_drops_options_only_asyncpg_understands() -> None:
+    # psycopg2 hands every query key to libpq, which rejects the connection on
+    # one it does not know, so an asyncpg-only option cannot reach it.
+    url = to_sync_url(
+        "postgresql+asyncpg://user:s3cret@host:5432/db?prepared_statement_cache_size=0&application_name=otari"
+    )
+    assert "prepared_statement_cache_size" not in url
+    assert "application_name=otari" in url
 
 
 @pytest.mark.asyncio
