@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/31384fc29b413f5b3c637771b8b248e1865e090d/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/9c049ee136134dd02a0884ae6fb1968d95153cad/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -129,10 +129,10 @@ the corresponding startup value after the database is available.
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
 | `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](https://docs.otari.ai/reference/gateway/vector-stores#search). |
 | `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores and deletes the chunks of removed files and deleted stores (default `true`). Files attached and removals made while it is off wait in the gateway's database. See [Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion) and [Deleting](https://docs.otari.ai/reference/gateway/vector-stores#deleting). |
-| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
+| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many files one process ingests at once (default 2, at most 32), and how long it waits, with nothing to do, before looking again for a queued file or a due removal (default 2 seconds, 0.1 to 300). At 300, a deleted store's data can wait 5 minutes for its first delete. Every process that ingests also runs up to two removals at once, whatever the concurrency. |
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](https://docs.otari.ai/reference/gateway/vector-stores#limits). |
 | `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, 60 to 86400), and how many tries a file gets before it fails (default 5, 1 to 50). The clocks of every process sharing the database must agree to well within two thirds of the lease. A worker stopped at shutdown tries to hand its file back at once, without using up a try; if that hand-back fails, the file waits for its lease to run out and the try counts. |
-| `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). A file whose worker died on its last try, or whose last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker deletes them; with ingestion off in every process, they stay. |
+| `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). After that a worker deletes them; with ingestion off in every process, they stay. |
 | `vector_store_ingestion_job_timeout_sec` | The longest one try at a file may run (default 1800 seconds, 60 to 86400). A try that runs over is stopped and retried later. |
 | `vector_store_ingestion_max_file_bytes`, `vector_store_ingestion_max_chunks_per_file` | The largest file ingestion reads (default 64 MiB, at most 1 GiB) and the most chunks one file may make (default 20000, at most 200000); a file over either fails as `invalid_file`. |
 | `vector_store_ingestion_embedding_batch` | How many chunks are embedded in one call (default 64, at most 2048), each call one usage row. A batch the model refuses as too long is sent again in parts, each its own call. Otari does not know each provider's cap on inputs per call, so keep this at or below the lowest cap among the models your stores use (Cohere's is 96). |
@@ -963,7 +963,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/31384fc29b413f5b3c637771b8b248e1865e090d/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/9c049ee136134dd02a0884ae6fb1968d95153cad/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2132,7 +2132,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/31384fc29b413f5b3c637771b8b248e1865e090d/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/9c049ee136134dd02a0884ae6fb1968d95153cad/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
