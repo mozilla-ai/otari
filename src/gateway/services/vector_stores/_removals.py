@@ -6,6 +6,7 @@ last write a cancelled ingestion could still send. What it cannot delete within 
 and listed.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -252,6 +253,15 @@ class _Claimed:
         )
 
     @property
+    def database(self) -> RemovalDatabase:
+        return RemovalDatabase(
+            connection_id=self.connection_id,
+            operator_database=self.operator_database,
+            kept_database_id=self.kept_database_id,
+            api_base=self.api_base,
+        )
+
+    @property
     def what(self) -> str:
         return (
             f"vector store {self.store_id}"
@@ -277,12 +287,13 @@ class _GiveUp(Exception):
 
 
 class VectorStoreRemovals:
-    """Runs on the ingestion workers' loop. Claims are fenced on ``attempts``, so two processes never both act on
-    one record's outcome.
+    """Runs on loops of its own beside the ingestion workers'. Claims are fenced on ``attempts``, so two processes
+    never both act on one record's outcome.
 
     Claiming counts a failure in advance, so a try whose outcome is never recorded still waits longer each time;
     a delete that works clears the count. A failure pushes back every other record on the same database to the
-    same wait, so a dead database costs one try per wait, not one per record.
+    same wait, so a dead database costs one try per wait, not one per record. Loops that share one of these never
+    work on the same database at once, so one that never answers holds up a single loop.
     """
 
     def __init__(
@@ -298,6 +309,9 @@ class VectorStoreRemovals:
         self._config = config
         self._clock = clock
         self._orphans_swept: datetime | None = None
+        self._busy: set[RemovalDatabase] = set()
+        # Held from reading ``_busy`` to adding to it, so two loops never pick the same database.
+        self._claiming = asyncio.Lock()
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:
@@ -308,20 +322,36 @@ class VectorStoreRemovals:
         """Work on the record due longest, with the other due file records of its store, if any is due; whether
         there was one."""
         now = self._clock()
+        async with self._claiming:
+            claims = await self._claim(now)
+            if not claims:
+                return False
+            database = claims[0].database
+            self._busy.add(database)
+        try:
+            await self._work(claims, now)
+        finally:
+            self._busy.discard(database)
+        return True
+
+    async def _claim(self, now: datetime) -> list[_Claimed]:
         async with self._tx() as repos:
             # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
             if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
                 await repos.leftovers.erase_orphaned()
                 self._orphans_swept = now
-            if not await repos.leftovers.any_due(now):
-                return False
+            if not await repos.leftovers.any_due(now, busy=self._busy):
+                return []
         async with self._tx() as repos:
             rows = await repos.leftovers.claim_due(
-                now, held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)), batch=_BATCH
+                now,
+                held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)),
+                batch=_BATCH,
+                busy=self._busy,
             )
-            claims = [_Claimed.of(row) for row in rows]
-        if not claims:
-            return False
+            return [_Claimed.of(row) for row in rows]
+
+    async def _work(self, claims: Sequence[_Claimed], now: datetime) -> None:
         lead = claims[0]
         tag: str | None = None
         database: ResolvedDatabase | None = None
@@ -331,13 +361,13 @@ class VectorStoreRemovals:
                 database, kept_id = await self._database(repos, lead)
             lead = replace(lead, kept_database_id=kept_id)
         except _Superseded:
-            return True
+            return
         except _GiveUp as given_up:
             async with self._tx() as repos:
                 for claimed in sorted(claims, key=_by_id):
                     await self._give_up(repos, claimed, given_up.reason, freed=freed)
                 await repos.leftovers.erase_unused(freed)
-            return True
+            return
         except _Unusable as unusable:
             tag = unusable.tag
         except Exception:
@@ -356,7 +386,6 @@ class VectorStoreRemovals:
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
             logger.exception("Could not record the outcome of deleting what %s left", lead.what)
-        return True
 
     async def _database(
         self, repos: VectorStoreRepositories, claimed: _Claimed
@@ -482,12 +511,7 @@ class VectorStoreRemovals:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
         held = {claimed.id for claimed in claims}
-        database = RemovalDatabase(
-            connection_id=lead.connection_id,
-            operator_database=lead.operator_database,
-            kept_database_id=lead.kept_database_id,
-            api_base=lead.api_base,
-        )
+        database = lead.database
         # Before the hold back, which moves them out of due: a record not due is one a worker has claimed.
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held

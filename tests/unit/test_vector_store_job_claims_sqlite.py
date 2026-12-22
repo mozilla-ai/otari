@@ -27,10 +27,13 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreJob,
     VectorStoreJobStatus,
+    VectorStoreLeftover,
 )
+from gateway.repositories.vector_stores import RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 
 _NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
@@ -361,3 +364,52 @@ async def test_recording_more_chunk_ids_than_sqlite_binds_in_one_statement_repla
 
     assert len(rows) == len(ids)
     assert set(rows) == {second}
+
+
+@pytest.mark.asyncio
+async def test_a_removal_on_a_busy_database_is_passed_over_on_sqlite(tmp_path: Path) -> None:
+    connection_id, kept_id = uuid.uuid4(), uuid.uuid4()
+    address = "https://qdrant.example.com:6333"
+    removals: dict[str, dict[str, Any]] = {
+        "vs_deployment": {"operator_database": "qdrant:name=main"},
+        "vs_connection": {"connection_id": connection_id, "api_base": address},
+        "vs_kept": {"connection_id": connection_id, "api_base": address, "kept_database_id": kept_id},
+    }
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'leftovers.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync: VectorStoreLeftover.__table__.create(sync))  # type: ignore[attr-defined]
+    async with AsyncSession(engine) as session, session.begin():
+        for minutes, (store_id, where) in enumerate(removals.items()):
+            session.add(
+                VectorStoreLeftover(
+                    workspace_id=uuid.uuid4(),
+                    vector_store_id=store_id,
+                    collection_names=[],
+                    run_after=_NOW - timedelta(hours=1) + timedelta(minutes=minutes),
+                    **where,
+                )
+            )
+    busy: list[RemovalDatabase] = []
+    claimed: list[str] = []
+    try:
+        for _ in removals:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                uow = UnitOfWork(session)
+                async with uow:
+                    leftovers = VectorStoreLeftoverRepository(uow)
+                    assert await leftovers.any_due(_NOW, busy=busy)
+                    # Due again at once, so only the busy database keeps it from being claimed twice.
+                    (row,) = await leftovers.claim_due(_NOW, held_until=lambda _: _NOW, busy=busy)
+                    claimed.append(row.vector_store_id)
+                    busy.append(
+                        RemovalDatabase(row.connection_id, row.operator_database, row.kept_database_id, row.api_base)
+                    )
+        async with AsyncSession(engine) as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                assert not await VectorStoreLeftoverRepository(uow).any_due(_NOW, busy=busy)
+                assert await VectorStoreLeftoverRepository(uow).any_due(_NOW)
+    finally:
+        await engine.dispose()
+
+    assert claimed == list(removals)

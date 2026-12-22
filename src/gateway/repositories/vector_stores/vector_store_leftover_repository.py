@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, case, delete, false, or_, select, true, update
+from sqlalchemy import ColumnElement, and_, case, delete, false, func, not_, or_, select, true, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -49,6 +49,11 @@ def _on(database: RemovalDatabase) -> ColumnElement[bool]:
     )
 
 
+def _elsewhere(busy: Collection[RemovalDatabase]) -> list[ColumnElement[bool]]:
+    # A comparison with a column that is NULL is NULL, which NOT would keep NULL and so drop the row.
+    return [not_(func.coalesce(_on(database), false())) for database in busy]
+
+
 def _made_for(connection: VectorDatabaseConnection, address: str) -> ColumnElement[bool]:
     """Records made at the connection's address as it is now. One the earlier version wrote, with none recorded,
     counts unless the connection may have moved since: a move or a new key bumps ``revision`` and clears the last
@@ -80,28 +85,33 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         )
         return result.scalar_one_or_none() is not None
 
-    async def any_due(self, now: datetime) -> bool:
+    async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
         result = await self.db.execute(
-            select(VectorStoreLeftover.id).where(VectorStoreLeftover.run_after <= now).limit(1)
+            select(VectorStoreLeftover.id).where(VectorStoreLeftover.run_after <= now, *_elsewhere(busy)).limit(1)
         )
         return result.scalar_one_or_none() is not None
 
     async def claim_due(
-        self, now: datetime, *, held_until: Callable[[int], datetime], batch: int = 1
+        self,
+        now: datetime,
+        *,
+        held_until: Callable[[int], datetime],
+        batch: int = 1,
+        busy: Collection[RemovalDatabase] = (),
     ) -> list[VectorStoreLeftover]:
         """The record due longest and, for a file's, up to ``batch`` due file records of its store in all, each with
         ``attempts`` and ``failures`` counted and ``run_after`` pushed to ``held_until(failures)`` so no other
         worker takes it meanwhile; ``attempts`` then fences what this claim records.
 
-        A record another transaction holds is skipped, never waited for. SQLite has no row locks, so there a write
-        that matches no row takes the engine's one write lock first.
+        A record on a ``busy`` database is passed over. One another transaction holds is skipped, never waited
+        for. SQLite has no row locks, so there a write that matches no row takes the engine's one write lock first.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreLeftover).where(false()))
         for _ in range(3):
             result = await self.db.execute(
                 select(VectorStoreLeftover)
-                .where(VectorStoreLeftover.run_after <= now)
+                .where(VectorStoreLeftover.run_after <= now, *_elsewhere(busy))
                 .order_by(VectorStoreLeftover.run_after, VectorStoreLeftover.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)

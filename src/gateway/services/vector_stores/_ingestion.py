@@ -152,11 +152,9 @@ def _start_extraction(
     return future
 
 
-_SWEEP_EVERY = timedelta(minutes=1)
-_SWEEP_BATCH = 10
-# Each takes up to 50 file records of one store.
-_REMOVALS_BATCH = 20
-_SWEEP_SECONDS = 10.0
+_KEPT_SWEEP_WAIT = 60.0
+# Two, so one database that never answers leaves a loop for the others' removals.
+_REMOVAL_LOOPS = 2
 
 INGESTED_FILES = Counter(
     "gateway_vector_store_ingestions",
@@ -561,7 +559,6 @@ class VectorStoreIngestion:
         self._limits = IngestionLimits.of(config)
         self._worker = worker
         self._clock = clock
-        self._sweep_after: datetime | None = None
         self._removals = VectorStoreRemovals(units=units, databases=databases, config=config, clock=clock)
 
     @staticmethod
@@ -575,29 +572,32 @@ class VectorStoreIngestion:
     async def run_workers(
         build: Callable[[], "VectorStoreIngestion"], *, concurrency: int, poll_interval: float
     ) -> None:
-        """Each loop waits once before its first look, so the app it serves has finished starting."""
+        """Each loop waits once before its first look, so the app it serves has finished starting.
 
-        async def loop() -> None:
-            ingestion = build()
+        Cleanup has loops of its own: it waits on tenants' databases, which may never
+        answer, and must not hold up a file.
+        """
+
+        async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float) -> None:
             await asyncio.sleep(poll_interval)
             while True:
                 try:
-                    ran = await ingestion.run_once()
+                    ran = await step()
                 except asyncio.CancelledError:
                     if _being_stopped():
                         raise
                     # A cancelled step is not this loop's stop: ending here would end the loop
                     # silently, since a task group takes it for a stop.
-                    logger.warning("Vector store ingestion was interrupted; retrying in %ss", poll_interval)
+                    logger.warning("Vector store %s was interrupted; retrying in %ss", kind, idle)
                     ran = False
                 except Exception:
                     # An escaping error would end this loop and nothing restarts it.
-                    logger.warning("Vector store ingestion failed; retrying in %ss", poll_interval, exc_info=True)
+                    logger.warning("Vector store %s failed; retrying in %ss", kind, idle, exc_info=True)
                     ran = False
                 if _being_stopped():
                     raise asyncio.CancelledError
                 if not ran:
-                    await asyncio.sleep(poll_interval)
+                    await asyncio.sleep(idle)
 
         # A task group, not gather: gather returns on the first loop to end, leaving another mid-
         # transaction while the app closes its engine.
@@ -606,7 +606,11 @@ class VectorStoreIngestion:
         try:
             async with asyncio.TaskGroup() as group:
                 for _ in range(concurrency):
-                    group.create_task(loop())
+                    group.create_task(loop("ingestion", build().run_once, poll_interval))
+                cleanup = build()
+                for _ in range(_REMOVAL_LOOPS):
+                    group.create_task(loop("removal", cleanup.remove_once, poll_interval))
+                group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT))
         finally:
             _STRAGGLERS.reset(token)
             try:
@@ -626,25 +630,6 @@ class VectorStoreIngestion:
 
     async def run_once(self) -> bool:
         now = self._clock()
-        swept = more_due = False
-        if self._sweep_after is None or now >= self._sweep_after:
-            # A queue that is never empty would otherwise starve the sweep.
-            self._sweep_after = now + _SWEEP_EVERY
-            # Each its own budget, so neither waits behind the other.
-            for sweep, batch in ((self._sweep_kept, _SWEEP_BATCH), (self._removals.run_one, _REMOVALS_BATCH)):
-                ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
-                for _ in range(batch):
-                    if not await sweep():
-                        break
-                    swept = True
-                    if asyncio.get_running_loop().time() >= ends:
-                        more_due = True
-                        break
-                else:
-                    more_due = True
-            # A claim stamped before a sweep that waits on the tenant's database would start nearer
-            # its lease's end, for another worker to take over.
-            now = self._clock()
         stale = now - self._limits.lease
         claim: _Claim | None = None
         async with self._tx() as repos:
@@ -661,9 +646,7 @@ class VectorStoreIngestion:
                 )
                 claim = None if job is None else self._claim_of(job)
         if claim is None:
-            if more_due:
-                self._sweep_after = None
-            return swept
+            return False
         logger.info(
             "Ingesting file %s into vector store %s (job %s, attempt %d)",
             claim.file_id,
@@ -1381,7 +1364,10 @@ class VectorStoreIngestion:
         INGESTED_FILES.labels(outcome="failed").inc()
         logger.info("Ingestion of file %s in vector store %s failed: %s", claim.file_id, claim.store_id, code)
 
-    async def _sweep_kept(self) -> bool:
+    async def remove_once(self) -> bool:
+        return await self._removals.run_one()
+
+    async def sweep_kept(self) -> bool:
         """The job stops being resumable in the same step that picks it, checked under the job's
         lock by a resume, so the two cannot both proceed.
         """

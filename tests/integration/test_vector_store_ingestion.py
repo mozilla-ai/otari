@@ -235,6 +235,12 @@ def _run(client: TestClient, worker: VectorStoreIngestion) -> bool:
     return portal.call(worker.run_once)
 
 
+def _sweep(client: TestClient, worker: VectorStoreIngestion) -> bool:
+    portal = client.portal
+    assert portal is not None
+    return portal.call(worker.sweep_kept)
+
+
 class _Deadline:
     """The per-job time limit, made to run out when a test says so rather than after a wall-clock delay.
 
@@ -2845,12 +2851,12 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     assert len(_points(fake_db, ready)) == 1
 
     clock.now += timedelta(days=6)
-    assert _run(client, worker) is False  # not due yet
+    assert _sweep(client, worker) is False  # not due yet
     assert len(_points(fake_db, ready)) == 1
     clock.now += timedelta(days=2)
     # A delete that fails leaves the file saying it can no longer resume, as it cannot, and is tried again a day later.
     fake_db.state.unreachable = True
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
     assert len(_points(fake_db, ready)) == 1
     refused = _file(client, api_key_header, ready, file_id)
     assert "attach the file again to carry on" not in refused["last_error"]["message"]
@@ -2859,13 +2865,13 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
     assert resumed.status_code == 409
     fake_db.state.unreachable = False
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is False
     clock.now += timedelta(hours=23)
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is False
     assert len(_points(fake_db, ready)) == 1
     clock.now += timedelta(hours=1, minutes=1)
-    assert _run(client, worker) is True
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is True
+    assert _sweep(client, worker) is False
 
     assert _points(fake_db, ready) == {}
     failed = _file(client, api_key_header, ready, file_id)
@@ -2939,7 +2945,7 @@ def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
 
     clock.now += timedelta(days=8)
     monkeypatch.setattr(VectorStoreIngestion, "_tx", after_the_pick)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert list(_points(fake_db, ready)) == [point_id]
 
@@ -3122,6 +3128,7 @@ def test_a_file_resumed_before_its_kept_chunks_are_due_is_not_swept(
     # Long past the retention, so a sweep that still took the job would delete what the resume writes.
     clock.now += timedelta(days=8)
 
+    assert _sweep(client, worker) is False
     assert _run(client, worker) is True
 
     attached = _file(client, api_key_header, ready, file_id)
@@ -3166,7 +3173,7 @@ def test_a_resume_racing_the_sweep_does_not_deadlock(
         """The resume holds the file's row and takes the job next: the sweep runs until it waits on the resume."""
         if not sweeps:
             pid = (await self.db.execute(sql("SELECT pg_backend_pid()"))).scalar_one()
-            sweeps.append(asyncio.create_task(worker.run_once()))
+            sweeps.append(asyncio.create_task(worker.sweep_kept()))
             async with asyncio.timeout(10):
                 while not await asyncio.to_thread(blocks_another, pid):
                     await asyncio.sleep(0.01)
@@ -3181,7 +3188,8 @@ def test_a_resume_racing_the_sweep_does_not_deadlock(
 
     portal = client.portal
     assert portal is not None
-    assert portal.call(finish) is True
+    portal.call(finish)
+    assert _run(client, worker) is True
 
     # The resume won, so the sweep left the kept chunk alone and the file carried on after it.
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
@@ -3227,7 +3235,7 @@ def test_a_sweep_already_deleting_kept_chunks_wins_over_a_resume(
 
     fake_db.state.before_delete = interleave
     clock.now += timedelta(days=8)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert _points(fake_db, ready) == {}
     attached = _file(client, api_key_header, ready, file_id)
@@ -3341,7 +3349,7 @@ def test_a_sweep_reaches_the_batch_a_kept_job_wrote_past_its_checkpoint(
     clock.now += timedelta(days=8)
     if sweep_fails_first:
         fake_db.state.unreachable = True
-        assert _run(client, worker) is True
+        assert _sweep(client, worker) is True
         fake_db.state.unreachable = False
         test_db.refresh(job)
         assert job.checkpoint is not None and job.checkpoint.get("resumable") is False
@@ -3350,7 +3358,7 @@ def test_a_sweep_reaches_the_batch_a_kept_job_wrote_past_its_checkpoint(
             == 409
         )
         clock.now += timedelta(days=1)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert _points(fake_db, store_id) == {}
 
@@ -3376,7 +3384,7 @@ def test_a_write_that_lands_after_the_sweep_goes_with_the_file(
     late = _points(fake_db, ready)
     assert late
     clock.now += timedelta(days=8)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
     assert _points(fake_db, ready) == {}
 
     fake_db.state.collections[f"otari_{ready}_v1"].update(late)
@@ -3490,56 +3498,6 @@ def test_an_ending_cancelled_by_something_else_leaves_the_job_to_its_lease(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
-@pytest.mark.parametrize(("seconds", "expected"), [(10.0, 10), (0.0, 1)], ids=["by-count", "by-time"])
-def test_a_busy_worker_sweeps_a_bounded_batch(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    monkeypatch: pytest.MonkeyPatch,
-    seconds: float,
-    expected: int,
-) -> None:
-    file_id = _attach(client, api_key_header, ready)
-    worker = _worker(client, fake_db)
-    sweeps = {"n": 0}
-
-    async def always_due() -> bool:
-        sweeps["n"] += 1
-        return True
-
-    monkeypatch.setattr(worker, "_sweep_kept", always_due)
-    monkeypatch.setattr(_ingestion, "_SWEEP_SECONDS", seconds)
-    assert _run(client, worker) is True
-
-    assert sweeps["n"] == expected
-    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
-
-
-def test_an_idle_worker_looks_for_kept_chunks_once_a_minute_and_clears_a_backlog_at_once(
-    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = Clock()
-    worker = _worker(client, fake_db, clock=clock)
-    looks = {"n": 0, "due": 0}
-
-    async def sweep() -> bool:
-        looks["n"] += 1
-        looks["due"] -= 1
-        return looks["due"] >= 0
-
-    monkeypatch.setattr(worker, "_sweep_kept", sweep)
-    assert [_run(client, worker) for _ in range(3)] == [False, False, False]
-    assert looks["n"] == 1
-
-    clock.now += timedelta(minutes=2)
-    looks.update(n=0, due=12)
-    # More than one batch was due: it answers that there is more to do, and the next look carries on at once.
-    assert [_run(client, worker) for _ in range(3)] == [True, True, False]
-    assert looks["n"] == 13
-
-
 def test_removing_what_no_worker_touched_records_only_the_stores_collection(
     client: TestClient, api_key_header: dict[str, str], fake_db: FakeDatabases, ready: str, test_db: Session
 ) -> None:
@@ -3564,31 +3522,6 @@ def test_removing_what_a_worker_ingested_leaves_a_record_of_each(
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
     assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
     assert {leftover.file_id for leftover in _leftovers(test_db, ready)} == {file_id, None}
-
-
-def test_a_busy_queue_does_not_hold_back_the_retention_sweep(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    test_db: Session,
-) -> None:
-    clock = Clock()
-    kept_id, worker, lift = _kept_after_a_budget_refusal(
-        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
-    )
-    lift()
-    clock.now += timedelta(days=8)
-    other_id = _attach(client, api_key_header, ready, name="other.txt")
-
-    # One call, with a file waiting: the due sweep runs as well as the file.
-    assert _run(client, worker) is True
-
-    assert _file(client, api_key_header, ready, other_id)["status"] == "completed"
-    assert all(point.metadata["file_id"] == other_id for point in _points(fake_db, ready).values())
-    assert "deleted after 7 days" in _file(client, api_key_header, ready, kept_id)["last_error"]["message"]
 
 
 def test_the_worker_does_not_run_without_its_app(client: TestClient) -> None:
@@ -3701,32 +3634,6 @@ def test_deleting_a_store_drops_a_collection_ingestion_made_but_never_recorded(
     assert test_db.get(VectorStore, store_id) is None
     run_removals(client, fake_db)
     assert (collection in fake_db.state.collections) is not reachable
-
-
-def test_a_claim_after_a_slow_sweep_is_stamped_with_the_time_after_it(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    test_db: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Stamped before the sweep, the claim would start out past its lease, for another worker to take at once."""
-    file_id = _attach(client, api_key_header, ready)
-    clock = Clock()
-    worker = _worker(client, fake_db, clock=clock)
-
-    async def slow_sweep() -> bool:
-        clock.now += timedelta(hours=1)
-        return False
-
-    monkeypatch.setattr(worker, "_sweep_kept", slow_sweep)
-    assert _run(client, worker) is True
-
-    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert job.claimed_at is not None
-    assert job.claimed_at.replace(tzinfo=UTC) == clock.now
 
 
 def test_a_worker_holding_a_store_lets_it_be_updated_but_not_deleted(postgres_url: str, ready: str) -> None:

@@ -768,6 +768,61 @@ def test_only_a_failure_of_the_whole_database_holds_back_the_others_on_it(
     assert held.failures == (1 if held_back else 0)
 
 
+def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While one loop waits on a database, the other passes over that database's records, however long they are
+    due, and works on the next database's. Once the first answers, its records are worked again."""
+    stuck_at, other_at = "https://1.1.1.1:6333", "https://8.8.8.8:6333"
+    _connect(client, master_key_header, workspace_id, stuck_at)
+    stuck = [_attached_file(client, api_key_header, test_db, fake_db)[0] for _ in range(2)]
+    for store_id in stuck:
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    _connect(client, master_key_header, workspace_id, other_at)
+    other, _, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{other}", headers=api_key_header).status_code == 200
+
+    original = _removals_module.VectorStoreRemovals._delete
+    reached: list[tuple[str, str]] = []
+
+    async def work() -> list[bool]:
+        waiting, answer = asyncio.Event(), asyncio.Event()
+
+        async def hang_on_the_first(self: Any, database: Any, claims: Any) -> str | None:
+            reached.append((database.api_base, claims[0].store_id))
+            if database.api_base == stuck_at:
+                waiting.set()
+                await answer.wait()
+            return await original(self, database, claims)
+
+        monkeypatch.setattr(_removals_module.VectorStoreRemovals, "_delete", hang_on_the_first)
+        now = datetime.now(UTC)
+        removals = VectorStoreRemovals(
+            units=create_unit_of_work,
+            databases=fake_db,
+            config=cast(Any, client.app).state.config,
+            clock=lambda: now,
+        )
+        first = asyncio.create_task(removals.run_one())
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+            meanwhile = [await asyncio.wait_for(removals.run_one(), timeout=10) for _ in range(2)]
+        finally:
+            answer.set()
+        return [*meanwhile, await asyncio.wait_for(first, timeout=10), await removals.run_one()]
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(work) == [True, False, True, True]
+    assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
+
+
 def test_a_worker_never_waits_on_a_removal_another_transaction_holds(
     client: TestClient,
     master_key_header: dict[str, str],
