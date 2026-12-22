@@ -4,6 +4,41 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.82.0](https://github.com/mozilla-ai/otari/releases/tag/v0.82.0) - 2026-12-22
+
+
+
+### Bug Fixes
+
+- **usage:** Address rollup summary review findings by [@daavoo](https://github.com/daavoo) ([`bb9f6ee`](https://github.com/mozilla-ai/otari/commit/bb9f6eef43762a27f22dd6754ef65f2e868e28c6))
+- **loadtest:** Retry stalled rollup backfill until oldest hour is covered by [@daavoo](https://github.com/daavoo) ([`c45cd29`](https://github.com/mozilla-ai/otari/commit/c45cd293a7832c7cfe8a3b56714f9a033f957a6f))
+- **usage:** Bound folded rollup groups, lock seed reset, and fix vacuous tests in [#4107](https://github.com/mozilla-ai/otari/pull/4107) by [@daavoo](https://github.com/daavoo) ([`6a3b896`](https://github.com/mozilla-ai/otari/commit/6a3b896568b7bfb5c19e87f313f7823db2f0128f))
+- **traces:** Send an unpaid plan renewal to the card, not to waiting in [#4264](https://github.com/mozilla-ai/otari/pull/4264) by [@jigjigjig](https://github.com/jigjigjig) ([`41b8fb8`](https://github.com/mozilla-ai/otari/commit/41b8fb81e6ab3e73ea0ea934cc4ae763a1286c32))
+
+
+### Features
+
+- **traces:** Show and sort sessions by span count in [#4250](https://github.com/mozilla-ai/otari/pull/4250) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`e6e0157`](https://github.com/mozilla-ai/otari/commit/e6e0157171476d3be997503d8962e90824f9c61b))
+- **vector-stores:** Delete removed files' chunks in the background in [#4251](https://github.com/mozilla-ai/otari/pull/4251) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`69d10b1`](https://github.com/mozilla-ai/otari/commit/69d10b179558ff5813736d0d18f8ed913ace2e0f))
+- **audit:** Record who changed audited settings in an admin audit log in [#4130](https://github.com/mozilla-ai/otari/pull/4130) by [@daavoo](https://github.com/daavoo) ([`6ba7e0e`](https://github.com/mozilla-ai/otari/commit/6ba7e0e656b4f2e1697e1c44c6304ae3292f564f))
+- **BREAKING:** **web:** Support separate plan and balance figures on Activity in [#4247](https://github.com/mozilla-ai/otari/pull/4247) by [@jigjigjig](https://github.com/jigjigjig) ([`31384fc`](https://github.com/mozilla-ai/otari/commit/31384fc29b413f5b3c637771b8b248e1865e090d))
+- **traces:** Show fallback costs and explain failed and recovered requests in [#4249](https://github.com/mozilla-ai/otari/pull/4249) by [@jigjigjig](https://github.com/jigjigjig) ([`8406ce5`](https://github.com/mozilla-ai/otari/commit/8406ce5a6816754ea3f5138a782fe8a89f08e0fa))
+
+
+### Other
+
+- Update zdr.md by [@ssaantunes](https://github.com/ssaantunes) ([`281fec6`](https://github.com/mozilla-ai/otari/commit/281fec6237ac3197c6bf97bcd81d4679cd51b25b))
+- Update zdr.md by [@ssaantunes](https://github.com/ssaantunes) ([`fdc67da`](https://github.com/mozilla-ai/otari/commit/fdc67daac70213b5cf7948b16ec868b6b09bdb4b))
+
+
+### Performance
+
+- **usage:** Read the usage summary from the hourly rollup by [@daavoo](https://github.com/daavoo) ([`7137b25`](https://github.com/mozilla-ai/otari/commit/7137b2582e61e070462c446e84ff202f6ff13cd9))
+- **usage:** Build a summary's rollup cells once and leave the digest out of reads by [@daavoo](https://github.com/daavoo) ([`b48d389`](https://github.com/mozilla-ai/otari/commit/b48d389e3a20f67fababebed406be973d6e8704c))
+- **vector-stores:** Resume interrupted files in [#4259](https://github.com/mozilla-ai/otari/pull/4259) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`9c049ee`](https://github.com/mozilla-ai/otari/commit/9c049ee136134dd02a0884ae6fb1968d95153cad))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.81.0...v0.82.0
 ## [0.81.0](https://github.com/mozilla-ai/otari/releases/tag/v0.81.0) - 2026-12-21
 
 
