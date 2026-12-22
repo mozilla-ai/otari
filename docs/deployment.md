@@ -120,6 +120,113 @@ A request that needs a backend you have not configured fails; ordinary
 inference is unaffected. See [Built-in tools](tools.md) and
 [Guardrails](guardrails-reference.md).
 
+## Separate ingestion workers
+
+`otari serve` ingests the files attached to [vector stores](vector-stores.md#ingestion)
+beside the API, which is enough for most deployments. To ingest more without
+slowing the API, run `otari worker` processes. A worker ingests files and
+deletes the data of removed ones, and serves no API: only `/api/v1/health` and
+its probes, and `/metrics` with `enable_metrics` on.
+
+A worker is the same image with another command:
+
+```yaml
+services:
+  otari-worker:
+    image: mzdotai/otari:latest
+    command: ["otari", "worker", "--config", "/app/config.yml"]
+    environment:
+      OTARI_VECTOR_STORE_INGESTION_ENABLED: "true"
+    stop_grace_period: 30s
+```
+
+- **Give it everything the API instances have**: the config, the database,
+  `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
+  one.
+- **It must read the same uploaded files.** With `files_backend: local`, mount
+  the same directory in both; otherwise use [object storage](files.md).
+- **To stop the API instances ingesting**, set
+  `vector_store_ingestion_enabled: false` for them. A worker that reads the
+  same setting refuses to start, so set the variable above for the worker; it
+  wins over the file.
+- **It never migrates the database.** It refuses to start until the database is
+  at its own version, so start an API instance of that version or run
+  `otari migrate` first. An orchestrator that restarts it needs no other order.
+- **It creates no credentials.** The first API instance generates the master
+  key and the first API key.
+- **It still runs the background jobs every instance runs**, such as budget
+  sweeps and catalog refreshes.
+
+### Size a worker
+
+A worker ingests 8 files at once, against 2 in `otari serve`. Setting
+`vector_store_ingestion_concurrency` changes either, and applies to both if they
+share the setting.
+
+An idle worker takes about 500 MB of memory. Each file is read whole, up to
+`vector_store_ingestion_max_file_bytes` (64 MiB), so 8 of the largest add about
+512 MB, and extracting text from PDF and Office files takes more on top. Start at
+2 GB and adjust to what your files need. To use less, lower the concurrency or
+the file size limit.
+
+Most of the time goes on waiting for the embedding provider, whose rate limits
+cap what more workers can do. A process uses one CPU core at most for its own
+work, so past about 32 files at once add workers instead.
+
+### Scale the workers
+
+These `/metrics` series count the whole deployment, not one process:
+
+| Metric | Meaning |
+| --- | --- |
+| `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died |
+| `gateway_vector_store_ingestion_running` | Files being ingested |
+| `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
+| `gateway_vector_store_removals_waiting` | Removals due now |
+| `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
+
+Every process with `enable_metrics` reads them from the database every 15
+seconds and reports the same numbers, API instances included, so they are there
+with no worker running. Combine them with `max`, never `sum`. Files waiting out
+a retry and removals held back after a failure are left out, since more workers
+would not help. When a process cannot read the database for a minute, its series
+disappear rather than show an old number.
+
+Run as many workers as (waiting + running) divided by the files one worker takes
+at once:
+
+```promql
+ceil((max(gateway_vector_store_ingestion_waiting) + max(gateway_vector_store_ingestion_running)) / 8)
+```
+
+Counting the running files keeps workers that are still busy. Keep at least one
+process ingesting, since removals need one too. Make sure your autoscaler leaves
+the number of workers alone when the series are missing: KEDA's Prometheus
+trigger reads a missing series as 0 unless `ignoreNullValues` is `"false"`.
+Alert on the oldest wait, not on the count: a large upload makes the count jump,
+and a wait that keeps growing means the workers are not keeping up.
+
+These numbers do nothing on their own: something has to scrape `/metrics` and act
+on it. Whoever runs the deployment has to check that its platform does.
+
+### Stop and probe a worker
+
+On `SIGTERM` a worker puts the files it is on back in the queue, within about 7
+seconds, without using up one of their tries. Another worker carries on after the
+last batch written. Give it at least 30 seconds before it is killed. That is the
+default on Kubernetes (`terminationGracePeriodSeconds`) and Amazon ECS
+(`stopTimeout`); Docker's default is 10. A worker killed before it hands a file
+back loses nothing, but the file waits for its lease to run out
+(`vector_store_ingestion_lease_sec`, 5 minutes) and the try counts.
+
+| Path | Answers 503 when |
+| --- | --- |
+| `/api/v1/health`, `/api/v1/health/liveness` | Ingestion has stopped for good in this process, so it needs a restart |
+| `/api/v1/health/readiness` | The same, or the database cannot be reached |
+
+A database outage alone does not fail liveness: the worker carries on by itself
+when the database is back. The image's own health check works unchanged.
+
 ## Upgrading from hosted or hybrid mode
 
 From hosted mode:
