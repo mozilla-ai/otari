@@ -29,6 +29,7 @@ const SEAM_MODULES = [
   "app/overlayEntitlementResolver.tsx",
   "app/overlayPostSignInGate.tsx",
   "app/overlayShellBanner.tsx",
+  "features/account/overlayAccountSections.tsx",
   "features/auth/overlayAuthShellSlot.tsx",
   "features/auth/overlayLoginRefusalHint.tsx",
   "features/auth/overlayPublicAuthFields.tsx",
