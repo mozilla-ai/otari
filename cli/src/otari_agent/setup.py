@@ -1502,7 +1502,12 @@ def _connect(
         otari = _invocation()
         messages: list[str] = []
         with _state_lock():
-            current = _current_settings(previous, stored, store=store)
+            try:
+                current = _current_settings(previous, stored, store=store)
+            except SetupError:
+                if refused is not None:
+                    raise refused.error from None
+                raise
             if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
                 raise SetupError("Otari settings changed during discovery. Run otari setup again.")
             with publish_profiles(pending) as rollback:

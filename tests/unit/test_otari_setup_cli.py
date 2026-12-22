@@ -5751,7 +5751,7 @@ def test_an_own_key_that_fails_after_the_switch_still_names_the_billing_page(
     assert BILLING in body["message"]
 
 
-@pytest.mark.parametrize("change", ["model gone", "key refused", "other setup"])
+@pytest.mark.parametrize("change", ["model gone", "key refused", "other setup", "other setup later"])
 def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     home: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -5760,13 +5760,19 @@ def test_a_switch_whose_ground_moved_during_the_test_changes_nothing(
     refuse = gateway.post
     manifest = otari_setup._read_manifest  # noqa: SLF001
 
+    def other_setup(*_: object) -> str:
+        monkeypatch.setattr(otari_setup, "_read_manifest", lambda: {**manifest(), "model": "someone/else"})
+        return gateway.own
+
     def post(*arguments: object, **kwargs: Any) -> httpx.Response:
         if change == "model gone":
             gateway.rows.pop()
         elif change == "key refused":
             gateway.get = lambda *_, **__: httpx.Response(401, json={"detail": "bad key"})  # type: ignore[method-assign]
+        elif change == "other setup":
+            other_setup()
         else:
-            monkeypatch.setattr(otari_setup, "_read_manifest", lambda: {**manifest(), "model": "someone/else"})
+            monkeypatch.setattr("otari_agent._coding_models.own_key_start", other_setup)
         return refuse(*arguments, **kwargs)
 
     monkeypatch.setattr(gateway, "post", post)
