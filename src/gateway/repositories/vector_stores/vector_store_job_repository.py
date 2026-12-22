@@ -11,9 +11,9 @@ from sqlalchemy.orm import aliased
 from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore, VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
+from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone
+from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone, stores_on
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
 _READY_SINCE = {
@@ -271,12 +271,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         self, now: datetime, *, passing_over: Collection[uuid.UUID | None] = ()
     ) -> tuple[uuid.UUID, str, str | None] | None:
         """None in ``passing_over`` stands for the deployment's database, any other for a connection's."""
-        elsewhere = [
-            VectorStoreJob.vector_store_id.not_in(
-                select(VectorStore.id).where(VectorStore.connection_id.is_not_distinct_from(connection_id))
-            )
-            for connection_id in passing_over
-        ]
+        elsewhere = [VectorStoreJob.vector_store_id.not_in(stores_on(connection_id)) for connection_id in passing_over]
         result = await self.db.execute(
             select(VectorStoreJob.id, VectorStoreJob.vector_store_id, VectorStoreJob.file_id)
             .where(

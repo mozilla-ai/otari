@@ -81,9 +81,7 @@ class VectorStoreSettings(BaseModel):
         default=2,
         ge=1,
         le=32,
-        description=(
-            "How many files one process ingests at once. Removals run apart from these, up to two at once."
-        ),
+        description="How many files one process ingests at once. Removals run apart from these, up to two at once.",
     )
     vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1,
