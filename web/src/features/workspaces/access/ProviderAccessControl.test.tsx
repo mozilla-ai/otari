@@ -208,12 +208,27 @@ function renderGuardrail({
   )
 }
 
+const PLATFORM: FilterScope = {
+  kind: "workspace",
+  workspaceId: "ws-1",
+  name: "Platform",
+}
+
 async function switchMode(
   user: ReturnType<typeof userEvent.setup>,
   label: "Allow all except…" | "Only allow…",
 ) {
   await user.click(screen.getByRole("button", { name: /Restriction mode/ }))
   await user.click(await screen.findByRole("option", { name: label }))
+}
+
+async function confirmSwitch(user: ReturnType<typeof userEvent.setup>) {
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Switch mode and clear your lists?",
+  })
+  await user.click(
+    within(dialog).getByRole("button", { name: "Clear and switch" }),
+  )
 }
 
 afterEach(() => {
@@ -314,6 +329,7 @@ describe("ProviderAccessControl: the section", () => {
 
     await screen.findByRole("list", { name: "Blocked Providers" })
     await switchMode(user, "Only allow…")
+    await confirmSwitch(user)
 
     await waitFor(() =>
       expect(api.writes).toEqual([
@@ -330,6 +346,85 @@ describe("ProviderAccessControl: the section", () => {
     ).toBeEnabled()
   })
 
+  it.each([
+    { scope: { kind: "organization", name: "Acme" } as const, ending: "" },
+    { scope: PLATFORM, ending: " Your organization's rules still apply." },
+  ])(
+    "asks before a $scope.kind switch clears its lists, and cancelling keeps them",
+    async ({ scope, ending }) => {
+      const api = mockApi({
+        lists: {
+          blocked_providers: ["bedrock", "deepinfra"],
+          blocked_vendors: ["Meta"],
+        },
+      })
+      const user = userEvent.setup()
+      renderGuardrail({ scope })
+
+      await screen.findByRole("list", { name: "Blocked Providers" })
+      await switchMode(user, "Only allow…")
+      const dialog = await screen.findByRole("alertdialog")
+      expect(dialog).toHaveTextContent(
+        `Switching clears the 2 blocked providers and 1 blocked model maker you saved. Those blocks stop applying right away, and nothing is restricted here until you add to the new lists.${ending}Cancel`,
+      )
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      expect(api.writes).toEqual([])
+      expect(
+        screen.getByRole("button", { name: /Restriction mode/ }),
+      ).toHaveTextContent("Allow all except…")
+      expect(
+        screen.getByRole("list", { name: "Blocked Providers" }),
+      ).toBeInTheDocument()
+    },
+  )
+
+  it.each([
+    {
+      lists: { allowed_providers: ["mistral"] },
+      to: "Allow all except…" as const,
+      says: "Switching clears the 1 allowed provider you saved. That limit stops applying right away",
+    },
+    {
+      lists: { blocked_vendors: ["Meta"] },
+      to: "Only allow…" as const,
+      says: "Switching clears the 1 blocked model maker you saved. That block stops applying right away",
+    },
+  ])("says what switching to $to lifts", async ({ lists, to, says }) => {
+    mockApi({ lists })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("list")
+    await switchMode(user, to)
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(says)
+  })
+
+  it("goes back to the old mode and lists when the switch is refused", async () => {
+    mockApi({
+      lists: { allowed_providers: ["mistral"] },
+      writeRefusal: { status: 503, detail: "Unavailable" },
+    })
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await screen.findByRole("list", { name: "Allowed Providers" })
+    await switchMode(user, "Allow all except…")
+    await confirmSwitch(user)
+
+    expect(await screen.findByText(/Unavailable/)).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /Restriction mode/ }),
+    ).toHaveTextContent("Only allow…")
+    expect(
+      screen.getByRole("list", { name: "Allowed Providers" }),
+    ).toBeInTheDocument()
+  })
+
   it("switches mode without saving when the old side is empty", async () => {
     const api = mockApi()
     const user = userEvent.setup()
@@ -342,6 +437,7 @@ describe("ProviderAccessControl: the section", () => {
       await screen.findByRole("button", { name: "Add allowed providers" }),
     ).toBeEnabled()
     expect(api.writes).toEqual([])
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
   })
 
   it("asks before a removal that would keep no model, and saves only once confirmed", async () => {
@@ -519,6 +615,7 @@ describe("ProviderAccessControl: the dialog", () => {
 
     await screen.findByRole("list", { name: "Blocked Providers" })
     await switchMode(user, "Only allow…")
+    await confirmSwitch(user)
     await waitFor(() => expect(api.writes).toHaveLength(1))
 
     await user.click(
@@ -832,12 +929,6 @@ describe("ProviderAccessControl: the dialog", () => {
     expect(api.writes).toEqual([])
   })
 })
-
-const PLATFORM: FilterScope = {
-  kind: "workspace",
-  workspaceId: "ws-1",
-  name: "Platform",
-}
 
 function workspaceWrites(): { url: string; method: string }[] {
   return vi.mocked(globalThis.fetch).mock.calls.map(([input, init]) => ({

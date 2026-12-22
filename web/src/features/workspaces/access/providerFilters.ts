@@ -110,6 +110,35 @@ export function modeHasItems(
     : filters.blocked_providers.length > 0 || filters.blocked_vendors.length > 0
 }
 
+/** What leaving `mode` clears and lifts, said before it happens. */
+export function modeSwitchWarning(
+  mode: RestrictionMode,
+  filters: StoredFilters,
+  scope: "organization" | "workspace",
+): string {
+  const isAllowing = mode === "only_allow"
+  const side = isAllowing ? "allowed" : "blocked"
+  const providers = listOf(filters, "providers", side).length
+  const makers = listOf(filters, "vendors", side).length
+  const cleared = [
+    providers > 0 ? countOf(providers, `${side} provider`) : "",
+    makers > 0 ? countOf(makers, `${side} model maker`) : "",
+  ]
+    .filter(Boolean)
+    .join(" and ")
+  const lifted = isAllowing
+    ? "That limit stops applying"
+    : providers + makers === 1
+      ? "That block stops applying"
+      : "Those blocks stop applying"
+  const sentences = [
+    `Switching clears the ${cleared} you saved.`,
+    `${lifted} right away, and nothing is restricted here until you add to the new lists.`,
+    scope === "workspace" ? "Your organization's rules still apply." : "",
+  ]
+  return sentences.filter(Boolean).join(" ")
+}
+
 export function mixedFilters(filters: StoredFilters): boolean {
   return (
     modeHasItems("only_allow", filters) &&

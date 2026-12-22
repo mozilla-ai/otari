@@ -358,19 +358,27 @@ def test_a_decision_that_cannot_be_recorded_is_still_answered(
 
 
 @pytest.mark.parametrize(
-    "filters",
+    ("level", "filters", "reason"),
     [
-        {"blocked_providers": ["openrouter"]},
-        {"blocked_vendors": ["Google"]},
-        {"allowed_vendors": ["Mistral AI"]},
+        ("organization", {"blocked_providers": ["openrouter"]}, "No provider this organization allows"),
+        ("workspace", {"blocked_providers": ["openrouter"]}, "No provider this workspace allows"),
+        ("organization", {"blocked_vendors": ["Google"]}, "This organization's model maker rules"),
+        ("workspace", {"allowed_vendors": ["Mistral AI"]}, "This workspace's model maker rules"),
     ],
 )
 def test_a_router_the_filters_block_is_not_asked_and_not_named(
-    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str], filters: dict[str, list[str]]
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    level: str,
+    filters: dict[str, list[str]],
+    reason: str,
 ) -> None:
     _store(client, master_key_header, model="google/gemini-2.5-flash")
+    [workspace] = client.get(f"{API_ROOT}/workspaces", headers=master_key_header).json()["data"]
+    owner = "organizations/me" if level == "organization" else f"workspaces/{workspace['id']}"
     saved = client.put(
-        f"{API_ROOT}/organizations/me/provider-filters",
+        f"{API_ROOT}/{owner}/provider-filters",
         json=filters,
         headers=master_key_header,
     )
@@ -382,4 +390,5 @@ def test_a_router_the_filters_block_is_not_asked_and_not_named(
     assert response.status_code == 403, response.text
     assert response.headers["Otari-Error-Code"] == "provider_filtered"
     assert not any(name in response.text.lower() for name in ("openrouter", "google", "gemini"))
+    assert reason in response.text
     mock.assert_not_awaited()

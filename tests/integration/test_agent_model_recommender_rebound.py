@@ -72,6 +72,8 @@ LIMIT = {"concurrency": None}
 
 class ProbeRecommender:
     def quote(self):
+        if "half-quote" in FAULTS:
+            return Quote(provider="probe", model="recommender", served_by="typesafe")
         return Quote(provider="probe", model="recommender", charge=Decimal("0.002"))
 
     async def recommend(self, spawn, *, candidates):
@@ -310,6 +312,23 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(
         ]
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["reserved"] == pytest.approx(0.0)
+
+
+def test_a_quote_naming_half_its_route_is_refused_and_logged(rebound: tuple[TestClient, ModuleType]) -> None:
+    client, probe = rebound
+    key = _key(client)
+    probe.FAULTS.add("half-quote")
+
+    response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert probe.ASKED == probe.LEDGER == []
+    (row,) = _usage_rows(client, key["user_id"])
+    assert (row["status"], row["status_code"]) == ("error", 400)
+
+    savings = client.get(f"{API_ROOT}/organizations/me/subagent-savings", headers=MASTER)
+    assert savings.status_code == status.HTTP_200_OK, savings.text
+    assert savings.json()["recommender_available"] is False
 
 
 def test_a_charge_that_keeps_failing_settles_nothing(

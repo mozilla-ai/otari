@@ -1746,9 +1746,8 @@ async def run_decision(
         model=quote.served_model if quote.served_by is not None else model,
     )
     if filtered is not None:
-        # Nothing behind a label is named, its maker included.
-        named = filtered if quote.served_by is None else None
-        filtered_detail = provider_filtered_detail(quoted, named, through_alias=False, levels=(filtered.level,))
+        is_label = quote.served_by is not None
+        filtered_detail = provider_filtered_detail(quoted, filtered, through_alias=is_label, is_label=is_label)
         await log_rejection(
             filtered_detail,
             row_model=model,
