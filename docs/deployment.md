@@ -190,7 +190,8 @@ docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-
 The second command makes a directory only you can read, since the copy holds
 every user's files. The last one compares every file and prints how many there
 are. If it prints a difference or an error, stop there: the old container still
-has the files. If the third one says the directory does not exist, nothing was
+has the files, and `docker compose start otari` brings the API back as it was.
+If the third one says the directory does not exist, nothing was
 uploaded.
 
 Then start the stack:
@@ -199,15 +200,18 @@ Then start the stack:
 docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
 ```
 
+From now on, pass both files to every `docker compose` command. An `up` with
+`docker-compose.yml` alone starts the API without the volume, so without the
+uploaded files.
+
 Once an older file opens, delete the copy:
 
 ```bash
 rm -rf ~/otari-files-copy
 ```
 
-**Going back to no worker.** The uploaded files now live in the volume, and
-`docker-compose.yml` alone does not mount it: started that way, the API cannot
-read any of them. Remove the worker:
+**Going back to no worker.** The uploaded files now live in the volume, so the
+API must keep mounting it. Remove the worker:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.worker.yml rm --stop --force otari-worker
@@ -215,9 +219,15 @@ docker compose -f docker-compose.yml -f docker-compose.worker.yml rm --stop --fo
 
 Then delete the `otari-worker` service from `docker-compose.worker.yml`, keep the
 rest, and go on passing both files to every command. If you had set
-`vector_store_ingestion_enabled: false` for the API, set it back to `true`. Never
-delete the `otari_files` volume, as `docker compose down -v` does: it holds the
-only copy.
+`vector_store_ingestion_enabled: false` for the API, set it back to `true` and
+recreate the API, or attached files and removals stay in the queue:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d --force-recreate otari
+```
+
+Never delete the `otari_files` volume, as `docker compose down -v` does: it holds
+the only copy.
 
 - **Give it everything the API instances have**: the config, the database,
   `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
@@ -228,6 +238,9 @@ only copy.
   `vector_store_ingestion_enabled: false` for them. A worker that reads the
   same setting refuses to start, so set the variable above for the worker; it
   wins over the file.
+- **A change to `config.yml` needs new containers.** Each process reads it once,
+  at startup, and `up -d` alone does not notice the change. Add
+  `--force-recreate otari otari-worker`.
 - **It never migrates the database.** It refuses to start until the database is
   at its own version, so start an API instance of that version or run
   `otari migrate` first. Until then it exits with an error and relies on
