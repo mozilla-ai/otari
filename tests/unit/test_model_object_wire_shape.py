@@ -34,6 +34,7 @@ OMITTABLE_FIELDS = {
         "knowledge_cutoff",
         "max_output_tokens",
         "name",
+        "own_key",
         "pricing",
         "private_inference",
         "private_only",

@@ -229,6 +229,9 @@ async def list_models(
     encrypted for the enclave, and a plain request never reaches it. A model only
     such offerings serve is marked `private_only`. They are listed where the
     caller's organization allows private inference.
+
+    A model a request tries first on the organization's own provider key is marked
+    `own_key`, for a caller acting in one workspace.
     """
     return ModelListResponse(
         data=await _listing(
@@ -271,6 +274,7 @@ async def _listing(
     organization_id = await viewer_organization(db, auth, session_identity)
     await apply_organization_pricing(db, config, models, catalog.aliases, organization_id)
     slug_providers = await org_provider_keys.slug_providers(organization_id) if organization_id is not None else {}
+    serving_workspace_id = auth[0].workspace_id if auth[0] is not None else workspace_id
     return models_by_identity(
         config,
         catalog.models_dev,
@@ -281,6 +285,9 @@ async def _listing(
         private_inference_allowed=await private_inference_allowed(
             db, organizations, auth, session_identity, workspace_id
         ),
+        own_key_providers=await org_provider_keys.get_workspace_byo_providers(workspace_id=serving_workspace_id)
+        if serving_workspace_id is not None
+        else frozenset(),
     )
 
 

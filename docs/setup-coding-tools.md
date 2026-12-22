@@ -135,7 +135,7 @@ If you upgrade from a version without picker preferences, your previous
 starting model stays selected as a personal addition if it needs one.
 A key restriction always wins.
 
-If your key serves only other chat models, run `otari models --browse` after
+If your key serves only other chat models, none of them on your own provider key, run `otari models --browse` after
 connecting, then `otari setup --model <id>` to finish configuring your tools.
 Choosing a model this way also adds it to your picker.
 
@@ -188,7 +188,11 @@ link and wait until `otari status` says connected.
 otari setup --model z-ai/glm-5.3
 ```
 
-sets the model the tools start on. To change it later, pass `--model` to a
+sets the model the tools start on. Without it, a first setup starts them on a
+model your organization's [own provider key](model-providers.md) serves, when it
+has one, so they work without funds or a plan. If the test request is refused for
+insufficient funds and you did not pass `--model`, setup switches the tools to
+such a model and tests again. To change it later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`

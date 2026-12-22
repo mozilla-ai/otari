@@ -3595,6 +3595,9 @@ export interface paths {
          *     encrypted for the enclave, and a plain request never reaches it. A model only
          *     such offerings serve is marked `private_only`. They are listed where the
          *     caller's organization allows private inference.
+         *
+         *     A model a request tries first on the organization's own provider key is marked
+         *     `own_key`, for a caller acting in one workspace.
          */
         get: operations["models-list_models"];
         put?: never;
@@ -19486,6 +19489,11 @@ export interface components {
              * @default model
              */
             object: string;
+            /**
+             * Own Key
+             * @description Whether a request for this model is tried first on the organization's own provider key, so it needs no funds here. Sent only where it is true, to a caller acting in one workspace.
+             */
+            own_key?: boolean | null;
             /** Owned By */
             owned_by: string;
             pricing?: components["schemas"]["ModelPricingInfo"] | null;

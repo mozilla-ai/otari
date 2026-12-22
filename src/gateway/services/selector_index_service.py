@@ -127,6 +127,7 @@ def models_by_identity(
     alias_targets: Set[str] = frozenset(),
     slug_providers: Mapping[str, str] | None = None,
     private_inference_allowed: bool = True,
+    own_key_providers: Set[str] = frozenset(),
 ) -> list[ModelObject]:
     """Private offerings are served only through their relay, so they describe a row only if nothing
     else does and are listed in private_inference.
@@ -178,6 +179,8 @@ def models_by_identity(
                 **_capabilities_from_others(first, reached),
             }
         )
+        if ranked[0] not in private and split_offering_selector(offerings[ranked[0]])[0] in own_key_providers:
+            row = row.model_copy(update={"own_key": True})
         if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
             row = _described_as_identity(catalog, row, identity)
         if private_members:

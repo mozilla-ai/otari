@@ -1284,6 +1284,7 @@ def _connect(
     verbose: bool = False,
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
+    keep_key: bool = False,
 ) -> str:
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
@@ -1346,7 +1347,7 @@ def _connect(
             replaced = working and new_key
             if reused and key is not None:
                 unset = click.core.ParameterSource.DEFAULT
-                mismatch = _asks_for_other_key(
+                mismatch = not keep_key and _asks_for_other_key(
                     client,
                     base,
                     key,
@@ -1415,6 +1416,11 @@ def _connect(
         if model and model in chat and not picker.is_coding(model):
             preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
         wanted = model or (previous.get("model") if same_gateway else None)
+        own = picker.own_key_start(chat)
+        if own is not None and wanted not in chat:
+            wanted = own
+            if not picker.is_coding(own):
+                preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), own]))
         chosen = picker.selection(chat, wanted, preferences)
         opencode_snapshot = None
         offered = list(chosen)
@@ -1581,6 +1587,24 @@ def _connect(
     elif manage_url and not polished:
         say(ui.dim("See and revoke this key at ") + ui.link(manage_url))
     if result is not None and not result.ok:
+        if result.no_funds and model is None and own is not None and own != offered[0]:
+            say(ui.warn(f"Your balance cannot pay for {offered[0]}, so your tools start on {own} instead."))
+            say("  It runs on your own provider key.")
+            say()
+            return _connect(
+                url=base,
+                tools=tuple(item.tool for item in configured),
+                limit=limit,
+                expiration=expiration,
+                model=own,
+                new_key=False,
+                adopt=False,
+                no_browser=no_browser,
+                no_test=no_test,
+                as_json=as_json,
+                verbose=verbose,
+                keep_key=True,
+            )
         if result.no_funds:
             message = result.error
             if result.funding_url is None:

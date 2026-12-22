@@ -5596,3 +5596,99 @@ def test_recovery_retries_after_failed_rollback_and_locked_keychain(
     catalog.status = 503
     assert runner.invoke(cli, ["claude"]).exit_code == 0
     assert settings.read_bytes() == original and not journal.exists() and len(launched) == 2
+
+
+class _OwnKeyGateway(_Gateway):
+    """Serves a hosted coding model first and one on the organization's own key; the balance is empty."""
+
+    def __init__(self, own: str = "vendor/own-coder") -> None:
+        super().__init__(key=KEY)
+        self.own = own
+        self.rows: list[dict[str, Any]] = [{"id": "aaa/coder"}, {"id": own, "own_key": True}]
+        self.tested: list[str] = []
+
+    def get(self, url: str, headers: dict[str, str] | None = None, **kwargs: object) -> httpx.Response:
+        if headers and url.endswith("/models"):
+            return httpx.Response(200, json={"data": self.rows})
+        return super().get(url, headers, **kwargs)
+
+    def post(self, *_: object, **kwargs: Any) -> httpx.Response:
+        model = kwargs["json"]["model"]
+        self.tested.append(model)
+        if model != self.own:
+            refused = {"Otari-Error-Code": "insufficient_funds", "Otari-Billing-Url": BILLING}
+            return httpx.Response(402, json={"detail": UNFUNDED}, headers=refused)
+        return httpx.Response(200, json={"model": model, "choices": [{"message": {"content": "hi"}}]})
+
+
+def _own_key_setup(monkeypatch: pytest.MonkeyPatch, gateway: _OwnKeyGateway, *arguments: str) -> Any:
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+    approvals: list[object] = []
+
+    def approve(*_: object, **__: object) -> tuple[str, list[str], str]:
+        approvals.append(None)
+        return KEY, [], ""
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+    result = CliRunner().invoke(
+        cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json", *arguments], catch_exceptions=False
+    )
+    assert len(approvals) <= 1
+    return result
+
+
+def _starts_on(home: Path) -> str:
+    environment = json.loads(_settings_path(home).read_text())["env"]
+    return str(environment["ANTHROPIC_MODEL"])
+
+
+@pytest.mark.parametrize("own", ["vendor/own-coder", "vendor/own-chat"])
+def test_a_first_setup_starts_and_tests_on_the_own_key_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    gateway = _OwnKeyGateway(own)
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code == 0, result.output
+    assert gateway.tested == [own]
+    assert json.loads(result.stdout)["model"] == own
+    assert _starts_on(home) == own
+
+
+def test_a_saved_hosted_model_the_balance_cannot_pay_for_gives_way_to_the_own_key_model(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+    own_row = gateway.rows.pop()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 7
+    gateway.rows.append(own_row)
+    gateway.tested.clear()
+
+    result = _own_key_setup(monkeypatch, gateway, "--expiration", "30-days")
+
+    assert result.exit_code == 0, result.output
+    assert gateway.tested == ["aaa/coder", gateway.own]
+    assert _starts_on(home) == gateway.own
+    assert json.loads(otari_setup.result_path().read_text())["ok"] is True  # noqa: SLF001
+
+
+def test_an_explicit_model_the_balance_cannot_pay_for_is_still_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _OwnKeyGateway()
+
+    result = _own_key_setup(monkeypatch, gateway, "--model", "aaa/coder")
+
+    assert result.exit_code == 7
+    assert gateway.tested == ["aaa/coder"]
+
+
+def test_a_saved_model_that_still_works_is_kept(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 0
+    gateway.rows.insert(0, {"id": "vendor/newer-coder", "own_key": True, "release_date": "2030-01-01"})
+
+    assert _own_key_setup(monkeypatch, gateway).exit_code == 0
+    assert gateway.tested == [gateway.own, gateway.own]

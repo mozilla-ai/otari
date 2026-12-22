@@ -162,6 +162,13 @@ class ModelObject(BaseModel):
     deployment_managed: bool = False
     private_inference: "list[PrivateOffering] | None" = None
     private_only: bool | None = None
+    own_key: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a request for this model is tried first on the organization's own provider key, so it needs no "
+            "funds here. Sent only where it is true, to a caller acting in one workspace."
+        ),
+    )
 
 
 class PrivateOffering(PrivateInference):
