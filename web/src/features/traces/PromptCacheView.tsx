@@ -28,8 +28,6 @@ const BAR_HEIGHT = "h-24"
 const BAR_MIN_WIDTH = 18
 const BAR_GAP = 4
 const BAND = "flex flex-col gap-3 pt-5 pb-6"
-// React Aria's unstyled Button: the design-system one carries an action's
-// border and padding, which would leave a narrow bar no room for its fill.
 const BAR_BUTTON =
   "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring"
 const TEXT_BUTTON =
@@ -110,8 +108,7 @@ interface BarHandlers {
   press: (spanId: string) => void
 }
 
-// Memoized with stable handlers: a session can load thousands of calls, and a
-// focus or hover change must not re-render every bar.
+// A session can load thousands of calls, so `handlers` must keep a stable identity.
 const Bar = memo(function Bar({
   call,
   index,
@@ -164,8 +161,6 @@ export function PromptCache({
   onCallChange: (spanId: string) => void
   onSelect: (spanId: string) => void
 }) {
-  // Focus and hover stay here; the peek hears only of a call being opened, so
-  // moving along the strip does not re-render the span tree.
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [width, setWidth] = useState(0)
@@ -194,7 +189,7 @@ export function PromptCache({
     null
   const chosenId = chosen?.spanId ?? null
 
-  // Scrolls the strip alone: scrollIntoView would scroll the panel too.
+  // scrollIntoView would scroll the panel too.
   useEffect(() => {
     const element = strip.current
     if (!element || !chosenId) return

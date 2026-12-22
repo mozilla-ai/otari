@@ -83,11 +83,7 @@ function median(values: readonly number[]): number {
     : (sorted[middle - 1] + sorted[middle]) / 2
 }
 
-/**
- * The earliest call with the smallest read share, if it reads at least
- * OUTLIER_GAP below the median. Each model's first usable call is left out:
- * caches are per model, so that call had nothing to read yet.
- */
+// Caches are per model, so each model's first usable call is not eligible.
 export function cacheOutlier(
   calls: readonly PromptCacheCall[],
 ): PromptCacheCall | null {
@@ -138,11 +134,7 @@ export function buildPromptCache(
 // The mono caption runs about 8px a digit at 13px.
 const labelWidth = (callNumber: number) => String(callNumber).length * 8 + 4
 
-/**
- * The call numbers to print under bars `barWidth` wide: all of them when they
- * fit, otherwise the marked calls, the ends and every fifth, dropping any that
- * would crowd one already placed.
- */
+/** The call numbers to print under bars `barWidth` pixels wide; `marked` ones always print. */
 export function labeledCalls(
   callNumbers: readonly number[],
   { barWidth, marked = [] }: { barWidth: number; marked?: readonly number[] },
