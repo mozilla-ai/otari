@@ -968,7 +968,8 @@ describe("WebSearchPage", () => {
     })
     await renderPage()
 
-    await pressRowAction(user, "Edit alpha-fetch-01")
+    const row = await findRow("Fetch tools", "alpha-fetch-01")
+    await pressRowAction(user, "Edit alpha-fetch-01", row)
     const dialog = await screen.findByRole("dialog", {
       name: "Configure alpha-fetch-01",
     })
@@ -995,7 +996,8 @@ describe("WebSearchPage", () => {
     })
     await renderPage()
 
-    await pressRowAction(user, "Edit alpha-search-01")
+    const row = await findRow("Search tools", "alpha-search-01")
+    await pressRowAction(user, "Edit alpha-search-01", row)
     const dialog = await screen.findByRole("dialog", {
       name: "Configure alpha-search-01",
     })
@@ -1018,7 +1020,8 @@ describe("WebSearchPage", () => {
     const requests = mockApi()
     await renderPage()
 
-    await pressRowAction(user, "Edit exa")
+    const row = await findRow("Search tools", "exa")
+    await pressRowAction(user, "Edit exa", row)
     const dialog = await screen.findByRole("dialog", { name: "Configure exa" })
     await user.click(
       within(dialog).getByRole("button", { name: "More settings for exa" }),
