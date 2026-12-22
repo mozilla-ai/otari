@@ -128,17 +128,43 @@ slowing the API, run `otari worker` processes. A worker ingests files and
 deletes the data of removed ones, and serves no API: only `/api/v1/health` and
 its probes, and `/metrics` with `enable_metrics` on.
 
-A worker is the same image with another command:
+A worker is the same image with another command. With the bundled Compose stack,
+save this as `docker-compose.worker.yml` beside `docker-compose.yml`:
 
 ```yaml
 services:
-  otari-worker:
-    image: mzdotai/otari:latest
-    command: ["otari", "worker", "--config", "/app/config.yml"]
+  otari:
     environment:
-      OTARI_VECTOR_STORE_INGESTION_ENABLED: "true"
+      - OTARI_FILES_LOCAL_DIR=/data/files
+    volumes:
+      - otari_data:/data
+
+  otari-worker:
+    extends:
+      file: docker-compose.yml
+      service: otari
+    command: ["otari", "worker", "--config", "/app/config.yml"]
+    ports: !reset []
+    environment:
+      - OTARI_VECTOR_STORE_INGESTION_ENABLED=true
+      - OTARI_FILES_LOCAL_DIR=/data/files
+    volumes:
+      - otari_data:/data
+    depends_on:
+      otari:
+        condition: service_healthy
     stop_grace_period: 30s
+
+volumes:
+  otari_data:
 ```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
+```
+
+The shared volume is there because the stack otherwise keeps uploaded files
+inside the `otari` container. Files uploaded before you add it are not moved.
 
 - **Give it everything the API instances have**: the config, the database,
   `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
@@ -172,8 +198,9 @@ An idle worker takes about 500 MB of memory. Each file is read whole, up to
 the file size limit.
 
 Most of the time goes on waiting for the embedding provider, whose rate limits
-cap what more workers can do. A process uses one CPU core at most for its own
-work, so past about 32 files at once add workers instead.
+cap what more workers can do. The setting's maximum is 32 files at once, near
+where a process has used up the one CPU core it can use. Beyond that, add
+workers.
 
 ### Scale the workers
 
@@ -181,8 +208,8 @@ These `/metrics` series count the whole deployment, not one process:
 
 | Metric | Meaning |
 | --- | --- |
-| `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died |
-| `gateway_vector_store_ingestion_running` | Files being ingested |
+| `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died and whose lease has run out |
+| `gateway_vector_store_ingestion_running` | Files being ingested, including those of a killed worker until their lease runs out (5 minutes by default) |
 | `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
 | `gateway_vector_store_removals_waiting` | Removals due now |
 | `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
@@ -192,21 +219,61 @@ seconds and reports the same numbers, API instances included, so they are there
 with no worker running. Combine them with `max`, never `sum`. Files waiting out
 a retry and removals held back after a failure are left out, since more workers
 would not help. When a process cannot read the database for a minute, its series
-disappear rather than show an old number.
+disappear rather than show an old number. Each process decides which workers
+are dead by its own `vector_store_ingestion_lease_sec`, so set it the same on
+every instance.
 
 Run as many workers as (waiting + running) divided by the files one worker takes
 at once:
 
 ```promql
-ceil((max(gateway_vector_store_ingestion_waiting) + max(gateway_vector_store_ingestion_running)) / 8)
+ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
 ```
 
+Add the two within each process before taking the `max`. Processes read at
+different moments, so one can still count as waiting the files another already
+counts as running.
+
 Counting the running files keeps workers that are still busy. Keep at least one
-process ingesting, since removals need one too. Make sure your autoscaler leaves
-the number of workers alone when the series are missing: KEDA's Prometheus
-trigger reads a missing series as 0 unless `ignoreNullValues` is `"false"`.
-Alert on the oldest wait, not on the count: a large upload makes the count jump,
-and a wait that keeps growing means the workers are not keeping up.
+process ingesting, since removals need one too. On Kubernetes,
+[KEDA](https://keda.sh) can apply the formula to a Deployment named
+`otari-worker`:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: otari-worker
+spec:
+  scaleTargetRef:
+    name: otari-worker
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
+        threshold: "1"
+        ignoreNullValues: "false"
+```
+
+The threshold is 1 because the query already answers in workers.
+`ignoreNullValues: "false"` leaves the number of workers alone when the series
+are missing, where the default reads them as 0. If one Prometheus scrapes
+several deployments, select yours by label in the query.
+
+### Alert on ingestion
+
+- **Files wait too long**: alert when
+  `gateway_vector_store_ingestion_oldest_waiting_seconds` passes the longest
+  wait you accept. It also climbs during a large upload with healthy workers, so
+  a rising value alone is not a fault.
+- **Files keep failing**: the oldest wait does not show this, since each retry
+  starts it again. Watch
+  `gateway_vector_store_ingestions_total{outcome="retried"}` and
+  `{outcome="failed"}` instead. Each process that ingests counts its own, so
+  here `sum` is right.
 
 These numbers do nothing on their own: something has to scrape `/metrics` and act
 on it. Whoever runs the deployment has to check that its platform does.

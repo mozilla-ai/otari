@@ -349,7 +349,7 @@ scrape_configs:
 
 What to watch is under [Watch the connection pool](deployment.md#watch-the-connection-pool),
 [Watch providers and refusals](deployment.md#watch-providers-and-refusals) and
-[Scale the workers](deployment.md#scale-the-workers).
+[Alert on ingestion](deployment.md#alert-on-ingestion).
 
 ## Custom documentation
 
