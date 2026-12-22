@@ -169,10 +169,6 @@ HOLDS_NOTHING_ON_SQLITE = {
     "repositories/tenancy/organization_repository.py::OrganizationRepository.lock": (
         "Reads the organization row to serialize its invariant checks, and the checks and their write are the caller's."
     ),
-    "repositories/tenancy/organization_repository.py::OrganizationRepository.lock_settings": (
-        "Reads the settings row to serialize a read-then-write that happens in the caller, so two callers can "
-        "both read the same settings."
-    ),
     "repositories/tenancy/user_repository.py::UserRepository.get_locked": (
         "Reads the identity fresh and hands the hold to a caller that decides from is_active. A deactivation "
         "committing after the read is not seen, which is what _hold_issuance's own NOTE records. Fifteen call "

@@ -3,7 +3,7 @@
 A missing row and null lists both mean unrestricted access.
 
 Revision ID: b4d6f8a0c2e3
-Revises: d3a7c9e1f5b2
+Revises: c3f8a1e6d2b9
 Create Date: 2026-12-17 00:00:00.000000
 
 """
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b4d6f8a0c2e3"
-down_revision: str | Sequence[str] | None = "d3a7c9e1f5b2"
+down_revision: str | Sequence[str] | None = "c3f8a1e6d2b9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
