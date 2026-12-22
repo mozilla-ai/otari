@@ -1457,8 +1457,8 @@ describe("ModelCatalogPage", () => {
         ),
       ).toBeInTheDocument()
       expect(
-        screen.getByRole("link", { name: "Change filters" }),
-      ).toHaveAttribute("href", "/organization/provider-access")
+        screen.queryByRole("link", { name: "Change filters" }),
+      ).not.toBeInTheDocument()
       expect(
         fetchMock.mock.calls.some(([input]) =>
           String(input).includes("/organizations/me/provider-filters"),

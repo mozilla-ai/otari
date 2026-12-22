@@ -853,7 +853,6 @@ describe("AppShell surface gating", () => {
     expect(
       within(sidebar).getByRole("link", { name: "Web search" }),
     ).toHaveAttribute("href", "/organization/web-search-keys")
-    // Read off the rendered order rather than off the registry.
     expect(
       within(sidebar)
         .getAllByRole("link")
