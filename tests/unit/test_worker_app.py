@@ -5,6 +5,7 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -18,7 +19,7 @@ from gateway import cli as gateway_cli
 from gateway import main as gateway_main
 from gateway.api.deps import get_db
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.database import SchemaNotCurrentError, _run_migrations
+from gateway.core.database import _run_migrations, dispose_db
 from gateway.main import create_app
 
 _HEALTH = f"{API_ROOT}/health"
@@ -157,8 +158,40 @@ def test_an_overlays_routes_are_not_served_by_a_worker(
     assert answers == {False: 200, True: 404}
 
 
-@pytest.mark.parametrize("revision", [None, "a-later-version"])
-def test_a_worker_refuses_a_database_at_another_version(database: Path, revision: str | None) -> None:
+def test_a_worker_whose_loops_ended_cleans_up_and_exits_with_an_error(
+    database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disposed: list[bool] = []
+
+    async def fail(*_args: Any) -> None:
+        raise RuntimeError
+
+    async def record() -> None:
+        disposed.append(True)
+        await dispose_db()
+
+    monkeypatch.setattr(gateway_main, "run_vector_store_ingestion", fail)
+    monkeypatch.setattr(gateway_main, "dispose_db", record)
+    config = _config(database, master_key="sk-test-master", host="127.0.0.1", port=0)
+
+    with pytest.raises(SystemExit) as stopped:
+        gateway_cli._run_worker(create_app(config, worker_only=True), config, logging.INFO)
+
+    assert (stopped.value.code, disposed) == (1, [True])
+
+
+def test_an_ordinary_stop_does_not_count_as_ingestion_ending(database: Path, ingestion: Callable[[], None]) -> None:
+    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
+    ended: list[bool] = []
+    app.state.on_ingestion_ended = lambda: ended.append(True)
+
+    with TestClient(app):
+        pass
+
+    assert ended == []
+
+
+def _set_revision(database: Path, revision: str | None) -> None:
     connection = sqlite3.connect(database)
     with connection:
         if revision is None:
@@ -166,10 +199,44 @@ def test_a_worker_refuses_a_database_at_another_version(database: Path, revision
         else:
             connection.execute("UPDATE alembic_version SET version_num = ?", (revision,))
     connection.close()
-    app = create_app(_config(database, master_key="sk-test-master"), worker_only=True)
 
-    with pytest.raises(SchemaNotCurrentError, match="otari migrate"), TestClient(app):
-        pass
+
+@pytest.mark.parametrize(
+    ("revision", "advice", "wrong"),
+    [(None, "run `otari migrate`", "upgrade the worker"), ("a-later-one", "upgrade the worker", "otari migrate")],
+)
+def test_a_worker_refuses_a_database_at_another_version_in_one_line(
+    database: Path, monkeypatch: pytest.MonkeyPatch, revision: str | None, advice: str, wrong: str
+) -> None:
+    _set_revision(database, revision)
+
+    result, started = _start(monkeypatch, _config(database))
+
+    assert (result.exit_code, len(result.output.splitlines())) == (1, 1)
+    assert advice in result.output and wrong not in result.output
+    assert started.keys() == {"log_level"}
+
+
+def test_a_worker_refuses_a_missing_sqlite_file_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing.db"
+
+    result, _started = _start(monkeypatch, _config(missing))
+
+    assert result.exit_code == 1
+    assert "There is no database at" in result.output
+    assert not missing.exists()
+
+
+def test_an_unreachable_database_is_reported_without_its_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = GatewayConfig(database_url="postgresql://otari:hunter2@127.0.0.1:1/otari")
+
+    result, _started = _start(monkeypatch, config)
+
+    assert result.exit_code == 1
+    assert "Could not read the database's revision" in result.output
+    assert "hunter2" not in result.output
 
 
 def test_a_worker_creates_no_credentials(database: Path, ingestion: Callable[[], None]) -> None:
@@ -198,37 +265,45 @@ def _start(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig, *args: str) -
 
     def fake_create_app(config: GatewayConfig, **kwargs: Any) -> object:
         started.update(config=config, **kwargs)
-        return object()
+        return SimpleNamespace(state=SimpleNamespace())
+
+    class Server:
+        started = True
+
+        def __init__(self, config: uvicorn.Config) -> None:
+            started.update(uvicorn=config)
+
+        def run(self) -> None: ...
 
     monkeypatch.setattr(gateway_cli, "load_config", lambda _path=None: config)
     monkeypatch.setattr(gateway_cli, "setup_logger", lambda level: started.update(log_level=level))
     monkeypatch.setattr("gateway.main.create_app", fake_create_app)
-    monkeypatch.setattr(uvicorn, "run", lambda _app, **kwargs: started.update(uvicorn=kwargs))
+    monkeypatch.setattr(uvicorn, "Server", Server)
     return CliRunner().invoke(gateway_cli.worker, list(args), env={"DATABASE_URL": None}), started
 
 
 @pytest.mark.parametrize(("settings", "expected"), [({}, 8), ({"vector_store_ingestion_concurrency": 2}, 2)])
 def test_a_worker_takes_eight_files_at_once_unless_told_otherwise(
-    monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], expected: int
+    database: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], expected: int
 ) -> None:
-    result, started = _start(monkeypatch, GatewayConfig(**settings))
+    result, started = _start(monkeypatch, _config(database, **settings))
 
     assert result.exit_code == 0, result.output
     assert started["config"].vector_store_ingestion_concurrency == expected
 
 
-def test_worker_options_reach_an_app_that_never_migrates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_worker_options_reach_an_app_that_never_migrates(database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     result, started = _start(
         monkeypatch,
         GatewayConfig(auto_migrate=True),
-        *("--host", "127.0.0.1", "--port", "9100", "--database-url", "sqlite:///w.db", "--log-level", "debug"),
+        *("--host", "127.0.0.1", "--port", "9100", "--database-url", f"sqlite:///{database}", "--log-level", "debug"),
     )
 
     assert result.exit_code == 0, result.output
     config = started["config"]
-    assert (started["worker_only"], config.auto_migrate, config.database_url) == (True, False, "sqlite:///w.db")
-    assert (started["uvicorn"]["host"], started["uvicorn"]["port"]) == ("127.0.0.1", 9100)
-    assert started["uvicorn"]["timeout_graceful_shutdown"] == 2
+    assert (started["worker_only"], config.auto_migrate, config.database_url) == (True, False, f"sqlite:///{database}")
+    assert (started["uvicorn"].host, started["uvicorn"].port) == ("127.0.0.1", 9100)
+    assert started["uvicorn"].timeout_graceful_shutdown == 2
     assert started["log_level"] == logging.DEBUG
 
 

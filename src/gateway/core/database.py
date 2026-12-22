@@ -16,7 +16,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import column, event, inspect, literal, select, table
+from sqlalchemy import column, create_engine, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import DataError, DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -189,24 +189,44 @@ def _run_migrations(database_url: str) -> None:
     command.upgrade(_alembic_config(database_url), "head")
 
 
+_MIGRATE_FIRST = (
+    "A worker never migrates: start an API instance of the same version, or run `otari migrate`, then start the "
+    "worker again."
+)
+
+
 class SchemaNotCurrentError(RuntimeError): ...
 
 
-async def require_current_schema(database_url: str) -> None:
+def require_current_schema(database_url: str) -> None:
     """For a process that must not migrate: raises unless the database is at this version's own revision."""
-    if _engine is None:
-        msg = "Database not initialized. Call init_db() first."
-        raise RuntimeError(msg)
-    needed = set(ScriptDirectory.from_config(_alembic_config(database_url)).get_heads())
-    async with _engine.connect() as connection:
-        found = await connection.run_sync(lambda sync: set(MigrationContext.configure(sync).get_current_heads()))
-    if found != needed:
+    file = sqlite_database_file(database_url)
+    if file is not None and not file.exists():
+        # Connecting would create it.
+        msg = f"There is no database at {file}. {_MIGRATE_FIRST}"
+        raise SchemaNotCurrentError(msg)
+    script = ScriptDirectory.from_config(_alembic_config(database_url))
+    engine = create_engine(to_sync_url(database_url), poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            found = set(MigrationContext.configure(connection).get_current_heads())
+    finally:
+        engine.dispose()
+    needed = set(script.get_heads())
+    if found == needed:
+        return
+    unknown = found - {revision.revision for revision in script.walk_revisions()}
+    if unknown:
         msg = (
-            f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
-            f"{', '.join(sorted(needed))}. A worker never migrates: start an API instance of the same version, or "
-            "run `otari migrate`, then start the worker again."
+            f"The database is at revision {', '.join(sorted(unknown))}, which this version does not know. If a newer "
+            "version migrated it, upgrade the worker to that version."
         )
         raise SchemaNotCurrentError(msg)
+    msg = (
+        f"The database is at revision {', '.join(sorted(found)) or 'none'} and this version needs "
+        f"{', '.join(sorted(needed))}. {_MIGRATE_FIRST}"
+    )
+    raise SchemaNotCurrentError(msg)
 
 
 def _configure_sqlite_pragmas(engine: AsyncEngine) -> None:

@@ -79,7 +79,6 @@ from gateway.core.database import (
     holds_encrypted_secrets,
     init_db,
     release_session,
-    require_current_schema,
     sqlite_database_file,
 )
 from gateway.core.error_codes import (
@@ -1102,6 +1101,12 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         config: GatewayConfig = app.state.config
+        app.state.app_worker_tasks = []
+
+        def ingestion_ended(_task: asyncio.Task[None]) -> None:
+            if (notify := getattr(app.state, "on_ingestion_ended", None)) is not None:
+                notify()
+
         app.state.automatic_router = None
         configure_default_pricing(config.default_pricing)
         configure_closed_models(
@@ -1123,8 +1128,6 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
         workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         feature_workers: list[tuple[asyncio.Task[None], str]] = []
         init_db(config)
-        if worker_only:
-            await require_current_schema(config.database_url)
         await _use_local_secret_key(config)
         if (
             config.trace_content_enabled
@@ -1277,6 +1280,8 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
             # After the writers, which a worker acting as a request to the app records its calls through.
             app_workers = _start_lifespan_workers(config, container, app, in_app=True)
             app.state.app_worker_tasks = [task for task, _worker in app_workers]
+            for task in app.state.app_worker_tasks:
+                task.add_done_callback(ingestion_ended)
             if worker_only:
                 logger.info(
                     "Otari %s worker is ingesting up to %d file(s) at once",
@@ -1292,6 +1297,8 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
                 )
             yield
         finally:
+            for task in app.state.app_worker_tasks:
+                task.remove_done_callback(ingestion_ended)
             # Started last, so stopped first, while the writers they record through still run.
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
             await mcp_serving.aclose()
@@ -1485,6 +1492,7 @@ def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
     app.openapi = custom_openapi  # type: ignore[method-assign]
 
     app.state.app_worker_tasks = []
+    app.state.on_ingestion_ended = None
     app.state.mcp_endpoint = None
     if not worker_only:
         _mount_pages(app, config)

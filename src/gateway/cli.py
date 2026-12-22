@@ -14,6 +14,12 @@ from sqlalchemy.exc import SAWarning
 from uvicorn.config import logger
 
 from gateway.core.config import API_ROOT, GatewayConfig, load_config
+from gateway.core.database import (
+    DATABASE_ERRORS,
+    SchemaNotCurrentError,
+    describe_database_error,
+    require_current_schema,
+)
 from gateway.log_config import setup_logger, uvicorn_log_config
 from gateway.services.url_safety import redact_url_secrets
 
@@ -66,21 +72,34 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException(str(exc)) from exc
 
 
-def _run(
-    app: "FastAPI", config: GatewayConfig, log_level: int, *, timeout_graceful_shutdown: int | None = None
-) -> None:
-    try:
-        uvicorn.run(
+def _run_worker(app: "FastAPI", config: GatewayConfig, log_level: int) -> None:
+    server = uvicorn.Server(
+        uvicorn.Config(
             app,
             host=config.host,
             port=config.port,
             forwarded_allow_ips=config.forwarded_allow_ips,
             log_config=uvicorn_log_config(log_level, probe_paths=HEALTH_PROBE_PATHS),
-            timeout_graceful_shutdown=timeout_graceful_shutdown,
+            # A probe or a scrape still open must not eat into the time the platform gives to hand files back.
+            timeout_graceful_shutdown=2,
         )
+    )
+    ended = False
+
+    def stop() -> None:
+        nonlocal ended
+        ended = True
+        server.should_exit = True
+
+    app.state.on_ingestion_ended = stop
+    try:
+        server.run()
     except KeyboardInterrupt:
         logger.info("\nShutting down Otari...")
         sys.exit(0)
+    # A supervisor restarts a process that exits, and not every one acts on a failing health check.
+    if ended or not server.started:
+        sys.exit(1)
 
 
 @click.group()
@@ -174,7 +193,19 @@ def serve(
     if gateway_config.providers:
         logger.info("Configured providers: %s", ", ".join(gateway_config.providers.keys()))
 
-    _run(create_app(gateway_config), gateway_config, log_level)
+    app = create_app(gateway_config)
+
+    try:
+        uvicorn.run(
+            app,
+            host=gateway_config.host,
+            port=gateway_config.port,
+            forwarded_allow_ips=gateway_config.forwarded_allow_ips,
+            log_config=uvicorn_log_config(log_level, probe_paths=HEALTH_PROBE_PATHS),
+        )
+    except KeyboardInterrupt:
+        logger.info("\nShutting down Otari...")
+        sys.exit(0)
 
 
 @cli.command()
@@ -217,12 +248,15 @@ def worker(config: str | None, host: str | None, port: int | None, database_url:
     gateway_config.auto_migrate = False
     try:
         gateway_config.prepare_worker()
-    except ValueError as exc:
+        require_current_schema(gateway_config.database_url)
+    except (ValueError, SchemaNotCurrentError) as exc:
         raise click.ClickException(str(exc)) from exc
+    except DATABASE_ERRORS as exc:
+        msg = f"Could not read the database's revision ({describe_database_error(exc)})."
+        raise click.ClickException(msg) from exc
 
     logger.info("Starting an Otari worker, with health checks on %s:%s", gateway_config.host, gateway_config.port)
-    # A probe or a scrape still open must not eat into the time the platform gives to hand files back.
-    _run(create_app(gateway_config, worker_only=True), gateway_config, log_level, timeout_graceful_shutdown=2)
+    _run_worker(create_app(gateway_config, worker_only=True), gateway_config, log_level)
 
 
 @cli.command()

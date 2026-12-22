@@ -7,7 +7,7 @@ from gateway.api.routes import health
 
 
 async def _require_ingestion(request: Request) -> None:
-    """Restarting is the only cure, since nothing starts the loops again, so liveness fails with it too."""
+    """Nothing starts the loops again: the process exits after them, and its probes fail until it has."""
     running: list[asyncio.Task[None]] = request.app.state.app_worker_tasks
     if not running or any(task.done() for task in running):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail={"status": "unhealthy", "ingestion": "stopped"})
