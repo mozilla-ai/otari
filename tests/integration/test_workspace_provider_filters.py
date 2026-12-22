@@ -36,6 +36,7 @@ from gateway.models.tenancy import DashboardSession, Organization, OrganizationM
 from gateway.repositories.providers import StoredProviderFilter
 from gateway.services import catalog as selectors
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+from gateway.services.model_capabilities import Capabilities
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.org_provider_key_service import reset_org_provider_cache
@@ -46,6 +47,8 @@ PROVIDERS_PATH = f"{API_ROOT}/hosted-providers"
 KEYS_PATH = f"{API_ROOT}/organizations/me/provider-keys"
 MODEL = "mistralai/mistral-small-4"
 MASTER = {"Authorization": "Bearer test-master-key"}
+IMAGE_DATA = "iVBORw0KGgo="
+IMAGE_URL = f"data:image/png;base64,{IMAGE_DATA}"
 HOSTS = ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf")
 
 
@@ -1296,3 +1299,70 @@ def test_an_organization_admin_edits_a_workspaces_filters_from_a_session(
 
     assert saved.status_code == 200, saved.text
     assert saved.json()["blocked_providers"] == ["alpha"]
+
+
+@pytest.mark.parametrize(
+    ("path", "upstream", "body"),
+    [
+        (
+            "chat/completions",
+            "chat.acompletion",
+            {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": IMAGE_URL}}]}]},
+        ),
+        (
+            "messages",
+            "messages.amessages",
+            {
+                "max_tokens": 8,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {"type": "base64", "media_type": "image/png", "data": IMAGE_DATA},
+                            }
+                        ],
+                    }
+                ],
+            },
+        ),
+        (
+            "responses",
+            "responses.aresponses",
+            {"input": [{"role": "user", "content": [{"type": "input_image", "image_url": IMAGE_URL}]}]},
+        ),
+    ],
+)
+def test_no_endpoint_sends_an_image_to_a_blocked_captioning_provider(
+    client: TestClient,
+    ready: tuple[str, dict[str, str]],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    upstream: str,
+    body: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(test_config, "vision_strategy", "describe")
+    monkeypatch.setattr(test_config, "vision_describe_model", "openai:gpt-4o")
+    monkeypatch.setattr(test_config, "providers", {"openai": {"api_key": "sk-test"}})
+    monkeypatch.setattr(
+        "gateway.api.routes._normalize.resolve_capabilities",
+        lambda *_, **__: Capabilities(image=False, pdf=False, source="test"),
+    )
+    caption = AsyncMock(side_effect=RuntimeError("stubbed"))
+    monkeypatch.setattr("gateway.services.vision.acompletion", caption)
+    served = AsyncMock(side_effect=RuntimeError("stubbed"))
+    monkeypatch.setattr(f"gateway.api.routes.{upstream}", served)
+
+    def send() -> None:
+        client.post(f"{API_ROOT}/{path}", json={"model": f"alpha:{MODEL}", **body}, headers=ready[1])
+
+    assert _filters(client, MASTER, blocked_providers=["openai"]).status_code == 200
+    send()
+    caption.assert_not_awaited()
+    served.assert_awaited()
+
+    assert _filters(client, MASTER, blocked_providers=[]).status_code == 200
+    send()
+    caption.assert_awaited_once()

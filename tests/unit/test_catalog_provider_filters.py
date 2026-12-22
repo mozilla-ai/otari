@@ -115,6 +115,7 @@ def test_the_preview_judges_each_offering_by_its_own_maker() -> None:
         lambda selector: "Maker" if selector == "host:chat" else "Other",
     )
     assert (preview.total_models, preview.kept_models) == (1, 1)
+    assert [(v.name, v.model_count) for v in preview.vendors] == [("Maker", 1), ("Other", 1)]
 
 
 def test_price_only_model_does_not_count_as_an_available_maker() -> None:

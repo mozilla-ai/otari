@@ -355,3 +355,23 @@ def test_a_decision_that_cannot_be_recorded_is_still_answered(
     (row,) = _usage_rows(client, master_key_header, api_key_obj["user_id"])
     assert row["status"] == "success"
     assert uuid.UUID(row["request_group_id"])
+
+
+def test_a_router_on_a_blocked_provider_is_not_asked_and_not_named(
+    client: TestClient, api_key_header: dict[str, str], master_key_header: dict[str, str]
+) -> None:
+    _store(client, master_key_header)
+    saved = client.put(
+        f"{API_ROOT}/organizations/me/provider-filters",
+        json={"blocked_providers": ["openrouter"]},
+        headers=master_key_header,
+    )
+    assert saved.status_code == 200, saved.text
+
+    with _mock_decision() as mock:
+        response = client.post(RECOMMEND, json=_spawn(), headers=api_key_header)
+
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    assert "openrouter" not in response.text
+    mock.assert_not_awaited()

@@ -14,7 +14,6 @@ from gateway.schemas.catalog import (
     VendorFilterOption,
 )
 from gateway.services.model_identity import ModelIdentity
-from gateway.services.providers._hosted_vendors import OTHER_VENDOR
 from gateway.services.providers._workspace_hosted_access import (
     filter_names_of,
     org_provider_filter,
@@ -107,8 +106,6 @@ def preview_filters(
     kept = 0
     total = 0
     for identity in identities:
-        vendor = identity.vendor or OTHER_VENDOR
-        offered = False
         left = False
         admitted = False
         for selector in identity.selectors:
@@ -118,24 +115,21 @@ def preview_filters(
             # A price set for a provider type lists it even where no key answers to it.
             if source is ProviderFilterSource.OWN_KEY and offering.provider not in key_names:
                 continue
-            offered = True
             key_name = key_names.get(offering.provider) if source is ProviderFilterSource.OWN_KEY else None
             display = key_name or display_name(name, offering.provider_type)
             entry = providers.setdefault(name, (display, set(), set()))
             entry[1].add(source)
-            if reachable is not None and selector not in reachable:
-                continue
             # Dispatch judges each offering by its own maker, which can differ from its group's.
             maker = maker_of(selector)
+            models = vendors.setdefault(maker, set())
+            if reachable is not None and selector not in reachable:
+                continue
             if baseline is not None and not admits(baseline, names, maker):
                 continue
             left = True
             entry[2].add(identity.id)
+            models.add(identity.id)
             admitted = admitted or admits(trial, names, maker)
-        if offered:
-            models = vendors.setdefault(vendor, set())
-            if left:
-                models.add(identity.id)
         total += left
         kept += admitted
     return ProviderFilterPreview(

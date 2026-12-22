@@ -58,6 +58,7 @@ from gateway.core.error_codes import (
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     USER_MISMATCH,
     RefusalException,
@@ -127,6 +128,7 @@ from gateway.services.model_access import (
     is_model_allowed,
     model_not_allowed_detail,
     organization_key_refusal,
+    provider_filtered_detail,
     resolve_request_allowlist,
     unresolvable_selector_detail,
 )
@@ -156,8 +158,10 @@ from gateway.services.providers import (
     CountryNotServedError,
     UnknownHostedUpstreamError,
     ensure_provider_country,
+    filter_names_of,
     hosted_implementation,
     load_request_provider_filter,
+    provider_filter_refusal,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
@@ -1731,12 +1735,35 @@ async def run_decision(
         not_allowed_detail = model_not_allowed_detail(quoted)
         await log_rejection(not_allowed_detail, row_model=model, row_provider=provider_name, status_code=403)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
+    await load_request_provider_filter(db, organization_id, workspace_id)
+    upstream = quote.served_by or provider_name
+    filtered = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(upstream, quote.provider_type),
+        implementation=quote.provider_type or upstream,
+        # A recommender quotes a label, which says nothing about who made the model behind it.
+        model=model if quote.served_by is None else None,
+    )
+    if filtered is not None:
+        filtered_detail = provider_filtered_detail(quoted, filtered, through_alias=quote.served_by is not None)
+        await log_rejection(
+            filtered_detail,
+            row_model=model,
+            row_provider=provider_name,
+            status_code=403,
+            error_code=PROVIDER_FILTERED,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=filtered_detail,
+            headers=error_headers(PROVIDER_FILTERED),
+        )
     try:
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
         ensure_provider_country(
             config,
             gate,
-            quote.served_by or provider_name,
+            upstream,
             quote.provider_type,
             type_decides=quote.provider_type is not None,
         )
