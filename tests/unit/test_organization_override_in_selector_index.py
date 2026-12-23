@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel, col
@@ -15,8 +16,23 @@ from gateway.core.config import GatewayConfig
 from gateway.models.pricing import ModelPricing, OrganizationModelPricing
 from gateway.models.provider_keys import OrgProviderKey, OrgProviderKeyModel
 from gateway.models.tenancy import Organization, Workspace
-from gateway.services.catalog import current_selector_index, offering_input_rate, reset_selector_index
-from gateway.services.selector_index_service import rebuild_selector_index
+from gateway.services.catalog import (
+    OrganizationSelectors,
+    build_organization_selectors,
+    current_selector_index,
+    offering_input_rate,
+    reset_selector_index,
+)
+from gateway.services.model_identity import ModelIdentity, OfferingSeed, group_offerings
+from gateway.services.providers import _hosted_name_index as hosted_name_index
+from gateway.services.selector_index_service import (
+    _DeploymentCatalog,
+    _identities,
+    _names,
+    _row,
+    forget_selector_index,
+    rebuild_selector_index,
+)
 
 
 def test_organization_override_rate_reaches_the_selector_index(tmp_path: Path) -> None:
@@ -89,7 +105,9 @@ def test_organization_override_rate_reaches_the_selector_index(tmp_path: Path) -
     asyncio.run(main())
 
 
-def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_changed(tmp_path: Path) -> None:
+def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     config = GatewayConfig(master_key="k", providers={}, model_discovery=False, models_dev_metadata=False)
 
     async def main() -> None:
@@ -152,6 +170,20 @@ def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_
                 assert acme_again is acme_first
                 assert globex_again is globex_first
 
+                with monkeypatch.context() as named:
+                    # A hosted provider under the key's own name, which lists no models yet.
+                    named.setattr(hosted_name_index, "_names", {"openai": "tinfoil"})
+                    acme_private, _globex = await views()
+                    assert acme_private is not acme_first
+                    assert acme_private != acme_first
+                acme_first, globex_first = await views()
+
+                forget_selector_index()
+                acme_after_reset, _globex = await views()
+                assert acme_after_reset is not acme_first
+                assert acme_after_reset == acme_first
+                acme_first, globex_first = await views()
+
                 await _set_price(session, acme, Decimal("3.00"))
                 acme_repriced, globex_untouched = await views()
                 assert acme_repriced is not acme_first
@@ -185,11 +217,43 @@ def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_
         finally:
             await engine.dispose()
 
-    reset_selector_index()
+    forget_selector_index()
     try:
         asyncio.run(main())
     finally:
-        reset_selector_index()
+        forget_selector_index()
+
+
+def _offering(instance: str, model_id: str) -> OfferingSeed:
+    return OfferingSeed(
+        selector=f"{instance}:{model_id}", provider_type=instance, model_id=model_id, name=None, canonical_id=None
+    )
+
+
+@pytest.mark.parametrize("own_model", ["foo", "foo+", "foo.1", "foo-1", "FOO", "bar"])
+@pytest.mark.parametrize("own_instance", ["acme", "alpha", "openai"])
+def test_a_view_of_only_the_models_near_a_key_equals_one_of_the_whole_catalog(
+    own_instance: str, own_model: str
+) -> None:
+    """The spellings an organization's view resolves collide on names across makers, so none may be left out."""
+    names = ("foo", "foo+", "foo.1", "foo-1", "bar", "baz")
+    seeds = [_offering(instance, name) for instance in ("alpha", "beta", "openai") for name in names]
+    seeds.append(_offering("gamma", "unrelated"))
+    seeds = [seed for seed in seeds if seed.selector != f"{own_instance}:{own_model}"]
+    rows = [_row(seed, seed.provider_type, 1.0) for seed in seeds]
+    own = [_offering(own_instance, own_model)]
+    own_rows = [_row(own[0], own_instance, 2.0)]
+    deployment = _DeploymentCatalog(rows, seeds, group_offerings(seeds))
+
+    whole = group_offerings([*seeds, *own])
+    near = deployment.around(deployment.regrouped([], own), {own_instance})
+
+    def view(models: dict[str, ModelIdentity]) -> OrganizationSelectors:
+        offered = [row for model in models.values() for row in rows if row.selector in model.selectors]
+        return build_organization_selectors(offered, own_rows, _identities(models.values()), _names(models.values()))
+
+    assert view(near) == view(whole)
+    assert len(near) < len(whole)
 
 
 async def _set_price(session: AsyncSession, organization_id: uuid.UUID, price: Decimal) -> None:

@@ -26,6 +26,7 @@ from gateway.services.catalog import (
     build_organization_selectors,
     build_selector_index,
     metadata_entry,
+    reset_selector_index,
     resolve_catalog_offerings,
     set_selector_index,
 )
@@ -451,7 +452,8 @@ class _BuiltView:
     """The keys' selectors and the provider behind each slug, which alone decide ``own`` and ``shared``."""
     own: list[tuple[OfferingSeed, str]]
     shared: list[str]
-    rates: tuple[Mapping[str, float], list[float | None]]
+    priced: tuple[Mapping[str, float], list[OfferingRow]]
+    """The organization's prices, and the rows of its own offerings, which say if a provider is private."""
     view: OrganizationSelectors
 
 
@@ -467,6 +469,12 @@ class _LastBuild:
 _last_build = _LastBuild()
 
 
+def forget_selector_index() -> None:
+    global _last_build
+    _last_build = _LastBuild()
+    reset_selector_index()
+
+
 async def _organization_views(
     db: AsyncSession,
     config: GatewayConfig,
@@ -478,6 +486,7 @@ async def _organization_views(
     """
     offered = await resolve_all_organizations_offered_keys(db)
     if not offered:
+        _last_build.views = {}
         return {}
     slug_providers = await resolve_all_organizations_slug_providers(db)
     as_of = normalize_effective_at(None)
@@ -506,18 +515,24 @@ async def _organization_views(
             # A key whose selector the deployment already prices is still this organization's offering.
             shared = sorted(keys & deployment.rows.keys())
         overrides = rates.get(organization_id, {})
-        # Read every time: a default rate can change by date alone.
-        own_rates = [
-            _organization_rate(overrides, seed.selector, None, default_rate, provider=instance, model_id=seed.model_id)
+        # Read every time: a default rate can change by date alone, and a hosted provider can take a key's name.
+        own_rows = [
+            _row(
+                seed,
+                instance,
+                _organization_rate(
+                    overrides, seed.selector, None, default_rate, provider=instance, model_id=seed.model_id
+                ),
+            )
             for seed, instance in own
         ]
-        if last is not None and last.rates == (overrides, own_rates):
+        if last is not None and last.priced == (overrides, own_rows):
             built[organization_id] = last
             await asyncio.sleep(0)
             continue
         regrouped = deployment.regrouped(shared, (seed for seed, _instance in own))
-        offerings = [*own, *((deployment.seeds[selector], deployment.rows[selector].instance) for selector in shared)]
-        union = deployment.around(regrouped, {instance for _seed, instance in offerings})
+        shared_offerings = [(deployment.seeds[selector], deployment.rows[selector].instance) for selector in shared]
+        union = deployment.around(regrouped, {instance for _seed, instance in (*own, *shared_offerings)})
         touched = {selector for identity in regrouped.values() for selector in identity.selectors}
 
         def rate(
@@ -542,11 +557,17 @@ async def _organization_views(
                 for selector in identity.selectors
                 if (row := deployment.rows.get(selector)) is not None
             ],
-            [_row(seed, instance, rate(seed.selector, instance, seed.model_id)) for seed, instance in offerings],
+            [
+                *own_rows,
+                *(
+                    _row(seed, instance, rate(seed.selector, instance, seed.model_id))
+                    for seed, instance in shared_offerings
+                ),
+            ],
             _identities(union.values()),
             _names(union.values()),
         )
-        built[organization_id] = _BuiltView(named, own, shared, (overrides, own_rates), view)
+        built[organization_id] = _BuiltView(named, own, shared, (overrides, own_rows), view)
         # An organization's view is computed without a wait, so hand the loop back between them.
         await asyncio.sleep(0)
     _last_build.catalog, _last_build.deployment, _last_build.views = catalog, offerings_now, built

@@ -120,7 +120,6 @@ from gateway.services.bootstrap_service import bootstrap_first_api_key
 from gateway.services.budgets import run_reservation_sweeper
 from gateway.services.catalog import (
     load_served_models_at_startup,
-    reset_selector_index,
     reset_served_models,
     run_served_model_refresher,
 )
@@ -221,7 +220,7 @@ from gateway.services.secret_box import (
     use_local_secret_key,
     validate_secret_key,
 )
-from gateway.services.selector_index_service import run_selector_index_refresher
+from gateway.services.selector_index_service import forget_selector_index, run_selector_index_refresher
 from gateway.services.tenancy.org_provider_key_service import (
     load_org_provider_keys_at_startup,
     reset_org_provider_cache,
@@ -667,7 +666,7 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         lambda config, container: run_selector_index_refresher(
             config, lambda session, uow: container.resolve(ModelProviderPort, session, uow=uow)
         ),
-        reset_selector_index,
+        forget_selector_index,
     ),
     # Not a cache reload: this returns leaked budget holds, so a user whose single request leaked
     # does not hold against their budget forever.
