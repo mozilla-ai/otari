@@ -109,7 +109,8 @@ A launcher refuses to start when the key's limit is used up, exiting with 7 and
 
 Each launch through Otari refreshes the coding models your key can use.
 The picker includes every matching release and variant in catalog order.
-Your saved starting model stays first while it is selected and available.
+Your saved starting model stays first while it is selected and available, with
+one exception under [Choose the model](#choose-the-model).
 A running session keeps its list.
 
 Otari recognizes DeepSeek V4, GLM 5, Kimi K3, MiniMax M3 and Nemotron 3.5 Lightning, plus model
@@ -195,15 +196,17 @@ insufficient funds and you did not pass `--model`, setup switches the tools to
 such a model and tests again. Without a provider key of your own, the tools
 start on `nvidia/nemotron-3.5-lightning-30b-a3b`, a small open-weight model. If your
 workspace does not serve it, they start on the newest DeepSeek V4 Flash, or else on
-another coding model. If an earlier setup started them on
-`alibaba/qwen3-coder-30b-a3b-instruct`, they move to that model on the next launch
-or setup and say so once. Run `otari setup --model alibaba/qwen3-coder-30b-a3b-instruct`
-to stay on it. To change it later, pass `--model` to a
+another coding model. To change the starting model later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`
 prefix. [OpenCode](opencode.md#how-new-models-appear) also picks up changes
 to prices, token limits and capabilities each time you start it through Otari.
+
+If an earlier setup started your tools on `alibaba/qwen3-coder-30b-a3b-instruct`
+and you did not choose it, the next launch or setup moves them to the default
+above and says so once. To stay on it, run
+`otari setup --model alibaba/qwen3-coder-30b-a3b-instruct`.
 
 ## Check the connection
 

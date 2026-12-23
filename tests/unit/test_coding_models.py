@@ -90,7 +90,15 @@ def test_without_that_family_the_default_start_takes_what_coding_tools_send() ->
     assert picker.default_start(picker.chat_models([qwen, glm])) == "z-ai/glm-5.4"
     assert picker.default_start(picker.chat_models([qwen])) == picker.RETIRED_START
     assert picker.default_start(picker.chat_models([_served("my-coder"), glm])) == "my-coder"
+    codex = {**_served("openai/gpt-5.3-codex", None, "tools", "reasoning"), "endpoints": ["/responses"]}
+    assert picker.default_start(picker.chat_models([codex, qwen])) == picker.RETIRED_START
+    assert picker.default_start(picker.chat_models([codex])) == "openai/gpt-5.3-codex"
     assert picker.default_start({}) is None
+
+
+def test_the_default_start_is_found_behind_a_provider_prefix() -> None:
+    rows = [_served("a:my-coder"), _served("nvidia:nemotron-3.5-lightning-30b-a3b")]
+    assert picker.default_start(picker.chat_models(rows)) == "nvidia:nemotron-3.5-lightning-30b-a3b"
 
 
 def test_only_a_retired_start_nobody_picked_is_dropped() -> None:

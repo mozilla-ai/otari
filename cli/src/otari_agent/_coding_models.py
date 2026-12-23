@@ -14,7 +14,7 @@ _CODING = re.compile(
 # What to start on, best first: small open-weight models with several providers. A longer name is a speed,
 # price or region tier of the same model.
 _STARTS = (r"nemotron-3\.5-lightning-30b-a3b", r"deepseek-v4(?:\.\d+)?-flash(?:-\d{4})?")
-# What setup started on for being first in the catalog. It takes no reasoning setting, and coding tools send one.
+# Takes no reasoning setting, and coding tools send one. Kept only where a person chose it.
 RETIRED_START = "alibaba/qwen3-coder-30b-a3b-instruct"
 type Catalog = dict[str, dict[str, Any]]
 
@@ -32,21 +32,28 @@ def chat_models(rows: list[dict[str, Any]]) -> Catalog:
     }
 
 
-def is_coding(model: str) -> bool:
+def _bare(model: str) -> str:
     # A slash separates the model from its provider, a trailing colon can name a variant.
     name = model.rsplit("/", 1)[-1]
     if "/" not in model and not re.fullmatch(r"[^:]+:(?:free|latest|[0-9][^:]*)", name, re.IGNORECASE):
         name = name.split(":", 1)[-1]
-    name = name.split(":", 1)[0]
-    return _CODING.search(name) is not None
+    return name.split(":", 1)[0]
+
+
+def is_coding(model: str) -> bool:
+    return _CODING.search(_bare(model)) is not None
+
+
+def _chats(row: dict[str, Any]) -> bool:
+    # The test request and OpenCode call chat completions.
+    return row.get("endpoints") != ["/responses"]
 
 
 def starts_on_own_key(row: dict[str, Any]) -> bool:
     return (
         row.get("own_key") is True
         and (row.get("supported_parameters") is None or "tools" in row["supported_parameters"])
-        # The test request and OpenCode call chat completions.
-        and row.get("endpoints") != ["/responses"]
+        and _chats(row)
     )
 
 
@@ -75,6 +82,15 @@ def saved_start(manifest: dict[str, Any]) -> str | None:
     return model if kept or model != RETIRED_START else None
 
 
+def with_own_start(chat: Catalog, manifest: dict[str, Any]) -> dict[str, Any]:
+    """Whoever leaves the retired start gets their own key's model, even one the picker does not call coding."""
+    preferences: dict[str, Any] = manifest.get("model_preferences") or {}
+    own = own_key_start(chat)
+    if own is None or manifest.get("model") != RETIRED_START or saved_start(manifest) is not None:
+        return preferences
+    return {**preferences, "added": [*preferences.get("added", []), own]}
+
+
 def _takes(row: dict[str, Any], *parameters: str) -> bool:
     supported = row.get("supported_parameters")
     return supported is None or all(name in supported for name in parameters)
@@ -82,16 +98,17 @@ def _takes(row: dict[str, Any], *parameters: str) -> bool:
 
 def default_start(chosen: Catalog) -> str | None:
     """A model from ``_STARTS``, then the first that fits a coding tool, then the first."""
+    usable = {name: row for name, row in chosen.items() if _chats(row)} or chosen
     for start in _STARTS:
         found = [
             name
-            for name, row in chosen.items()
-            if re.fullmatch(start, name.rsplit("/", 1)[-1], re.IGNORECASE) and _takes(row, "tools")
+            for name, row in usable.items()
+            if re.fullmatch(start, _bare(name), re.IGNORECASE) and _takes(row, "tools")
         ]
         if found:
-            return max(found, key=lambda name: str(chosen[name].get("release_date") or ""))
-    fits = (name for name, row in chosen.items() if _takes(row, "tools", "reasoning"))
-    return next(fits, next(iter(chosen), None))
+            return max(found, key=lambda name: str(usable[name].get("release_date") or ""))
+    fits = (name for name, row in usable.items() if _takes(row, "tools", "reasoning"))
+    return next(fits, next(iter(usable), None))
 
 
 def selection(chat: Catalog, wanted: str | None, preferences: dict[str, Any]) -> Catalog:

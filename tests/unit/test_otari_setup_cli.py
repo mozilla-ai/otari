@@ -5935,3 +5935,21 @@ def test_an_unfunded_setup_tests_the_default_and_reports_no_funds(home: Path, mo
     assert gateway.tested == [_START]
     assert json.loads(result.stdout)["reason"] == "no_funds"
     assert _starts_on(home) == _START
+
+
+@pytest.mark.parametrize("own", ["vendor/own-coder", "vendor/own-chat"])
+def test_a_launch_moves_to_the_own_key_model_before_the_default(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    otari_setup._write_manifest(URL, _tool_files(KeyStore(URL)), _QWEN, key=KEY)  # noqa: SLF001
+    gateway = _OwnKeyGateway(own)
+    gateway.rows = [{"id": _START}, {"id": own, "own_key": True}]
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    assert _starts_on(home) == own
+    assert f"start on {own}" in " ".join(result.stderr.split())
+    # The retired model is gone here, so there is no way back to offer.
+    assert "To go back" not in result.stderr

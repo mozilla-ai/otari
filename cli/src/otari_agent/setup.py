@@ -1455,7 +1455,7 @@ def _connect(
         offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
-        elif not model and offered and same_gateway and (moved := _moved_start(previous, offered[0])):
+        elif not model and offered and same_gateway and (moved := _moved_start(previous, offered[0], chat)):
             say(ui.warn(moved))
         picked = bool(offered) and (
             (refused is None and offered[0] == model)
@@ -1903,20 +1903,22 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
     return current
 
 
-def _moved_start(manifest: dict[str, Any], start: str) -> str | None:
+def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> str | None:
     retired = manifest.get("model") == picker.RETIRED_START and picker.saved_start(manifest) is None
     if not retired or start == picker.RETIRED_START:
         return None
+    back = f" To go back, run otari setup --model {picker.RETIRED_START}." if picker.RETIRED_START in chat else ""
     return (
         f"Your tools now start on {start} instead of {picker.RETIRED_START}, which does not support everything "
-        f"they send. To go back, run otari setup --model {picker.RETIRED_START}."
+        f"they send.{back}"
     )
 
 
 def _start_selection(chat: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
-    chosen = picker.selection(chat, picker.saved_start(manifest), _preferences(manifest))
+    preferences = {**_preferences(manifest), **picker.with_own_start(chat, manifest)}
+    chosen = picker.selection(chat, picker.saved_start(manifest), preferences)
     start = next(iter(chosen), None)
-    if start is not None and (moved := _moved_start(manifest, start)):
+    if start is not None and (moved := _moved_start(manifest, start, chat)):
         with _state_lock():
             seen = _current_settings(manifest, key).get("moved_notice") == start
             if not seen:
