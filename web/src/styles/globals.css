@@ -2597,6 +2597,13 @@ body {
 .otari-breakdown .table__column:first-child {
   min-width: 11.25rem;
 }
+/* A task's tables by model and by session sit side by side at the same width.
+   Their shared lanes are fixed, so the first lane takes the rest in both and
+   the columns line up. */
+.otari-receipt-detail .table__column[data-key="requests"],
+.otari-receipt-detail .table__column[data-key="cost"] {
+  width: 7.5rem;
+}
 
 /* Models and Providers, on the same terms as the tables before them. Models'
    `policy` lane is the one place the separation rule bites so far: it is a
@@ -2716,7 +2723,11 @@ body {
 .otari-activity-table .table__column[data-key="output_tokens"] {
   width: 5.5rem;
 }
-.otari-activity-table .table__column[data-key="cost"],
+/* Cost also holds "+$0.0090", what a request that left its first choice paid
+   over that choice's rates, beside "$0.0167". */
+.otari-activity-table .table__column[data-key="cost"] {
+  width: 9rem;
+}
 .otari-activity-table .table__column[data-key="latency"] {
   width: 5.75rem;
 }
@@ -2804,9 +2815,11 @@ body {
   width: 17.75rem;
   min-width: 17.75rem;
 }
+/* Before Levels, so a desk shows the total and what leaving the first choice
+   added without scrolling sideways. */
 .otari-sessions-table .table__column[data-key="cost"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: 9rem;
+  min-width: 9rem;
 }
 .otari-sessions-table .table__column[data-key="tags"] {
   width: 6rem;
@@ -3582,9 +3595,9 @@ body {
     grid-column: 2;
   }
 }
-/* One rule's action can be long ("Change the limit for everyone in
-   Platform"), so below md it goes under the title, as PageIntro places an
-   action on a phone, rather than squeezing the title beside it. */
+/* One rule's action is a phrase ("Change default limit"), so below md it goes
+   under the title, as PageIntro places an action on a phone, rather than
+   squeezing the title beside it. */
 @media (max-width: 47.99rem) {
   .otari-rules-intro.is-stacked > header {
     display: flex;

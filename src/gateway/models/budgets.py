@@ -1,11 +1,12 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal, get_args
+from typing import ClassVar, Literal, get_args
 
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Uuid, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from gateway.core.change_audit import AuditScope, ScopeKind
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.money import UsdCost
 
@@ -48,6 +49,17 @@ RESERVATION_EXPIRED: ReservationStatus = "expired"
 
 class Budget(Base):
     __tablename__ = "budgets"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "name",
+        "max_budget",
+        "token_limit",
+        "request_limit",
+        "rpm_limit",
+        "tpm_limit",
+        "budget_duration_sec",
+        "reset_alignment",
+    )
     __table_args__ = (
         CheckConstraint(
             "NOT (budget_duration_sec IS NOT NULL AND reset_alignment IS NOT NULL)",
@@ -116,6 +128,8 @@ class ScopedBudget(Base):
     """
 
     __tablename__ = "scoped_budgets"
+    __audit_scope__: ClassVar[AuditScope] = ("ceiling", "scope_type", "scope_id", "budget_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("scope_type", "scope_id", "provider_key_id", "name", "budget_id")
     __table_args__ = (
         # PostgreSQL treats NULLs as distinct in a plain UNIQUE, so aggregate rows (NULL key) need
         # their own partial unique index.
@@ -229,6 +243,8 @@ class WorkspaceBudgetDefault(Base):
     """
 
     __tablename__ = "workspace_budget_defaults"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("provider_key_id", "budget_id")
     __table_args__ = (
         # NULLs are distinct in a plain UNIQUE on PostgreSQL and SQLite, so aggregate (NULL-key)
         # rows need their own partial index.

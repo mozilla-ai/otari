@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import uuid
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
@@ -26,12 +26,16 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
 from gateway.log_config import logger
-from gateway.models.vector_stores import VectorDatabaseConnection
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreRemovalDatabase
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
 from gateway.services.web_retrieval_network import NoCookieJar
 
 SECRET_LABEL = "vector database keys"
+
+# The chunk metadata keys Otari writes and filters on: the file, and the generation that wrote the chunk.
+FILE_ID_KEY = "file_id"
+GENERATION_KEY = "ingestion_id"
 
 # httpx applies this to each phase of a request separately, and any-vector sends it as each
 # request's timeout, so it bounds no request whole.
@@ -57,8 +61,12 @@ class OwnedDatabaseTransport(OwnedEndpointTransport):
     allowed_methods = frozenset({"GET", "POST", "PUT", "DELETE"})
 
 
+type _Clients = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]
+
 # One client per event loop: an httpx client's connections belong to the loop that opened them.
-_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+_clients: _Clients = weakref.WeakKeyDictionary()
+# Apart from the tenants': the deployment's own database may be on a private address.
+_operator_clients: _Clients = weakref.WeakKeyDictionary()
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -67,21 +75,34 @@ def _new_client() -> httpx.AsyncClient:
     )
 
 
-def owned_database_client() -> httpx.AsyncClient:
+def _new_operator_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(follow_redirects=False, timeout=TIMEOUT_SECONDS, cookies=NoCookieJar())
+
+
+def _shared(clients: _Clients, new_client: Callable[[], httpx.AsyncClient]) -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return _new_client()
-    client = _clients.get(loop)
+        return new_client()
+    client = clients.get(loop)
     if client is None or client.is_closed:
-        client = _new_client()
-        _clients[loop] = client
+        client = new_client()
+        clients[loop] = client
     return client
 
 
+def owned_database_client() -> httpx.AsyncClient:
+    return _shared(_clients, _new_client)
+
+
+def operator_database_client() -> httpx.AsyncClient:
+    return _shared(_operator_clients, _new_operator_client)
+
+
 async def close_database_clients() -> None:
-    clients = list(_clients.values())
+    clients = [*_clients.values(), *_operator_clients.values()]
     _clients.clear()
+    _operator_clients.clear()
     for client in clients:
         if not client.is_closed:
             await client.aclose()
@@ -107,6 +128,9 @@ class ResolvedDatabase:
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
     """With ``name`` the identity is the name alone; without it, a digest of the address without user
     info, so rotating a key keeps it. Neither tells when an address points at another server.
@@ -123,6 +147,29 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
 
 
+def without_secrets(api_base: str) -> str:
+    parts = urlsplit(api_base)
+    netloc = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def comparable_address(api_base: str) -> str:
+    """One form for the spellings of an address that lead to the same server: its host in lower case, with no
+    trailing slash and no port that its scheme implies.
+    """
+    parts = urlsplit(api_base.strip())
+    try:
+        port = parts.port
+    except ValueError:
+        return api_base
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    scheme = parts.scheme.lower()
+    netloc = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, parts.path.rstrip("/"), "", ""))
+
+
 def operator_database(config: GatewayConfig) -> ResolvedDatabase:
     if config.vector_store_database_provider is None or not config.vector_store_database_url:
         raise NoVectorDatabaseError
@@ -137,15 +184,31 @@ def operator_database(config: GatewayConfig) -> ResolvedDatabase:
     )
 
 
+def _decrypted(encrypted_api_key: str | None) -> str | None:
+    if encrypted_api_key is None:
+        return None
+    try:
+        return decrypt_secret(encrypted_api_key)
+    except SecretBoxUnavailableError:
+        raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
+    except SecretDecryptionError:
+        raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+
+
+def kept_database(kept: VectorStoreRemovalDatabase) -> ResolvedDatabase:
+    """A deleted or re-pointed connection's database, dialed as the connection was."""
+    return ResolvedDatabase(
+        provider=kept.provider,
+        api_base=kept.api_base,
+        api_key=_decrypted(kept.encrypted_api_key),
+        tenant_chosen=True,
+        connection_id=kept.connection_id,
+        capabilities=None if kept.capabilities is None else tuple(kept.capabilities),
+    )
+
+
 def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool) -> ResolvedDatabase:
-    api_key = None
-    if connection.encrypted_api_key is not None:
-        try:
-            api_key = decrypt_secret(connection.encrypted_api_key)
-        except SecretBoxUnavailableError:
-            raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
-        except SecretDecryptionError:
-            raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+    api_key = _decrypted(connection.encrypted_api_key)
     capabilities = None
     if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
         capabilities = tuple(connection.capabilities)
@@ -159,6 +222,33 @@ def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabi
     )
 
 
+def database_of_store(
+    config: GatewayConfig, store: VectorStore, connection: VectorDatabaseConnection | None
+) -> ResolvedDatabase:
+    """The database ``store`` was created on: ``connection``, the row it names, or the operator's when it names none.
+
+    Raises:
+        VectorDatabaseUnavailableError: it is no longer configured, is another database now, or its key cannot be read.
+    """
+    if store.connection_id is None:
+        try:
+            database = operator_database(config)
+        except NoVectorDatabaseError:
+            # A store that exists is not being created: its database is unavailable, and nothing changes.
+            raise VectorDatabaseUnavailableError("the deployment's vector database is no longer configured") from None
+        if store.operator_database in (database.operator_identity, database.operator_address_identity):
+            return database
+        raise VectorDatabaseUnavailableError(
+            "the deployment's vector database has changed since this store was created"
+        )
+    if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
+        raise NoVectorDatabaseError
+    try:
+        return tenant_database(connection, use_recorded_capabilities=True)
+    except SecretBoxUnavailableTenancyError:
+        raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
+
+
 class VectorDatabaseOpener(Protocol):
     """The caller closes the client it gets."""
 
@@ -167,12 +257,12 @@ class VectorDatabaseOpener(Protocol):
 
 class AnyVectorDatabases:
     def open(self, database: ResolvedDatabase) -> AnyVector:
-        """Closing it leaves the shared pinned client open: any-vector never closes a given one."""
+        """Closing it leaves the shared client open: any-vector never closes a given one."""
         return AnyVector.create(
             database.provider,
             api_base=database.api_base,
             api_key=database.api_key,
-            client=owned_database_client() if database.tenant_chosen else None,
+            client=owned_database_client() if database.tenant_chosen else operator_database_client(),
             capabilities=database.capabilities,
             timeout=TIMEOUT_SECONDS,
         )

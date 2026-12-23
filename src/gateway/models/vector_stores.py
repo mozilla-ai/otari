@@ -44,6 +44,16 @@ class VectorStoreFileStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class RemovalGivenUp(StrEnum):
+    """Why a removal from a vector database was given up and listed with the forgotten stores."""
+
+    # The connection was gone with nothing kept of it, as for a removal written before it was kept.
+    CONNECTION_REMOVED = "connection_removed"
+    # The deployment's database is not configured, or is another one now.
+    DATABASE_CHANGED = "database_changed"
+    UNREACHABLE = "unreachable"
+
+
 class VectorStoreVisibility(StrEnum):
     """Who in a store's workspace reaches it: its creator's keys alone, or every key of the workspace."""
 
@@ -164,7 +174,7 @@ class VectorStore(Base):
 class VectorStoreFile(Base):
     """No foreign key to ``file_objects`` because this row must outlive the file to find its chunks
     for deletion. A search counts a chunk only when its ``ingestion_id`` is the file's
-    ``published_generation``, so a late write by a taken-over attempt is never found.
+    ``published_generation``, so a late write under an abandoned generation is never found.
 
     ``attached_by`` is kept here because the file's own row is swept once the file is deleted. None is
     read as somebody other than the store's creator.
@@ -228,7 +238,8 @@ class VectorStoreChunk(Base):
 
 class VectorStoreJob(Base):
     """``attempts`` is the claim's fence: a worker writes only while the row still holds the attempt it
-    claimed. A takeover gets a new ``generation``, so a late write never touches the later chunks.
+    claimed. Attempts share a ``generation`` until the file would be cut or embedded otherwise, so a late
+    write can only repeat a chunk, never change one.
     """
 
     __tablename__ = "vector_store_jobs"
@@ -303,8 +314,10 @@ class VectorStoreJob(Base):
 
 
 class ForgottenVectorStore(Base):
-    """Forgetting removes Otari's rows without reaching the database, so chunks may remain in the
-    listed collections.
+    """What Otari left in a tenant's database and no longer tries to delete: a store a workspace manager forgot,
+    whose rows went without reaching the database, or a removal a worker gave up on (``reason``). A record with a
+    ``file_id`` is of that file's chunks under ``generations`` in the listed collections; one without is of the
+    collections whole.
 
     ``created_by`` has no foreign key because the record outlives the store's creator.
     """
@@ -332,23 +345,38 @@ class ForgottenVectorStore(Base):
         server_default=VectorStoreVisibility.PRIVATE.value,
     )
     forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    # Set when the record is of one file's chunks rather than a whole store's collections.
+    file_id: Mapped[str | None] = mapped_column(String(255), default=None)
+    generations: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # Why Otari stopped trying to delete it; None when a workspace manager forgot the store.
+    reason: Mapped[str | None] = mapped_column(String(32), default=None)
 
 
 class VectorStoreLeftover(Base):
-    """What a finished removal may have left in the tenant's database, for a later pass to delete again.
+    """What a removed store or attachment left in the tenant's database, for a worker to delete.
 
-    A write a worker sent before the removal began can still land after the removal's delete: no fence in Otari
-    reaches into the tenant's database. So every removal that succeeds leaves one of these. For a file,
-    ``file_id`` and ``generations`` name the chunks that could land (every generation its attachment wrote
-    under), and ``chunk_ids`` lists their recorded ids where the database cannot delete by filter. For a store,
-    ``file_id`` is None and ``collection_names`` lists the collections a late creation could make again.
-    ``connection_id`` and ``operator_database`` say which database, as the store had them.
+    A removal answers at once and writes one of these in the transaction that drops Otari's rows. For a file,
+    ``file_id`` and ``generations`` name its chunks (every generation its attachment wrote under, never a later
+    attachment's), and ``chunk_ids`` lists their recorded ids for a database that cannot delete by filter. For a
+    store, ``file_id`` is None and ``collection_names`` lists the collections to drop. ``connection_id`` and
+    ``operator_database`` say which database, as the store had them, and ``provider`` and ``api_base`` (without
+    secrets) where it was, for the record a removal given up leaves once the connection is gone.
 
-    Nothing reads these yet. No foreign keys: the record outlives the store, the attachment and the connection.
+    A write a worker sent before the removal can land after the first delete, so a second one follows once
+    ``late_writes_until`` has passed; the row goes after it. ``run_after`` is when a worker may take the row next,
+    and is pushed past the attempt while one holds it. ``attempts`` counts claims and fences what each records;
+    ``failures`` counts the failed tries since the last delete that worked, and sets the wait. No foreign keys:
+    the record outlives the store, the attachment and the connection. ``kept_database_id`` names the
+    :class:`VectorStoreRemovalDatabase` to reach once the connection was deleted or re-pointed.
     """
 
     __tablename__ = "vector_store_leftovers"
-    __table_args__ = (Index("ix_vector_store_leftovers_removed", "removed_at"),)
+    __table_args__ = (
+        Index("ix_vector_store_leftovers_removed", "removed_at"),
+        Index("ix_vector_store_leftovers_due", "run_after"),
+        Index("ix_vector_store_leftovers_connection", "connection_id"),
+        Index("ix_vector_store_leftovers_kept_database", "kept_database_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -356,7 +384,45 @@ class VectorStoreLeftover(Base):
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
+    provider: Mapped[str | None] = mapped_column(String(64), default=None)
+    api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
     collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     generations: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     chunk_ids: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     removed_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    late_writes_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    last_error: Mapped[str | None] = mapped_column(String(64), default=None)
+    # The store's, as it was removed, for the record a removal given up leaves: who may read it.
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=VectorStoreVisibility.PRIVATE, server_default=VectorStoreVisibility.PRIVATE
+    )
+    created_by: Mapped[str | None] = mapped_column(String(255), default=None)
+    vector_store_name: Mapped[str | None] = mapped_column(String(512), default=None)
+    kept_database_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+
+
+class VectorStoreRemovalDatabase(Base):
+    """A deleted or re-pointed connection's database as it was, kept only for the removals still waiting on it.
+
+    Nothing but the removal workers reads it: it is not a connection, so no API path lists, tests or attaches to
+    it. The key stays encrypted as the connection held it. The worker that finishes or gives up the last removal
+    naming it deletes it in that transaction, within a day of the removal at most. No foreign keys: it outlives
+    the connection and the workspace.
+    """
+
+    __tablename__ = "vector_store_removal_databases"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # The workspace may be gone: an account erasure releasing the organization still finds the key by it.
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    connection_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
+    capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    kept_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

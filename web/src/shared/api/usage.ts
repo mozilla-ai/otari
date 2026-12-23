@@ -289,10 +289,6 @@ export function useUnpricedUsage(
 
 // The rows of one or more request groups: every attempt a routed request made,
 // which is what turns "attempt 1 of 2, failed" into "and here is what served it".
-// A plan is capped at a handful of candidates and the activity table pages at a
-// hundred rows, so this leaves an order of magnitude of headroom over the largest
-// batch either caller can ask for. It is deliberately not a tight bound: nothing
-// downstream detects truncation, so the limit has to be one no real page reaches.
 const REQUEST_GROUP_PAGE_LIMIT = 1000
 
 // Fetched as a batch (the endpoint takes a repeatable `request_group_id`) so a
@@ -303,13 +299,25 @@ export function useRequestGroups(groupIds: readonly string[]) {
   const scope = useUsageScope()
   return useQuery({
     queryKey: [USAGE, "groups", scope.base, ids],
-    queryFn: () => {
-      const params = new URLSearchParams()
-      ids.forEach((id) => {
-        params.append("request_group_id", id)
-      })
-      params.set("limit", String(REQUEST_GROUP_PAGE_LIMIT))
-      return apiFetch<UsageEntry[]>(`${scope.base}?${params.toString()}`)
+    queryFn: async () => {
+      const entries: UsageEntry[] = []
+      // Keep repeated query parameters within the server's URL size limit.
+      const batchSize = 100
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const params = new URLSearchParams()
+        for (const id of ids.slice(i, i + batchSize))
+          params.append("request_group_id", id)
+        params.set("limit", String(REQUEST_GROUP_PAGE_LIMIT))
+        for (let skip = 0; ; skip += REQUEST_GROUP_PAGE_LIMIT) {
+          if (skip) params.set("skip", String(skip))
+          const page = await apiFetch<UsageEntry[]>(
+            `${scope.base}?${params.toString()}`,
+          )
+          entries.push(...page)
+          if (page.length < REQUEST_GROUP_PAGE_LIMIT) break
+        }
+      }
+      return entries
     },
     enabled: ids.length > 0 && scope.isReady,
     placeholderData: keepPreviousData,

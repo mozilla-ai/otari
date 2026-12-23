@@ -1,13 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { OrganizationInvitation, Workspace } from "@/client"
+import type {
+  MembershipRole,
+  OrganizationInvitation,
+  Workspace,
+} from "@/client"
 import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
+import { useInvitationActions } from "@/features/organization/useInvitationActions"
 import { API_ROOT } from "@/shared/api/client"
 import { ToastProvider } from "@/shared/hooks/useToast"
-import { organizationInvitation, workspace } from "@/tests/fixtures"
+import {
+  organization,
+  organizationContext,
+  organizationInvitation,
+  workspace,
+} from "@/tests/fixtures"
 import { getRowMenuItem, pressRowAction } from "@/tests/rowMenu"
 
 interface Request {
@@ -26,7 +36,12 @@ function mockApi(opts: {
   invitations?: OrganizationInvitation[]
   workspaces?: Workspace[]
   resendResult?: unknown
+  /** Holds the resend until the returned function is called. */
+  isResendHeld?: boolean
+  callerRole?: MembershipRole
 }) {
+  let release = () => {}
+  let organizationId = organization().id
   const invitations = opts.invitations ?? []
   const requests: Request[] = []
   vi.stubGlobal(
@@ -36,11 +51,22 @@ function mockApi(opts: {
       const method = init?.method ?? "GET"
       requests.push({ url, method })
       const path = url.replace(API_ROOT, "")
+      if (path === "/organizations/me") {
+        return jsonResponse(
+          organizationContext({
+            role: opts.callerRole ?? "owner",
+            organization: organization({ id: organizationId }),
+          }),
+        )
+      }
       if (path.startsWith("/workspaces")) {
         return jsonResponse({ data: opts.workspaces ?? [], count: 0 })
       }
       if (path.includes("/member-invitations/") && method === "POST") {
-        return jsonResponse(opts.resendResult ?? {})
+        if (!opts.isResendHeld) return jsonResponse(opts.resendResult ?? {})
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(jsonResponse(opts.resendResult ?? {}))
+        })
       }
       if (path.includes("/member-invitations/") && method === "DELETE") {
         return new Response(null, { status: 204 })
@@ -51,17 +77,33 @@ function mockApi(opts: {
       return jsonResponse({})
     }),
   )
-  return requests
+  return Object.assign(requests, {
+    release: () => release(),
+    switchOrganization: (id: string) => {
+      organizationId = id
+    },
+  })
 }
 
-function renderTable() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+// The page owns the actions and renders their dialogs beside the table.
+function WithActions(props: { workspaceId?: string; canAct?: boolean }) {
+  const actions = useInvitationActions()
+  return (
+    <>
+      <OrganizationInvitationsTable actions={actions} {...props} />
+      {actions.dialogs}
+    </>
+  )
+}
+
+function renderTable(
+  props: { workspaceId?: string; canAct?: boolean } = {},
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <OrganizationInvitationsTable />
+        <WithActions {...props} />
       </ToastProvider>
     </QueryClientProvider>,
   )
@@ -175,6 +217,73 @@ describe("OrganizationInvitationsTable", () => {
     ).toBeInTheDocument()
   })
 
+  it("drops a resend's link that lands after switching organization", async () => {
+    const actor = userEvent.setup()
+    const api = mockApi({
+      isResendHeld: true,
+      invitations: [
+        organizationInvitation({ id: "inv-1", email: "ada@example.com" }),
+      ],
+      resendResult: {
+        email: "ada@example.com",
+        accept_link: "https://otari.example/accept?token=abc123",
+        invitation: organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+        }),
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderTable({}, client)
+    await screen.findByText("ada@example.com")
+    await pressRowAction(actor, /^Send again/)
+
+    api.switchOrganization("org-elsewhere")
+    await act(() => client.invalidateQueries())
+    await act(async () => api.release())
+    await waitFor(() =>
+      expect(api.filter((one) => one.method === "POST")).toHaveLength(1),
+    )
+    expect(
+      screen.queryByText("https://otari.example/accept?token=abc123"),
+    ).toBeNull()
+  })
+
+  it("says nothing of a delivered resend that lands after switching organization", async () => {
+    const actor = userEvent.setup()
+    const api = mockApi({
+      isResendHeld: true,
+      invitations: [
+        organizationInvitation({ id: "inv-1", email: "ada@example.com" }),
+      ],
+      resendResult: {
+        email: "ada@example.com",
+        accept_link: null,
+        invitation: organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+        }),
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderTable({}, client)
+    await screen.findByText("ada@example.com")
+    await pressRowAction(actor, /^Send again/)
+
+    api.switchOrganization("org-elsewhere")
+    await act(() => client.invalidateQueries())
+    await act(async () => api.release())
+    await waitFor(() =>
+      expect(api.filter((one) => one.method === "POST")).toHaveLength(1),
+    )
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(screen.queryByText("Invitation sent again")).toBeNull()
+  })
+
   it("confirms a resend the deployment delivered, where no link comes back", async () => {
     const actor = userEvent.setup()
     mockApi({
@@ -235,6 +344,9 @@ describe("OrganizationInvitationsTable", () => {
         const url = String(input)
         const method = init?.method ?? "GET"
         const path = url.replace(API_ROOT, "")
+        if (path === "/organizations/me") {
+          return jsonResponse(organizationContext({ role: "owner" }))
+        }
         if (path.startsWith("/workspaces")) {
           return jsonResponse({ data: [], count: 0 })
         }
@@ -291,6 +403,9 @@ describe("OrganizationInvitationsTable", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input).replace(API_ROOT, "")
         const method = init?.method ?? "GET"
+        if (path === "/organizations/me") {
+          return jsonResponse(organizationContext({ role: "owner" }))
+        }
         if (path.startsWith("/workspaces")) {
           return jsonResponse({ data: [], count: 0 })
         }
@@ -366,5 +481,110 @@ describe("OrganizationInvitationsTable", () => {
       ).toBe(true),
     )
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("names who sent the invitation, and says so when that account is gone", async () => {
+    mockApi({
+      invitations: [
+        organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+          invited_by: {
+            user_id: "user-1",
+            email: "wei@example.com",
+            full_name: "Wei",
+          },
+        }),
+        organizationInvitation({
+          id: "inv-2",
+          email: "lee@example.com",
+          invited_by: null,
+        }),
+      ],
+    })
+
+    renderTable()
+
+    const ada = await screen.findByRole("row", { name: /ada@example.com/ })
+    expect(within(ada).getByText("Wei")).toBeInTheDocument()
+    const lee = screen.getByRole("row", { name: /lee@example.com/ })
+    expect(within(lee).getByText("A deleted account")).toBeInTheDocument()
+  })
+
+  it("reads one workspace's invitations with the role each brings there", async () => {
+    const requests = mockApi({
+      invitations: [
+        organizationInvitation({
+          id: "inv-1",
+          email: "ada@example.com",
+          role: "member",
+          workspaces: [{ workspace_id: "ws-1", role: "admin" }],
+        }),
+        organizationInvitation({
+          id: "inv-2",
+          email: "kim@example.com",
+          role: "admin",
+          workspaces: [],
+        }),
+      ],
+    })
+
+    renderTable({ workspaceId: "ws-1", canAct: false })
+
+    const ada = await screen.findByRole("row", { name: /ada@example.com/ })
+    expect(within(ada).getByText("Admin")).toBeInTheDocument()
+    const kim = screen.getByRole("row", { name: /kim@example.com/ })
+    expect(within(kim).getByText("Organization admin")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("columnheader", { name: "Workspaces" }),
+    ).toBeNull()
+    expect(screen.queryByRole("columnheader", { name: "Actions" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull()
+
+    const listed = requests.filter((one) =>
+      one.url.includes("/member-invitations"),
+    )
+    expect(
+      listed.every(
+        (one) =>
+          new URL(one.url, "http://localhost").searchParams.get(
+            "workspace_id",
+          ) === "ws-1",
+      ),
+    ).toBe(true)
+    expect(requests.some((one) => one.url.includes("/workspaces"))).toBe(false)
+  })
+
+  it("says when nobody is waiting on an invitation to the workspace", async () => {
+    mockApi({ invitations: [] })
+
+    renderTable({ workspaceId: "ws-1", canAct: false })
+
+    expect(
+      await screen.findByText(
+        "Nobody is waiting on an invitation to this workspace.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it("leaves an owner invitation for an owner to cancel", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      callerRole: "admin",
+      invitations: [
+        organizationInvitation({ email: "ada@example.com", role: "owner" }),
+      ],
+    })
+
+    renderTable()
+    const row = await screen.findByRole("row", { name: /ada@example.com/ })
+
+    const item = await getRowMenuItem(actor, /^Cancel invitation/, row)
+    expect(
+      await screen.findByText("An owner invitation is an owner's to cancel."),
+    ).toBeInTheDocument()
+    expect(item).toHaveAttribute("aria-disabled", "true")
+
+    await actor.keyboard("{Escape}")
   })
 })

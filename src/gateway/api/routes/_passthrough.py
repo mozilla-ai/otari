@@ -54,15 +54,18 @@ from gateway.core.config import END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, Gatew
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
+    INVALID_MODEL,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
     error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.error_details import ProviderDetail
 from gateway.core.metered_pricing import BillableUsage, billable_usage, price_billable_usage
@@ -78,7 +81,7 @@ from gateway.models.pricing import ModelPricing
 from gateway.models.usage import DECISIONS_ENDPOINT, UsageLog
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, NO_TOOLS, BillingPort, InsufficientFundsError
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
-from gateway.rate_limit import check_rate_limit, rate_limit_headers
+from gateway.rate_limit import RateLimitInfo, check_rate_limit, rate_limit_headers
 from gateway.schemas.inference import DecisionRequest, DecisionResponse
 from gateway.services.api_keys import (
     API_KEY_NO_USER_DETAIL,
@@ -125,6 +128,7 @@ from gateway.services.model_access import (
     is_model_allowed,
     model_not_allowed_detail,
     organization_key_refusal,
+    provider_filtered_detail,
     resolve_request_allowlist,
     unresolvable_selector_detail,
 )
@@ -154,12 +158,18 @@ from gateway.services.providers import (
     CountryNotServedError,
     UnknownHostedUpstreamError,
     ensure_provider_country,
+    filter_names_of,
     hosted_implementation,
+    load_request_provider_filter,
+    provider_filter_refusal,
     serve_on_hosted_provider,
     unpriced_model_refusal,
 )
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL, stored_error_message
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 ResultT = TypeVar("ResultT")
 
@@ -344,6 +354,18 @@ class PassthroughOutcome(Generic[ResultT]):
     """The name ``held`` is held under, which ends it."""
 
 
+async def admit_passthrough(*, raw_request: Request, response: Response | None, api_key: APIKey) -> None:
+    """Count a key's own request against its rate limit, ahead of ``run_passthrough(rate_limit_checked=True)``.
+
+    A key with no user has no limit to count against, and ``run_passthrough`` refuses it.
+    """
+    if api_key.user_id is None:
+        return
+    info = await check_rate_limit(raw_request, str(api_key.user_id))
+    if info is not None and response is not None:
+        response.headers.update(rate_limit_headers(info))
+
+
 # How long a deployment-paid call's hold may stay claimed: past any call this scaffold makes.
 CALL_HOLD = timedelta(minutes=15)
 
@@ -375,12 +397,22 @@ async def run_passthrough(
     price_facts: PriceFacts = NO_FACTS,
     keep_hold: timedelta | None = None,
     on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
+    rate_limit_checked: bool = False,
+    within_request: str | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """``enforce_require_pricing`` is honored only on the resolve-first path; a
     ``reserve_before_resolve`` route skips the gate and serves unpriced.
+
+    ``rate_limit_checked`` is for a route that counted the request and set its
+    headers with ``admit_passthrough`` before work of its own.
+
+    ``within_request`` is the id of the request this call is a side call of (a
+    gateway tool's): its rows join that request's group, and it neither answers
+    under an id of its own nor registers as in flight, since that request does both.
     """
-    request_id = str(uuid.uuid4())
-    set_request_id(raw_request, response, request_id)
+    request_id = within_request or str(uuid.uuid4())
+    if within_request is None:
+        set_request_id(raw_request, response, request_id)
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
     started_at = time.monotonic()
     api_key, is_master_key = auth_result
@@ -389,12 +421,14 @@ async def run_passthrough(
     # Derived from the resolved workspace, not organization_for_key_id: a master-key workspace
     # lookup is never memoized, so it would cost twice.
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     budget_exempt = api_key is not None and api_key.exclude_from_budget
 
     # A service key's limit is its owner's, shared by every end user it names, so the bucket is
     # charged before the end user is resolved.
     end_user_named = names_end_user(api_key, user)
-    if end_user_named and api_key is not None:
+    rate_limit_info: RateLimitInfo | None = None
+    if end_user_named and api_key is not None and not rate_limit_checked:
         rate_limit_info = await check_rate_limit(raw_request, str(api_key.user_id))
     try:
         user_id, end_user_budget_id = await resolve_passthrough_billed_user(
@@ -421,10 +455,11 @@ async def run_passthrough(
                 status_code=exc.status_code,
                 started_at=started_at,
                 request_id=request_id,
+                error_code=error_code_of(exc.headers),
             )
         raise
 
-    if not end_user_named:
+    if not end_user_named and not rate_limit_checked:
         rate_limit_info = await check_rate_limit(raw_request, user_id)
     if response is not None and end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
@@ -433,7 +468,13 @@ async def run_passthrough(
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
     async def _log_rejection(
-        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+        detail: str,
+        *,
+        row_model: str,
+        row_provider: str | None,
+        status_code: int,
+        error_code: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
         await log_gateway_rejection(
             db=db,
@@ -449,6 +490,7 @@ async def run_passthrough(
             started_at=started_at,
             request_id=request_id,
             error_code=error_code,
+            error_reason=error_reason,
         )
 
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
@@ -469,6 +511,9 @@ async def run_passthrough(
                 organization_id=organization_id,
                 # A rate free for text that prices this request on another slot is held to the dollar budget.
                 model_is_free=False if estimated_cost > ZERO else None,
+                # A call made inside a request pays its cost; the request it serves was counted once.
+                requests=0 if within_request is not None else 1,
+                new_request=within_request is None,
             )
         except HTTPException as exc:
             if exc.status_code != status.HTTP_404_NOT_FOUND:
@@ -477,6 +522,8 @@ async def run_passthrough(
                     row_model=row_model,
                     row_provider=row_provider,
                     status_code=exc.status_code,
+                    error_code=error_code_of(exc.headers),
+                    error_reason=error_reason_of(exc.headers),
                 )
             raise
 
@@ -490,6 +537,7 @@ async def run_passthrough(
             row_provider=resolved.instance,
             status_code=status_code,
             error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return RefusalException(status_code, detail, headers=headers or None)
 
@@ -550,7 +598,7 @@ async def run_passthrough(
                 served,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 exc.public_message,
-                **error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                **exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -627,6 +675,7 @@ async def run_passthrough(
             row_model=resolved.model,
             row_provider=resolved.instance,
             status_code=unpriced.status_code,
+            error_code=unpriced.code,
         )
         return HTTPException(
             status_code=unpriced.status_code,
@@ -657,6 +706,7 @@ async def run_passthrough(
                 row_model=model,
                 row_provider=None,
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code=INVALID_MODEL,
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
         if lookup_pricing:
@@ -686,6 +736,7 @@ async def run_passthrough(
                 row_model=model,
                 row_provider=None,
                 status_code=status.HTTP_400_BAD_REQUEST,
+                error_code=INVALID_MODEL,
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
         if lookup_pricing:
@@ -741,6 +792,7 @@ async def run_passthrough(
             row_model=resolved.model,
             row_provider=resolved.instance,
             status_code=status.HTTP_403_FORBIDDEN,
+            error_code=MODEL_NOT_ALLOWED,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -764,6 +816,7 @@ async def run_passthrough(
             row_model=resolved.model,
             row_provider=resolved.instance,
             status_code=refusal.status_code,
+            error_code=refusal.code,
         )
         raise HTTPException(
             status_code=refusal.status_code,
@@ -781,6 +834,7 @@ async def run_passthrough(
             row_model=resolved.model,
             row_provider=resolved.instance,
             status_code=refused.status_code,
+            error_code=error_code_of(refused.headers),
         )
         raise refused from exc
 
@@ -892,7 +946,7 @@ async def run_passthrough(
                 resolved,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 exc.public_message,
-                **error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                **exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -954,14 +1008,15 @@ async def run_passthrough(
         await _end_hold()
         raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
-    track_request(
-        raw_request,
-        endpoint=endpoint,
-        model=resolved.model,
-        provider=resolved.instance,
-        user_id=user_id,
-        api_key_id=api_key_id,
-    )
+    if within_request is None:
+        track_request(
+            raw_request,
+            endpoint=endpoint,
+            model=resolved.model,
+            provider=resolved.instance,
+            user_id=user_id,
+            api_key_id=api_key_id,
+        )
 
     served = False
     cost: Decimal | None = None
@@ -1450,6 +1505,7 @@ class DecisionQuote:
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    served_model: str | None = None
     provider_type: str | None = None
     """The type ``provider`` is an instance of, where its name need not say it."""
 
@@ -1630,6 +1686,7 @@ async def run_decision(
                 status_code=exc.status_code,
                 started_at=started_at,
                 request_id=request_id,
+                error_code=error_code_of(exc.headers),
             )
         raise
 
@@ -1639,7 +1696,13 @@ async def run_decision(
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
     async def log_rejection(
-        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+        detail: str,
+        *,
+        row_model: str,
+        row_provider: str | None,
+        status_code: int,
+        error_code: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
         await log_gateway_rejection(
             db=db,
@@ -1655,6 +1718,7 @@ async def run_decision(
             started_at=started_at,
             request_id=request_id,
             error_code=error_code,
+            error_reason=error_reason,
         )
 
     try:
@@ -1672,18 +1736,48 @@ async def run_decision(
         not_allowed_detail = model_not_allowed_detail(quoted)
         await log_rejection(not_allowed_detail, row_model=model, row_provider=provider_name, status_code=403)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
+    await load_request_provider_filter(db, organization_id, workspace_id)
+    upstream = quote.served_by or provider_name
+    filtered = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(upstream, quote.provider_type),
+        implementation=quote.provider_type or upstream,
+        # A label says nothing about who made the model behind it.
+        model=quote.served_model if quote.served_by is not None else model,
+    )
+    if filtered is not None:
+        is_label = quote.served_by is not None
+        filtered_detail = provider_filtered_detail(quoted, filtered, through_alias=is_label, is_label=is_label)
+        await log_rejection(
+            filtered_detail,
+            row_model=model,
+            row_provider=provider_name,
+            status_code=403,
+            error_code=PROVIDER_FILTERED,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=filtered_detail,
+            headers=error_headers(PROVIDER_FILTERED),
+        )
     try:
         gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
         ensure_provider_country(
             config,
             gate,
-            quote.served_by or provider_name,
+            upstream,
             quote.provider_type,
             type_decides=quote.provider_type is not None,
         )
     except CountryNotServedError as exc:
         refused = country_not_supported(exc, quoted)
-        await log_rejection(str(refused.detail), row_model=model, row_provider=provider_name, status_code=403)
+        await log_rejection(
+            str(refused.detail),
+            row_model=model,
+            row_provider=provider_name,
+            status_code=403,
+            error_code=error_code_of(refused.headers),
+        )
         raise refused from exc
 
     pricing: ModelPricing | None = None
@@ -1734,7 +1828,12 @@ async def run_decision(
         # An unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             await log_rejection(
-                str(exc.detail), row_model=model, row_provider=provider_name, status_code=exc.status_code
+                str(exc.detail),
+                row_model=model,
+                row_provider=provider_name,
+                status_code=exc.status_code,
+                error_code=error_code_of(exc.headers),
+                error_reason=error_reason_of(exc.headers),
             )
         raise
     if (
@@ -1747,7 +1846,13 @@ async def run_decision(
         logger.warning(
             "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on", quoted
         )
-        await log_rejection(no_pricing_detail, row_model=model, row_provider=provider_name, status_code=402)
+        await log_rejection(
+            no_pricing_detail,
+            row_model=model,
+            row_provider=provider_name,
+            status_code=402,
+            error_code=PRICING_REQUIRED,
+        )
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=no_pricing_detail,
@@ -1770,11 +1875,12 @@ async def run_decision(
                 row_provider=provider_name,
                 status_code=402,
                 error_code=INSUFFICIENT_FUNDS,
+                error_reason=exc.reason,
             )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
     elif organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
@@ -1797,11 +1903,12 @@ async def run_decision(
                 row_provider=provider_name,
                 status_code=402,
                 error_code=INSUFFICIENT_FUNDS,
+                error_reason=exc.reason,
             )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(

@@ -20,7 +20,7 @@ llama-server -m ./models/qwen3-8b-q4_k_m.gguf --alias qwen3-8b --host 0.0.0.0 --
 
 ## Add the provider
 
-On **Hosted providers** in the dashboard's deployment view, add a provider of
+On **Hosted providers** under **Deployment** in the dashboard's **Settings**, add a provider of
 type **llama.cpp** (`llamacpp`):
 
 1. Leave the API key blank. A llama.cpp server needs none, so use this provider

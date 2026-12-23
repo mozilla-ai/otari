@@ -27,16 +27,22 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
-from gateway.models.files import FileObject
 from gateway.models.tenancy import DashboardSession, OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
-from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import (
+    ForgottenVectorStore,
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreJob,
+    VectorStoreLeftover,
+)
 from gateway.repositories.vector_stores import VectorStoreFileRepository, VectorStoreJobRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
 from ._lock_waits import until_a_session_waits_on_a_lock
-from ._vector_database_fake import FakeDatabases
+from ._vector_database_fake import FakeDatabases, run_removals
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -278,33 +284,22 @@ def test_a_key_with_no_user_reaches_shared_stores_only(
     )
 
 
-@pytest.mark.parametrize("swept", [False, True], ids=["before the sweep", "after the sweep"])
-@pytest.mark.parametrize("attached_by", ["alice", "bob"])
-def test_whose_deleted_file_a_store_holds_decides_the_switch_before_and_after_the_file_sweep(
-    client: TestClient,
-    workspace_id: str,
-    people: dict[str, dict[str, str]],
-    test_db: Session,
-    attached_by: str,
-    swept: bool,
+def test_a_deleted_file_leaves_its_stores_and_no_longer_stands_in_the_way_of_a_switch(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
 ) -> None:
-    """The sweep takes a deleted file's row, and with it whose the file was; the attachment has to know by itself."""
     store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()["id"]
-    file_id = _upload(client, people[attached_by])
-    attached = client.post(f"{_STORES}/{store_id}/files", json={"file_id": file_id}, headers=people[attached_by])
+    file_id = _upload(client, people["bob"])
+    attached = client.post(f"{_STORES}/{store_id}/files", json={"file_id": file_id}, headers=people["bob"])
     assert attached.status_code == 200, attached.text
-    assert client.delete(f"{API_ROOT}/files/{file_id}", headers=people[attached_by]).status_code == 200
-    if swept:
-        test_db.query(FileObject).filter(FileObject.id == file_id).delete()
-        test_db.commit()
+    refused = client.post(f"{_STORES}/{store_id}", json={"visibility": "private"}, headers=people["alice"])
+    assert refused.status_code == 409, refused.text
 
+    assert client.delete(f"{API_ROOT}/files/{file_id}", headers=people["bob"]).status_code == 200
+
+    test_db.expire_all()
+    assert test_db.get(VectorStoreFile, (store_id, file_id)) is None
     switched = client.post(f"{_STORES}/{store_id}", json={"visibility": "private"}, headers=people["alice"])
-
-    if attached_by == "alice":
-        assert switched.status_code == 200, switched.text
-    else:
-        assert switched.status_code == 409, switched.text
-        assert file_id in switched.json()["detail"]
+    assert switched.status_code == 200, switched.text
 
 
 def test_a_refused_switch_names_the_files_in_the_way_and_counts_the_rest(
@@ -398,6 +393,7 @@ def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_fi
     deleted = client.delete(f"{_managed(workspace_id)}/{doomed['id']}", headers=master_key_header)
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"id": doomed["id"], "object": "vector_store.deleted", "deleted": True}
+    run_removals(client, fake_db)
     assert f"otari_{doomed['id']}_v1" not in fake_db.state.collections
     assert client.get(f"{_STORES}/{doomed['id']}", headers=alice).status_code == 404
     assert client.delete(f"{_managed(workspace_id)}/{doomed['id']}", headers=master_key_header).status_code == 404
@@ -545,6 +541,48 @@ def test_a_private_stores_forgotten_record_is_shown_to_its_creator_and_managers_
     assert {record["vector_store_id"] for record in operator.json()["data"]} == {private["id"], shared["id"]}
 
 
+@pytest.mark.parametrize("removed", ["store", "file"])
+def test_a_private_stores_given_up_removal_is_shown_to_its_creator_and_managers_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    removed: str,
+) -> None:
+    carol = _member(test_db, workspace_id, role="member")
+    dave = _member(test_db, workspace_id, role="member")
+    admin = _member(test_db, workspace_id, role="admin")
+    carols_key = _key(client, master_key_header, api_key_header, str(carol))
+    private = client.post(_STORES, json={"name": "carol's"}, headers=carols_key).json()
+    path = f"{_STORES}/{private['id']}"
+    if removed == "file":
+        file_id = _upload(client, carols_key)
+        assert client.post(f"{path}/files", json={"file_id": file_id}, headers=carols_key).status_code == 200
+        test_db.execute(update(VectorStoreJob).where(VectorStoreJob.file_id == file_id).values(attempts=1))
+        test_db.commit()
+        path = f"{path}/files/{file_id}"
+    fake_db.state.unreachable = True
+    assert client.delete(path, headers=carols_key).status_code == 200
+    run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
+    forgotten = f"{_managed(workspace_id)}/forgotten"
+
+    def seen_by(user_id: uuid.UUID) -> list[dict[str, Any]]:
+        _sign_in(client, test_db, user_id)
+        listed = client.get(forgotten)
+        client.cookies.clear()
+        assert listed.status_code == 200, listed.text
+        records: list[dict[str, Any]] = listed.json()["data"]
+        return records
+
+    assert seen_by(dave) == []
+    (own,) = seen_by(carol)
+    assert (own["vector_store_id"], own["vector_store_name"], own["reason"]) == (private["id"], None, "unreachable")
+    (managed,) = seen_by(admin)
+    assert (managed["created_by"], managed["visibility"]) == (str(carol), "private")
+
+
 def test_a_manager_reaches_no_store_of_another_workspace(
     client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
 ) -> None:
@@ -573,7 +611,7 @@ def test_a_manager_reaches_no_store_of_another_workspace(
     assert test_db.get(VectorStore, theirs.id) is not None
 
 
-def test_a_managers_delete_the_database_does_not_confirm_keeps_the_store(
+def test_a_managers_delete_answers_at_once_and_its_removal_keeps_the_stores_privacy(
     client: TestClient,
     master_key_header: dict[str, str],
     workspace_id: str,
@@ -582,17 +620,18 @@ def test_a_managers_delete_the_database_does_not_confirm_keeps_the_store(
     test_db: Session,
 ) -> None:
     alice = people["alice"]
-    store = client.post(_STORES, json={}, headers=alice).json()
+    store = client.post(_STORES, json={"name": "alice's notes"}, headers=alice).json()
     file_id = _upload(client, alice)
     assert client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=alice).status_code == 200
     fake_db.state.unreachable = True
-    refused = client.delete(f"{_managed(workspace_id)}/{store['id']}", headers=master_key_header)
-    assert refused.status_code == 502, refused.text
-    fake_db.state.unreachable = False
+    deleted = client.delete(f"{_managed(workspace_id)}/{store['id']}", headers=master_key_header)
+    assert deleted.status_code == 200, deleted.text
 
     test_db.expire_all()
-    assert test_db.get(VectorStore, store["id"]) is not None
-    assert [f["id"] for f in client.get(f"{_STORES}/{store['id']}/files", headers=alice).json()["data"]] == [file_id]
+    assert test_db.get(VectorStore, store["id"]) is None
+    (leftover,) = test_db.execute(select(VectorStoreLeftover)).scalars()
+    # A private store's name stays out of what its removal records, for the record a give-up would leave.
+    assert (leftover.visibility, leftover.created_by, leftover.vector_store_name) == ("private", "alice", None)
 
 
 def test_keys_minted_with_no_user_share_the_default_user_and_reach_each_others_private_stores(
@@ -881,14 +920,19 @@ def test_a_shared_store_is_shared_with_its_own_workspace_only(
     assert client.get(one, headers=people["bob"]).status_code == 200
 
 
-def test_a_store_being_deleted_keeps_its_visibility_so_whoever_started_can_finish(
-    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], fake_db: FakeDatabases
+def test_a_store_marked_by_an_earlier_version_keeps_its_visibility_until_deleted(
+    client: TestClient,
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    fake_db: FakeDatabases,
+    test_db: Session,
 ) -> None:
+    """A delete that answered 502 before this version left the store marked; deleting it again finishes it."""
     alice, bob = people["alice"], people["bob"]
-    one = f"{_STORES}/{client.post(_STORES, json={'visibility': 'workspace'}, headers=alice).json()['id']}"
-    fake_db.state.unreachable = True
-    assert client.delete(one, headers=bob).status_code == 502
-    fake_db.state.unreachable = False
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=alice).json()["id"]
+    one = f"{_STORES}/{store_id}"
+    test_db.execute(update(VectorStore).where(VectorStore.id == store_id).values(removing_at=datetime.now(UTC)))
+    test_db.commit()
 
     switched = client.post(one, json={"visibility": "private", "name": "mine"}, headers=alice)
 
@@ -896,19 +940,28 @@ def test_a_store_being_deleted_keeps_its_visibility_so_whoever_started_can_finis
     assert "being deleted" in switched.json()["detail"]
     assert client.get(one, headers=bob).json()["name"] is None
     assert client.delete(one, headers=bob).status_code == 200
+    assert client.get(one, headers=bob).status_code == 404
 
 
-def test_a_creator_finishes_the_removal_of_their_file_that_a_colleague_started(
-    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], fake_db: FakeDatabases
+def test_a_creator_finishes_the_removal_of_their_file_that_an_earlier_version_left_marked(
+    client: TestClient,
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    fake_db: FakeDatabases,
+    test_db: Session,
 ) -> None:
     """The creator's own file never keeps the store from turning private, even while its removal is unfinished."""
     alice, bob = people["alice"], people["bob"]
-    one = f"{_STORES}/{client.post(_STORES, json={'visibility': 'workspace'}, headers=alice).json()['id']}"
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=alice).json()["id"]
+    one = f"{_STORES}/{store_id}"
     file_id = _upload(client, alice)
     assert client.post(f"{one}/files", json={"file_id": file_id}, headers=alice).status_code == 200
-    fake_db.state.unreachable = True
-    assert client.delete(f"{one}/files/{file_id}", headers=bob).status_code == 502
-    fake_db.state.unreachable = False
+    test_db.execute(
+        update(VectorStoreFile)
+        .where(VectorStoreFile.vector_store_id == store_id, VectorStoreFile.file_id == file_id)
+        .values(removing_at=datetime.now(UTC))
+    )
+    test_db.commit()
 
     assert client.post(one, json={"visibility": "private"}, headers=alice).status_code == 200
 

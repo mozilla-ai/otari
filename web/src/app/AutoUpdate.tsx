@@ -56,8 +56,18 @@ export function AutoUpdate() {
 // A deploy replaces the hashed chunks, so a stale tab that opens a page it has not
 // loaded yet asks for a file the gateway no longer has. Vite reports that as
 // `vite:preloadError`; reloading fetches the new build, and the page with it.
+// A full navigation cancels in-flight chunk loads and Vite reports those too, so
+// once the page is unloading a failure is not a stale build and reloading would
+// interrupt the navigation the operator asked for.
 export function reloadOnStaleChunk(): () => void {
+  let unloading = false
+  const onBeforeUnload = () => {
+    unloading = true
+  }
   const onPreloadError = () => {
+    if (unloading) {
+      return
+    }
     try {
       const last = Number(sessionStorage.getItem(STALE_CHUNK_RELOAD_KEY))
       if (Date.now() - last < STALE_CHUNK_RELOAD_GAP_MS) {
@@ -70,6 +80,10 @@ export function reloadOnStaleChunk(): () => void {
     }
     window.location.reload()
   }
+  window.addEventListener("beforeunload", onBeforeUnload)
   window.addEventListener("vite:preloadError", onPreloadError)
-  return () => window.removeEventListener("vite:preloadError", onPreloadError)
+  return () => {
+    window.removeEventListener("beforeunload", onBeforeUnload)
+    window.removeEventListener("vite:preloadError", onPreloadError)
+  }
 }

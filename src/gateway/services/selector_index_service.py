@@ -127,6 +127,7 @@ def models_by_identity(
     alias_targets: Set[str] = frozenset(),
     slug_providers: Mapping[str, str] | None = None,
     private_inference_allowed: bool = True,
+    own_key_providers: Set[str] = frozenset(),
 ) -> list[ModelObject]:
     """Private offerings are served only through their relay, so they describe a row only if nothing
     else does and are listed in private_inference.
@@ -173,11 +174,16 @@ def models_by_identity(
             update={
                 "id": identity.id,
                 "owned_by": vendor_slug(identity.vendor) if identity.vendor else first.owned_by,
+                "endpoints": list(described.endpoints) or None if (described := seeded[ranked[0]][1]) else None,
                 **_limits_from_others(first, others),
                 **_facts_from_others(first, reached),
                 **_capabilities_from_others(first, reached),
             }
         )
+        instance = seeded[ranked[0]][2]
+        # Dispatch reads a configured instance's credential ahead of the organization's key.
+        if ranked[0] not in private and instance in own_key_providers and instance not in config.providers:
+            row = row.model_copy(update={"own_key": True})
         if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
             row = _described_as_identity(catalog, row, identity)
         if private_members:

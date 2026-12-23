@@ -12,7 +12,7 @@ OTHER_VENDOR = "Other"
 """Where a model whose vendor nothing names is listed."""
 
 
-def vendor_of(implementation: str, model: str) -> str:
+def vendor_of(implementation: str, model: str, *, catalog_only: bool = False) -> str:
     """Another Otari names a model ``vendor/model`` under models.dev's own provider key for that
     vendor, so its entry is read there.
     """
@@ -29,10 +29,17 @@ def vendor_of(implementation: str, model: str) -> str:
     inferred = infer_vendor(model, key, canonical)
     if inferred:
         return inferred
+    if catalog_only:
+        return OTHER_VENDOR
     org, separator, _ = model.partition("/")
     if separator and org:
         return org
     return vendor_publishing_on(provider_type) or OTHER_VENDOR
+
+
+def filter_vendor_of(implementation: str, model: str) -> str:
+    """The maker a provider filter judges the model by."""
+    return vendor_of(implementation, model, catalog_only=True)
 
 
 def vendors_of(implementation: str, models: Iterable[str]) -> dict[str, str]:

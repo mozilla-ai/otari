@@ -178,6 +178,7 @@ from gateway.services.tools import (
     CombinedToolBackend,
     DeclaredCodeExecution,
     DeclaredWebTools,
+    FileSearchAdmission,
     McpConnectionService,
     McpSignInBackend,
     McpSignInNeeded,
@@ -284,6 +285,7 @@ async def resolve_dispatch_provider(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=INVALID_MODEL,
         )
         _raise_for_unresolvable_model(model_selector, exc)
     return await _prepare_for_dispatch(
@@ -499,6 +501,10 @@ async def prepare_gateway_tools(
     web_policy = _RequestWebPolicy(backends.ports.web_search_policy, ctx.workspace_id)
     unpriced_tool: PricedTool | None = None
     try:
+        file_search, tools = await FileSearchAdmission.admit(
+            declared.tools, api_key=ctx.api_key, source=backends.file_search, config=ctx.config
+        )
+        declared = replace(declared, tools=tools)
         web_candidates = await _admit_web_declarations(adapter, ctx, declared, web_policy)
         guardrails = await _facade_attr("_admit_guardrails", _admit_guardrails, _orig__admit_guardrails)(
             adapter, ctx, response, declared
@@ -535,9 +541,9 @@ async def prepare_gateway_tools(
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
         raise
-    except asyncio.CancelledError:
-        # A cancelled admission step leaves the session unusable, so it is rolled back before the
-        # release, as for a database failure.
+    except (asyncio.CancelledError, Exception):
+        # A cancelled admission step, or a fault no step expected, may leave the session unusable,
+        # so it is rolled back before the release, as for a database failure.
         await ctx.uow.abandon()
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
@@ -563,7 +569,7 @@ async def prepare_gateway_tools(
         )
     )
     shared = SharedToolUse(
-        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search),
         web_call_cap=web_call_cap,
     )
     shared.tally.spend_gate = ReservationToolGate(ctx)
@@ -598,6 +604,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
+            file_search=file_search,
             output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
@@ -852,7 +859,7 @@ async def _admit_tool_funding(
                 list(dict.fromkeys(tool.type for tool in paid)), refusal.public_message, declared=True
             )
             last_refusal = (gateway_tool_pricing_key(paid[0].name), refusal, detail)
-            headers = error_headers(INSUFFICIENT_FUNDS, billing_url=refusal.action_url)
+            headers = refusal.refusal_headers()
             unfunded[claimed] = _ToolRefusal(adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers))
     if last_refusal is not None and len(unfunded) == len(admitted):
         tool_key, refused, detail = last_refusal
@@ -863,13 +870,19 @@ async def _admit_tool_funding(
         )
         await _release_dropped_admissions(admitted, unfunded)
         await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
-            ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED, error_code=INSUFFICIENT_FUNDS
+            ctx,
+            adapter,
+            tool_key,
+            detail,
+            status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
+            error_reason=refused.reason,
         )
         raise adapter.error(
             402,
             detail,
             ErrorKind.INVALID_REQUEST,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=refused.action_url),
+            headers=refused.refusal_headers(),
         ) from refused
     # The commit also lands any credit admission granted, so a request whose admission did not
     # commit is not served on it.
@@ -903,6 +916,7 @@ async def _refuse_tool_funding(
     detail: str,
     status_code: int,
     error_code: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -921,6 +935,7 @@ async def _refuse_tool_funding(
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
         error_code=error_code,
+        error_reason=error_reason,
     )
 
 
@@ -1230,6 +1245,7 @@ async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: Re
         endpoint=adapter.endpoint,
         detail=unpriced_tool_detail(tool.name, rate_key, enrichment=tool.enrichment),
         status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        error_code=GatewayToolPricingRequiredError.error_code,
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,
@@ -1325,6 +1341,8 @@ async def _open_tool_backends(
     if tool_ctx.use_sandbox:
         sandbox = await stack.enter_async_context(tool_ctx.build_sandbox_backend())
         backends.append(sandbox)
+    if tool_ctx.file_search is not None:
+        backends.append(tool_ctx.file_search.backend(tally=tool_ctx.tally, trace=tool_ctx.trace))
     if mcp is not None:
         backends.append(mcp)
     signed_out = [

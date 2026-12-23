@@ -58,7 +58,7 @@ export type MemberLimit =
 interface LimitState {
   /** How many ceilings cap them here, this one included. */
   count: number
-  /** It is the workspace's limit for each person, not one set on them alone. */
+  /** It is the workspace's default limit, not one set on them alone. */
   isEveryone: boolean
   /** Some cap on them here has nothing left. */
   isUsedUp: boolean
@@ -183,7 +183,7 @@ export function memberLimitNote(
   if (limit.kind === "none") return undefined
   if (limit.count > 1) return `The tightest of ${limit.count} limits on you.`
   return limit.isEveryone
-    ? `The limit for each person in ${workspace}.`
+    ? `The limit for each person added to ${workspace}.`
     : "Set on you by an owner or admin."
 }
 

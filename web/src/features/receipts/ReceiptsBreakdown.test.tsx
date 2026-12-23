@@ -1,14 +1,17 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { Receipt, ReceiptDetail } from "@/client"
 import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { API_ROOT } from "@/shared/api/client"
+import { useSwitchOrganization } from "@/shared/api/organizations"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
+  organization,
   organizationContext,
   receipt,
   receiptDetail,
@@ -115,6 +118,74 @@ async function renderBreakdown(
   )
 }
 
+/**
+ * The breakdown under a workspace selection a test can change from outside,
+ * as a background fallback does. The other workspace's tasks never arrive,
+ * so the first one's rows stay while it "loads", or arrive empty.
+ */
+async function renderSwitching(other: "loading" | "empty" = "loading") {
+  const puts: URL[] = []
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://test")
+    const path = String(input).slice(API_ROOT.length).split("?")[0]
+    if (path === "/organizations/me")
+      return Response.json(organizationContext())
+    if (path === "/organizations/me/receipts") {
+      if (url.searchParams.get("workspace_id") === "ws-other")
+        return other === "loading"
+          ? new Promise<Response>(() => {})
+          : Response.json({ start: "", end: "", items: [], has_more: false })
+      return Response.json({
+        start: "",
+        end: "",
+        items: [receipt({ budget: taskBudget() })],
+        has_more: false,
+      })
+    }
+    if (path === "/organizations/me/receipts/budget") {
+      puts.push(url)
+      return Response.json({})
+    }
+    if (path === "/organizations/me/switch")
+      return Response.json(
+        organizationContext({
+          organization: organization({ id: "org-other" }),
+        }),
+      )
+    return Response.json({ detail: `unmocked ${path}` }, { status: 500 })
+  })
+  let select: (workspace: string) => void = () => {}
+  let enter: (organizationId: string) => void = () => {}
+  function Switching() {
+    const [workspace, setWorkspace] = useState(FILTERS.workspace_id)
+    const switchOrganization = useSwitchOrganization()
+    select = setWorkspace
+    enter = switchOrganization.mutate
+    return (
+      <ReceiptsBreakdown
+        filters={{ ...FILTERS, workspace_id: workspace }}
+        windowWords="in the last 7 days"
+      />
+    )
+  }
+  await renderWithRouter(<Switching />, {
+    shell: (
+      <Provider>
+        <DeploymentProvider
+          value={bootstrap({ surfaces: [...SURFACES, "traces"] })}
+        >
+          <Outlet />
+        </DeploymentProvider>
+      </Provider>
+    ),
+  })
+  return {
+    puts,
+    switchWorkspace: () => act(() => select("ws-other")),
+    switchOrganization: () => act(() => enter("org-other")),
+  }
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   window.localStorage.clear()
@@ -166,7 +237,7 @@ describe("ReceiptsBreakdown", () => {
     })
     expect(within(bySession).getByText("wei@example.com")).toBeVisible()
     const link = within(bySession).getByRole("link", {
-      name: "Open in Traces",
+      name: /^Open the .+ session in Traces$/,
     })
     const href = new URL(link.getAttribute("href") ?? "", "http://test")
     expect(href.pathname).toBe("/traces")
@@ -190,6 +261,39 @@ describe("ReceiptsBreakdown", () => {
     })
     expect(within(bySession).getByText("wei@example.com")).toBeVisible()
     expect(within(bySession).queryByRole("link")).toBeNull()
+  })
+
+  it("links each model to the catalog searched for its name", async () => {
+    mockApi()
+    await renderBreakdown()
+
+    await userEvent.setup().click(await screen.findByText("feat/receipts"))
+
+    const byModel = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by model",
+    })
+    const link = await within(byModel).findByRole("link", {
+      name: "Find claude-opus-5 in Models",
+    })
+    const href = new URL(link.getAttribute("href") ?? "", "http://test")
+    expect(href.pathname).toBe("/models")
+    expect(href.searchParams.get("q")).toBe("claude-opus-5")
+  })
+
+  it("shows the model's name without a link where models are not published", async () => {
+    mockApi()
+    await renderBreakdown(
+      true,
+      SURFACES.filter((surface) => surface !== "models"),
+    )
+
+    await userEvent.setup().click(await screen.findByText("feat/receipts"))
+
+    const byModel = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by model",
+    })
+    expect(await within(byModel).findByText("claude-opus-5")).toBeVisible()
+    expect(within(byModel).queryByRole("link")).toBeNull()
   })
 
   it("reads the next page of tasks when asked, and stops offering one after the last", async () => {
@@ -372,40 +476,124 @@ describe("ReceiptsBreakdown", () => {
       "Sessions",
       "Requests",
       "Last activity",
+      "Actions",
     ])
     const rows = within(table).getAllByRole("row").slice(1)
     expect(within(rows[0]).getByText(/\$1\.50 of \$5\.00/)).toBeVisible()
     expect(within(rows[1]).getByText("—")).toBeVisible()
   })
 
-  it("offers the budget editor only for a row the server gave a budget", async () => {
+  it("offers the budget from the row menu only where the server gave a budget", async () => {
     mockApi({
       items: [
         receipt({ budget: taskBudget() }),
-        receipt({ repo: "acme/web", branch: "fix/typo" }),
+        receipt({ repo: "acme/web", branch: "fix/typo", budget: null }),
       ],
     })
     await renderBreakdown()
-    const user = userEvent.setup()
 
-    await user.click(await screen.findByText("feat/receipts"))
+    await screen.findByText("feat/receipts")
     expect(
-      await screen.findByRole("textbox", { name: "Budget in USD" }),
+      screen.getByRole("button", { name: "Actions for feat/receipts" }),
     ).toBeVisible()
-
-    await user.click(screen.getByText("fix/typo"))
-    await screen.findByRole("grid", { name: "Cost of fix/typo by model" })
-    expect(screen.queryByRole("textbox", { name: "Budget in USD" })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Actions for fix/typo" }),
+    ).toBeNull()
   })
 
-  it("offers no editor where the budget is null", async () => {
-    mockApi({ items: [receipt({ budget: null })] })
+  it("keeps the budget out of the row's detail", async () => {
+    mockApi({ items: [receipt({ budget: taskBudget() })] })
     await renderBreakdown()
 
     await userEvent.setup().click(await screen.findByText("feat/receipts"))
     await screen.findByRole("grid", { name: "Cost of feat/receipts by model" })
 
     expect(screen.queryByRole("textbox", { name: "Budget in USD" })).toBeNull()
+  })
+
+  it("disables the budget on rows kept from the last workspace", async () => {
+    const { switchWorkspace } = await renderSwitching()
+    const user = userEvent.setup()
+    const menu = () =>
+      screen.getByRole("button", { name: /^Actions for feat\/receipts/ })
+
+    await screen.findByText("feat/receipts")
+    await user.click(menu())
+    expect(
+      screen.getByRole("menuitem", { name: /Change budget/ }),
+    ).toBeEnabled()
+    await user.keyboard("{Escape}")
+
+    switchWorkspace()
+    await screen.findByText(
+      "Updating. These tasks are from the last selection.",
+    )
+    await user.click(menu())
+    expect(
+      screen.getByRole("menuitem", { name: /Change budget/ }),
+    ).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("saves an open dialog's budget to the workspace it was opened in", async () => {
+    const { switchWorkspace, puts } = await renderSwitching()
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^Actions for feat\/receipts/,
+      }),
+    )
+    await user.click(screen.getByRole("menuitem", { name: /Change budget/ }))
+    const field = await screen.findByRole("textbox", { name: "Budget in USD" })
+
+    switchWorkspace()
+    await user.clear(field)
+    await user.type(field, "8")
+    await user.click(screen.getByRole("button", { name: "Save budget" }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].searchParams.get("workspace_id")).toBe("ws-platform")
+  })
+
+  it("closes an open dialog when its organization is left", async () => {
+    const { switchOrganization, puts } = await renderSwitching()
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^Actions for feat\/receipts/,
+      }),
+    )
+    await user.click(screen.getByRole("menuitem", { name: /Change budget/ }))
+    await screen.findByRole("dialog")
+
+    switchOrganization()
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(puts).toHaveLength(0)
+  })
+
+  it("keeps an open dialog and its draft when the list empties under it", async () => {
+    const { switchWorkspace, puts } = await renderSwitching("empty")
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: /^Actions for feat\/receipts/,
+      }),
+    )
+    await user.click(screen.getByRole("menuitem", { name: /Change budget/ }))
+    const field = await screen.findByRole("textbox", { name: "Budget in USD" })
+    await user.clear(field)
+    await user.type(field, "9")
+
+    switchWorkspace()
+    await screen.findByText("No receipts in the last 7 days")
+    expect(screen.getByRole("textbox", { name: "Budget in USD" })).toHaveValue(
+      "9",
+    )
+    await user.click(screen.getByRole("button", { name: "Save budget" }))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].searchParams.get("workspace_id")).toBe("ws-platform")
   })
 
   it("saves a budget for the row's branch and reads the list again", async () => {
@@ -423,12 +611,15 @@ describe("ReceiptsBreakdown", () => {
     await renderBreakdown()
     const user = userEvent.setup()
 
-    await user.click(await screen.findByText("feat/receipts"))
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for feat/receipts" }),
+    )
+    await user.click(screen.getByRole("menuitem", { name: /Set budget/ }))
     await user.type(
       await screen.findByRole("textbox", { name: "Budget in USD" }),
       "8",
     )
-    await user.click(screen.getByRole("button", { name: "Save" }))
+    await user.click(screen.getByRole("button", { name: "Save budget" }))
 
     expect(await screen.findByText(/\$1\.50 of \$8\.00/)).toBeVisible()
     expect(puts).toHaveLength(1)

@@ -60,9 +60,10 @@ SPAN_ORIGINS: tuple[SpanOrigin, ...] = ("gateway", "otlp")
 
 # ``unknown`` has no conclusive result, including a client-run tool not answered yet.
 # ``blocked`` is work a guardrail stopped on purpose: the guardrail doing its job,
-# so it is never counted as an error.
-SpanOutcome = Literal["ok", "error", "unknown", "blocked"]
-SPAN_OUTCOMES: tuple[SpanOutcome, ...] = ("ok", "error", "unknown", "blocked")
+# so it is never counted as an error. ``cancelled`` is a request the client stopped
+# waiting for before its answer finished, which is not a failure either.
+SpanOutcome = Literal["ok", "error", "unknown", "blocked", "cancelled"]
+SPAN_OUTCOMES: tuple[SpanOutcome, ...] = ("ok", "error", "unknown", "blocked", "cancelled")
 
 # The signal that grouped a trace's requests into one session. ``none`` is a request
 # that named no session, which is a trace of its own: the gateway never infers that
@@ -121,6 +122,18 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.routing.policy": str,
     "otari.routing.selection_reason": str,
     "otari.routing.attempt_position": int,
+    # The plan's first choice as `instance:model`, why this offering sat where it did, and, on a served request
+    # that left the first choice for more money or for a price nobody can compare, how: fallback, pinned or routed.
+    "otari.routing.first_choice": str,
+    "otari.routing.reason": str,
+    "otari.routing.move": str,
+    # USD at the first choice's rates with tool charges held fixed.
+    "otari.routing.first_choice_cost": float,
+    # USD per million tokens this offering and the first choice were listed at when the request was routed.
+    **{f"otari.routing.rate.{meter}": float for meter in ("input", "output", "cache_read", "cache_write")},
+    **{f"otari.routing.first_choice.rate.{meter}": float for meter in ("input", "output", "cache_read", "cache_write")},
+    # Who ended a stream before it finished, ``client`` or ``provider``.
+    "otari.stream.cut_by": str,
     "otari.guardrail.profile": str,
     "otari.guardrail.mode": str,
     "otari.guardrail.event": str,
@@ -269,6 +282,9 @@ class SpanRecord:
     duration_ms: int | None = None
     recovered: bool = False
     error_class: str | None = None
+    # The usage row's ``error_code`` and ``error_reason``, on a gateway LLM call that failed.
+    error_code: str | None = None
+    error_reason: str | None = None
     opens_turn: bool = False
     model: str | None = None
     provider: str | None = None
@@ -300,6 +316,8 @@ class SpanRecord:
         for name in (
             "operation",
             "error_class",
+            "error_code",
+            "error_reason",
             "model",
             "provider",
             "tool_name",
@@ -588,7 +606,7 @@ class TraceFilter:
 
 # What the session list can be ordered by. Latency is a session's span from its
 # start to its last activity, and tokens are input and output together.
-TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors"]
+TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors", "spans"]
 
 
 @dataclass(frozen=True)
@@ -622,6 +640,12 @@ class TraceSummary:
     cost_snapshot: Decimal
     # Whether any of its model requests was served inside an attested enclave.
     private: bool = False
+    # Requests served away from the ranker's first choice, by why, and what they cost over it.
+    fallback_count: int = 0
+    pinned_count: int = 0
+    routed_count: int = 0
+    unpriced_count: int = 0
+    routing_extra_cost: Decimal = Decimal(0)
 
 
 # The grain a series is bucketed by. Bucket starts cross the seam as canonical UTC
@@ -674,16 +698,34 @@ class SessionModel:
 
 
 @dataclass(frozen=True)
+class SessionErrors:
+    """The failures of one kind a session holds, counted once each; ``recovered`` when another attempt answered."""
+
+    kind: str
+    error_class: str | None
+    error_code: str | None
+    error_reason: str | None
+    count: int
+    recovered: bool = False
+
+
+# The most kinds of failure a listed session names; past it they are only in its error count.
+MAX_SESSION_ERROR_GROUPS = 12
+
+
+@dataclass(frozen=True)
 class TracePage:
     """One page of traces, in the order the read asked for.
 
     ``models`` holds each listed trace's models, the most tokens first; a trace
-    whose spans name no model has no entry.
+    whose spans name no model has no entry. ``errors`` holds each listed trace's
+    failures by kind, those that fail the session first, then the most frequent.
     """
 
     items: tuple[TraceSummary, ...]
     has_more: bool
     models: Mapping[TraceKey, tuple[SessionModel, ...]] = field(default_factory=dict)
+    errors: Mapping[TraceKey, tuple[SessionErrors, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

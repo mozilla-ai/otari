@@ -31,14 +31,7 @@ import { workspaceSearch } from "@/features/observe/viewWorkspace"
 import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { RouterSavingsTile } from "@/features/routerSavings/RouterSavingsTile"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
-import {
-  type AppliedLimit,
-  type LimitTarget,
-  limitLine,
-  usedShare,
-  wholePct,
-} from "@/features/spend/limits"
-import { paceOf } from "@/features/spend/pace"
+import { type LimitTarget, limitLine, wholePct } from "@/features/spend/limits"
 import { paidSplitLine } from "@/features/spend/paidSplit"
 import {
   comparedWith,
@@ -77,7 +70,6 @@ import {
   formatPct,
   formatTokens,
   formatUsd,
-  formatUsdHeadline,
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -142,35 +134,15 @@ const CUTS: {
 
 const URL_DEFAULTS = { period: DEFAULT_PERIOD, by: "", workspace: "" }
 
-/** The limit figure's label, by how often the organization's limit resets. */
-const LIMIT_LABELS: Record<string, string | undefined> = {
-  "a day": "Of the daily limit",
-  "a week": "Of the weekly limit",
-  "a month": "Of the monthly limit",
-}
-
-/** Where a limit lands if its period keeps this pace (`paceOf`). */
-function paceLine(limit: AppliedLimit, now: number): string {
-  const line = `of ${formatUsdHeadline(limit.max)}`
-  const pace = paceOf({
-    spent: limit.spent,
-    max: limit.max,
-    periodStart: limit.ceiling.period_start,
-    periodEnd: limit.ceiling.period_end,
-    now,
-  })
-  return pace
-    ? `${line}, on pace for ${formatUsd(pace.projected).replace(/\.\d+$/, "")}`
-    : line
-}
-
 function LimitCell({
   row,
   workspaceId,
+  workspaceName,
 }: {
   row: SpendRow
   /** The workspace the page is filtered to, or "" for all of them. */
   workspaceId: string
+  workspaceName: string
 }) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
@@ -178,6 +150,14 @@ function LimitCell({
   const limit = row.limits.binding
   if (!limit) {
     const { manager } = row
+    if (
+      workspaceId &&
+      row.workspaceIds &&
+      row.isMember &&
+      !row.workspaceIds.includes(workspaceId)
+    ) {
+      return <span className="text-muted">Not in {workspaceName}</span>
+    }
     const isInherited =
       manager &&
       !row.limits.hasOtherLimit &&
@@ -193,14 +173,10 @@ function LimitCell({
     )
   }
   const more = row.limits.count - 1
-  // Whose limit it is when a person has one of their own or shares one, then
-  // how many others reach the row: the one shown is the closest to its cap.
+  // Whether it is a person's own limit or on them in one workspace, then how
+  // many others reach the row: the one shown is the closest to its cap.
   const note = [
-    limit.origin
-      ? `everyone ${limit.origin}`
-      : row.id.startsWith("person:")
-        ? "their own"
-        : undefined,
+    limit.origin ?? (row.id.startsWith("person:") ? "their own" : undefined),
     more > 0 ? `${more} more` : undefined,
   ]
     .filter(Boolean)
@@ -225,20 +201,19 @@ function LimitCell({
   )
 }
 
-// The Team budget cell always draws a graphic row, so every other cell holds
-// one too: a cell without it stops sharing the strip's rows and its figure sits
-// lower than its neighbors' until a sparkline arrives.
+// Every figure holds a graphic row, so none sits lower than its neighbors while
+// a sparkline is still coming.
 const GRAPHIC_SLOT = <span aria-hidden />
 
 /**
- * Home for the people who run the organization: what the window cost against
- * the limit, and where it went, with the limit each person, key and workspace
+ * Home for the people who run the organization: what the window cost
+ * and where it went, with the limit each person, key and workspace
  * works under on its own row.
  *
  * Each band answers one question:
- * - The figures: how much, against what limit, how many requests failed (or
- *   a figure the edition adds, `overlayHomeAccount.tsx`), and how much of the
- *   team is using it.
+ * - The figures: how much, how many requests failed (or the figures the
+ *   edition adds, `overlayHomeAccount.tsx`), and how much of the team is
+ *   using it.
  * - Where it went: who or what spent it, and what stops each of them.
  */
 
@@ -254,8 +229,6 @@ export function TeamHome({
   const { get, patch } = useUrlState(URL_DEFAULTS)
   const { select, selected } = useSelectedWorkspace()
   const workspaces = useWorkspaces()
-  // A tile the edition that holds the organization's money adds, in place of
-  // Failures; none in this build.
   const account = useHomeAccount()
   const usageScope = useUsageScope("organization")
   const [editing, setEditing] = useState<LimitTarget>()
@@ -493,6 +466,11 @@ export function TeamHome({
     return actions
   }
 
+  const scopeName = workspaceId
+    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
+      "this workspace")
+    : "all workspaces"
+
   const columns: DataTableColumn<SpendRow>[] = [
     {
       id: "name",
@@ -591,7 +569,13 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} workspaceId={workspaceId} />,
+            cell: (row) => (
+              <LimitCell
+                row={row}
+                workspaceId={workspaceId}
+                workspaceName={scopeName}
+              />
+            ),
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),
@@ -606,9 +590,6 @@ export function TeamHome({
     },
   ]
 
-  const organization = spend.organization.limits.binding
-  const orgTarget = spend.organization.target
-  const limitsRead = spend.reads.limits
   const delta = deltaFraction(total, spend.previousCost)
   // The people of the scope the figures cover: a picked workspace's members,
   // or the whole organization's.
@@ -616,10 +597,6 @@ export function TeamHome({
     ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
-  const scopeName = workspaceId
-    ? (workspaces.data?.find((one) => one.id === workspaceId)?.name ??
-      "this workspace")
-    : "all workspaces"
   const isActiveKnown =
     spend.reads.roster === "ready" && spend.reads.usage === "ready"
   // A figure with no read behind it: still coming, or not coming.
@@ -634,6 +611,7 @@ export function TeamHome({
     : 0
   const sessionCount = sessions.data?.count
   const cacheTotals = cacheSums(spend.series)
+  const accountTiles = account.tiles.slice(0, 2)
 
   return (
     <div className="flex flex-col gap-6">
@@ -670,10 +648,11 @@ export function TeamHome({
       <ErrorBanner
         error={
           spend.error ??
-          (cut.value === "workspaces" ? byWorkspace.error : undefined)
+          (cut.value === "workspaces" ? byWorkspace.error : undefined) ??
+          (isTeam ? workspaces.error : undefined)
         }
       />
-      <KpiStrip isEmpty={false} columns={5}>
+      <KpiStrip isEmpty={false} columns={accountTiles.length === 0 ? 4 : 5}>
         <KpiCell
           label={figureLabel("Spent", window)}
           value={spend.totals ? formatUsd(total) : "—"}
@@ -706,57 +685,17 @@ export function TeamHome({
             )
           }
         />
-        <KpiCell
-          label={
-            organization
-              ? (LIMIT_LABELS[organization.per] ?? "Of the team budget")
-              : "Team budget"
-          }
-          value={
-            organization
-              ? wholePct(usedShare(organization))
-              : limitsRead === "ready"
-                ? "None"
-                : "—"
-          }
-          subline={
-            organization
-              ? paceLine(organization, now)
-              : limitsRead === "ready"
-                ? "No team budget is set"
-                : limitsRead === "loading"
-                  ? "Loading"
-                  : "Could not load"
-          }
-          graphic={
-            <span className="flex w-full flex-col gap-2">
-              {organization ? (
-                <SpendMeter
-                  spent={organization.spent}
-                  allocated={organization.max}
-                  ariaLabel="Team budget spent"
-                />
-              ) : null}
-              {orgTarget ? (
-                <button
-                  type="button"
-                  onClick={() => setEditing(orgTarget)}
-                  className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-                >
-                  {organization ? "Change spend limit" : "Set a team budget"}
-                </button>
-              ) : null}
-            </span>
-          }
-        />
-        {account.tile ? (
+        {accountTiles.map((tile) => (
           <KpiCell
-            label={account.tile.label}
-            value={account.tile.value}
-            subline={account.tile.subline}
-            graphic={account.tile.action}
+            key={tile.label}
+            label={tile.label}
+            value={tile.value}
+            severity={tile.severity}
+            subline={tile.subline}
+            graphic={tile.graphic ?? GRAPHIC_SLOT}
           />
-        ) : (
+        ))}
+        {accountTiles.length < 2 ? (
           <KpiCell
             label="Failures"
             value={spend.totals ? formatPct(errorRate) : "—"}
@@ -767,7 +706,7 @@ export function TeamHome({
             }
             graphic={GRAPHIC_SLOT}
           />
-        )}
+        ) : null}
         <KpiCell
           label={figureLabel("Tokens", window)}
           value={
@@ -850,7 +789,14 @@ export function TeamHome({
             )}
           </div>
         </div>
-        {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}
+        {isTeam && cut.value === "people" ? (
+          <WorkspaceDefaultLimit
+            key={workspaceId}
+            workspaces={(workspaces.data ?? []).filter(
+              (one) => !workspaceId || one.id === workspaceId,
+            )}
+          />
+        ) : null}
         {cut.value === "tasks" ? (
           <ReceiptsBreakdown
             filters={{
@@ -930,10 +876,14 @@ export function TeamHome({
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
             </span>
-            {/* People adds to the selected workspace; with none selected,
-                the organization's own invitations are the way in. */}
+            {/* People adds to the selected workspace, so the one this page is
+                narrowed to is selected first; with none selected, the
+                organization's own invitations are the way in. */}
             <Link
               to={selected ? "/people" : "/organization/members"}
+              onClick={() => {
+                if (workspaceId) select(workspaceId)
+              }}
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
               {selected ? "Add people" : "Invite people"}

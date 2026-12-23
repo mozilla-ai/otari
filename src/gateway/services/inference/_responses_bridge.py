@@ -12,7 +12,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from any_llm import AnyLLM, LLMProvider, acompletion
+from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.responses import Response, ResponseStreamEvent
@@ -42,6 +42,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
+from gateway.services.providers import acompletion
 from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 
@@ -436,11 +437,24 @@ def _messages(
     if isinstance(input_data, str):
         messages.append({"role": "user", "content": input_data})
         return messages
+    # Chat tool replies are text-only and must stay together after parallel calls.
+    tool_images: list[dict[str, Any]] = []
+
+    def flush_tool_images() -> None:
+        if tool_images:
+            parts = []
+            for index, image in enumerate(tool_images, start=1):
+                parts.extend([{"type": "text", "text": f"[tool image {index}]"}, image])
+            messages.append({"role": "user", "content": parts})
+            tool_images.clear()
+
     for raw in _resolve_item_references(input_data):
         item = _as_dict(raw)
         if not isinstance(item, dict):
             raise UnsupportedParameterError("input", provider, _BRIDGE_NOTE)
         item_type = item.get("type") or ("message" if "role" in item else None)
+        if item_type not in ("function_call_output", "reasoning"):
+            flush_tool_images()
         if item_type == "message":
             messages.append(_chat_message(item, provider))
         elif item_type == "function_call":
@@ -450,13 +464,14 @@ def _messages(
                 {
                     "role": "tool",
                     "tool_call_id": item.get("call_id"),
-                    "content": _text_of(item.get("output"), provider),
+                    "content": _text_of(item.get("output"), provider, tool_images=tool_images),
                 }
             )
         elif item_type == "reasoning":
             continue
         else:
             raise UnsupportedParameterError(f"input item type '{item_type}'", provider, _BRIDGE_NOTE)
+    flush_tool_images()
     return _fold_orphan_tool_results(messages)
 
 
@@ -486,8 +501,7 @@ def _chat_part(raw: Any, provider: str) -> dict[str, Any]:
     raise UnsupportedParameterError(f"input content type '{part_type}'", provider, _BRIDGE_NOTE)
 
 
-def _text_of(content: Any, provider: str) -> str:
-    """Only text and refusal parts flatten; any other part is refused rather than dropped."""
+def _text_of(content: Any, provider: str, *, tool_images: list[dict[str, Any]] | None = None) -> str:
     if content is None:
         return ""
     if isinstance(content, str):
@@ -498,6 +512,9 @@ def _text_of(content: Any, provider: str) -> str:
         part_type = part.get("type") if isinstance(part, dict) else None
         if part_type in _TEXT_PART_TYPES:
             texts.append(str(part.get("text") or ""))
+        elif part_type == "input_image" and tool_images is not None:
+            tool_images.append(_chat_part(part, provider))
+            texts.append(f"[tool image {len(tool_images)}]")
         elif part_type == "refusal":
             texts.append(str(part.get("refusal") or ""))
         else:

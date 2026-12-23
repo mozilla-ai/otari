@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, field_validator
 from any_vector import AnyVector
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 
+# How many files a dedicated worker takes at once unless told otherwise.
+WORKER_CONCURRENCY = 8
+
 
 class VectorStoreSettings(BaseModel):
     vector_store_database_provider: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -58,19 +61,33 @@ class VectorStoreSettings(BaseModel):
             "or unset it whenever the model changes: it is read as the new model's."
         ),
     )
+    vector_store_search_timeout_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=30.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "The longest the vector database part of one search may take, every call it makes included, closing "
+            "the connection afterwards aside. A search that runs over before its query is embedded answers 504 "
+            "unbilled; one that runs over after answers 504 and its query is still billed."
+        ),
+    )
 
     vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
         default=True,
         description=(
-            "Whether this process runs the worker that ingests files attached to vector stores. Jobs are claimed "
-            "safely across processes, so every process may run it; turn it off where only some should."
+            "Whether this process runs the worker that ingests files attached to vector stores and deletes the "
+            "chunks of removed files and deleted stores. Work is claimed safely across processes, so every process "
+            "may run it; turn it off where only some should."
         ),
     )
     vector_store_ingestion_concurrency: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=2,
         ge=1,
         le=32,
-        description="How many workers one process runs, each ingesting one file at a time.",
+        description=(
+            "How many files one process ingests at once, 2 unless set, or 8 in `otari worker`, which has no API to "
+            "slow down. Removals run apart from these, up to two at once."
+        ),
     )
     vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1,
@@ -88,7 +105,10 @@ class VectorStoreSettings(BaseModel):
         ge=0.1,
         le=300,
         allow_inf_nan=False,
-        description="How long an idle worker waits before looking for a queued file again.",
+        description=(
+            "How long a process with nothing to do waits before looking again for a queued file or a due removal. "
+            "A first removal can wait this long."
+        ),
     )
     vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=300,
@@ -124,9 +144,8 @@ class VectorStoreSettings(BaseModel):
         le=365,
         description=(
             "How many days the chunks already embedded are kept for a file that failed on something that may pass, "
-            "so that attaching it again can carry on after them. A file whose worker died on its last try, or whose "
-            "last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker "
-            "deletes them; with ingestion off in every process, they stay."
+            "so that attaching it again can carry on after them. After that a worker deletes them; with ingestion off "
+            "in every process, they stay."
         ),
     )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -185,3 +204,15 @@ class VectorStoreSettings(BaseModel):
             msg = f"vector_store_database_provider must be one of {', '.join(supported)}"
             raise ValueError(msg)
         return value
+
+    def prepare_worker(self) -> None:
+        """Take the settings of a process that only ingests. An API instance is the one that changes the schema."""
+        if not self.vector_store_ingestion_enabled:
+            msg = (
+                "vector_store_ingestion_enabled is false, so this worker would have nothing to do. Set "
+                "OTARI_VECTOR_STORE_INGESTION_ENABLED=true for the worker, which overrides a config file it shares "
+                "with API instances that do not ingest."
+            )
+            raise ValueError(msg)
+        if "vector_store_ingestion_concurrency" not in self.model_fields_set:
+            self.vector_store_ingestion_concurrency = WORKER_CONCURRENCY

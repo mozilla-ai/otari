@@ -120,6 +120,299 @@ A request that needs a backend you have not configured fails; ordinary
 inference is unaffected. See [Built-in tools](tools.md) and
 [Guardrails](guardrails-reference.md).
 
+## Separate ingestion workers
+
+`otari serve` ingests the files attached to [vector stores](vector-stores.md#ingestion)
+beside the API, which is enough for most deployments. To ingest more without
+slowing the API, run `otari worker` processes. A worker ingests files and
+deletes the data of removed ones, and serves no API: only `/api/v1/health` and
+its probes, and `/metrics` with `enable_metrics` on.
+
+A worker is the same image with another command. With the bundled Compose stack,
+save this as `docker-compose.worker.yml` beside `docker-compose.yml`:
+
+```yaml
+services:
+  otari:
+    volumes:
+      - otari_files:/app/otari-files
+
+  otari-worker:
+    extends:
+      file: docker-compose.yml
+      service: otari
+    command: ["otari", "worker", "--config", "/app/config.yml"]
+    ports: !reset []
+    environment:
+      - OTARI_VECTOR_STORE_INGESTION_ENABLED=true
+    volumes:
+      - otari_files:/app/otari-files
+    depends_on:
+      otari:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+volumes:
+  otari_files:
+```
+
+The shared volume holds the uploaded files, at the default `files_local_dir`.
+
+- **Files in another local directory**, either another `files_local_dir` or
+  `fsspec` with a `file://` `files_url`: mount the volume at that path in both
+  services, and use it in place of `/app/otari-files` in the commands below. Run
+  them even if nothing was uploaded, since the one that fills the volume also
+  makes it writable. `/data` alone is not shared: each container gets its own.
+- **Files in a remote store** that both services reach, either `s3` or `fsspec`
+  with a remote URL such as `gcs://`: leave out the volume and skip the copy.
+
+**Copy existing uploads first.** The bundled stack keeps uploaded files inside
+the `otari` container, and starting the example replaces that container, which
+deletes them. If anything was ever uploaded, do this before starting it. The API
+is down from the first command until the stack starts again.
+
+```bash
+docker compose stop otari
+```
+
+```bash
+mkdir -m 700 ~/otari-files-copy
+```
+
+```bash
+docker compose cp otari:/app/otari-files ~/otari-files-copy/files
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml run --rm --no-deps --user root -v ~/otari-files-copy/files:/copy:ro otari sh -c 'cp -a /copy/. /app/otari-files/ && chown -R otari:otari /app/otari-files && diff -r /copy /app/otari-files && find /app/otari-files -type f | wc -l'
+```
+
+The second command makes a directory only you can read, since the copy holds
+every user's files. The last one compares every file and prints how many there
+are. If it prints a difference or an error, stop there: the old container still
+has the files, and `docker compose start otari` brings the API back as it was.
+If the third one says the directory does not exist, nothing was
+uploaded.
+
+Then start the stack:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d
+```
+
+From now on, pass both files to every `docker compose` command. An `up` with
+`docker-compose.yml` alone starts the API without the volume, so without the
+uploaded files.
+
+Once an older file opens, delete the copy:
+
+```bash
+rm -rf ~/otari-files-copy
+```
+
+**Going back to no worker.** The uploaded files now live in the volume, so the
+API must keep mounting it. Remove the worker:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml rm --stop --force otari-worker
+```
+
+Then delete the `otari-worker` service from `docker-compose.worker.yml`, keep the
+rest, and go on passing both files to every command. If you had set
+`vector_store_ingestion_enabled: false` for the API, set it back to `true` and
+recreate the API, or attached files and removals stay in the queue:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.worker.yml up -d --force-recreate otari
+```
+
+Never delete the `otari_files` volume, as `docker compose down -v` does: it holds
+the only copy.
+
+- **Give it everything the API instances have**: the config, the database,
+  `OTARI_SECRET_KEY` and the other secrets, and `OTARI_BOOTSTRAP` if you set
+  one.
+- **It must read the same uploaded files.** With `files_backend: local`, mount
+  the same directory in both; otherwise use [object storage](files.md).
+- **To stop the API instances ingesting**, set
+  `vector_store_ingestion_enabled: false` for them. A worker that reads the
+  same setting refuses to start, so set the variable above for the worker; it
+  wins over the file.
+- **A change to `config.yml` needs new containers.** Each process reads it once,
+  at startup, and `up -d` alone does not notice the change. Add
+  `--force-recreate otari otari-worker`.
+- **It never migrates the database.** It refuses to start until the database is
+  at its own version, so start an API instance of that version or run
+  `otari migrate` first. Until then it exits with an error and relies on
+  whatever supervises it to start it again: a restart policy in Docker, which
+  the example inherits, or the default on Kubernetes and ECS.
+- **It listens on the same port as `otari serve`** unless told otherwise. On one
+  host, give it another with `OTARI_PORT` or `--port`.
+- **It generates no master key and no first API key.** The first API instance
+  does. Like any instance, it applies the budgets and API keys the config
+  declares.
+- **It still runs the background jobs every instance runs**, such as budget
+  sweeps and catalog refreshes.
+
+### Size a worker
+
+A worker ingests 8 files at once, against 2 in `otari serve`. Setting
+`vector_store_ingestion_concurrency` changes either, and applies to both if they
+share the setting.
+
+An idle worker takes about 500 MB of memory. Each file is read whole, up to
+`vector_store_ingestion_max_file_bytes` (64 MiB), so 8 of the largest add about
+512 MB, and extracting text from PDF and Office files takes more on top. Start at
+2 GB and adjust to what your files need. To use less, lower the concurrency or
+the file size limit.
+
+Most of the time goes on waiting for the embedding provider, whose rate limits
+cap what more workers can do. To ingest more than 8 files at once, add workers
+rather than raise the concurrency: reading and cutting files shares one CPU core
+with everything else in the process, its health checks included.
+
+### Scale the workers
+
+These `/metrics` series count the whole deployment, not one process:
+
+| Metric | Meaning |
+| --- | --- |
+| `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died and whose lease has run out |
+| `gateway_vector_store_ingestion_running` | Files being ingested, including those of a killed worker until their lease runs out (5 minutes by default) |
+| `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
+| `gateway_vector_store_removals_waiting` | Removals due now |
+| `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
+
+Every process with `enable_metrics` reads them from the database every 15
+seconds and reports the same numbers, API instances included, so they are there
+with no worker running. Combine them with `max`, never `sum`. Files waiting out
+a retry and removals held back after a failure are left out, since more workers
+would not help. When a process cannot read the database for a minute, its series
+disappear rather than show an old number. Each process decides which workers
+are dead by its own `vector_store_ingestion_lease_sec`, so set it the same on
+every instance.
+
+A worker's `/metrics` follows the same `metrics_require_api_key` setting as the
+API's, and is open by default: let only your scraper and your health checks reach
+the worker's port.
+
+Run as many workers as (waiting + running) divided by the files one worker takes
+at once:
+
+```promql
+ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
+```
+
+Add the two within each process before taking the `max`. Processes read at
+different moments, so one can still count as waiting the files another already
+counts as running.
+
+Counting the running files keeps workers that are still busy. Keep at least one
+process ingesting, since removals need one too. On Kubernetes,
+[KEDA](https://keda.sh) can apply the formula to a Deployment named
+`otari-worker`:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: otari-worker
+spec:
+  scaleTargetRef:
+    name: otari-worker
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: ceil(max(gateway_vector_store_ingestion_waiting + gateway_vector_store_ingestion_running) / 8)
+        threshold: "1"
+        ignoreNullValues: "false"
+```
+
+The threshold is 1 because the query already answers in workers.
+`ignoreNullValues: "false"` leaves the number of workers alone when the series
+are missing, where the default reads them as 0. If one Prometheus scrapes
+several deployments, select yours by label in the query.
+
+### Alert on ingestion
+
+- **Files wait too long**: alert when
+  `gateway_vector_store_ingestion_oldest_waiting_seconds` passes the longest
+  wait you accept. It also climbs during a large upload with healthy workers, so
+  a rising value alone is not a fault.
+- **Files keep failing**: the oldest wait does not show this, since each retry
+  starts it again. Watch
+  `gateway_vector_store_ingestions_total{outcome="retried"}` and
+  `{outcome="failed"}` instead. Each process that ingests counts its own, so
+  here `sum` is right.
+
+These numbers do nothing on their own: something has to scrape `/metrics` and act
+on it. Whoever runs the deployment has to check that its platform does.
+
+### Stop and probe a worker
+
+On `SIGTERM` a worker puts the files it is on back in the queue, within about 7
+seconds, without using up one of their tries. Another worker carries on after the
+last batch written. Give it at least 30 seconds before it is killed. That is the
+default on Kubernetes (`terminationGracePeriodSeconds`) and Amazon ECS
+(`stopTimeout`); Docker's default is 10. A worker killed before it hands a file
+back loses nothing, but the file waits for its lease to run out
+(`vector_store_ingestion_lease_sec`, 5 minutes) and the try counts.
+
+The same goes for a file the worker could not hand back because the database did
+not answer in time. The worker then exits with code 1 instead of 0. A file it was
+only just taking when the stop came can wait for its lease too, with exit code 0.
+
+| Path | Answers 503 when |
+| --- | --- |
+| `/api/v1/health`, `/api/v1/health/liveness` | Ingestion has stopped for good in this process |
+| `/api/v1/health/readiness` | The same, or the database cannot be reached |
+
+If ingestion stops for good, the worker also exits with an error, so a restart
+policy brings it back. A database outage alone does not fail liveness: the
+worker carries on by itself when the database is back.
+
+Large files can slow the answer to a probe past Kubernetes' default timeout of 1
+second, so raise it:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /api/v1/health/liveness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+readinessProbe:
+  httpGet:
+    path: /api/v1/health/readiness
+    port: 8000
+  periodSeconds: 10
+  timeoutSeconds: 5
+```
+
+The image's own health check follows `OTARI_PORT`. It does not see a port set
+with `--port`, so in a container change the port with the variable.
+
+## Rolling back trace diagnostics
+
+After migration `b3e1d9f4a6c2` or `e83ab24cd617`, an older gateway that
+doesn't know the database revision cannot restart with automatic migrations
+enabled. This applies even if no new traces have been written.
+
+To return to the preceding schema, stop all gateway instances and workers
+and back up the database. From the newer release's source directory, verify
+that `OTARI_DATABASE_URL` points to the intended Otari database. Run
+`uv run alembic current` and confirm the revision is one of the two above.
+If the database has advanced further, review the intervening migrations first.
+
+Run `uv run alembic downgrade c3f8a1e6d2b9` only if the previous release
+recognizes that revision. This removes trace error codes, refusal reasons,
+routing attributes and cancellation flags added by these migrations. Usage
+logs keep their existing error codes but lose refusal reasons. Verify the
+revision with `uv run alembic current` before restarting the older release.
+
 ## Upgrading from hosted or hybrid mode
 
 From hosted mode:
@@ -188,19 +481,194 @@ refused as well while a store's deletion is unfinished, since the earlier
 schema would bring the store back: repeat the delete until it succeeds.
 
 It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](vector-stores.md#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
+a file a worker had started on, or a store one had written to, leaves until the
+ingestion workers have deleted what it names (see
+[Deleting](vector-stores.md#deleting)). Wait for the table to empty, with
+`vector_store_ingestion_enabled` on in at least one process, or empty it by
+hand:
 
 ```sql
 DELETE FROM vector_store_leftovers;
 ```
 
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+That gives up the only list of chunks and collections still waiting to be
+deleted from a vector database. Anything that was there stays with nothing in
+Otari pointing at it, so check the collections the records name first, or keep
+a copy of the table.
+
+### Upgrading to retried vector store removals
+
+Rolling upgrades stay supported. While instances of both versions run, a
+connection moved or deleted through an older instance does not keep its old
+address, so the removals waiting on it are given up and listed with the
+forgotten stores rather than carried out. Avoid moving or deleting vector
+database connections until the rollout is complete.
+
+Before this version a delete that could not reach the vector database answered
+502 and left the store or file marked as being deleted. Such a store or file
+still answers 409 to a change of visibility and to attaching the file again,
+until its delete is made once more, which now answers at once and leaves the
+rest to the workers. Find any left after the upgrade with:
+
+```sql
+SELECT workspace_id, id FROM vector_stores WHERE removing_at IS NOT NULL;
+SELECT vector_store_id, file_id FROM vector_store_files WHERE removing_at IS NOT NULL;
+```
+
+and repeat `DELETE /api/v1/vector_stores/{id}` or
+`DELETE /api/v1/vector_stores/{id}/files/{file_id}` for each, or the managers'
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{id}` for a store no key
+reaches.
+
+A deleted vector database connection's address and encrypted key are kept, in
+`vector_store_removal_databases`, while removals of its deleted stores' data
+still wait, then erased. A removal ends once its second delete runs after the
+window for late writes (`vector_store_ingestion_job_timeout_sec` plus about a
+minute), or once it still fails 24 hours after it was made; a worker running late adds to
+either. Nothing reads them but the removal
+workers, and it is a worker that erases them, so with
+`vector_store_ingestion_enabled` off in every process they stay until one runs.
+
+The earlier version did not record which address a removal was made for. A
+removal record left before the upgrade is carried out at its connection's
+current address, unless that connection may have been moved or given a new key
+since: it has been moved or re-keyed at some point (`revision` above 0), it
+changed after the removal, and its last connection test is not one from before
+the removal (a move or a new key clears it). Such a record may name a database
+the connection no longer reaches, so the upgrade lists it with the forgotten
+stores, reason `database_changed`, with no address, instead of carrying it out.
+The rule can list a removal whose connection did not move after all, such as
+one moved earlier and only tested since; nothing records more than that.
+Find which database holds its collections, then delete by hand what it names: a
+record without `file_id` names whole collections, which you drop; a record with
+`file_id` names one file's chunks, so delete only the points whose `file_id` and
+`ingestion_id` match the record's file and generations, and keep the
+collections, which hold other files.
+
+### Downgrading below retried vector store removals
+
+Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
+background, is refused before anything changes while `vector_store_leftovers`
+holds a removal still waiting, since the earlier version never carries one out.
+Let the ingestion workers empty it (at least one process with
+`vector_store_ingestion_enabled`), which takes the window for late writes after
+the last delete while the database answers: `vector_store_ingestion_job_timeout_sec`
+plus about a minute, so about half an hour with the default timeout.
+
+It is refused as well while `forgotten_vector_stores` holds a record of one
+file's chunks given up (`file_id` set): the earlier schema would read it as a
+whole store left behind. Stop every gateway process first, so no worker gives
+up another removal while you work. Then, for each such record, delete its
+chunks from the vector database (the points whose `file_id` and
+`ingestion_id` match the record, in the collections it names), and delete that
+record alone once they are gone:
+
+```sql
+SELECT id, workspace_id, collection_names, file_id, generations
+FROM forgotten_vector_stores WHERE file_id IS NOT NULL;
+DELETE FROM forgotten_vector_stores WHERE id = '<record id>';
+```
+
+## Upgrading to the file search tool
+
+As for any release, stop every instance of the older version before the first
+new one starts: an older instance does not know the file search tool's usage
+rows or its `otari_fs_` items, so it would count those rows in a request's
+status and send those items, replayed in `input`, to the provider. After a
+rollback to an older version, a client should drop `otari_fs_` items from the
+history it replays.
+
+## Upgrading to ingestion that carries on after an interruption
+
+Never let instances of the older and the new version ingest at the same time.
+The API can stay up throughout: files attached and removals made while no
+instance ingests wait in the gateway's database.
+
+**To upgrade** without downtime:
+
+1. Restart the older instances with `vector_store_ingestion_enabled: false`.
+2. Once all of them run that way, roll out the new version as usual, with
+   ingestion enabled.
+
+Stopping every older instance before the first new one starts works too. Either
+way nothing below applies, even if an instance was killed: a new one starts its
+file over.
+
+**To roll back** without downtime:
+
+1. Stop attaching files, and leave the new version running until this returns
+   0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_files WHERE status = 'in_progress';
+   ```
+
+   This does not count failed files kept for resuming. One attached again after
+   the rollback carries the same one-batch risk as a file still waiting,
+   described below, and the query there lists it.
+
+2. Restart the new instances with `vector_store_ingestion_enabled: false`.
+3. Once all of them run that way, start the older version with ingestion
+   enabled. Files can be attached again.
+
+Do not skip the wait, even if you stop every new instance first: a file put
+back at shutdown can still have a write on its way.
+
+If older and new instances both ran ingestion at once, or you rolled back with
+files still waiting, an older instance may have picked up a file that a new one
+put back. For at most one batch of such a file
+(`vector_store_ingestion_embedding_batch`, 64 chunks by default):
+
+- a completed file can have passages twice, if the embedding model now splits a
+  chunk it took whole before, or the other way round;
+- a failed file can leave chunks in the vector database that no search returns
+  and Otari no longer has on record.
+
+This lists the files it can have happened to, with the collection each store's
+chunks are in. The time is in UTC, with a space rather than a `T` before the
+hour, since SQLite compares it as text. Run it once no job is `queued` or
+`running`:
+
+```sql
+SELECT j.status, j.vector_store_id, j.file_id, s.collection_name
+FROM vector_store_jobs j JOIN vector_stores s ON s.id = j.vector_store_id
+WHERE j.status IN ('succeeded', 'failed') AND j.attempts > 1
+  AND j.updated_at >= '2026-01-31 09:00:00+00'; -- when both first ingested, or the rollback began
+```
+
+Save the list, since removing a file takes it off, with each file's
+`attributes` and `chunking_strategy` from `vector_store_files`, which go with
+it. Keep callers from attaching a listed file until you are done with it. Then,
+for each file, in this order:
+
+1. Remove it from its store with
+   `DELETE /api/v1/vector_stores/{id}/files/{file_id}`, using a key that
+   reaches the store: for a private store, one of its creator's.
+2. Wait until its removal is over. It deletes twice, the second time after
+   `vector_store_ingestion_job_timeout_sec` plus about a minute, for writes
+   that land late. It is over, finished or given up, once this returns 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_leftovers
+   WHERE vector_store_id = '<store id>' AND file_id = '<file id>';
+   ```
+
+3. Check that the file is not attached to the store again, since the next step
+   deletes all of its chunks there. This must return 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_files
+   WHERE vector_store_id = '<store id>' AND file_id = '<file id>';
+   ```
+
+4. In the vector database, delete every point of that `collection_name` whose
+   `metadata.file_id` is the file's id.
+5. Attach the file again if you still need it, with the attributes and chunking
+   you saved. This embeds, and bills, the whole file once more.
+
+With Qdrant, step 4 finds something only for a failed file, or for a removal
+given up after a day of failures. A database that could delete only by recorded
+id would need it for completed files too; Otari supports none today.
 
 ## The country file
 
@@ -211,7 +679,8 @@ country file, such as GeoLite2 Country or DB-IP Lite Country. Otari ships the
 reader but not the file.
 
 The simplest way to provide it: upload the file in the **Country file** card on
-the dashboard's **Settings** page. Otari stores it in the database, so every
+the dashboard's **Gateway** page (account menu,
+then **Settings**, then **Deployment** → **Gateway**). Otari stores it in the database, so every
 replica reads it. Upload each new release to keep it current (DB-IP Lite
 monthly, GeoLite2 twice a week).
 

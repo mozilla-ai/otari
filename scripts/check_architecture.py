@@ -113,10 +113,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
 GATEWAY_ROOT = SRC_ROOT / "gateway"
 TESTS_ROOT = REPO_ROOT / "tests"
-# The otari-cli workspace member (cli/pyproject.toml); its files are checked
-# relative to this root so the "otari_agent" rule key matches them.
 CLI_ROOT = REPO_ROOT / "cli" / "src"
-# The library workspace members, each checked whole against the rule it maps to.
 LIBRARY_ROOTS: dict[str, Path] = {
     "any_search": REPO_ROOT / "any-search",
     "any_fetch": REPO_ROOT / "any-fetch",
@@ -124,9 +121,6 @@ LIBRARY_ROOTS: dict[str, Path] = {
 }
 
 
-# session_for hands out the Unit of Work's session, so the repositories package is
-# the one place that may import it. The rule sits on the gateway root so that
-# every layer answers to it; see check_file for the exemption.
 SESSION_ACCESSOR_IMPORT = "gateway.core.unit_of_work.session_for"
 SESSION_ACCESSOR_PACKAGE = "gateway/repositories/"
 SESSION_ACCESSOR_RULE = "Repositories only (a query, and the session it runs on, stays in the repository layer)"
@@ -140,42 +134,18 @@ class LayerRule(TypedDict):
     description: str
 
 
-# Rules are keyed by the layer's path below src/. Only "forbidden" is enforced;
-# "allowed" documents the layer contract for reviewers. Cross-cutting top-level
-# modules (gateway.log_config, gateway.metrics, ...) are always importable and
-# are not listed. Restrictions accumulate down the tree, so a file under
-# gateway/api/routes answers to a gateway/api entry as well as its own; a nested
-# layer can add restrictions but cannot opt out of an enclosing layer's.
+# Only ``forbidden`` is enforced; ``allowed`` documents the layer contract for reviewers.
 RULES: dict[str, LayerRule] = {
-    # OSS -> enterprise boundary. Keyed at the gateway root so it covers every
-    # layer, ports and adapters included; nothing legitimately in this tree
-    # matches. The overlay (e.g. otari.ai's enterprise adapters) is imported
-    # as "overlay.*" today; a build that composes it into the gateway
-    # namespace instead would spell it "gateway.overlay.*". Both are
-    # forbidden, so an OSS file that reaches for an enterprise concept fails
-    # the build rather than waiting on review, whichever way the overlay is
-    # composed.
     "gateway": {
         "allowed": [],
-        # gateway.adapters is banned at the root, not only in the layers below,
-        # because rule 7 is "only the composition root may name a concrete
-        # adapter" and a layer-by-layer ban leaves every unlayered module
-        # (gateway/main.py, gateway/cli.py, gateway/core, gateway/auth, ...)
-        # free to shortcut past the seam. COMPOSITION_ROOT and the adapters
-        # package itself are the two exemptions; see check_file.
         "forbidden": ["gateway.overlay", "overlay", "gateway.adapters", SESSION_ACCESSOR_IMPORT],
         "description": "OSS base",
     },
-    # The OSS test suite answers to the same boundary: a test of overlay
-    # behavior belongs in the overlay's own suite, not here.
     "tests": {
         "allowed": [],
         "forbidden": ["gateway.overlay", "overlay"],
         "description": "OSS test suite",
     },
-    # The laptop CLI ships on its own (Homebrew) with a dozen pure-Python
-    # dependencies, so it may not reach the server stack. gateway is the whole
-    # reason the split exists; the rest are what gateway.core.config drags in.
     "otari_agent": {
         "allowed": [],
         "forbidden": [
@@ -190,10 +160,6 @@ RULES: dict[str, LayerRule] = {
         ],
         "description": "Light CLI (otari-cli)",
     },
-    # The web search, web fetch and vector database libraries are built to run
-    # without otari: import one, give it a key, call it. None imports another
-    # either, so each stays self-contained. These keys match through
-    # LIBRARY_ROOTS, not a path.
     "any_search": {
         "allowed": [],
         "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_fetch", "any_vector"],
@@ -211,17 +177,9 @@ RULES: dict[str, LayerRule] = {
     },
     "gateway/services": {
         "allowed": ["gateway.repositories", "gateway.models", "gateway.core", "gateway.auth", "gateway.ports"],
-        # A service depends on the port and gets its adapter from the container;
-        # naming a concrete adapter would pin the capability to one
-        # implementation and defeat the seam (ARCHITECTURE.md, rule 5).
-        # gateway.features is the registry the app wiring reads; a service
-        # that imported it could register itself, which is discovery by
-        # another name.
         "forbidden": ["gateway.api", "gateway.adapters", "gateway.features"],
         "description": "Services",
     },
-    # The API layer resolves a port through the container in deps.py; only the
-    # composition root (gateway/container.py) may name a concrete adapter.
     "gateway/api": {
         "allowed": [
             "gateway.api",
@@ -237,9 +195,6 @@ RULES: dict[str, LayerRule] = {
         "description": "API layer",
     },
     "gateway/api/routes": {
-        # Allowed only for the routes still in the old shape, which import
-        # repository helpers such as get_active_user. A route in the target
-        # shape calls its domain's service and imports no repository.
         "allowed": [
             "gateway.api",
             "gateway.services",
@@ -248,7 +203,6 @@ RULES: dict[str, LayerRule] = {
             "gateway.core",
             "gateway.auth",
         ],
-        # gateway.features for the reason services forbid it.
         "forbidden": ["sqlalchemy.orm", "gateway.features"],
         "description": "API routes",
     },
@@ -268,30 +222,16 @@ RULES: dict[str, LayerRule] = {
         ],
         "description": "Schemas",
     },
-    # Leaf data types shared across layers (e.g. the routing Attempt, which
-    # services build and the API layer executes). They sit below everything, so
-    # they may not import any other gateway layer: a type that reaches back into
-    # services or the API would smuggle a dependency edge into every module that
-    # merely wants the shape.
     "gateway/types": {
         "allowed": [],
         "forbidden": ["gateway.api", "gateway.services", "gateway.repositories", "gateway.core", "gateway.adapters"],
         "description": "Shared types",
     },
-    # Open-core boundary. A port is a domain-named interface the core depends
-    # on, so it sits below every layer that resolves one: it may describe the
-    # domain (models, exceptions, core) and nothing else. Reaching into services
-    # or the API would make the interface depend on one of its own callers, and
-    # reaching for an adapter would name the implementation the port exists to
-    # keep unnamed.
     "gateway/ports": {
         "allowed": ["gateway.models", "gateway.exceptions", "gateway.core"],
         "forbidden": ["gateway.api", "gateway.services", "gateway.repositories", "gateway.adapters"],
         "description": "Ports",
     },
-    # An adapter implements a port and may use the layers below it to do so, but
-    # it is driven, never driving: the API layer reaches it through the
-    # container, not the other way round.
     "gateway/adapters": {
         "allowed": ["gateway.ports", "gateway.services", "gateway.repositories", "gateway.models", "gateway.core"],
         "forbidden": ["gateway.api"],
@@ -300,12 +240,6 @@ RULES: dict[str, LayerRule] = {
 }
 
 
-# Rules for one file rather than a layer. ``gateway/main.py`` is the process
-# entrypoint and composes the app, so no directory rule covers it, yet a
-# background task or a piece of domain logic it reaches for belongs in
-# ``services/`` exactly as it does everywhere else. Without this, a route
-# module imported by the lifespan (the selector index refresher, otari#1015)
-# passes every other check.
 FILE_RULES: dict[str, LayerRule] = {
     "gateway/main.py": {
         "allowed": ["gateway.api.main", "gateway.api.deps", "gateway.services", "gateway.core"],
@@ -315,24 +249,13 @@ FILE_RULES: dict[str, LayerRule] = {
 }
 
 
-# The one file allowed to name a concrete adapter, and the package the adapters
-# themselves live in (an adapter may of course refer to its siblings). Everything
-# else under gateway/ answers to the root rule's ban above.
 COMPOSITION_ROOT = "gateway/container.py"
 ADAPTERS_PACKAGE = "gateway/adapters/"
 ADAPTER_IMPORT = "gateway.adapters"
 
-# The one light-CLI module that may name gateway.cli, and nothing else of the
-# gateway: it attaches the server commands when
-# `importlib.util.find_spec("gateway")` finds one installed.
 LIGHT_CLI_ATTACH_POINT = "otari_agent/cli.py"
 LIGHT_CLI_ATTACH_IMPORT = "gateway.cli"
 
-# Entry-point discovery is banned everywhere under gateway/, otari_agent/ and
-# the libraries, with a message of its own because "OSS base" would not say
-# why: the feature registry in gateway/features.py is a literal tuple on purpose
-# (ARCHITECTURE.md), as is each library's provider table, and these are the
-# modules discovery is written with.
 DISCOVERY_SCOPE = ("gateway/", "otari_agent/", "any_search/", "any_fetch/", "any_vector/")
 DISCOVERY_IMPORTS = ("importlib.metadata", "importlib_metadata", "pkg_resources")
 DISCOVERY_RULE = "OSS base (no entry-point discovery; the feature registry is a literal tuple)"
@@ -341,19 +264,10 @@ ALLOWED_TOP_LEVEL_PACKAGES = ("gateway",)
 
 
 def _matches(module: str, prefix: str) -> bool:
-    """Return whether a module path is the prefix module itself or lives inside it."""
     return module == prefix or module.startswith(prefix + ".")
 
 
 def _resolve_relative(node: ast.ImportFrom, file_path: Path, src_root: Path) -> str | None:
-    """Resolve a relative import to an absolute module path, or None if it escapes src_root.
-
-    A library's root is its directory (LIBRARY_ROOTS), so a relative import inside it resolves
-    with that directory's layout in front, ``src.any_search.x`` rather than ``any_search.x``. No
-    rule names a library's own modules, and a relative import cannot reach the modules the
-    libraries' rule forbids, so the check is unaffected; a rule that names them would have to
-    resolve against the package's own root instead.
-    """
     package_parts = file_path.parent.relative_to(src_root).parts
     drop = node.level - 1
     if drop >= len(package_parts):
@@ -365,7 +279,6 @@ def _resolve_relative(node: ast.ImportFrom, file_path: Path, src_root: Path) -> 
 
 
 def _imported_modules(node: ast.Import | ast.ImportFrom, file_path: Path, src_root: Path) -> list[str]:
-    """Return the absolute module paths an import statement pulls in."""
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
     base = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -376,22 +289,9 @@ def _imported_modules(node: ast.Import | ast.ImportFrom, file_path: Path, src_ro
 
 
 def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> list[tuple[int, str, str]]:
-    """Check one Python file below src_root against the layer rules for its location.
-
-    A library's files pass the rule key their root maps to (LIBRARY_ROOTS), and
-    are checked as if their path below the root started with it.
-
-    Returns:
-        One (line number, module, message) tuple per offending import statement.
-
-    """
     relative_path = file_path.relative_to(src_root).as_posix()
     if rule_key is not None:
         relative_path = f"{rule_key}/{relative_path}"
-    # Restrictions accumulate: a file answers to its own layer's rules and to
-    # every enclosing layer's, so declaration order cannot silently shadow
-    # either a nested rule or a broader one. Most specific first, so a violation
-    # is attributed to the closest layer that forbids it.
     matches = sorted(
         ((fragment, layer_rule) for fragment, layer_rule in RULES.items() if relative_path.startswith(fragment + "/")),
         key=lambda match: len(match[0]),
@@ -416,8 +316,6 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
     try:
         tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
     except SyntaxError as exc:
-        # Unparseable files cannot be checked; ruff fails the same lint run on
-        # them, so warn here rather than duplicating the failure.
         print(f"  ⚠ Syntax error in {file_path}: {exc}")
         return []
 
@@ -438,9 +336,6 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
 DATABASE_LIBRARIES = ("sqlalchemy", "sqlmodel")
 SERVICE_SCOPE = "gateway/services"
 ROUTE_SCOPE = "gateway/api/routes"
-# Modules that imported a database library when rules 11 and 12 landed. An
-# entry that stops importing one fails the check until it is removed, so each
-# list only shrinks.
 SERVICE_DATABASE_IMPORT_BASELINE = (
     "gateway/services/agent_telemetry_service.py",
     "gateway/services/alias_service.py",
@@ -531,19 +426,11 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
 
 @functools.cache
 def _parsed(source: str, filename: str) -> ast.Module:
-    """The tree of ``source``, parsed once however many rules read the file.
-
-    Keyed on the text rather than the path, so a file rewritten between two
-    checks is parsed again. Every rule shares the tree, so none may change it.
-    """
+    """Every rule shares the parsed tree, so none may change it."""
     return ast.parse(source, filename=filename)
 
 
 def _walk(node: ast.AST) -> Iterable[ast.AST]:
-    """Every node under ``node``, in ``ast.walk``'s order, with a module's walk kept on the module.
-
-    Most rules walk whole modules, and they share the trees ``_parsed`` keeps, so the walk is made once.
-    """
     if not isinstance(node, ast.Module):
         return ast.walk(node)
     walked: list[ast.AST] | None = getattr(node, "_walked", None)
@@ -554,10 +441,8 @@ def _walk(node: ast.AST) -> Iterable[ast.AST]:
 
 
 def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) -> Iterator[tuple[str, ast.Module]]:
-    """Yield the path relative to src_root and the tree of each parseable module under scope, in path order."""
     for py_file in sorted((src_root / scope).rglob("*.py")):
         relative_path = py_file.relative_to(src_root).as_posix()
-        # An exempt entry ending in "/" names a package, so every module in it is exempt.
         exempted = any(
             relative_path == entry or (entry.endswith("/") and relative_path.startswith(entry)) for entry in exempt
         )
@@ -566,12 +451,11 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
         try:
             tree = _parsed(py_file.read_text(encoding="utf-8"), str(py_file))
         except SyntaxError:
-            continue  # check_file already reports an unparseable file.
+            continue
         yield relative_path, tree
 
 
 def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
-    """Return the line and module of each import of a database library in a module."""
     found: list[tuple[int, str]] = []
     for node in _walk(tree):
         if isinstance(node, ast.Import):
@@ -589,7 +473,6 @@ def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def _check_layer_database_imports(src_root: Path, scope: str, baseline: tuple[str, ...], remedy: str) -> list[str]:
-    """Check one layer against its database import baseline, reporting new importers and stale entries."""
     violations: list[str] = []
     importing: set[str] = set()
     for relative_path, tree in _parsed_modules(src_root, scope):
@@ -608,7 +491,6 @@ def _check_layer_database_imports(src_root: Path, scope: str, baseline: tuple[st
 
 
 def check_database_imports(src_root: Path) -> list[str]:
-    """Check that no service or route off its layer's baseline imports a database library."""
     return [
         *_check_layer_database_imports(
             src_root,
@@ -625,9 +507,6 @@ def check_database_imports(src_root: Path) -> list[str]:
 TRANSACTION_CALLS = ("commit", "rollback", "begin_nested")
 SAVEPOINT_CALL = "begin_nested"
 UNIT_OF_WORK = "gateway/core/unit_of_work.py"
-# Modules that ended a transaction themselves when rule 14 landed. An entry
-# that stops calling commit and rollback fails the check until it is removed,
-# so the list only shrinks.
 TRANSACTION_CONTROL_BASELINE = (
     "gateway/adapters/telemetry_storage_adapter.py",
     "gateway/api/deps/auth.py",
@@ -674,9 +553,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/services/tenancy/workspace_web_search_service.py",
     "gateway/services/usage_admin_service.py",
 )
-# Repositories that open a savepoint, which DOMAINS.md allows only to diagnose a
-# refusal of the repository's own write. A new one fails the check until it is
-# added here, and an entry that stops opening one fails until it is removed.
 SAVEPOINT_BASELINE = (
     "gateway/repositories/api_keys/api_key_repository.py",
     "gateway/repositories/budgets/budget_repository.py",
@@ -697,7 +573,6 @@ SAVEPOINT_BASELINE = (
 
 
 def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
-    """Return the line and name of each commit, rollback or begin_nested call in a module."""
     return sorted(
         (node.lineno, node.func.attr)
         for node in _walk(tree)
@@ -706,7 +581,6 @@ def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def check_transaction_control(src_root: Path) -> list[str]:
-    """Check that no module off its baseline ends a transaction or opens a savepoint, and every entry still does."""
     violations: list[str] = []
     ending: set[str] = set()
     saving: set[str] = set()
@@ -744,7 +618,6 @@ UNIT_OF_WORK_WORKER_FACTORIES = "create_unit_of_work or create_log_unit_of_work"
 
 
 def _called_name(func: ast.expr) -> str | None:
-    """Return the name being called, whether it was imported or reached through its module."""
     if isinstance(func, ast.Name):
         return func.id
     if isinstance(func, ast.Attribute):
@@ -753,7 +626,6 @@ def _called_name(func: ast.expr) -> str | None:
 
 
 def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
-    """Return each Unit of Work construction under a node, in source order."""
     calls = (
         call for call in _walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
     )
@@ -761,7 +633,6 @@ def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
 
 
 def _factory_constructions(tree: ast.Module) -> set[ast.Call]:
-    """Return the constructions inside the module-level function that is the request's factory."""
     return {
         call
         for node in tree.body
@@ -771,10 +642,6 @@ def _factory_constructions(tree: ast.Module) -> set[ast.Call]:
 
 
 def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
-    """Return the line and new name of each import that renames the Unit of Work.
-
-    A relative import is resolved first, because it names the module by a path relative to its own package.
-    """
     return sorted(
         (node.lineno, alias.asname)
         for node in _walk(tree)
@@ -786,16 +653,8 @@ def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: P
 
 
 def check_unit_of_work_construction(src_root: Path) -> list[str]:
-    """Check that only the request's factory constructs a Unit of Work.
-
-    The module that defines the Unit of Work is exempt, because the worker factories live there.
-    A Unit of Work counts its open blocks on itself.
-    A second one over the same session therefore cannot see a block the first has open,
-    and the rule that an inner block joins the outer one no longer holds between them.
-    Renaming or moving the factory is caught as well, because its own construction then has no exemption.
-
-    Gotcha: the rule reads the name at the call site.
-    An import that renames the Unit of Work would hide a construction from it, so such an import is refused.
+    """A Unit of Work counts its open blocks on itself, so a second one over the same session cannot
+    see the first's open block.
     """
     violations: list[str] = []
     for relative_path, tree in _parsed_modules(src_root, "gateway", exempt=(UNIT_OF_WORK,)):
@@ -815,11 +674,6 @@ def check_unit_of_work_construction(src_root: Path) -> list[str]:
 
 
 COMPOSITION_ROOT_SCOPE = "gateway/api/deps"
-# The classes with behavior that stood in the composition root when rule 26 landed,
-# each as its path and its qualified name. A class that moves to the domain it
-# belongs to, or loses its methods, fails the check until its entry is removed, so
-# the list only shrinks. Four of them hold a raw session and cannot move until the
-# session-taking service functions take a Unit of Work instead.
 COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
     ("gateway/api/deps/tools.py", "_CodeExecutionEnvironmentPrices"),
     ("gateway/api/deps/tools.py", "_DirectToolAccounts"),
@@ -832,12 +686,6 @@ COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
 
 
 def _method_count(class_node: ast.ClassDef) -> int:
-    """The methods a class defines, wherever in its body they stand.
-
-    A method under a conditional block in the body counts, since the block is
-    still the class's own scope. A class or a function nested in the body opens a
-    scope of its own, so what it holds is not the enclosing class's.
-    """
     methods = 0
     pending: list[ast.AST] = list(class_node.body)
     while pending:
@@ -850,12 +698,6 @@ def _method_count(class_node: ast.ClassDef) -> int:
 
 
 def _classes_with_methods(tree: ast.Module) -> Iterator[tuple[int, str, int]]:
-    """Yield the line, qualified name and method count of each class that defines a method.
-
-    Every node is descended through, not only class and function bodies, so a class
-    under a conditional block, a try or a match case is found. Only a class or a
-    function extends the qualified name, because only those name a scope.
-    """
 
     def walk(node: ast.AST, path: tuple[str, ...]) -> Iterator[tuple[int, str, int]]:
         for child in ast.iter_child_nodes(node):
@@ -873,7 +715,6 @@ def _classes_with_methods(tree: ast.Module) -> Iterator[tuple[int, str, int]]:
 
 
 def check_composition_root_behavior(src_root: Path) -> list[str]:
-    """Check that no class off the baseline has a method under api/deps/, and that every entry still does."""
     violations: list[str] = []
     found: set[tuple[str, str]] = set()
     for relative_path, tree in _parsed_modules(src_root, COMPOSITION_ROOT_SCOPE):
@@ -892,13 +733,7 @@ def check_composition_root_behavior(src_root: Path) -> list[str]:
     return violations
 
 
-# Service modules are purpose-named (guardrails.py, url_safety.py, ...), so
-# there is no *_service.py naming rule to enforce.
 def check_naming_conventions(src_root: Path) -> list[str]:
-    """Check that repository modules follow the *_repository.py convention.
-
-    A module that bundles a domain's repositories ends in _repositories.py instead.
-    """
     violations: list[str] = []
     repositories_path = src_root / "gateway" / "repositories"
     if not repositories_path.is_dir():
@@ -915,7 +750,6 @@ def check_naming_conventions(src_root: Path) -> list[str]:
 
 
 def check_top_level_packages(src_root: Path) -> list[str]:
-    """Check that src/ holds no importable package or module outside the allowed list."""
     violations: list[str] = []
     for entry in sorted(src_root.iterdir()):
         is_module = entry.is_file() and entry.suffix == ".py"
@@ -930,8 +764,6 @@ def check_top_level_packages(src_root: Path) -> list[str]:
 
 
 DOMAIN_PACKAGE_LAYERS = ("gateway/services", "gateway/repositories")
-# The flat modules the domain layers held when rule 13 landed. An entry whose
-# module no longer exists fails the check until it is removed.
 FLAT_MODULE_BASELINE = (
     "gateway/repositories/base_repository.py",
     "gateway/repositories/users_repository.py",
@@ -992,7 +824,6 @@ FLAT_MODULE_BASELINE = (
 
 
 def check_flat_modules(src_root: Path) -> list[str]:
-    """Check that the domain layers hold no new top-level module and no directory of modules without an __init__.py."""
     violations: list[str] = []
     for layer in DOMAIN_PACKAGE_LAYERS:
         layer_root = src_root / layer
@@ -1026,8 +857,6 @@ DOMAINS_SECTION = "## The domains"
 DOMAIN_HEADING = re.compile(r"^### (.*)$", re.MULTILINE)
 DOMAIN_NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 SHARED_HEADING = "Shared"
-# These names do not match a domain yet. The baseline only shrinks, so a reviewer refuses a new entry.
-# A package's entry names every module it holds, so a new module in it is refused.
 DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
     "gateway/exceptions/budget_exceptions.py": (),
     "gateway/repositories/code_execution/": (
@@ -1036,7 +865,6 @@ DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
     ),
     "gateway/repositories/tenancy/": (
         "__init__.py",
-        "invitation_repository.py",
         "org_provider_key_repository.py",
         "organization_domain_repository.py",
         "organization_guardrail_definition_repository.py",
@@ -1062,7 +890,6 @@ DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
         "authorization.py",
         "domain_verification.py",
         "email_address.py",
-        "invitation_email.py",
         "org_provider_key_service.py",
         "organization_domain_service.py",
         "organization_guardrail_definition_service.py",
@@ -1082,12 +909,10 @@ DOMAIN_NAME_BASELINE: dict[str, tuple[str, ...]] = {
         "workspace_web_search_service.py",
     ),
 }
-# These modules belong to no domain. The set grows when the shared set does.
 SHARED_EXCEPTION_MODULES = ("gateway/exceptions/_base.py", "gateway/exceptions/shared_exceptions.py")
 
 
 def documented_domains(doc_text: str) -> tuple[set[str], list[str]]:
-    """Return the domains the page gives a section, and each problem with its headings."""
     start = re.search(rf"^{DOMAINS_SECTION}$", doc_text, re.MULTILINE)
     if start is None:
         return set(), [f"{DOMAINS_DOC} has no '{DOMAINS_SECTION}' section"]
@@ -1110,7 +935,6 @@ def documented_domains(doc_text: str) -> tuple[set[str], list[str]]:
 
 
 def _domain_named_locations(src_root: Path) -> tuple[dict[str, str], list[str]]:
-    """Return the domain each domain package and domain module is named for, and each misnamed exceptions module."""
     locations: dict[str, str] = {}
     misnamed: list[str] = []
     for layer in DOMAIN_PACKAGE_LAYERS:
@@ -1136,14 +960,12 @@ def _domain_named_locations(src_root: Path) -> tuple[dict[str, str], list[str]]:
 
 
 def read_domains_page(doc_path: Path) -> tuple[set[str], list[str]]:
-    """Return the domains the domains page gives a section, and each problem with the page."""
     if not doc_path.is_file():
         return set(), [f"{DOMAINS_DOC} not found; the domain names are read from its '{DOMAINS_SECTION}' section"]
     return documented_domains(doc_path.read_text(encoding="utf-8"))
 
 
 def _baseline_package_modules(src_root: Path) -> list[str]:
-    """Return each module a package on the domain name baseline holds but does not list, and each it lists but lacks."""
     violations: list[str] = []
     for package, listed in DOMAIN_NAME_BASELINE.items():
         package_root = src_root / package
@@ -1170,10 +992,6 @@ def _baseline_package_modules(src_root: Path) -> list[str]:
 
 
 def check_domain_names(src_root: Path, domains: set[str]) -> list[str]:
-    """Check that each domain package and domain module names one of the documented domains.
-
-    A package whose name is not a domain yet holds only the modules its baseline entry lists.
-    """
     locations, misnamed = _domain_named_locations(src_root)
     violations = list(misnamed)
     violations.extend(
@@ -1192,12 +1010,6 @@ def check_domain_names(src_root: Path, domains: set[str]) -> list[str]:
     return violations
 
 
-# How many import statements outside each non-domain service package reach below
-# its root. A package here is one DOMAINS.md gives no section, so the target shape
-# dissolves it into the domains it names. The count may only fall, and a fall must
-# be recorded here, which is how the dissolution is proved. This baseline counts
-# rather than enumerates, because the enumeration runs to hundreds of entries and
-# the number is what has to come down.
 NON_DOMAIN_SERVICE_IMPORT_BASELINE: dict[str, int] = {
     "code_execution": 1,
     "tenancy": 65,
@@ -1205,7 +1017,6 @@ NON_DOMAIN_SERVICE_IMPORT_BASELINE: dict[str, int] = {
 
 
 def _non_domain_service_packages(src_root: Path, domains: set[str]) -> list[str]:
-    """The service-layer packages whose name is not a domain DOMAINS.md gives a section."""
     layer = src_root / SERVICE_SCOPE
     if not layer.is_dir():
         return []
@@ -1217,12 +1028,8 @@ def _non_domain_service_packages(src_root: Path, domains: set[str]) -> list[str]
 
 
 def _below_root_imports(src_root: Path, package: str) -> int:
-    """How many import statements outside a service package name a module below its root.
-
-    The statement's own module decides it, not the names it binds: ``from pkg import Name``
-    reaches the root and is allowed, while ``from pkg.module import Name`` reaches past it.
-    ``_imported_modules`` cannot tell those apart, because it reports ``pkg.Name`` for the
-    first, so the module is read here instead.
+    """``_imported_modules`` reports ``pkg.Name`` for ``from pkg import Name``, so the statement's
+    own module is read here.
     """
     prefix = f"{SERVICE_SCOPE.replace('/', '.')}.{package}."
     inside = f"{SERVICE_SCOPE}/{package}/"
@@ -1244,7 +1051,6 @@ def _below_root_imports(src_root: Path, package: str) -> int:
 
 
 def check_non_domain_service_imports(src_root: Path, domains: set[str]) -> list[str]:
-    """Check each non-domain service package's below-root import count against its ceiling."""
     if not (src_root / SERVICE_SCOPE).is_dir():
         return []
     packages = _non_domain_service_packages(src_root, domains)
@@ -1253,7 +1059,6 @@ def check_non_domain_service_imports(src_root: Path, domains: set[str]) -> list[
         counted = _below_root_imports(src_root, package)
         ceiling = NON_DOMAIN_SERVICE_IMPORT_BASELINE.get(package)
         if ceiling is None and counted == 0:
-            # Nothing reaches below this package's root, so it carries no debt to cap.
             continue
         if ceiling is None:
             violations.append(
@@ -1283,7 +1088,6 @@ SERVICE_BUILDERS = "gateway/api/deps/"
 
 
 def _domain_packages(src_root: Path, layer: str, domains: set[str]) -> set[str]:
-    """Return the name of each package in a layer that is named for a documented domain."""
     layer_root = src_root / layer
     if not layer_root.is_dir():
         return set()
@@ -1295,7 +1099,6 @@ def _domain_packages(src_root: Path, layer: str, domains: set[str]) -> set[str]:
 
 
 def _imported_domain(module: str, layer: str, packages: Container[str]) -> str | None:
-    """Return the domain package of a layer that a module path lies in, or None if it lies in none."""
     prefix = layer.replace("/", ".") + "."
     if not module.startswith(prefix):
         return None
@@ -1304,21 +1107,18 @@ def _imported_domain(module: str, layer: str, packages: Container[str]) -> str |
 
 
 def _import_statements(tree: ast.Module, file_path: Path, src_root: Path) -> Iterator[tuple[int, list[str]]]:
-    """Yield the line of each import statement in a module and the absolute module paths it pulls in."""
     for node in _walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             yield node.lineno, _imported_modules(node, file_path, src_root)
 
 
 def _is_old_shape_service(relative_path: str, service_packages: set[str]) -> bool:
-    """Return whether a module is service code outside every domain service package."""
     return relative_path.startswith(f"{SERVICE_SCOPE}/") and not any(
         relative_path.startswith(f"{SERVICE_SCOPE}/{package}/") for package in service_packages
     )
 
 
 def _foreign_repository_import(modules: list[str], relative_path: str, repository_packages: set[str]) -> str | None:
-    """Return the first of an import's modules that lies in another domain's repository package, or None."""
     for module in modules:
         domain = _imported_domain(module, REPOSITORY_SCOPE, repository_packages)
         if domain is not None and not relative_path.startswith(
@@ -1329,10 +1129,6 @@ def _foreign_repository_import(modules: list[str], relative_path: str, repositor
 
 
 def check_repository_imports(src_root: Path, domains: set[str]) -> list[str]:
-    """Check that only a domain's own packages and the service builders import its repositories.
-
-    NOTE: Service code outside every domain package is skipped, because its path does not say which domain owns it.
-    """
     repository_packages = _domain_packages(src_root, REPOSITORY_SCOPE, domains)
     service_packages = _domain_packages(src_root, SERVICE_SCOPE, domains)
     found: list[tuple[str, int, str]] = []
@@ -1351,9 +1147,8 @@ def check_repository_imports(src_root: Path, domains: set[str]) -> list[str]:
 
 
 def _package_members(package_root: Path) -> set[str]:
-    """Return the name of each module and subpackage directly inside a package, spelled as it is on disk.
-
-    NOTE: A path test on a case-insensitive file system would match a class such as Mailer to mailer.py.
+    """A path test on a case-insensitive file system would match a class such as ``Mailer`` to
+    ``mailer.py``.
     """
     return {
         entry.stem if entry.is_file() else entry.name
@@ -1363,7 +1158,6 @@ def _package_members(package_root: Path) -> set[str]:
 
 
 def _below_root_service_import(modules: list[str], relative_path: str, members: dict[str, set[str]]) -> str | None:
-    """Return the first of an import's modules that lies below another domain's service package root, or None."""
     for module in modules:
         domain = _imported_domain(module, SERVICE_SCOPE, members)
         if domain is None or relative_path.startswith(f"{SERVICE_SCOPE}/{domain}/"):
@@ -1375,7 +1169,6 @@ def _below_root_service_import(modules: list[str], relative_path: str, members: 
 
 
 def check_service_package_imports(src_root: Path, domains: set[str]) -> list[str]:
-    """Check that code outside a domain service package imports only the package root."""
     members = {
         package: _package_members(src_root / SERVICE_SCOPE / package)
         for package in _domain_packages(src_root, SERVICE_SCOPE, domains)
@@ -1399,18 +1192,10 @@ TYPE_CHECKING_NAMES = ("TYPE_CHECKING", "typing.TYPE_CHECKING")
 
 
 def _guards_type_checking(test: ast.expr) -> bool:
-    """Whether an if guards a block that only a type checker reads."""
     return _dotted_name(test) in TYPE_CHECKING_NAMES
 
 
 def _executed_imports(tree: ast.Module) -> Iterator[ast.Import | ast.ImportFrom]:
-    """Every import that runs when the module is imported.
-
-    Descends into the blocks that run as the module body does, an if, a try, a with or a loop,
-    and not into a function or class body, which runs when it is called, nor into a
-    ``TYPE_CHECKING`` guard, which never runs. Deferring an import is how a cycle is broken,
-    so reading a deferred one as a dependency would refuse the fix.
-    """
     pending: list[ast.stmt] = list(tree.body)
     while pending:
         node = pending.pop()
@@ -1428,10 +1213,8 @@ def _executed_imports(tree: ast.Module) -> Iterator[ast.Import | ast.ImportFrom]
 
 
 def _namespace_read(node: ast.Import | ast.ImportFrom, targets: list[str], modules: set[str]) -> str | None:
-    """The module an import statement reads a plain name out of, or None when it reads none.
-
-    ``from pkg import name`` waits for ``pkg`` to bind ``name``, while ``from pkg import submodule``
-    waits only for the submodule, because the import system loads it when the attribute is missing.
+    """``from pkg import name`` waits for ``pkg`` to bind ``name``, while ``from pkg import
+    submodule`` loads the submodule if the attribute is missing.
     """
     if not isinstance(node, ast.ImportFrom) or not targets:
         return None
@@ -1440,11 +1223,6 @@ def _namespace_read(node: ast.Import | ast.ImportFrom, targets: list[str], modul
 
 
 def _import_graph(src_root: Path) -> dict[str, set[str]]:
-    """Each module under the scope and the modules it waits for when it is itself imported.
-
-    NOTE: only the imports that run when the module is imported are read, which
-    :func:`_executed_imports` decides.
-    """
     files = [f for f in sorted((src_root / IMPORT_CYCLE_SCOPE).rglob("*.py")) if "__pycache__" not in f.parts]
     modules = {_module_name(f.relative_to(src_root).as_posix()) for f in files}
     graph: dict[str, set[str]] = {}
@@ -1464,8 +1242,8 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
                 for candidate in (".".join(parts[: i + 1]) for i in range(len(parts))):
                     if candidate not in modules or candidate == name:
                         continue
-                    # A module's own package is already running when the module's body does, so passing
-                    # through it waits for nothing. Reading a name out of it waits for the rest of it.
+                    # A module's own package is already running when its body does, so passing
+                    # through it waits for nothing.
                     if name.startswith(f"{candidate}.") and candidate != read:
                         continue
                     imported.add(candidate)
@@ -1474,7 +1252,6 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
 
 
 def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
-    """Every module reachable from ``start`` by following imports."""
     seen: set[str] = set()
     stack = [start]
     while stack:
@@ -1486,7 +1263,6 @@ def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
 
 
 def _cycle_groups(graph: dict[str, set[str]]) -> list[list[str]]:
-    """The modules that import themselves back, grouped so each group is one cycle."""
     reachable = {module: _reachable(graph, module) for module in graph}
     on_cycle = [module for module in graph if module in reachable[module]]
     groups: list[list[str]] = []
@@ -1501,12 +1277,6 @@ def _cycle_groups(graph: dict[str, set[str]]) -> list[list[str]]:
 
 
 def check_import_cycles(src_root: Path) -> list[str]:
-    """Check that no import cycle runs between modules that must each finish loading before the other.
-
-    A module waits for every module it reads a plain name out of, and for every package it loads on
-    the way to one, except its own packages, which are already running when its body does. Python
-    refuses a cycle of those waits with a partially initialized module.
-    """
     return [
         f"{', '.join(group)} import each other; no module in the cycle finishes loading "
         f"before another needs a name from it"
@@ -1521,11 +1291,6 @@ ANNOTATED = ("Annotated", "typing.Annotated", "typing_extensions.Annotated")
 
 
 def _annotated_type(node: ast.Assign, bindings: dict[str, str]) -> ast.expr | None:
-    """The type ``Annotated[T, ...]`` names in an assignment, or None where the value is not one.
-
-    NOTE: only the type is returned. The metadata beside it runs when the module loads, so it
-    stays subject to every rule a type position is exempt from.
-    """
     if not isinstance(node.value, ast.Subscript):
         return None
     dotted = _dotted_name(node.value.value) or ""
@@ -1549,10 +1314,6 @@ class ModelAccess(TypedDict):
     baseline: tuple[str, ...]
 
 
-# The map has an entry for each ORM model, keyed by its import path.
-# Its repository is the one module that may construct or query the model,
-# or None where no repository holds its queries yet.
-# Its baseline names the other modules that still use the model, and a baseline only shrinks.
 MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.api_keys.APIKey": {
         "repository": "gateway/repositories/api_keys/api_key_repository.py",
@@ -1571,6 +1332,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.api_keys.APIKeyFederationRule": {
         "repository": "gateway/repositories/api_keys/federation_rule_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.audit.AuditEvent": {
+        "repository": "gateway/repositories/audit/audit_event_repository.py",
         "baseline": (),
     },
     "gateway.models.catalog.ModelMetadataOverride": {
@@ -1862,6 +1627,14 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/providers/workspace_hosted_access_repository.py",
         "baseline": (),
     },
+    "gateway.models.providers.OrganizationProviderFilters": {
+        "repository": "gateway/repositories/providers/workspace_hosted_access_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.providers.WorkspaceProviderFilters": {
+        "repository": "gateway/repositories/providers/workspace_hosted_access_repository.py",
+        "baseline": (),
+    },
     "gateway.models.rate_limits.StoredRateLimitRule": {
         "repository": "gateway/repositories/rate_limits/rate_limit_rule_repository.py",
         "baseline": ("gateway/services/rate_limits/_service.py",),
@@ -1890,10 +1663,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/tenancy/workspace_repository.py",
         "baseline": (),
     },
-    "gateway.models.tenancy.Invitation": {
-        "repository": "gateway/repositories/tenancy/invitation_repository.py",
-        "baseline": (),
-    },
     "gateway.models.tenancy.OAuthPendingState": {
         "repository": "gateway/repositories/identity/oauth_pending_state_repository.py",
         "baseline": (),
@@ -1901,7 +1670,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.Organization": {
         "repository": "gateway/repositories/tenancy/organization_repository.py",
         "baseline": (
-            "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/tenancy/organization_member_repository.py",
             "gateway/services/tenancy/provisioning_service.py",
             "gateway/services/workspace_scope.py",
@@ -1914,7 +1682,6 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     "gateway.models.tenancy.OrganizationMember": {
         "repository": "gateway/repositories/tenancy/organization_member_repository.py",
         "baseline": (
-            "gateway/repositories/tenancy/invitation_repository.py",
             "gateway/repositories/users_repository.py",
             "gateway/services/budgets/_scoped_enforcement.py",
         ),
@@ -2095,6 +1862,14 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/usage_admin_service.py",
         ),
     },
+    "gateway.models.usage.UsageHourly": {
+        "repository": "gateway/repositories/usage_and_telemetry/usage_rollup_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.usage.UsageHourlyCoverage": {
+        "repository": "gateway/repositories/usage_and_telemetry/usage_rollup_repository.py",
+        "baseline": (),
+    },
     "gateway.models.usage.UsageTaskBudget": {
         "repository": "gateway/repositories/usage_and_telemetry/task_budget_repository.py",
         "baseline": (),
@@ -2144,6 +1919,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/vector_stores/vector_store_leftover_repository.py",
         "baseline": (),
     },
+    "gateway.models.vector_stores.VectorStoreRemovalDatabase": {
+        "repository": "gateway/repositories/vector_stores/vector_store_leftover_repository.py",
+        "baseline": (),
+    },
     "gateway.models.vector_stores.VectorStoreJob": {
         "repository": "gateway/repositories/vector_stores/vector_store_job_repository.py",
         "baseline": (),
@@ -2152,12 +1931,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
 
 
 def _module_name(relative_path: str) -> str:
-    """Return the import path of a module from its path below the source root."""
     return relative_path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
 
 
 def _assigned_names(statement: ast.stmt) -> list[str]:
-    """Return each plain name an assignment statement binds, or none for any other statement."""
     if isinstance(statement, ast.Assign):
         targets = statement.targets
     elif isinstance(statement, ast.AnnAssign):
@@ -2168,7 +1945,6 @@ def _assigned_names(statement: ast.stmt) -> list[str]:
 
 
 def _declares_table(node: ast.ClassDef) -> bool:
-    """Return whether a class is an ORM model, which it is when it passes table=True or assigns a table attribute."""
     if any(
         keyword.arg == "table" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
         for keyword in node.keywords
@@ -2178,7 +1954,6 @@ def _declares_table(node: ast.ClassDef) -> bool:
 
 
 def _orm_models(src_root: Path) -> set[str]:
-    """Return the import path of each ORM model in the models package."""
     return {
         f"{_module_name(relative_path)}.{node.name}"
         for relative_path, tree in _parsed_modules(src_root, MODELS_SCOPE)
@@ -2188,10 +1963,6 @@ def _orm_models(src_root: Path) -> set[str]:
 
 
 def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[str, dict[str, int]]:
-    """Return each import path a name in a module is bound to, with the first line that binds it.
-
-    A name is bound by an import anywhere in the module, or by a module-level assignment from a bound name.
-    """
     bindings: dict[str, dict[str, int]] = {}
 
     def bind(name: str, target: str, line: int) -> None:
@@ -2220,7 +1991,6 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
 
 
 def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
-    """Return the line and module of each star import in a module."""
     found: list[tuple[int, str]] = []
     for node in _walk(tree):
         if not isinstance(node, ast.ImportFrom) or all(alias.name != "*" for alias in node.names):
@@ -2232,7 +2002,6 @@ def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tup
 
 
 def _resolve_reexports(path: str, reexports: dict[str, str]) -> str:
-    """Follow an import path through the modules that re-export it to where the name is defined."""
     seen: set[str] = set()
     while path not in seen:
         seen.add(path)
@@ -2246,10 +2015,6 @@ def _resolve_reexports(path: str, reexports: dict[str, str]) -> str:
 
 
 def _dotted_name(node: ast.expr) -> str | None:
-    """Return the dotted name an expression spells, such as tools.Workspace, or None if it is not one.
-
-    A getattr call with a literal name spells the attribute it reads.
-    """
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -2269,12 +2034,6 @@ def _dotted_name(node: ast.expr) -> str | None:
 
 
 def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]:
-    """Return the identity of every node in a module that names a type without constructing or querying it.
-
-    Such a node sits in an annotation, a type alias, the target type of a typing cast, the bound of a TypeVar,
-    or the types an isinstance or issubclass call checks against.
-    A SQL cast takes a column, so its arguments stay uses.
-    """
     positions: list[ast.expr] = []
     for node in _walk(tree):
         if isinstance(node, ast.arg) and node.annotation is not None:
@@ -2306,7 +2065,6 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
 def _model_uses(
     tree: ast.Module, bindings: dict[str, str], reexports: dict[str, str], models: set[str]
 ) -> dict[str, int]:
-    """Return the first line on which a module names each ORM model in an expression."""
     type_positions = _type_position_nodes(tree, bindings)
     uses: dict[str, int] = {}
     for node in _walk(tree):
@@ -2327,7 +2085,6 @@ def _model_uses(
 
 
 def _model_access_violations(model: str, access: ModelAccess, users: dict[str, int], src_root: Path) -> list[str]:
-    """Check one ORM model's entry in the model access map against the modules that use it."""
     repository = access["repository"]
     violations: list[str] = []
     if repository is not None and not repository.startswith(f"{REPOSITORY_SCOPE}/"):
@@ -2362,7 +2119,6 @@ def _ambiguous_model_names(
     resolve: Callable[[str], str],
     holds_model: Callable[[str], bool],
 ) -> list[str]:
-    """Return a violation for each name a module binds to more than one target when one of them holds an ORM model."""
     return [
         f"{relative_path}:{sorted(targets.values())[1]} binds {name} to more than one target, one of them an ORM "
         "model or a module that holds one; import each under a name of its own"
@@ -2371,22 +2127,7 @@ def _ambiguous_model_names(
     ]
 
 
-# The two columns that say an identity's address is usable and that somebody proved its
-# holder. Domain auto-join and the add-or-invite refusals read the second to grant access
-# across organizations, so what may write either is a rule rather than a preference.
-# Each entry names the modules that may write the column. A module that stops writing one
-# fails the check until its entry goes, so a consolidation is proved rather than asserted.
 def check_model_access(src_root: Path) -> list[str]:
-    """Check that only an ORM model's repository and the modules on its baseline use it.
-
-    A module uses a model when it names it in an expression, which is how a module constructs or queries one.
-    Naming a type without constructing or querying it, as an annotation or a cast does, is not a use.
-    The module that declares a model may name it.
-    A star import from a module that holds a model is refused, because it would hide a use.
-    So is a name bound both to a model or a module that holds one and to something else.
-
-    NOTE: Names are resolved per module, not per scope, so a parameter that shadows an imported model counts as a use.
-    """
     models = _orm_models(src_root)
     parsed = list(_parsed_modules(src_root, "gateway"))
     bindings = {
@@ -2441,9 +2182,6 @@ def check_model_access(src_root: Path) -> list[str]:
 
 
 def main() -> int:
-    """Run the architecture checks over the gateway package, the light CLI, the libraries and the OSS test suite."""
-    # All must exist: silently skipping one would let its rules (including
-    # the OSS/enterprise boundary) stop enforcing while the check stays green.
     for required_root in (GATEWAY_ROOT, TESTS_ROOT, CLI_ROOT, *LIBRARY_ROOTS.values()):
         if not required_root.is_dir():
             print(f"❌ Expected directory not found at {required_root}")
@@ -2470,8 +2208,6 @@ def main() -> int:
                 (py_file, lineno, module, message)
                 for lineno, module, message in check_file(py_file, library_root, rule_key)
             )
-    # tests/ sits beside src/, not under it, so its relative paths (and the
-    # "tests" rule key above) are rooted at the repo root instead.
     for py_file in sorted(TESTS_ROOT.rglob("*.py")):
         if "__pycache__" in py_file.parts:
             continue
@@ -2485,7 +2221,6 @@ def main() -> int:
     database_violations = check_database_imports(SRC_ROOT)
     transaction_violations = check_transaction_control(SRC_ROOT)
     unit_of_work_violations = check_unit_of_work_construction(SRC_ROOT)
-    # NOTE: A page with no domains fails here, so a rule that reads them cannot pass by checking nothing.
     domains, domains_page_violations = read_domains_page(REPO_ROOT / DOMAINS_DOC)
     domain_name_violations = domains_page_violations + (check_domain_names(SRC_ROOT, domains) if domains else [])
     repository_import_violations = check_repository_imports(SRC_ROOT, domains)

@@ -27,10 +27,13 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreJob,
     VectorStoreJobStatus,
+    VectorStoreLeftover,
 )
+from gateway.repositories.vector_stores import RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
+from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 
 _NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
@@ -85,6 +88,40 @@ async def test_the_longest_ready_job_is_claimed_first_on_sqlite(engine: AsyncEng
     )
 
     assert await _claim(engine, "worker") == stale
+
+
+@pytest.mark.parametrize(
+    ("status", "attempts", "checkpoint", "carries_on"),
+    [
+        pytest.param("running", 2, {"next_ordinal": 1, "claim": 2}, True, id="its worker died"),
+        pytest.param("running", 2, {"next_ordinal": 1, "claim": 1}, False, id="an older version took it and died"),
+        pytest.param("running", 2, {"next_ordinal": 1}, False, id="an older version wrote to it and died"),
+        pytest.param("running", 1, None, False, id="an older version died before writing"),
+        pytest.param("queued", 1, {"next_ordinal": 1}, True, id="an older version put it back"),
+        pytest.param("queued", 0, None, True, id="nobody took it yet"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_job_whose_worker_died_on_an_older_version_starts_over_on_sqlite(
+    engine: AsyncEngine, status: str, attempts: int, checkpoint: dict[str, int] | None, carries_on: bool
+) -> None:
+    generation, long_ago = uuid.uuid4(), _NOW - timedelta(hours=2)
+    await _add(
+        engine,
+        status=status,
+        attempts=attempts,
+        checkpoint=checkpoint,
+        generation=generation,
+        run_after=long_ago,
+        heartbeat_at=long_ago if status == "running" else None,
+    )
+    assert await _claim(engine, "worker") is not None
+    async with AsyncSession(engine) as session:
+        job = (await session.execute(select(VectorStoreJob))).scalar_one()
+    kept = (checkpoint or {}).get("next_ordinal") if carries_on else None
+    assert job.checkpoint is not None
+    assert (job.generation == generation, job.checkpoint.get("next_ordinal")) == (carries_on, kept)
+    assert job.checkpoint["claim"] == job.attempts
 
 
 @pytest.mark.parametrize("below_cap", [0, 1])
@@ -340,6 +377,51 @@ async def test_workers_claiming_at_once_never_pass_the_cap_while_others_wait_on_
 
 
 @pytest.mark.asyncio
+async def test_kept_chunks_due_on_a_database_passed_over_wait_behind_the_others_on_sqlite(tmp_path: Path) -> None:
+    connected = uuid.uuid4()
+    stores: list[tuple[str, uuid.UUID | None]] = [
+        ("vs_connected", connected),
+        ("vs_deployment", None),
+        ("vs_other", uuid.uuid4()),
+    ]
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'kept.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(SQLModel.metadata.create_all)
+    async with AsyncSession(engine) as session, session.begin():
+        for minutes, (store_id, connection_id) in enumerate(stores):
+            session.add(
+                VectorStore(
+                    id=store_id,
+                    workspace_id=uuid.uuid4(),
+                    name=store_id,
+                    embedding_model="m",
+                    collection_name=store_id,
+                    connection_id=connection_id,
+                )
+            )
+            session.add(
+                VectorStoreJob(
+                    vector_store_id=store_id,
+                    file_id="file-1",
+                    status=VectorStoreJobStatus.FAILED,
+                    kept_until=_NOW - timedelta(hours=1) + timedelta(minutes=minutes),
+                )
+            )
+    found: list[str | None] = []
+    try:
+        for passing_over in ([], [connected], [None], [connected, None]):
+            async with AsyncSession(engine) as session:
+                uow = UnitOfWork(session)
+                async with uow:
+                    due = await VectorStoreJobRepository(uow).next_kept_due(_NOW, passing_over=passing_over)
+                    found.append(None if due is None else due[1])
+    finally:
+        await engine.dispose()
+
+    assert found == ["vs_connected", "vs_deployment", "vs_connected", "vs_other"]
+
+
+@pytest.mark.asyncio
 async def test_recording_more_chunk_ids_than_sqlite_binds_in_one_statement_replaces_them(tmp_path: Path) -> None:
     """SQLite takes at most 32766 bound values in one statement, so a long ``IN`` list is sent in slices."""
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'chunks.db'}")
@@ -361,3 +443,132 @@ async def test_recording_more_chunk_ids_than_sqlite_binds_in_one_statement_repla
 
     assert len(rows) == len(ids)
     assert set(rows) == {second}
+
+
+_CONNECTION, _OTHER_CONNECTION, _COPY = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+_AT = {"provider": "qdrant", "api_base": "https://qdrant.example.com:6333"}
+_ELSEWHERE = {"provider": "qdrant", "api_base": "https://other.example.com:6333"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("working", "waiting", "claimed"),
+    [
+        pytest.param(
+            {"connection_id": _CONNECTION, **_AT},
+            {"connection_id": _CONNECTION, "kept_database_id": _COPY, **_AT},
+            False,
+            id="its kept copy, once the connection is deleted",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION, **_AT},
+            {"connection_id": _OTHER_CONNECTION, **_AT},
+            False,
+            id="another connection to the same address",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION, **_AT},
+            {"connection_id": _CONNECTION},
+            False,
+            id="an older record of it with no address",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION},
+            {"connection_id": _CONNECTION, **_AT},
+            False,
+            id="its address, while an older record is worked",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION, **_AT},
+            {"connection_id": _CONNECTION, **_ELSEWHERE},
+            True,
+            id="the address the connection moved to",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION},
+            {"connection_id": _OTHER_CONNECTION},
+            True,
+            id="another connection, neither address known",
+        ),
+        pytest.param(
+            {"connection_id": _CONNECTION, **_AT},
+            {"operator_database": "qdrant:name=main", "provider": "qdrant"},
+            True,
+            id="the deployment's",
+        ),
+        pytest.param(
+            {"operator_database": "qdrant:name=main", "provider": "qdrant"},
+            {"connection_id": _CONNECTION, **_AT},
+            True,
+            id="a connection's, while the deployment's is worked",
+        ),
+        pytest.param(
+            {"operator_database": "qdrant:name=main", "provider": "qdrant"},
+            {"operator_database": "qdrant:0123abcd", "provider": "qdrant"},
+            False,
+            id="the deployment's under its earlier name",
+        ),
+    ],
+)
+async def test_a_removal_on_a_server_being_worked_is_passed_over_on_sqlite(
+    tmp_path: Path, working: dict[str, Any], waiting: dict[str, Any], claimed: bool
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'leftovers.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync: VectorStoreLeftover.__table__.create(sync))  # type: ignore[attr-defined]
+    async with AsyncSession(engine) as session, session.begin():
+        session.add(
+            VectorStoreLeftover(
+                workspace_id=uuid.uuid4(),
+                vector_store_id="vs_waiting",
+                collection_names=[],
+                run_after=_NOW - timedelta(hours=1),
+                **waiting,
+            )
+        )
+    fields = ("connection_id", "operator_database", "kept_database_id", "provider", "api_base")
+    busy = [RemovalDatabase(**{field: working.get(field) for field in fields})]
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                leftovers = VectorStoreLeftoverRepository(uow)
+                assert await leftovers.any_due(_NOW)
+                assert await leftovers.any_due(_NOW, busy=busy) is claimed
+                rows = await leftovers.claim_due(_NOW, held_until=lambda _: _NOW, busy=busy)
+    finally:
+        await engine.dispose()
+
+    assert [row.vector_store_id for row in rows] == (["vs_waiting"] if claimed else [])
+
+
+@pytest.mark.asyncio
+async def test_a_removal_brings_along_no_record_of_its_store_on_a_busy_server_on_sqlite(tmp_path: Path) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'leftovers.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync: VectorStoreLeftover.__table__.create(sync))  # type: ignore[attr-defined]
+    async with AsyncSession(engine) as session, session.begin():
+        for file_id, where in (("free", _ELSEWHERE), ("busy", _AT), ("free-too", _ELSEWHERE)):
+            session.add(
+                VectorStoreLeftover(
+                    workspace_id=uuid.uuid4(),
+                    vector_store_id="vs_1",
+                    file_id=file_id,
+                    connection_id=_CONNECTION,
+                    collection_names=[],
+                    run_after=_NOW - timedelta(hours=1 if file_id == "free" else 0),
+                    **where,
+                )
+            )
+    busy = [RemovalDatabase(_OTHER_CONNECTION, None, None, **_AT)]
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                rows = await VectorStoreLeftoverRepository(uow).claim_due(
+                    _NOW, held_until=lambda _: _NOW, batch=10, busy=busy
+                )
+    finally:
+        await engine.dispose()
+
+    assert {row.file_id for row in rows} == {"free", "free-too"}

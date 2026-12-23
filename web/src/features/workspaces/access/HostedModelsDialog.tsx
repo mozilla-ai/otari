@@ -7,8 +7,10 @@ import { useSetWorkspaceHostedProvider } from "@/shared/api/workspaces"
 export function HostedModelsDialog({
   workspaceId,
   row,
+  isPolicyBlocked,
   onClose,
 }: {
+  isPolicyBlocked?: boolean
   workspaceId: string
   row: WorkspaceHostedProvider
   onClose: () => void
@@ -17,6 +19,7 @@ export function HostedModelsDialog({
   const { vendors } = useProviderCatalog(row.provider, true)
   return (
     <ModelSelectionDialog
+      isPolicyBlocked={isPolicyBlocked}
       isOpen
       onClose={onClose}
       title={`Models on ${row.provider}`}

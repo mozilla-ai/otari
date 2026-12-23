@@ -54,7 +54,7 @@ deployment.
   key's spend from its create and edit forms, and the Budget column shows each
   key's spend against its limit. Where the deployment enables it, a key's actions
   menu offers **Workload identity…**; see
-  [Rules on a member's own key](workload-identity.md#rules-on-a-members-own-key).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 - **Activity, Traces and Routing** show an operator their active organization
   only. What Activity shows each role is in
   [Activity](review-usage-and-requests.md#activity).
@@ -65,8 +65,9 @@ deployment.
 - **Pages someone may not use** are left out of their menus, and opening one
   by its address goes to Activity: the organization's pages for anyone but an
   owner or admin, the deployment's pages for anyone but its operator, and the
-  Playground for a viewer. A workspace's own page under **Workspaces** also
-  opens to that workspace's owner or admin.
+  Playground for a viewer. A workspace's own settings (account menu, then
+  **Settings**, then **Workspace**) also open to that workspace's owner or
+  admin.
 
 ## How a request is attributed
 

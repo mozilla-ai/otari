@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Never
 
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -14,6 +14,15 @@ from gateway.core.sql import WorkspaceIds, dialect_name, in_workspaces
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageTaskBudget
 from gateway.repositories.base_repository import BaseRepository
+
+
+def _branch_scope(workspace_id: uuid.UUID, user_id: str, repo: str, branch: str) -> tuple[ColumnElement[bool], ...]:
+    return (
+        UsageTaskBudget.workspace_id == workspace_id,
+        UsageTaskBudget.user_id == user_id,
+        UsageTaskBudget.repo == repo,
+        UsageTaskBudget.branch == branch,
+    )
 
 
 class TaskBudgetRepository(BaseRepository[UsageTaskBudget, Never, Never]):
@@ -24,12 +33,7 @@ class TaskBudgetRepository(BaseRepository[UsageTaskBudget, Never, Never]):
 
     async def limit(self, workspace_id: uuid.UUID, user_id: str, repo: str, branch: str) -> Decimal | None:
         result = await self.db.execute(
-            select(UsageTaskBudget.limit_usd).where(
-                UsageTaskBudget.workspace_id == workspace_id,
-                UsageTaskBudget.user_id == user_id,
-                UsageTaskBudget.repo == repo,
-                UsageTaskBudget.branch == branch,
-            )
+            select(UsageTaskBudget.limit_usd).where(*_branch_scope(workspace_id, user_id, repo, branch))
         )
         return result.scalar_one_or_none()
 
@@ -71,14 +75,7 @@ class TaskBudgetRepository(BaseRepository[UsageTaskBudget, Never, Never]):
         await self.db.flush()
 
     async def remove(self, workspace_id: uuid.UUID, user_id: str, repo: str, branch: str) -> None:
-        await self.db.execute(
-            delete(UsageTaskBudget).where(
-                UsageTaskBudget.workspace_id == workspace_id,
-                UsageTaskBudget.user_id == user_id,
-                UsageTaskBudget.repo == repo,
-                UsageTaskBudget.branch == branch,
-            )
-        )
+        await self.db.execute(delete(UsageTaskBudget).where(*_branch_scope(workspace_id, user_id, repo, branch)))
         await self.db.flush()
 
     async def remove_in(self, workspaces: WorkspaceIds | None, user_id: str, repo: str, branch: str) -> None:

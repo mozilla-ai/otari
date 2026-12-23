@@ -16,11 +16,21 @@ Keep that service on a private address that only the gateway reaches. It runs on
 
 The catalog's guardrails each need a vendor key. With none, [host your own guardrail](host-your-own-guardrail.md) on an open-weight safety model: a small service you run, which an organization or a single request names by `url`, on otari.ai or on a deployment you run.
 
+## Limit model and provider access
+
+An organization owner or admin can open the account menu and choose **Settings**, then **Organization** → **Model & provider access**. A provider runs a model. A model maker publishes it. Block a provider to exclude its routes, or block a maker to exclude its models across providers.
+
+Choose **Allow all except** to block the names you select, or **Only allow** to restrict access to the selected names. Switching between them clears the lists you saved, so Otari asks first. Review the model count before saving. The change applies to every workspace in the organization, from the next request. [Decisions](api-reference.md#decisions) and subagent model recommendations follow the same lists. Workspace location and zero data retention rules still apply. Open **Models** to check which routes remain available.
+
+### Limit one workspace further
+
+An organization owner or admin, or an owner or admin of the workspace, can set the same lists for one workspace: open the account menu and choose **Settings**, then **Workspace** → **Model & provider access**. For a workspace other than the selected one, open it from **Organization** → **Workspaces**. A workspace only narrows what the organization allows. A name the organization blocks stays blocked, even where the workspace lists it as allowed, and a refused request says whether the organization or the workspace blocked it.
+
 ## Configure a guardrail
 
 Only organization owners and admins can add, edit, or delete guardrails.
 
-1. From the dashboard, open the account menu in the bottom-left corner and choose **Organization settings**, then **Guardrails**.
+1. From the dashboard, open the account menu in the bottom-left corner and choose **Settings**, then **Organization** → **Guardrails**.
 2. Click **Configure guardrail**.
 3. Follow the steps in the dialog:
    1. Select the type of risk you want to detect, such as content safety, PII, or hallucination.

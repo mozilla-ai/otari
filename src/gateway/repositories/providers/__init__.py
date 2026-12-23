@@ -19,11 +19,18 @@ from gateway.repositories.providers.provider_endpoint_repository import (
     ProviderEndpointRepository,
 )
 from gateway.repositories.providers.workspace_hosted_access_repository import (
+    FILTER_COLUMNS,
+    OrganizationProviderFilterRepository,
+    ProviderFilterDatabase,
+    StoredProviderFilter,
     WorkspaceHostedAccessRepository,
+    WorkspacePolicyRequirements,
+    WorkspaceProviderFilterRepository,
     WorkspaceProviderPolicyRepository,
 )
 
 __all__ = [
+    "FILTER_COLUMNS",
     "EndpointNameConflict",
     "HostedModelConflict",
     "HostedProviderConflict",
@@ -34,8 +41,13 @@ __all__ = [
     "HostedRegionConflict",
     "OfferedModelConflict",
     "OrgProviderKeyModelRepository",
+    "ProviderFilterDatabase",
+    "OrganizationProviderFilterRepository",
     "PlatformConnectRepository",
+    "StoredProviderFilter",
     "ProviderEndpointRepository",
     "WorkspaceHostedAccessRepository",
+    "WorkspacePolicyRequirements",
+    "WorkspaceProviderFilterRepository",
     "WorkspaceProviderPolicyRepository",
 ]

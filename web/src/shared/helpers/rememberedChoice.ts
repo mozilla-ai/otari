@@ -1,6 +1,14 @@
 // localStorage, best-effort: a private window or blocked storage throws.
 
 /** The stored value, only when `isValid` accepts it. */
+export function readRememberedChoice<T extends string>(
+  storageKey: string,
+  isValid: (value: string) => value is T,
+): T | undefined
+export function readRememberedChoice(
+  storageKey: string,
+  isValid: (value: string) => boolean,
+): string | undefined
 export function readRememberedChoice(
   storageKey: string,
   isValid: (value: string) => boolean,

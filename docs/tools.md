@@ -6,6 +6,14 @@ Otari can run three tools during Chat Completions, Messages, and Responses:
 - `otari_web_search`, a search backend
 - `otari_web_fetch`, a bounded public-web fetcher
 
+A fourth, `otari_file_search`, searches the vector stores the calling key
+reaches during a Responses request. OpenAI's `file_search` runs as this tool
+when it names only stores the key reaches, and goes to the provider when it names none of them: see
+[The file search tool](vector-stores.md#the-file-search-tool). `GET /api/v1/tools`
+lists it with both types it accepts; it is `not_configured` when the Files API
+is off (`files_api_enabled: false`). Its `available` does not cover the key's
+scopes or which stores it reaches, and a master key cannot use it.
+
 Code execution needs a sandbox: a `sandbox_url` for the default `protocol`
 provider, or a hosted `sandbox_provider` such as `e2b`, which needs none. Search
 needs a search tool (see [Search tools](configuration.md#search-tools)), a
@@ -44,8 +52,9 @@ caller. That is a separate question from `available`, which is about declaring
 the tool in a model request. A direct call also needs the API key to hold the
 `web:search` or `web:fetch` [scope](api-keys.md#scopes), and the key's tool list
 to allow the tool the call runs on. Pricing and budgets still apply to the call
-itself, so an admitted call can still be refused for those. Code execution has no direct endpoint here,
-so its `direct_available` is `null`.
+itself, so an admitted call can still be refused for those. Code execution and file search have no direct
+endpoint here, so their `direct_available` is `null`; file search's own search is
+[`POST /api/v1/vector_stores/{id}/search`](vector-stores.md#search).
 
 ## Who runs a tool
 
@@ -199,8 +208,8 @@ otari:web_fetch
 
 Where the prices are set and read:
 
-- The dashboard's Web search and Code execution pricing pages, in the
-  deployment view, set these rates; the Web search page also sets each search
+- The dashboard's Web search and Code execution pricing pages, under
+  **Deployment** in **Settings**, set these rates; the Web search page also sets each search
   or fetch tool's own, in dollars per call.
 - The pricing API stores the value in `input_price_per_million`, so one cent
   per call is `10000`.
@@ -1274,10 +1283,13 @@ distinct surfaces with separate pricing keys.
 A direct search that names no tool runs on the workspace's usable
 [organization search key](#organization-search-keys), if it has one, in place of
 the deployment's default tool. The request is still checked against the key's
-`allowed_tools`, rate-limited and timed out as that tool and logged under its
-name, or, with no default tool to pick, as `web_search` on the key's provider
-with a 30 second timeout. The search is priced under `otari:web_search`. A search that names a tool, in the path or in
-`search_tool_name`, runs on that tool with its own key.
+`allowed_tools`, rate-limited and timed out as that tool, or, with no default
+tool to pick, as `web_search` with a 30 second timeout. The response's
+`search_tool` and the usage row name the search `web_search` on the organization
+key's provider, and it is priced under `otari:web_search`; a usage row Otari
+writes for a search it refuses after picking a configured tool names that tool.
+A search that names a tool, in the path or in `search_tool_name`, runs on that
+tool with its own key.
 
 A deployment with no search tool falls back to the search backend the legacy
 settings describe (`web_search_provider` with its key, else `web_search_url`),
@@ -1596,8 +1608,10 @@ A direct fetch that names no tool runs on the workspace's usable
 [organization fetch key](#organization-search-keys), if it has one, in place of
 the deployment's tool, and is priced under `otari:web_fetch`; a fetch that names
 a tool runs on that tool with its own key. Either way the request is checked
-against the key's `allowed_tools`, rate-limited and timed out as that tool and
-logged under its name, and priced as
+against the key's `allowed_tools`, rate-limited and timed out as that tool. The
+response's `fetch_tool` and the usage row name a fetch the organization key
+serves `web_fetch` on that key's provider, and any other fetch by its tool. Each
+is priced as
 [Pricing a gateway-run tool](#pricing-a-gateway-run-tool) says: the provider's
 reported cost, else the tool's own `fetch` price, `builtin_fetch`'s included.
 
@@ -1618,6 +1632,20 @@ The request, the response and the errors are in the
 ## Upgrading
 
 Each note applies when upgrading from the release it names to a later one.
+
+### From 0.79: a direct call on an organization key is recorded as that key's
+
+A direct search or fetch that names no tool, and that the workspace's
+[organization key](#organization-search-keys) serves, is answered and recorded
+as `web_search` or `web_fetch` on the key's provider. That name is the
+response's `search_tool` or `fetch_tool` and the usage row's model, and the
+key's provider is the usage row's provider. Both carried the name and provider
+of the deployment's default tool, which did not run the call, so a usage summary
+showed the organization's own searches under the deployment's provider. Usage
+rows already written keep their names, and a usage row Otari writes for a call
+it refuses after picking the default tool names that tool as before. The default
+tool still decides the access check, the `rate_limits` rules and the timeout,
+and the call is still priced under `otari:web_search` or `otari:web_fetch`.
 
 ### From 0.48: a request that declares only Fetch
 

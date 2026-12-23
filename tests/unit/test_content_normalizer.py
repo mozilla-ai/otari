@@ -1367,6 +1367,7 @@ async def test_a_normalization_given_up_keeps_what_its_describe_calls_spent(monk
         files=None,
         user_id="u",
         may_read_files=True,
+        credential_workspace_id=None,
         vision_spend=spend,
     )
 

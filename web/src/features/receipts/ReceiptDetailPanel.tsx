@@ -1,10 +1,9 @@
 import { Link } from "@tanstack/react-router"
 
-import type { ReceiptModel, ReceiptSession, TaskBudget } from "@/client"
+import type { ReceiptModel, ReceiptSession } from "@/client"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
-import { TaskBudgetEditor } from "@/features/receipts/TaskBudgetEditor"
 import {
   type ReceiptFilters,
   type ReceiptTask,
@@ -28,44 +27,57 @@ const money = (value: number) => (
   </span>
 )
 
-const MODEL_COLUMNS: DataTableColumn<ReceiptModel>[] = [
-  {
-    id: "model",
-    header: "Model",
-    isRowHeader: true,
-    cell: (row) => (
-      <span className="text-mono-caption text-foreground [overflow-wrap:anywhere]">
-        {row.model}
-      </span>
-    ),
-  },
-  {
-    id: "requests",
-    header: "Requests",
-    align: "end",
-    cell: (row) => formatNumber(row.requests),
-  },
-  { id: "cost", header: "Cost", align: "end", cell: (row) => money(row.cost) },
-]
-
-/**
- * One branch's cost by model and by session, opened under its row. With
- * `budget` given, the branch is one the signed-in person worked on, and they
- * can set their own budget for it.
- */
+/** One branch's cost by model and by session, opened under its row. */
 export function ReceiptDetailPanel({
   task,
   filters,
-  budget,
 }: {
   task: ReceiptTask
   filters: ReceiptFilters
-  budget?: TaskBudget
 }) {
   const detail = useReceiptDetail(task, filters)
-  const hasTraces = useSurfaces()("traces")
+  const surfaces = useSurfaces()
+  const hasTraces = surfaces("traces")
+  const hasModels = surfaces("models")
   if (detail.isPending) return <PageLoading />
   if (!detail.data) return <ErrorBanner error={detail.error} />
+
+  const modelColumns: DataTableColumn<ReceiptModel>[] = [
+    {
+      id: "model",
+      header: "Model",
+      isRowHeader: true,
+      // The name is what the agent sent, not a catalog id, so it opens the
+      // catalog searched for it rather than a model page.
+      cell: (row) =>
+        hasModels ? (
+          <Link
+            to="/models"
+            search={{ q: row.model }}
+            aria-label={`Find ${row.model} in Models`}
+            className="text-mono-caption text-link underline [overflow-wrap:anywhere] pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+          >
+            {row.model}
+          </Link>
+        ) : (
+          <span className="text-mono-caption text-foreground [overflow-wrap:anywhere]">
+            {row.model}
+          </span>
+        ),
+    },
+    {
+      id: "requests",
+      header: "Requests",
+      align: "end",
+      cell: (row) => formatNumber(row.requests),
+    },
+    {
+      id: "cost",
+      header: "Cost",
+      align: "end",
+      cell: (row) => money(row.cost),
+    },
+  ]
 
   const sessionColumns: DataTableColumn<ReceiptSession>[] = [
     {
@@ -73,12 +85,30 @@ export function ReceiptDetailPanel({
       header: "Session",
       isRowHeader: true,
       cell: (row) => (
-        <span className="flex min-w-0 flex-col">
-          <span className="text-foreground">
-            {formatDateTimeMinutes(row.first_activity)}
-          </span>
+        <span className="flex min-w-0 items-baseline gap-2">
+          {/* Receipts outlive trace capture: with it off there is no page to open. */}
+          {hasTraces ? (
+            <Link
+              to="/traces"
+              search={{
+                start_date: filters.start_date,
+                end_date: filters.end_date,
+                peek: row.trace_id,
+              }}
+              aria-label={`Open the ${formatDateTimeMinutes(row.first_activity)} session in Traces`}
+              className="shrink-0 text-link underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            >
+              {formatDateTimeMinutes(row.first_activity)}
+            </Link>
+          ) : (
+            <span className="shrink-0 text-foreground">
+              {formatDateTimeMinutes(row.first_activity)}
+            </span>
+          )}
           {row.user_alias ? (
-            <span className="truncate text-caption">{row.user_alias}</span>
+            <span className="min-w-0 truncate text-muted">
+              {row.user_alias}
+            </span>
           ) : null}
         </span>
       ),
@@ -95,49 +125,18 @@ export function ReceiptDetailPanel({
       align: "end",
       cell: (row) => money(row.cost),
     },
-    // Receipts outlive trace capture: with it off there is no page to open.
-    ...(hasTraces
-      ? [
-          {
-            id: "trace",
-            header: "",
-            align: "end" as const,
-            cell: (row: ReceiptSession) => (
-              <Link
-                to="/traces"
-                search={{
-                  start_date: filters.start_date,
-                  end_date: filters.end_date,
-                  peek: row.trace_id,
-                }}
-                className="inline-flex shrink-0 items-center text-xs text-link underline pointer-coarse:min-h-11"
-              >
-                Open in Traces
-              </Link>
-            ),
-          },
-        ]
-      : []),
   ]
 
   return (
     <div
-      className={`grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
+      className={`otari-receipt-detail grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
       aria-busy={detail.isPlaceholderData}
     >
-      {budget !== undefined ? (
-        <TaskBudgetEditor
-          key={filters.workspace_id ?? ""}
-          task={task}
-          budget={budget}
-          workspaceId={filters.workspace_id}
-        />
-      ) : null}
       <section aria-label="By model" className="flex min-w-0 flex-col gap-2">
         <h3 className="text-title">By model</h3>
         <DataTable
           ariaLabel={`Cost of ${task.branch} by model`}
-          columns={MODEL_COLUMNS}
+          columns={modelColumns}
           rows={detail.data.by_model}
           getRowKey={(row) => row.model}
         />

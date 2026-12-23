@@ -396,10 +396,12 @@ class ConfigSearchToolSchema(pydantic.BaseModel):
 
 
 class SearchToolsResponse(pydantic.BaseModel):
-    """Every search instance ``POST /api/v1/search`` can name, or every fetch instance, by where it came from."""
+    """A page of stored instances and all config instances for the requested kind."""
 
     stored: list[ListedSearchToolSchema]
     config: list[ConfigSearchToolSchema]
+    stored_total: int = pydantic.Field(description="Total number of stored instances of the requested kind.")
+    has_more: bool = pydantic.Field(description="Whether more stored instances follow this page.")
 
 
 class SearchToolCatalogEntry(pydantic.BaseModel):
@@ -634,7 +636,12 @@ class SearchResponse(pydantic.BaseModel):
     """A completed direct search."""
 
     object: Literal["search"] = "search"
-    search_tool: str = pydantic.Field(description="The configured search tool that served the request")
+    search_tool: str = pydantic.Field(
+        description=(
+            "The configured search tool that served the request, or web_search when the workspace's "
+            "organization search key served it"
+        )
+    )
     results: list[SearchResultItem]
     raw: dict[str, Any] | None = pydantic.Field(
         default=None,
@@ -689,7 +696,12 @@ class FetchResponse(pydantic.BaseModel):
     """A completed direct fetch: one page's text and where it came from."""
 
     object: Literal["fetch"] = "fetch"
-    fetch_tool: str = pydantic.Field(description="The configured fetch tool that served the request")
+    fetch_tool: str = pydantic.Field(
+        description=(
+            "The configured fetch tool that served the request, or web_fetch when the workspace's "
+            "organization fetch key served it"
+        )
+    )
     url: str = pydantic.Field(description="The URL fetched, as asked, in canonical form.")
     final_url: str = pydantic.Field(
         description=(

@@ -43,6 +43,12 @@ async def load_master_key_hash(session: AsyncSession) -> str | None:
     return row.value if row else None
 
 
+async def adopt_stored_master_key(config: GatewayConfig, session: AsyncSession) -> None:
+    """For a process that must not generate one: a key an API instance generated still opens ``/metrics``."""
+    if not config.master_key:
+        config._master_key_hash = await load_master_key_hash(session)
+
+
 async def ensure_master_key(config: GatewayConfig, session: AsyncSession) -> str | None:
     """A persistence failure is logged, not raised: inference still serves, and only the management
     API stays locked until a key is available.

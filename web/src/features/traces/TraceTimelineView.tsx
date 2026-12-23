@@ -9,11 +9,12 @@ import {
 import { FiMaximize, FiMinus, FiPlus } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
+import { Chip } from "@/design-system/indicators/Chip"
 import {
   Tooltip,
   type TooltipTriggerProps,
 } from "@/design-system/overlays/Tooltip"
-import { formatCost, formatSpend } from "@/shared/helpers/format"
+import { formatMoney } from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
 import { OBSERVATION_TYPES, type TypeKey, TypeMark } from "./observationTypes"
@@ -21,7 +22,7 @@ import { moveRowFocus } from "./rowFocus"
 import { matchesSearch } from "./search"
 import { pickTickStep } from "./timelineAxis"
 import { buildTree, flattenTreeOrder, rolledUpCosts } from "./tree"
-import type { ObservationTiming, Trace } from "./types"
+import type { Observation, ObservationTiming, Trace } from "./types"
 
 // Structure after Langfuse's dense trace timeline (see LANGFUSE-LICENSE.md): a
 // name gutter with connectors, a lane of bars on a shared time axis with
@@ -96,15 +97,22 @@ function ZoomButton({
   )
 }
 
+// A sub-second call on an hour's axis still draws wide enough to see and to pick.
+const MIN_BAR_PX = 6
+
 function barGeometry(
   timing: { startMs: number; endMs: number },
   totalMs: number,
   lanePx: number,
 ) {
   const duration = timing.endMs - timing.startMs
+  const width = Math.max(MIN_BAR_PX, (duration / totalMs) * lanePx)
   return {
-    left: (timing.startMs / totalMs) * lanePx,
-    width: Math.max(2, (duration / totalMs) * lanePx),
+    left: Math.max(
+      0,
+      Math.min((timing.startMs / totalMs) * lanePx, lanePx - width),
+    ),
+    width,
     durationText: formatDuration(duration),
   }
 }
@@ -131,7 +139,11 @@ function TimelineRow({
   lanePx,
   gutter,
   hasNames,
+  chip,
+  chipLanePx = 0,
 }: {
+  chip?: Observation["chip"]
+  chipLanePx?: number
   id: string | null
   type: TypeKey
   name: string
@@ -158,12 +170,7 @@ function TimelineRow({
   const durationText = measured?.durationText ?? "Timing unavailable"
   const left = measured?.left
   const width = measured?.width
-  // The session's own total reads in cents, as its header says it.
-  const costText = !cost
-    ? ""
-    : id === null
-      ? formatSpend(cost)
-      : formatCost(cost)
+  const costText = cost ? formatMoney(cost) : ""
   const labelPx =
     (durationText.length + costText.length) * MICRO_GLYPH_PX +
     (costText ? LABEL_ITEM_GAP : 0)
@@ -191,7 +198,7 @@ function TimelineRow({
       data-trace-row
       tabIndex={isTabStop ? 0 : -1}
       aria-current={selected ? "true" : undefined}
-      aria-label={`${vocab.label}, ${name}${isNative ? ", provider-run" : ""}, ${durationText}`}
+      aria-label={`${vocab.label}, ${name}${isNative ? ", provider-run" : ""}${chip ? `, ${chip.label}` : ""}, ${durationText}`}
       onClick={(event) => {
         trigger.onClick?.(event)
         onSelect(id)
@@ -311,6 +318,18 @@ function TimelineRow({
           </span>
         ) : null}
       </span>
+      {chipLanePx ? (
+        <span
+          style={{ width: chipLanePx }}
+          className="sticky right-0 z-10 flex shrink-0 items-center bg-surface px-1.5"
+        >
+          {chip ? (
+            <Chip tone={chip.tone} className="shrink-0 whitespace-nowrap">
+              {chip.label}
+            </Chip>
+          ) : null}
+        </span>
+      ) : null}
     </button>
   )
   return (
@@ -381,7 +400,13 @@ export function TraceTimelineView({
   )
   const hasNames = content - wanted >= LANE_MIN
   const gutter = hasNames ? Math.round(wanted) : RAIL_WIDTH
-  const baseLane = Math.max(viewWidth - gutter, 60)
+  // Sized to the longest class a row names, so no chip is cut.
+  const longestChip = Math.max(
+    0,
+    ...trace.observations.map((o) => o.chip?.label.length ?? 0),
+  )
+  const chipLanePx = longestChip ? Math.ceil(longestChip * 6.5) + 28 : 0
+  const baseLane = Math.max(viewWidth - gutter - chipLanePx, 60)
   const lanePx = baseLane * zoom
 
   const gaps = useMemo(
@@ -397,7 +422,7 @@ export function TraceTimelineView({
     const el = scrollRef.current
     if (el) {
       centerRatio.current =
-        (el.scrollLeft + (el.clientWidth - gutter) / 2) / lanePx
+        (el.scrollLeft + (el.clientWidth - gutter - chipLanePx) / 2) / lanePx
     }
     setZoom((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z * factor)))
   }
@@ -408,10 +433,10 @@ export function TraceTimelineView({
     if (!el || centerRatio.current === null) return
     el.scrollLeft = Math.max(
       0,
-      centerRatio.current * lanePx - (el.clientWidth - gutter) / 2,
+      centerRatio.current * lanePx - (el.clientWidth - gutter - chipLanePx) / 2,
     )
     centerRatio.current = null
-  }, [lanePx, gutter])
+  }, [lanePx, gutter, chipLanePx])
 
   // The idle stretches wide enough to hold their own label. The labels take a
   // line of their own under the ticks, which would otherwise run through them.
@@ -467,7 +492,10 @@ export function TraceTimelineView({
         ref={measure}
         className="min-h-0 flex-1 overflow-auto overscroll-x-contain"
       >
-        <div style={{ width: gutter + lanePx }} className="relative min-h-full">
+        <div
+          style={{ width: gutter + lanePx + chipLanePx }}
+          className="relative min-h-full"
+        >
           <div
             className={`sticky top-0 z-20 flex border-b border-border bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}
           >
@@ -562,6 +590,8 @@ export function TraceTimelineView({
                 isLast={isLast}
                 timing={node.obs}
                 executor={node.obs.executor}
+                chip={node.obs.chip}
+                chipLanePx={chipLanePx}
                 cost={costs.get(node.obs.id) ?? 0}
                 dimmed={hasQuery && !matchesSearch(node.obs, query)}
                 selected={selectedId === node.obs.id}

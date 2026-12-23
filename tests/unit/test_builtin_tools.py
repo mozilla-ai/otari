@@ -218,9 +218,11 @@ def test_configured_agrees_with_what_the_tools_endpoint_reports(
         monkeypatch.setenv(name, value)
 
     listed = _managed_tools(config, _WorkspaceSwitches(), _DirectAvailability(), ())
-    reported = {tool.id: tool.available for tool in listed}
+    expected = {f"otari_{tool.name}": tool.configured(config) for tool in BUILTIN_TOOLS}
+    # File search is listed too but is not a built-in tool: the Files API setting decides it.
+    reported = {tool.id: tool.available for tool in listed if tool.id in expected}
 
-    assert reported == {f"otari_{tool.name}": tool.configured(config) for tool in BUILTIN_TOOLS}
+    assert reported == expected
 
 
 # The vocabularies a request reaches the scope gate in, and the one it cannot.

@@ -53,9 +53,12 @@ In each turn, each route gets 6 seconds at 1,000 requests a minute, open loop:
 | `stream` | streamed, straight to Model 2; measured at the first token |
 
 Each turn then times the dashboard reads whose cost grows with an
-organization's traffic, over an organization seeded on its build's first turn
+organization's traffic, over an organization seeded before the first turn
 with 400,000 usage rows across 30 days, about what the busiest organization on
-otari.ai sends, most of them to one model. A read is timed whole, three in a row
+otari.ai sends, most of them to one model. Each build then builds its hourly
+usage rollup over the seed (`build_rollup.py`, run in its replica), as its
+worker's backfill would have by the time production reads it. Postgres is then
+restarted, so neither build's rows start out in its buffer cache. A read is timed whole, three in a row
 one at a time, after one discarded read pays for the replica's catalog build,
 since at that volume one takes long enough that load would only measure a queue:
 

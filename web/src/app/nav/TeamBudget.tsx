@@ -4,19 +4,12 @@ import { usedShare, wholePct } from "@/features/spend/limits"
 import { useOrganizationLimit } from "@/features/spend/useSpend"
 import { formatUsd, formatUsdHeadline } from "@/shared/helpers/format"
 
-/**
- * The organization's limit at the rail's foot: how much of it is spent, on
- * every page, for the people who can change it. Read as Home reads it, so the
- * two agree. Nothing until a limit exists, and nothing for anyone the server
- * would refuse the read. It opens Home, where the limit is changed and the
- * spend behind it is broken down.
- */
 export function TeamBudget({ onNavigate }: { onNavigate?: () => void }) {
   const team = useOrganizationLimit()
   if (!team) return null
   return (
     <Link
-      to="/"
+      to="/budgets"
       onClick={onNavigate}
       // `-mb` is the rail's own gap, which this reaches across to meet the rule
       // below it.

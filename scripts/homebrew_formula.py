@@ -33,17 +33,14 @@ RELEASE_URL = "https://github.com/mozilla-ai/otari/releases/download/v{version}/
 Package = dict[str, Any]
 
 
-class FormulaError(Exception):
-    """The lock or the template cannot produce a formula."""
+class FormulaError(Exception): ...
 
 
 def normalize(name: str) -> str:
-    """PEP 503 name normalization, so lock entries and dependency edges compare equal."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def closure(lock: dict[str, Any], root: str = PACKAGE) -> dict[str, Package]:
-    """Every package the root depends on, transitively, by normalized name; the root itself excluded."""
     by_name: dict[str, list[Package]] = {}
     for package in lock["package"]:
         by_name.setdefault(normalize(package["name"]), []).append(package)
@@ -68,7 +65,6 @@ def closure(lock: dict[str, Any], root: str = PACKAGE) -> dict[str, Package]:
 
 
 def resource_stanzas(packages: dict[str, Package]) -> str:
-    """One Homebrew ``resource`` block per package, from the lock's sdist entry."""
     stanzas = []
     for name, package in packages.items():
         sdist = package.get("sdist")
@@ -83,7 +79,6 @@ def resource_stanzas(packages: dict[str, Package]) -> str:
 
 
 def render(template: str, **fields: str) -> str:
-    """Fill every ``{{name}}`` placeholder; a placeholder left over is an error, not a blank."""
     rendered = template
     for key, value in fields.items():
         rendered = rendered.replace("{{" + key + "}}", value)
@@ -104,7 +99,6 @@ def sha256_of(path: Path) -> str:
 def build_formula(
     *, version: str, sdist: Path, lock_path: Path = LOCK_PATH, template_path: Path = TEMPLATE_PATH
 ) -> str:
-    """The formula text for one release: the sdist asset the release carries, plus the lock's closure."""
     with lock_path.open("rb") as handle:
         lock = tomllib.load(handle)
     return render(

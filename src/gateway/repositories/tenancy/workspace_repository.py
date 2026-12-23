@@ -185,6 +185,10 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         result = await self.db.execute(select(col(Workspace.organization_id)).where(col(Workspace.id) == workspace_id))
         return result.scalar_one_or_none()
 
+    async def list_workspace_organizations(self) -> dict[uuid.UUID, uuid.UUID]:
+        result = await self.db.execute(select(col(Workspace.id), col(Workspace.organization_id)))
+        return {workspace_id: organization_id for workspace_id, organization_id in result.all()}
+
     async def get_organization_ids(self, workspace_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         if not workspace_ids:
             return set()

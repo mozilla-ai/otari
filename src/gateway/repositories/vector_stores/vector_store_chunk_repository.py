@@ -48,28 +48,16 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
 
     async def ids_from_ordinal(
         self, vector_store_id: str, file_id: str, generation: uuid.UUID, ordinal: int
-    ) -> Sequence[str]:
+    ) -> list[tuple[str, int]]:
         result = await self.db.execute(
-            select(VectorStoreChunk.chunk_id).where(
+            select(VectorStoreChunk.chunk_id, VectorStoreChunk.ordinal).where(
                 VectorStoreChunk.vector_store_id == vector_store_id,
                 VectorStoreChunk.file_id == file_id,
                 VectorStoreChunk.generation == generation,
                 VectorStoreChunk.ordinal >= ordinal,
             )
         )
-        return result.scalars().all()
-
-    async def forget(self, vector_store_id: str, file_id: str, chunk_ids: Sequence[str]) -> None:
-        for start in range(0, len(chunk_ids), _IDS_PER_STATEMENT):
-            await self.db.execute(
-                delete(VectorStoreChunk)
-                .where(
-                    VectorStoreChunk.vector_store_id == vector_store_id,
-                    VectorStoreChunk.file_id == file_id,
-                    VectorStoreChunk.chunk_id.in_(chunk_ids[start : start + _IDS_PER_STATEMENT]),
-                )
-                .execution_options(synchronize_session=False)
-            )
+        return [(chunk_id, at) for chunk_id, at in result.all()]
 
     async def record(
         self,

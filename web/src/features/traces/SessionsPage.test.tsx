@@ -270,6 +270,57 @@ describe("SessionsPage", () => {
     expect(within(peek).getAllByText("gpt-5").length).toBeGreaterThan(0)
   })
 
+  it("counts a session's fallbacks and pins, and what they cost over the first choice", async () => {
+    mockApi({
+      traces: [
+        traceSummary({
+          errors: [
+            {
+              kind: "llm",
+              error_class: "status_429",
+              error_code: null,
+              error_reason: null,
+              count: 1,
+              recovered: true,
+            },
+          ],
+          fallback_count: 1,
+          pinned_count: 3,
+          routing_extra_cost: 0.039,
+          unpriced_count: 1,
+        }),
+      ],
+    })
+
+    renderPage(<SessionsPage />, "/traces")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+    const row = await within(sessions).findByRole("row", {
+      name: /claude-code/,
+    })
+
+    expect(within(row).getByText("Rate limited")).toBeInTheDocument()
+    expect(within(row).getByText("1 fallback")).toBeInTheDocument()
+    expect(within(row).getByText("3 pinned")).toBeInTheDocument()
+    expect(within(row).getByText("1 unpriced")).toBeInTheDocument()
+    expect(within(row).getByText("+$0.039")).toBeInTheDocument()
+    expect(
+      within(row).getByText("0.039 dollars over the first choice's rates"),
+    ).toBeInTheDocument()
+  })
+
+  it("marks nothing on a session that never left its first choice", async () => {
+    mockApi({ traces: [traceSummary()] })
+
+    renderPage(<SessionsPage />, "/traces")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+    const row = await within(sessions).findByRole("row", {
+      name: /claude-code/,
+    })
+
+    expect(within(row).queryByText(/fallback|pinned/)).not.toBeInTheDocument()
+    expect(within(row).queryByText(/^\+\$/)).not.toBeInTheDocument()
+  })
+
   it("lists the models each session used beside its name", async () => {
     mockApi({
       traces: [
@@ -292,7 +343,12 @@ describe("SessionsPage", () => {
     const headers = within(sessions)
       .getAllByRole("columnheader")
       .map((header) => header.textContent)
-    expect(headers.indexOf("Model")).toBe(headers.indexOf("Name") + 1)
+    expect(headers.slice(0, 4)).toEqual([
+      "Last activity",
+      "Name",
+      "Total cost",
+      "Errors",
+    ])
     const row = await within(sessions).findByRole("row", {
       name: /claude-code/,
     })
@@ -594,7 +650,7 @@ describe("SessionsPage", () => {
     renderPage(<SessionsPage />, "/traces")
     const peek = await openFirstSession()
 
-    expect(await costTotal(peek)).toBe("$0.02")
+    expect(await costTotal(peek)).toBe("$0.020")
     expect(calls.some((call) => call.url.includes("/scoped-budgets"))).toBe(
       false,
     )
@@ -740,7 +796,7 @@ describe("SessionsPage", () => {
     const peek = await openFirstSession()
     await userEvent.click(
       await within(peek).findByRole("button", {
-        name: /^Fallback\s?gpt-5 failed\s?Failed with error\. Routing tried the next candidate\./,
+        name: /^Fallback\s?[\d:]*\s?gpt-5 failed\s?Failed with error\. Routing tried the next candidate\./,
       }),
     )
 
@@ -1075,7 +1131,7 @@ describe("SessionsPage", () => {
     renderPage(<SessionsPage />, "/traces")
     const peek = await openFirstSession()
 
-    expect(await costTotal(peek)).toBe("$0.02")
+    expect(await costTotal(peek)).toBe("$0.020")
   })
 
   it("heads an open session with the total At a glance gives it", async () => {
@@ -1103,7 +1159,7 @@ describe("SessionsPage", () => {
     const tree = within(peek).getByRole("list", { name: "Spans" })
     const [session] = within(tree).getAllByRole("button")
     expect(within(session).getByText("$1.97")).toBeInTheDocument()
-    expect(within(tree).getByText("$0.0123")).toBeInTheDocument()
+    expect(within(tree).getByText("$0.012")).toBeInTheDocument()
   })
 
   it("reads an open session's totals from its own read, not the list's snapshot", async () => {
@@ -1695,7 +1751,7 @@ describe("SessionsPage", () => {
     await vi.waitFor(() => expect(listReads(calls).length).toBeGreaterThan(0))
     expect(listReads(calls)[0].toString()).toMatch(/sort=errors&order=asc/)
     expect(
-      await screen.findByRole("columnheader", { name: /Levels/ }),
+      await screen.findByRole("columnheader", { name: /Errors/ }),
     ).toHaveAttribute("aria-sort", "ascending")
   })
 
@@ -1708,6 +1764,85 @@ describe("SessionsPage", () => {
     expect(listReads(calls)[0].toString()).toMatch(
       /sort=last_activity&order=desc/,
     )
+  })
+
+  it("shows each session's span count and sorts by it from the header label", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi({
+      traces: [traceSummary({ span_count: 1234 })],
+    })
+
+    renderPage(<SessionsPage />, "/traces?page=2")
+    const sessions = await screen.findByRole("grid", { name: "Sessions" })
+    const headers = within(sessions)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent)
+    const spansAt = headers.indexOf("Spans, Recorded spans in this session.")
+    expect(spansAt).toBe(headers.indexOf("Tokens") + 1)
+    expect(headers[spansAt + 1]).toBe("Tags")
+    expect(headers.filter((header) => header === "Total cost")).toHaveLength(1)
+    expect(await within(sessions).findByText("1,234")).toBeInTheDocument()
+
+    const spans = within(sessions).getByRole("columnheader", {
+      name: "Spans, Recorded spans in this session.",
+    })
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
+    // The label is the tooltip's trigger; pressing it still sorts the column.
+    await user.click(within(spans).getByText("Spans"))
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.toString()).toMatch(
+        /skip=0.*sort=spans&order=desc/,
+      ),
+    )
+    expect(spans).toHaveAttribute("aria-sort", "descending")
+
+    await user.click(within(spans).getByText("Spans"))
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.get("order")).toBe("asc"),
+    )
+    expect(spans).toHaveAttribute("aria-sort", "ascending")
+  })
+
+  it("describes the span count header on keyboard focus and sorts from the keyboard", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi({ traces: [traceSummary()] })
+
+    renderPage(<SessionsPage />, "/traces")
+    const spans = await screen.findByRole("columnheader", { name: /^Spans/ })
+    // A key press first, so react-aria counts the focus as keyboard focus.
+    await user.keyboard("{Escape}")
+    act(() => spans.focus())
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Recorded spans in this session.",
+    )
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    expect(spans).toHaveFocus()
+
+    await user.keyboard("{ArrowLeft}{ArrowRight}")
+    expect(spans).toHaveFocus()
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Recorded spans in this session.",
+    )
+    await user.keyboard("{Enter}")
+
+    await vi.waitFor(() =>
+      expect(listReads(calls).at(-1)?.toString()).toMatch(
+        /sort=spans&order=desc/,
+      ),
+    )
+  })
+
+  it("reads a span count sort a link names", async () => {
+    const { calls } = mockApi({ traces: [traceSummary()] })
+
+    renderPage(<SessionsPage />, "/traces?sort=spans&order=asc")
+
+    await vi.waitFor(() => expect(listReads(calls).length).toBeGreaterThan(0))
+    expect(listReads(calls)[0].toString()).toMatch(/sort=spans&order=asc/)
+    expect(
+      await screen.findByRole("columnheader", { name: /^Spans/ }),
+    ).toHaveAttribute("aria-sort", "ascending")
   })
 
   it("marks a session with a request served in a TEE", async () => {

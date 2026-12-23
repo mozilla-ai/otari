@@ -71,6 +71,7 @@ from gateway.services.organizations._invitations import (
     IssuedInvitation,
     OfferedWorkspace,
     ResendOffer,
+    WorkspaceManagers,
 )
 from gateway.types.invitation_entry import InvitationState, ResendRefusal
 
@@ -135,6 +136,7 @@ class _Store:
         policy: InvitationPolicy | None = None,
         mailer: Mailer | None = None,
         blocked: tuple[str, ...] = (),
+        workspace_managers: WorkspaceManagers | None = None,
     ) -> Invitations:
         domains = OrganizationClaimedDomains(OrganizationDomainRepository(self.uow))
         return Invitations(
@@ -146,6 +148,7 @@ class _Store:
             mailer=mailer or Mailer(_config()),
             policy=policy or _policy(),
             store=self.rate_limit_store,
+            workspace_managers=workspace_managers or _ManagesNoWorkspace(),
         )
 
     async def organization(self, name: str = "Acme", *, sso_required: bool = False) -> uuid.UUID:
@@ -225,6 +228,21 @@ class _Store:
             mailer=mailer,
             clock=self.clock,
         )
+
+
+class _ManagesNoWorkspace:
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+        return False
+
+
+class _Manages:
+    """Says ``user_id`` manages ``workspace_id`` and nothing else."""
+
+    def __init__(self, user_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
+        self._pair = (user_id, workspace_id)
+
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+        return (user_id, workspace_id) == self._pair
 
 
 class _Blocklist:
@@ -773,6 +791,7 @@ async def test_every_count_comes_back_when_the_write_fails_after_inserting(store
         mailer=Mailer(_config()),
         policy=_policy(per_day=2, per_address_per_day=10),
         store=store.rate_limit_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(RuntimeError):
@@ -798,6 +817,7 @@ async def test_a_viewers_bulk_call_never_touches_the_rate_limit_store(store: _St
         mailer=Mailer(_config()),
         policy=_policy(),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(NotAuthorizedError):
@@ -819,6 +839,7 @@ async def test_the_owner_role_offered_by_a_non_owner_is_never_counted(store: _St
         mailer=Mailer(_config()),
         policy=_policy(),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(MembershipUpdateError):
@@ -842,6 +863,7 @@ async def test_invite_many_counts_outside_its_transaction(store: _Store) -> None
         mailer=Mailer(_config()),
         policy=_policy(per_day=100, per_address_per_day=100),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     result = await service.invite_many(by, ["ada@example.com", "grace@example.com"], _offer())
@@ -863,6 +885,7 @@ async def test_invite_many_refuses_a_caller_that_holds_a_block_open(store: _Stor
         mailer=Mailer(_config()),
         policy=_policy(),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(InsideUnitOfWorkError):
@@ -886,6 +909,7 @@ async def test_resend_refuses_a_caller_that_holds_a_block_open(store: _Store) ->
         mailer=Mailer(_config()),
         policy=policy,
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
     issued = await service.invite(by, "ada@example.com", _offer())
     store.clock.now += policy.resend_wait
@@ -912,6 +936,7 @@ async def test_resend_counts_outside_its_transaction(store: _Store) -> None:
         mailer=Mailer(_config()),
         policy=policy,
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
     issued = await service.invite(by, "ada@example.com", _offer())
     store.clock.now += policy.resend_wait
@@ -935,6 +960,7 @@ async def test_an_already_a_member_or_already_invited_refusal_is_never_counted(s
         mailer=Mailer(_config()),
         policy=_policy(per_day=100, per_address_per_day=100),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     member_address = "member@example.com"
@@ -983,6 +1009,7 @@ async def test_a_bulk_call_refused_by_sso_is_never_counted(store: _Store) -> Non
         mailer=Mailer(_config()),
         policy=_policy(),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(InvitationsNeedSsoError):
@@ -1006,6 +1033,7 @@ async def test_a_bulk_call_refused_by_a_missing_workspace_is_never_counted(store
         mailer=Mailer(_config()),
         policy=_policy(),
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
     with pytest.raises(WorkspaceNotFoundError):
@@ -1456,6 +1484,7 @@ async def test_resend_waits_and_stops_at_the_limit(store: _Store) -> None:
         mailer=Mailer(_config()),
         policy=policy,
         store=spy_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
     issued = await service.invite(by, "ada@example.com", _offer())
     spy_store.hit_calls = 0
@@ -1511,6 +1540,7 @@ async def test_every_count_comes_back_when_a_resends_commit_fails_after_its_writ
         mailer=Mailer(_config()),
         policy=policy,
         store=store.rate_limit_store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
     real_commit = AsyncSession.commit
 
@@ -1757,3 +1787,63 @@ async def test_invitation_policy_refuses_a_non_positive_value(overrides: dict[st
 async def test_invitation_policy_accepts_the_smallest_positive_values() -> None:
     policy = _policy(expires_after=timedelta(microseconds=1), per_address_per_day=1, per_day=1, resend_limit=1)
     assert policy.per_day == 1
+
+
+async def test_a_workspace_filter_keeps_the_invitations_that_bring_someone_into_it(store: _Store) -> None:
+    organization_id = await store.organization()
+    by = await store.actor(organization_id)
+    design = await store.workspace(organization_id, by.user_id, name="Design")
+    research = await store.workspace(organization_id, by.user_id, name="Research")
+    service = store.invitations()
+    await service.invite(
+        by, "ada@example.com", _offer(workspaces=(OfferedWorkspace(role="member", workspace_id=design),))
+    )
+    await service.invite(
+        by, "lee@example.com", _offer(workspaces=(OfferedWorkspace(role="member", workspace_id=research),))
+    )
+    await service.invite(by, "kim@example.com", _offer(role="admin"))
+
+    entries, total = await service.page(by, skip=0, limit=10, workspace_id=design)
+
+    assert {entry.email for entry in entries} == {"ada@example.com", "kim@example.com"}
+    assert total == 2
+
+
+async def test_a_manager_of_one_workspace_reads_its_placement_alone_and_may_not_resend(store: _Store) -> None:
+    organization_id = await store.organization()
+    owner = await store.actor(organization_id, email="owner@example.com", full_name="Ada Owner")
+    design = await store.workspace(organization_id, owner.user_id, name="Design")
+    research = await store.workspace(organization_id, owner.user_id, name="Research")
+    await store.invitations().invite(
+        owner,
+        "wei@example.com",
+        _offer(
+            workspaces=(
+                OfferedWorkspace(role="member", workspace_id=design),
+                OfferedWorkspace(role="admin", workspace_id=research),
+            )
+        ),
+    )
+    reader = await store.actor(organization_id, role="member")
+    service = store.invitations(workspace_managers=_Manages(reader.user_id, design))
+
+    (entry,), _ = await service.page(reader, skip=0, limit=10, workspace_id=design)
+
+    assert entry.workspaces == (OfferedWorkspace(role="member", workspace_id=design),)
+    assert entry.resend == ResendOffer(available_at=None, refusal=ResendRefusal.ORGANIZATION_ADMINS_ONLY)
+    assert entry.invited_by is not None
+    assert (entry.invited_by.full_name, entry.invited_by.email) == ("Ada Owner", "owner@example.com")
+
+
+async def test_a_manager_of_one_workspace_may_not_read_another(store: _Store) -> None:
+    organization_id = await store.organization()
+    owner = await store.actor(organization_id)
+    design = await store.workspace(organization_id, owner.user_id, name="Design")
+    research = await store.workspace(organization_id, owner.user_id, name="Research")
+    reader = await store.actor(organization_id, role="member")
+    service = store.invitations(workspace_managers=_Manages(reader.user_id, design))
+
+    with pytest.raises(NotAuthorizedError):
+        await service.page(reader, skip=0, limit=10, workspace_id=research)
+    with pytest.raises(NotAuthorizedError):
+        await service.page(reader, skip=0, limit=10)

@@ -6,14 +6,18 @@ import {
   useLocation,
   useNavigate,
 } from "@tanstack/react-router"
-import type { MouseEvent as ReactMouseEvent } from "react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react"
+import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import type { IconType } from "react-icons"
 import {
   FiArrowLeft,
   FiChevronDown,
+  FiHardDrive,
+  FiLayers,
   FiMenu,
   FiSidebar,
+  FiSliders,
+  FiUser,
   FiX,
 } from "react-icons/fi"
 import { AutoUpdate } from "@/app/AutoUpdate"
@@ -21,8 +25,9 @@ import { ConnectionStatus } from "@/app/ConnectionStatus"
 import { AccountMenu } from "@/app/nav/AccountMenu"
 import { CreateKeyRailButton } from "@/app/nav/CreateKeyRailButton"
 import {
+  currentSettingsLocation,
   lastLocation,
-  lastRailContext,
+  lastSettingsLocation,
   rememberLocation,
 } from "@/app/nav/navigationHistory"
 // Seams by their `@/…` specifiers, never relatively: those are the alias keys.
@@ -50,7 +55,7 @@ import {
 } from "@/app/nav/rowStyles"
 import { TeamBudget } from "@/app/nav/TeamBudget"
 import { TopBarActions } from "@/app/nav/TopBarActions"
-import type { NavItem, NavPath, NavSection } from "@/app/nav/types"
+import type { NavItem, NavPath } from "@/app/nav/types"
 import {
   routeAccess,
   useCaller,
@@ -79,7 +84,6 @@ import { StarPrompt } from "@/features/starPrompt/StarPrompt"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
-import { useOrganizationContext } from "@/shared/api/organizations"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
@@ -129,34 +133,13 @@ const TAB_NAME_OVERRIDES: Partial<Record<NavPath, string>> = {
  *
  * The last segment of the path, which is the derivation
  * `otari-ai/frontend/src/app/SidebarItems.tsx` already uses, so a page that
- * exists in both rails is reported under one name. The index has no segment to
+ * exists in two nav contexts is reported under one name. The index has no segment to
  * take and is named rather than reported as an empty string.
  */
 function tabNameForPath(to: NavPath): string {
   return (
     TAB_NAME_OVERRIDES[to] ?? to.split("/").filter(Boolean).pop() ?? "index"
   )
-}
-
-/**
- * The rails the drawer can open as a level inside itself, which is not every
- * context: the workspace rail is the one the drawer starts on, so it is
- * something you come back to rather than open into.
- *
- * Narrowed rather than reusing `NavContext`, so a fourth context that does want
- * a level is a compile error at the call site instead of a silent fall-through.
- */
-type MobileLevel = Exclude<NavContext, "workspace">
-
-/**
- * Which sections each rail draws. A record rather than a ternary, so adding a
- * context is a line here instead of an edit at every site that asks which rail
- * is showing.
- */
-const RAIL_SECTIONS: Record<NavContext, readonly NavSection[]> = {
-  workspace: NAV_SECTIONS,
-  organization: ORG_NAV_SECTIONS,
-  deployment: DEPLOYMENT_NAV_SECTIONS,
 }
 
 /** Analytics context label emitted with `TAB_CHANGED` for each navigation rail. */
@@ -174,8 +157,8 @@ function navTrackContext(to: NavPath): string {
  * Records a move between sidebar destinations.
  *
  * A hook rather than a call inside `NavRowLink`, because the rows inside a rail
- * are not the only way to move within the sidebar: the account menu's row that
- * crosses into the organization rail navigates to a registry destination
+ * are not the only way to move within the sidebar: the account menu's Settings
+ * row can navigate to a registry destination
  * without going through `NavRowLink`, and would go unrecorded if only the rows
  * were.
  */
@@ -216,10 +199,20 @@ function NavRowLink({
   isActive,
   isCollapsed,
   isNested,
+  params,
+  search,
+  isRecorded = true,
+  collapsedLabel = label,
   onNavigate,
 }: {
   to: NavPath
+  params?: { workspaceId: string }
+  search?: { tab: string }
+  /** False for a destination `TAB_CHANGED` has never named. */
+  isRecorded?: boolean
   label: string
+  /** Its name with the rail collapsed, where no heading says which group it is in. */
+  collapsedLabel?: string
   icon?: IconType
   isActive: boolean
   isCollapsed?: boolean
@@ -231,11 +224,14 @@ function NavRowLink({
   return (
     <Link
       to={to}
+      params={params}
+      search={search}
       // Exact, because the default is a prefix match: on /organization/members
-      // that leaves `aria-current` on "Org settings" as well as on the child.
+      // that leaves `aria-current` on the organization's "General" as well as
+      // on the child.
       activeOptions={{ exact: true }}
       onClick={() => {
-        recordNavigation(to, isActive)
+        if (isRecorded) recordNavigation(to, isActive)
         onNavigate()
       }}
       className={`${navRowClass({ isActive, isCollapsed, isNested })} w-full`}
@@ -243,8 +239,8 @@ function NavRowLink({
       // match is exact on the path and its search, so on a detail page or an
       // address with a query string it said nothing.
       aria-current={isActive ? "page" : undefined}
-      aria-label={isCollapsed ? label : undefined}
-      title={isCollapsed ? label : undefined}
+      aria-label={isCollapsed ? collapsedLabel : undefined}
+      title={isCollapsed ? collapsedLabel : undefined}
     >
       {/* A nested row draws no glyph: the indent is what marks it as one, and
           repeating the parent's lane would undo that. The flyout a collapsed
@@ -444,6 +440,61 @@ function NavGroup({
 }
 
 /**
+ * The settings rail's last group: shut until its heading is opened, and open
+ * whenever the current page is one of its own.
+ */
+function DeploymentGroup({
+  isCurrent,
+  isCollapsed,
+  children,
+}: {
+  isCurrent: boolean
+  isCollapsed: boolean
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(isCurrent)
+  const [wasCurrent, setWasCurrent] = useState(isCurrent)
+  if (isCurrent !== wasCurrent) {
+    setWasCurrent(isCurrent)
+    if (isCurrent) setOpen(true)
+  }
+
+  return (
+    <section aria-label="Deployment">
+      <Disclosure
+        isExpanded={open}
+        onExpandedChange={setOpen}
+        className={cn("flex flex-col", open && "gap-0.5")}
+      >
+        <div>
+          {isCollapsed ? (
+            <Disclosure.Trigger
+              aria-label="Deployment"
+              className={`${navRowClass({ isAncestor: isCurrent, isCollapsed })} w-full`}
+            >
+              <FiHardDrive className={NAV_ICON_CLASS} aria-hidden="true" />
+            </Disclosure.Trigger>
+          ) : (
+            <Disclosure.Trigger
+              className={`${NAV_SECTION_HEADING_CLASS} w-full justify-between rounded-lg focus-visible:otari-focus-ring pointer-coarse:min-h-11`}
+            >
+              Deployment
+              <FiChevronDown
+                aria-hidden="true"
+                className={navIndicatorClass({ open })}
+              />
+            </Disclosure.Trigger>
+          )}
+        </div>
+        <Disclosure.Content className="focus-within:overflow-visible">
+          <div className="flex flex-col gap-0.5">{children}</div>
+        </Disclosure.Content>
+      </Disclosure>
+    </section>
+  )
+}
+
+/**
  * Two components because `AppShellChrome` reads the entitlement axis, and a
  * provider is invisible to the component that renders it.
  */
@@ -524,56 +575,64 @@ function AppShellChrome() {
     routeIsGatedOff &&
     entitlementsResolving &&
     isPathVisible(pathname, hostsRouteSurface)
-  // Which of the two sidebars this path belongs under. The organization context
-  // is a separate rail reached from the account menu, not a section inside the
-  // workspace one, so the two never render together.
-  // Not the rail of a page about to send its visitor Home.
-  const navContext =
-    access === "blocked" ? "workspace" : navContextForPath(pathname)
-  const inOrganization = navContext === "organization"
-  const inDeployment = navContext === "deployment"
-  const organization = useOrganizationContext()
+  // Which of the two rails this path belongs under: the workspace's, or the
+  // settings one. Not the settings rail of a page about to send its visitor Home.
+  const isSettingsPath =
+    access !== "blocked" &&
+    (pathname === "/account" || navContextForPath(pathname) !== "workspace")
   // The identity the gateway reads the shared email from, so the address the
   // dialog offers is the one that is sent.
   const caller = useSessionCaller()
   const { selected: selectedWorkspace } = useSelectedWorkspace()
-  // Fails open on a failed context read, like the pages it opens; the server
-  // authorizes every request.
-  const managesOrganization =
-    routeAccess({ route: "/organization", params: {} }, routeCaller) === "open"
 
-  // Both rails remember where you were, so the controls that cross between them
-  // return you rather than resetting you. Recorded here rather than on those
-  // controls' clicks, so leaving a rail by a link on a page or by a bookmark
-  // updates the memory too.
-  // Both halves take the visibility predicate: a gated-off destination is
-  // registered and reachable by URL, so without it the memory would both record
-  // the visit that landed on "not available here" and resume onto it.
+  // The selected workspace, when the settings rail offers its pages. Not
+  // through `isVisible`, which judges a row without the id its address names.
+  const managedWorkspaceId =
+    selectedWorkspace &&
+    isPathVisible("/workspaces", isRouteVisible) &&
+    routeAccess(
+      {
+        route: "/workspaces/$workspaceId",
+        params: { workspaceId: selectedWorkspace.workspace_id },
+      },
+      routeCaller,
+    ) === "open"
+      ? selectedWorkspace.workspace_id
+      : undefined
+  const workspaceTab =
+    new URLSearchParams(location.searchStr).get("tab") === "providers"
+      ? "providers"
+      : "general"
+  // Set when the page on screen is one of the rail's two workspace rows.
+  const currentWorkspaceTab =
+    managedWorkspaceId !== undefined &&
+    pathname === `/workspaces/${managedWorkspaceId}`
+      ? workspaceTab
+      : undefined
+
   useEffect(() => {
-    rememberLocation(pathname, isVisible)
-  }, [pathname, isVisible])
-  const organizationLanding = lastLocation("organization", isVisible)
-  const organizationTo = organizationLanding?.to ?? "/organization/members"
+    rememberLocation(
+      pathname,
+      isVisible,
+      currentWorkspaceTab && managedWorkspaceId
+        ? { workspaceId: managedWorkspaceId, tab: currentWorkspaceTab }
+        : undefined,
+    )
+  }, [pathname, isVisible, managedWorkspaceId, currentWorkspaceTab])
+  const settingsTarget =
+    currentSettingsLocation(
+      pathname,
+      isVisible,
+      currentWorkspaceTab && managedWorkspaceId
+        ? { workspaceId: managedWorkspaceId, tab: currentWorkspaceTab }
+        : undefined,
+    ) ?? lastSettingsLocation(isVisible, managedWorkspaceId)
   const workspaceLanding = lastLocation("workspace", isVisible)
-  const deploymentLanding = lastLocation("deployment", isVisible)
-  // Which rail the deployment one returns to. It is reached from a control that
-  // renders on both of the others, so "back" has no static answer and this is
-  // the only thing that remembers which one you were on.
-  const returnContext = lastRailContext(isVisible)
   // Named once: the same string is the row's visible text, its accessible name
-  // when collapsed, and its tooltip, and three copies of it is three chances for
-  // the name a screen reader hears to drift from the one on screen.
-  // Both fallbacks are load-bearing: either name can be absent while its query
-  // is in flight, and "Back to undefined" for a frame is worse than a generic
-  // word. The deployment rail's label follows `returnContext`, so it must take
-  // the same fallback the link does or the two describe different places.
-  const returnsToOrganization = inDeployment && returnContext === "organization"
-  const backLabel = returnsToOrganization
-    ? `Back to ${organization.data?.organization?.name ?? "organization"}`
-    : `Back to ${selectedWorkspace?.name ?? "workspace"}`
-  const backTo = returnsToOrganization
-    ? organizationTo
-    : (workspaceLanding?.to ?? "/")
+  // when collapsed, and its tooltip. The fallback covers the query in flight and
+  // a caller with no workspace.
+  const backLabel = `Back to ${selectedWorkspace?.name ?? "workspace"}`
+  const backTo = workspaceLanding?.to ?? "/"
 
   const asideRef = useRef<HTMLElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -592,44 +651,38 @@ function AppShellChrome() {
   const [collapsed, setCollapsed] = useState<boolean>(readStoredCollapsed)
   const [isMobile, setIsMobile] = useState<boolean>(readIsMobile)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  // A rail opened as a level *inside* the drawer rather than by going to a page.
-  // Mobile only, and only from the workspace rail: the rails are a context
-  // switch rather than a section, and navigating would close the drawer over the
-  // rail it opened. A level keeps that rail on screen, and choosing a destination
-  // in it is what dismisses the drawer. From the organization or deployment rail
-  // the page is already in that context, so the Organization row navigates.
-  const [mobileRailLevel, setMobileRailLevel] = useState<MobileLevel>()
+  // The settings rail opened as a level *inside* the drawer rather than by going
+  // to a page. Mobile only, and only from the workspace rail: navigating would
+  // close the drawer over the rail it opened.
+  const [settingsLevel, setSettingsLevel] = useState(false)
 
   // Every control that leaves the drawer goes through this rather than lowering
   // the one flag it knows about, so the submenu cannot outlive the drawer that
   // framed it: reopening the menu from a workspace page would otherwise land
-  // back on the organization rows the last tap left showing.
+  // back on the settings rows the last tap left showing.
   const closeMobileNav = useCallback(() => {
     setMobileNavOpen(false)
-    setMobileRailLevel(undefined)
+    setSettingsLevel(false)
   }, [])
 
-  // Which of the two rails is drawn. The route decides it, except on mobile,
-  // where the drawer can be one level down inside the organization rail while
-  // the page behind it is still a workspace page.
-  // Which rail is drawn. The route decides it, except on mobile, where the
-  // drawer can be a level inside another rail while the page behind it is still
-  // the one you were on. Asked as "which", not as a stack of "is it the X rail"
-  // booleans: a third context turns every such boolean into a three-way answer
-  // that can silently stay two-way, which is how a rail ends up rendering for a
-  // page it does not own.
-  const railContext: NavContext =
-    (isMobile ? mobileRailLevel : undefined) ?? navContext
-  const showOrganizationRail = railContext === "organization"
-  const showDeploymentRail = railContext === "deployment"
-  // Filtered before it is indexed, so the divider and top margin below key off
-  // the first *rendered* section rather than the first registered one.
-  const visibleSections = visibleNavSections(
-    isMobile && railContext === "workspace"
-      ? DRAWER_NAV_SECTIONS
-      : RAIL_SECTIONS[railContext],
-    (item) => isVisible(item) || isHeld(item),
+  // The route decides which rail is drawn, except on mobile, where the drawer
+  // can be a level inside the settings rail while the page behind it is still a
+  // workspace page.
+  const showSettingsRail = (isMobile && settingsLevel) || isSettingsPath
+  const isRowShown = (item: NavItem) => isVisible(item) || isHeld(item)
+  // Filtered before it is rendered, so an emptied group takes its heading with it.
+  const workspaceSections = visibleNavSections(
+    isMobile ? DRAWER_NAV_SECTIONS : NAV_SECTIONS,
+    isRowShown,
   )
+  const organizationItems = visibleNavSections(
+    ORG_NAV_SECTIONS,
+    isRowShown,
+  ).flatMap(({ items }) => items)
+  const deploymentItems = visibleNavSections(
+    DEPLOYMENT_NAV_SECTIONS,
+    isRowShown,
+  ).flatMap(({ items }) => items)
 
   // Track the mobile breakpoint so the sidebar can render as an off-canvas
   // drawer below it and as the fixed-width rail above it. Closing the drawer when
@@ -661,19 +714,19 @@ function AppShellChrome() {
   }, [closeMobileNav])
 
   // Escape closes the drawer, matching the dismissible-overlay convention. The
-  // organization submenu first when it is open, so one press unwinds one level
+  // settings level first when it is open, so one press unwinds one level
   // rather than taking the whole menu with it when the row you were after is
   // the level above.
   useEffect(() => {
     if (!mobileNavOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
-      if (mobileRailLevel) setMobileRailLevel(undefined)
+      if (settingsLevel) setSettingsLevel(false)
       else setMobileNavOpen(false)
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [mobileNavOpen, mobileRailLevel])
+  }, [mobileNavOpen, settingsLevel])
 
   // Focus management for the mobile drawer, which is a modal overlay: move focus
   // into it when it opens and restore focus to the toggle when it closes, so
@@ -707,13 +760,11 @@ function AppShellChrome() {
   // the level changes, so without this a tap leaves focus on an element that is
   // gone and drops a keyboard or AT cursor to the top of the document.
   //
-  // Both levels are opened from the account menu's popover, which has closed by
-  // the time the level is on screen, so focus returns to the account band's
-  // trigger: the control that is still there and the one the reader pressed to
-  // start with.
+  // The level is opened from the account menu's popover, which has closed by
+  // the time it is on screen, so focus returns to the account band's trigger.
   useEffect(() => {
     if (!isMobile || !mobileNavOpen) return
-    if (mobileRailLevel) {
+    if (settingsLevel) {
       railBackRef.current?.focus()
       return
     }
@@ -723,7 +774,7 @@ function AppShellChrome() {
     if (document.activeElement === document.body) {
       accountTriggerRef.current?.focus()
     }
-  }, [isMobile, mobileNavOpen, mobileRailLevel])
+  }, [isMobile, mobileNavOpen, settingsLevel])
 
   useEffect(() => {
     try {
@@ -755,6 +806,94 @@ function AppShellChrome() {
   // bar is deliberately not included, because the control that closes the drawer
   // is in it.
   const backgroundInert = isMobile && mobileNavOpen ? true : undefined
+
+  // The workspace's own page lights its row here, not "Workspaces", which the
+  // path's prefix would otherwise pick.
+  const activePath = currentWorkspaceTab ? undefined : railPathForPath(pathname)
+
+  const renderItem = (item: NavItem) =>
+    isHeld(item) ? (
+      <div
+        key={item.to}
+        aria-hidden
+        className={`${navRowClass({ isCollapsed: effectiveCollapsed })} invisible`}
+      />
+    ) : item.children ? (
+      <NavGroup
+        key={item.to}
+        item={item}
+        currentPath={pathname}
+        onNavigate={closeMobileNav}
+        isVisible={isVisible}
+        isCollapsed={effectiveCollapsed}
+      />
+    ) : (
+      // Highlighted from the registry's own answer rather than from
+      // `activeProps`, whose default match is a prefix one. A page with no row
+      // selects the row that stands for it (`railPathForPath`).
+      <NavRowLink
+        key={item.to}
+        to={item.to}
+        label={item.label}
+        collapsedLabel={
+          item.to === "/organization" ||
+          item.to === "/organization/provider-access"
+            ? `Organization: ${item.label}`
+            : undefined
+        }
+        icon={item.icon}
+        isActive={activePath === item.to}
+        isCollapsed={effectiveCollapsed}
+        // Tapping a destination dismisses the mobile drawer so the page it
+        // landed on is visible, not behind it.
+        onNavigate={closeMobileNav}
+      />
+    )
+
+  // A labeled group of the rail. Collapsed there is no width for a heading, so
+  // the gap between groups does the separating.
+  const renderGroup = (
+    label: string | undefined,
+    items: ReactNode,
+    aside?: string,
+  ) => (
+    <section aria-label={label} className="flex flex-col gap-0.5">
+      {!effectiveCollapsed && label ? (
+        <div className={cn(NAV_SECTION_HEADING_CLASS, "gap-2")}>
+          <p className="shrink-0 whitespace-nowrap">{label}</p>
+          {aside ? (
+            <p
+              title={aside}
+              className="ml-auto min-w-0 truncate text-caption normal-case"
+            >
+              {aside}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-0.5">{items}</div>
+    </section>
+  )
+
+  const renderWorkspaceRow = (
+    workspaceId: string,
+    tab: "general" | "providers",
+    label: string,
+    icon: IconType,
+  ) => (
+    <NavRowLink
+      to="/workspaces/$workspaceId"
+      params={{ workspaceId }}
+      search={tab === "general" ? undefined : { tab }}
+      label={label}
+      collapsedLabel={`Workspace: ${label}`}
+      icon={icon}
+      isActive={currentWorkspaceTab === tab}
+      isCollapsed={effectiveCollapsed}
+      isRecorded={false}
+      onNavigate={closeMobileNav}
+    />
+  )
 
   return (
     // NOTE: This clips rather than hides. `overflow: hidden` makes a box a
@@ -874,9 +1013,9 @@ function AppShellChrome() {
               unbroken line across the viewport. `h-14` and not `min-h-14`,
               because a row that can grow is a row that can miss it. */}
           <div className="flex h-14 shrink-0 items-center border-b border-border">
-            {showOrganizationRail || showDeploymentRail ? (
+            {showSettingsRail ? (
               <div className="flex h-full w-full items-center">
-                {inOrganization || inDeployment ? (
+                {isSettingsPath ? (
                   <Link
                     to={backTo}
                     onClick={() => {
@@ -897,7 +1036,10 @@ function AppShellChrome() {
                       className={NAV_ICON_CLASS}
                     />
                     {effectiveCollapsed ? null : (
-                      <span className="min-w-0 flex-1 truncate">
+                      <span
+                        title={backLabel}
+                        className="min-w-0 flex-1 truncate"
+                      >
                         {backLabel}
                       </span>
                     )}
@@ -914,14 +1056,17 @@ function AppShellChrome() {
                   <button
                     type="button"
                     ref={railBackRef}
-                    onClick={() => setMobileRailLevel(undefined)}
+                    onClick={() => setSettingsLevel(false)}
                     className={`${navRowClass({ isBand: true })} cursor-pointer`}
                   >
                     <FiArrowLeft
                       aria-hidden="true"
                       className={NAV_ICON_CLASS}
                     />
-                    <span className="min-w-0 flex-1 truncate text-left">
+                    <span
+                      title={backLabel}
+                      className="min-w-0 flex-1 truncate text-left"
+                    >
                       {backLabel}
                     </span>
                   </button>
@@ -940,7 +1085,7 @@ function AppShellChrome() {
             {/* The rail's one action. A key is how every session starts, so it
                 leads the workspace rail; a viewer, who is refused one, is not
                 offered it. */}
-            {railContext === "workspace" && canCreateKey ? (
+            {!showSettingsRail && canCreateKey ? (
               <CreateKeyRailButton
                 isCollapsed={effectiveCollapsed}
                 onPress={() => {
@@ -963,67 +1108,62 @@ function AppShellChrome() {
                 effectiveCollapsed ? "gap-3" : "gap-0.5",
               )}
             >
-              {visibleSections.map(({ section, items }) => {
-                return (
-                  <section
-                    key={section.id}
-                    aria-label={section.label}
-                    className="flex flex-col gap-0.5"
-                  >
-                    {/* A heading labels each group when expanded. Collapsed there is
-                      no width for one, and an unlabeled group never had one, so in
-                      both cases the rhythm above does the separating instead of a
-                      rule: a divider between every pair of groups reads as five
-                      lists rather than one rail. */}
-                    {!effectiveCollapsed && section.label ? (
-                      <p className={NAV_SECTION_HEADING_CLASS}>
-                        {section.label}
-                      </p>
-                    ) : null}
-                    <div className="flex flex-col gap-0.5">
-                      {items.map((item) =>
-                        isHeld(item) ? (
-                          <div
-                            key={item.to}
-                            aria-hidden
-                            className={`${navRowClass({ isCollapsed: effectiveCollapsed })} invisible`}
-                          />
-                        ) : item.children ? (
-                          <NavGroup
-                            key={item.to}
-                            item={item}
-                            currentPath={pathname}
-                            onNavigate={closeMobileNav}
-                            isVisible={isVisible}
-                            isCollapsed={effectiveCollapsed}
-                          />
-                        ) : (
-                          // Highlighted from the registry's own answer rather than
-                          // from `activeProps`, whose default match is a prefix
-                          // one: on `/organization/members` that lights up
-                          // "General" as well, since `/organization` is its parent
-                          // route. `navItemForPath` prefers the exact entry, and a
-                          // future child route (`/routing/new`) still resolves to
-                          // its parent, which is the highlight that route wants.
-                          // A page with no row selects the row that stands
-                          // for it (`railPathForPath`).
-                          <NavRowLink
-                            key={item.to}
-                            to={item.to}
-                            label={item.label}
-                            icon={item.icon}
-                            isActive={railPathForPath(pathname) === item.to}
-                            isCollapsed={effectiveCollapsed}
-                            // Tapping a destination dismisses the mobile drawer so
-                            // the page it landed on is visible, not behind it.
-                            onNavigate={closeMobileNav}
-                          />
-                        ),
-                      )}
-                    </div>
-                  </section>
-                )
-              })}
+              {showSettingsRail ? (
+                <>
+                  {renderGroup(
+                    "Account",
+                    <NavRowLink
+                      to="/account"
+                      label="Account settings"
+                      icon={FiUser}
+                      isActive={pathname === "/account"}
+                      isCollapsed={effectiveCollapsed}
+                      isRecorded={false}
+                      onNavigate={closeMobileNav}
+                    />,
+                  )}
+                  {managedWorkspaceId
+                    ? renderGroup(
+                        "Workspace",
+                        <>
+                          {renderWorkspaceRow(
+                            managedWorkspaceId,
+                            "general",
+                            "General",
+                            FiSliders,
+                          )}
+                          {renderWorkspaceRow(
+                            managedWorkspaceId,
+                            "providers",
+                            "Model & provider access",
+                            FiLayers,
+                          )}
+                        </>,
+                        selectedWorkspace?.name,
+                      )
+                    : null}
+                  {organizationItems.length > 0
+                    ? renderGroup(
+                        "Organization",
+                        organizationItems.map(renderItem),
+                      )
+                    : null}
+                  {deploymentItems.length > 0 ? (
+                    <DeploymentGroup
+                      isCurrent={navContextForPath(pathname) === "deployment"}
+                      isCollapsed={effectiveCollapsed}
+                    >
+                      {deploymentItems.map(renderItem)}
+                    </DeploymentGroup>
+                  ) : null}
+                </>
+              ) : (
+                workspaceSections.map(({ section, items }) => (
+                  <Fragment key={section.id}>
+                    {renderGroup(section.label, items.map(renderItem))}
+                  </Fragment>
+                ))
+              )}
             </nav>
             {/* Docked at the foot of the nav, in the column's flow, so the
                 nav's own scroller gives up the space and the panel covers
@@ -1045,8 +1185,8 @@ function AppShellChrome() {
               width, and a flat row inside it. The two ends of the rail are
               then the same shape, and the account control reads as the chrome
               it is rather than as one more destination in the group above it.
-              The way onto the organization and deployment rails, and the
-              appearance and sign-out rows, are in its menu.
+              The way onto the settings rail and the sign-out row are in its
+              menu.
 
               `-mx-3` so the rule runs the rail's full width and meets its right
               border, while the rows above keep the rail's padding: a rule that
@@ -1060,42 +1200,28 @@ function AppShellChrome() {
                   setFeedbackOpen(true)
                 }}
                 triggerRef={accountTriggerRef}
-                // Below `md` the Deployment row, and the Organization row from
-                // the workspace rail, open a level inside the drawer instead of
-                // navigating: the popover they live in is gone by the time the
-                // level renders, so the rail has to take over rather than the
-                // route. From any other rail the level would add nothing to
-                // return to, so the Organization row navigates.
-                onOpenOrganizationLevel={
-                  isMobile && railContext === "workspace"
-                    ? () => setMobileRailLevel("organization")
+                settingsTarget={settingsTarget}
+                // Below `md`, from the workspace rail, the row opens a level
+                // inside the drawer. From the settings rail there is no level to
+                // add, so it navigates.
+                onOpenSettingsLevel={
+                  isMobile && !showSettingsRail
+                    ? () => setSettingsLevel(true)
                     : undefined
                 }
-                onOpenDeploymentLevel={
-                  isMobile ? () => setMobileRailLevel("deployment") : undefined
-                }
-                // Absent for someone who does not manage the organization: it
-                // is the one destination the design hides outright rather than
-                // degrading to read-only.
-                organizationLanding={
-                  managesOrganization ? organizationTo : undefined
-                }
-                onOrganizationNavigate={() => {
-                  recordNavigation(organizationTo, pathname === organizationTo)
+                onSettingsNavigate={() => {
+                  const { to } = settingsTarget
+                  if (
+                    to !== "/workspaces/$workspaceId" &&
+                    navContextForPath(to as string) === "organization"
+                  ) {
+                    recordNavigation(to, pathname === to)
+                  }
                   closeMobileNav()
                   // The row lives in a popover that unmounts with this tap, so
                   // focus is not inside the drawer for the return below to find.
                   returnFocusToToggleRef.current = isMobile
                 }}
-                // Absent when that rail has no rows this caller may have, so
-                // the control and the rail it opens cannot disagree: the same
-                // `isVisible` answers both.
-                deploymentLanding={
-                  visibleNavSections(DEPLOYMENT_NAV_SECTIONS, isVisible)
-                    .length > 0
-                    ? (deploymentLanding?.to ?? "/settings")
-                    : undefined
-                }
               />
             </div>
           </div>

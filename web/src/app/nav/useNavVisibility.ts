@@ -211,7 +211,7 @@ export function targetOf(router: AnyRouter, pathname: string): Target {
 
 /**
  * What a route asks of the caller, read off the registry entry that governs
- * it: its `operatorOnly`, its `requires`, or the organization rail it sits in,
+ * it: its `operatorOnly`, its `requires`, or the organization context it sits in,
  * which is a manager's. One route asks less than its entry: a workspace's own
  * page opens to that workspace's owner or admin, who may not open the list.
  */
@@ -228,7 +228,7 @@ export function requirementFor(route: string): Requirement | undefined {
  * Whether `caller` may open what `target` serves. `pending` until what the
  * requirement asks about is known, so nobody is sent away from a page they may
  * open while their role is still loading. A failed read opens the page, as the
- * shell's Organization row fails open: the page then shows the server's own
+ * shell's Organization group fails open: the page then shows the server's own
  * answer.
  */
 export function routeAccess(target: Target, caller: Caller): Access {

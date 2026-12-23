@@ -12,6 +12,7 @@ from gateway.repositories.usage_and_telemetry import (
     TaskBudgetRepository,
     TaskContextRepository,
     UsageLogRepository,
+    UsageRollupRepository,
     new_usage_row,
 )
 from gateway.services.usage_and_telemetry import UsageService
@@ -23,6 +24,7 @@ def get_usage_service(uow: Annotated[UnitOfWork, Depends(get_unit_of_work)]) -> 
         UsageLogRepository(uow),
         TaskContextRepository(uow),
         TaskBudgetRepository(uow),
+        rollup=UsageRollupRepository(uow),
         keys=get_api_key_service(uow),
         users=get_user_access(uow),
     )

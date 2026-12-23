@@ -237,6 +237,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                 return Trace.cost_snapshot
             case "errors":
                 return Trace.error_count
+            case "spans":
+                return Trace.span_count
 
     async def count_matching(self, reach: TraceReach, query: TraceFilter) -> int:
         result = await self.db.execute(

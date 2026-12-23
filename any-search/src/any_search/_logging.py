@@ -1,17 +1,5 @@
-"""Keep provider URLs out of httpx's log.
-
-httpx logs every request's full URL at INFO, and some providers put the query
-or the key in that URL. Every provider call runs inside ``provider_call``, and
-a filter on the ``httpx`` logger replaces the URL with ``<redacted>`` in the
-records emitted while one is in progress. Over HTTP/2, hpack also logs each
-header it encodes or decodes at DEBUG, the request's path among them, so the
-same filter on hpack's loggers replaces every argument of their records but
-the numbers.
-Requests made by other code in the process are left alone.
-
-Importing the package installs nothing, so it never changes a process's
-logging on its own: the host calls ``install`` (exported as
-``install_log_filter``) once at startup, and the command line calls it itself.
+"""httpx logs each request's full URL at INFO, and over HTTP/2 hpack logs the path at DEBUG; some
+providers put the query or key in the URL.
 """
 
 import logging
@@ -31,7 +19,6 @@ _current_provider: ContextVar[str | None] = ContextVar("any_search_provider_call
 
 @contextmanager
 def provider_call(provider: str) -> Iterator[None]:
-    """Mark the code inside as a call to ``provider``, for the filter below."""
     token = _current_provider.set(provider)
     try:
         yield
@@ -44,8 +31,6 @@ def _is_url(value: object) -> bool:
 
 
 class RedactProviderUrls(logging.Filter):
-    """Replace every URL argument of an httpx record, and every argument of an hpack one, during a provider call."""
-
     def filter(self, record: logging.LogRecord) -> bool:
         if _current_provider.get() is not None and isinstance(record.args, tuple):
             if record.name == "httpx":
@@ -57,7 +42,6 @@ class RedactProviderUrls(logging.Filter):
 
 
 def install() -> None:
-    """Attach the filter to each logger in ``LOGGERS``, once."""
     for name in LOGGERS:
         logger = logging.getLogger(name)
         if not any(isinstance(existing, RedactProviderUrls) for existing in logger.filters):

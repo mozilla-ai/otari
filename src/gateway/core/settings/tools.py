@@ -78,6 +78,7 @@ BUILTIN_FETCH_PROVIDER = "builtin"
 NO_SEARCH_DEFAULT = "none"
 NO_FETCH_TOOL = "none"
 ALL_SEARCH_TOOLS = "*"
+MAX_LIST_SEARCH_TOOLS = 1_000
 # Each already means something to a default setting, a ``fetch_tool`` or an access list.
 RESERVED_INSTANCE_NAMES = frozenset({BUILTIN_FETCH, NO_SEARCH_DEFAULT, ALL_SEARCH_TOOLS})
 
@@ -450,6 +451,24 @@ class ToolSettings(BaseModel):
             "How many search and fetch tool calls one request may make, together. Once reached, "
             "later rounds no longer offer either tool, and a call past it gets a tool error the "
             "model can recover from. When unset: 10."
+        ),
+    )
+    file_search_call_timeout: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=60.0,
+        gt=0,
+        le=600,
+        description=(
+            "How many seconds one file search tool call may take over all the vector stores it "
+            "searches. When it runs out, the model gets what the stores already searched found."
+        ),
+    )
+    file_search_max_calls: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=10,
+        ge=1,
+        description=(
+            "How many file search tool calls one request may make, counted apart from "
+            "web_search_max_calls. Once reached, later rounds no longer offer the tool, and a call "
+            "past it gets a tool error the model can recover from."
         ),
     )
 

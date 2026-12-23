@@ -44,7 +44,7 @@ import type {
  * and none of them is a category.
  *
  * Each thing exists once: Billing, Providers and Email domains are
- * organization pages, reached from the account menu's Organization settings row.
+ * organization pages, in the settings rail's Organization group.
  *
  * Each entry declares its own gating, and the two axes are independent:
  * `surface` (does this deployment host it) and `capability` (is it entitled).
@@ -178,7 +178,7 @@ const ORGANIZATION_NAV_SECTIONS = [
       // The organization's own provider keys: Inference is where its models
       // are offered, priced and switched, and Web search holds its search and
       // fetch keys. The deployment's own keys are Hosted providers and Web
-      // search, on the deployment rail.
+      // search, in the deployment group.
       {
         to: "/organization/provider-keys",
         label: "Providers",
@@ -196,6 +196,14 @@ const ORGANIZATION_NAV_SECTIONS = [
             icon: FiGlobe,
           },
         ],
+      },
+      // What the organization may call. Served by the guardrails surface, whose
+      // route set holds the provider filters.
+      {
+        to: "/organization/provider-access",
+        label: "Model & provider access",
+        surface: "organization_guardrails",
+        icon: FiLayers,
       },
       // The organization's own MCP servers, which every workspace of it
       // reaches. Beside Providers and gated as they are: like the provider
@@ -218,7 +226,7 @@ const ORGANIZATION_NAV_SECTIONS = [
       },
       {
         to: "/organization",
-        label: "Org settings",
+        label: "General",
         surface: "organizations",
         icon: FiSliders,
       },
@@ -227,22 +235,15 @@ const ORGANIZATION_NAV_SECTIONS = [
 ] as const satisfies readonly NavSection[]
 
 /**
- * The deployment's own rail: what the gateway process is, rather than what any
- * tenant on it has.
+ * The deployment's own destinations: what the gateway process is, rather than
+ * what any tenant on it has.
  *
- * A third context rather than a section in either rail, because that is the
- * distinction these two pages were always making and neither other rail could
- * hold. `/settings` is the running process (its master key, its safety toggles,
- * its defaults) and `/admin/accounts` reaches an account in any organization on
- * it, or in none that still admits it, which is a wider scope than the
- * organization rail's own roster.
- *
- * Headingless on purpose. One section with no siblings needs nothing to
- * separate it from, and a heading inside a context already named Deployment
- * would read as "Deployment, Deployment, Settings".
+ * Its own context rather than organization rows, because `/settings` is the
+ * running process and `/admin/accounts` reaches accounts in any organization.
+ * The shell draws it as the last, collapsed group of the settings rail.
  *
  * Every row keeps the refusal it declares, which is the axis the server
- * enforces and not a property of which rail draws them.
+ * enforces and not a property of which group draws it.
  */
 const DEPLOYMENT_SECTIONS = [
   {
@@ -250,7 +251,7 @@ const DEPLOYMENT_SECTIONS = [
     items: [
       {
         to: "/settings",
-        label: "Settings",
+        label: "Gateway",
         surface: "settings",
         icon: FiSliders,
         operatorOnly: "refused",
@@ -459,13 +460,11 @@ export const ORG_NAV_SECTIONS: readonly NavSection[] = composeNavSections(
  * The composed deployment sidebar.
  *
  * Composed through the same three seams as the other two rails, because the
- * distinction this rail draws is one an overlay can land on: otari.ai
+ * distinction this group draws is one an overlay can land on: otari.ai
  * administers the process every tenant is served by, and those destinations
- * belong here rather than beside a tenant's own settings. Reached through the
- * row seam, since the rail declares one headingless section and a contributed
- * section would put a heading above rows that have none.
+ * belong here rather than beside a tenant's own settings.
  *
- * Label overrides and row contributions come from the lists both other rails
+ * Label overrides and row contributions come from the lists both other contexts
  * read. A section id is unique across all three (`registry.test.ts` pins that),
  * so one list still addresses every rail and an overlay has one module to
  * replace rather than three. This build appends nothing.

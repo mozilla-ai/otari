@@ -2,7 +2,8 @@
 
 Otari reads a YAML file, environment variables, and selected settings stored by
 the management API. Start with [`config.example.yml`](../config.example.yml);
-the running dashboard's Settings page shows the effective non-secret scalar
+the running dashboard's Gateway page (account menu, then **Settings**, then
+**Deployment** → **Gateway**) shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
 ## Config file
@@ -127,11 +128,12 @@ the corresponding startup value after the database is available.
 | `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](vector-stores.md). |
 | `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](vector-stores.md#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](vector-stores.md). |
-| `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores (default `true`). Files attached while it is off wait in the queue. See [Ingestion](vector-stores.md#ingestion). |
-| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many workers one process runs, each ingesting one file at a time (default 2, at most 32), and how long an idle worker waits before looking for a queued file again (default 2 seconds, 0.1 to 300). |
+| `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](vector-stores.md#search). |
+| `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores and deletes the chunks of removed files and deleted stores (default `true`). Files attached and removals made while it is off wait in the gateway's database. `otari worker` refuses to start with it off. See [Ingestion](vector-stores.md#ingestion), [Separate ingestion workers](deployment.md#separate-ingestion-workers) and [Deleting](vector-stores.md#deleting). |
+| `vector_store_ingestion_concurrency`, `vector_store_ingestion_poll_interval_sec` | How many files one process ingests at once (default 2, or 8 in [`otari worker`](deployment.md#separate-ingestion-workers); at most 32), and how long it waits, with nothing to do, before looking again for a queued file or a due removal (default 2 seconds, 0.1 to 300). At 300, a deleted store's data can wait 5 minutes for its first delete. Every process that ingests also runs up to two removals at once, whatever the concurrency. |
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](vector-stores.md#limits). |
 | `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, 60 to 86400), and how many tries a file gets before it fails (default 5, 1 to 50). The clocks of every process sharing the database must agree to well within two thirds of the lease. A worker stopped at shutdown tries to hand its file back at once, without using up a try; if that hand-back fails, the file waits for its lease to run out and the try counts. |
-| `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). A file whose worker died on its last try, or whose last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker deletes them; with ingestion off in every process, they stay. |
+| `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). After that a worker deletes them; with ingestion off in every process, they stay. |
 | `vector_store_ingestion_job_timeout_sec` | The longest one try at a file may run (default 1800 seconds, 60 to 86400). A try that runs over is stopped and retried later. |
 | `vector_store_ingestion_max_file_bytes`, `vector_store_ingestion_max_chunks_per_file` | The largest file ingestion reads (default 64 MiB, at most 1 GiB) and the most chunks one file may make (default 20000, at most 200000); a file over either fails as `invalid_file`. |
 | `vector_store_ingestion_embedding_batch` | How many chunks are embedded in one call (default 64, at most 2048), each call one usage row. A batch the model refuses as too long is sent again in parts, each its own call. Otari does not know each provider's cap on inputs per call, so keep this at or below the lowest cap among the models your stores use (Cohere's is 96). |
@@ -156,7 +158,7 @@ the corresponding startup value after the database is available.
 | `provider_max_retries` | How many times a provider SDK retries a failed call before Otari sees the failure. Unset keeps each SDK's default. See [Provider retries](#provider-retries). |
 | `provider_supported_countries` | The countries each provider type serves, such as `openai: [US, DE]`. A request from another country skips that provider. Empty, the default, turns it off. See [Supported countries](#supported-countries). |
 | `client_country_header` | A header a trusted proxy sets to the client's country code, such as `CF-IPCountry`. See [Supported countries](#supported-countries). |
-| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Settings page is not read. See [Supported countries](#supported-countries). |
+| `client_country_database` | Path to a MaxMind DB country file the client address is looked up in. When set, a country file stored from the Gateway page is not read. See [Supported countries](#supported-countries). |
 | `closed_model_providers` | Providers whose models are closed, so a plan for open-weight models does not cover them, except a model in `closed_model_open_families`. A model on any other provider is open-weight unless its name is in `closed_model_families`. Defaults to Anthropic, Gemini, Vertex AI, xAI and OpenAI, with their Azure and Vertex variants. |
 | `closed_model_families` | Model name prefixes that are closed on any provider, matched after the last `/` and any vendor prefix (OpenRouter's `anthropic/claude-sonnet-4` and Bedrock's `us.anthropic.claude-sonnet-4` are both `claude`). A prefix matches a whole word unless it ends in `-`: `o3` matches `o3-mini` but not `o3x`, and `gpt-` matches any name it starts. Defaults to `claude`, `gemini`, `grok`, `gpt-`, `chatgpt` and `o1` to `o9`. |
 | `closed_model_open_families` | Model name prefixes that are open-weight even on a closed provider or in a closed family, matched the same way. Defaults to `gpt-oss` and `gemma`. |
@@ -170,7 +172,7 @@ the corresponding startup value after the database is available.
 | `tinfoil_connect_timeout_seconds` | How long the Tinfoil relay waits to connect to an enclave. Defaults to 30: Tinfoil can take over 10 seconds to accept a connection. |
 | `tinfoil_read_timeout_seconds` | How long the Tinfoil relay waits for an enclave's next bytes before treating its answer as cut off. Defaults to 600; a model that thinks before answering sends nothing for a while. |
 | `tinfoil_usage_grace_seconds` | How long the Tinfoil relay keeps reading an answer its client stopped reading, so a usage report about to arrive settles the request on what it used rather than its whole hold. Defaults to 2. |
-| `enable_metrics` | Serve Prometheus metrics at `/metrics`. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
+| `enable_metrics` | Serve Prometheus metrics at `/metrics`, on `otari serve` and `otari worker` alike. Needs the `metrics` extra (`pip install gateway[metrics]`), which the Docker image installs; setting this without it refuses to start. |
 | `metrics_require_api_key` | Serve `/metrics` only to the master key or an API key holding the `metrics:read` scope, sent as `Authorization: Bearer <key>`. Defaults to `false`, which answers anyone who can reach the port. See [Metrics](run-the-dashboard.md#metrics). |
 | `trace_content_enabled` | Keep what an agent session's spans were about: prompts, commands, file paths, tool call arguments. Defaults to `false`. See [Keeping what a span was about](sessions.md#keep-what-a-session-was-about). |
 | `trace_content_tool_output` | Also keep what each tool returned, on a request routed through Otari that keeps content. A workspace can still turn it off for itself. Defaults to `false`. |
@@ -330,8 +332,8 @@ before enforcing it. `mode: enforce` is the default.
   matches what an enforced rule would keep. A request something else refuses
   is not reported.
 
-Rules can also be managed from the dashboard (**Settings**, **Rate limit
-rules**) or through `/api/v1/rate-limits`:
+Rules can also be managed from the dashboard (**Rate limit rules** on
+the **Gateway** page, under **Deployment** in **Settings**) or through `/api/v1/rate-limits`:
 
 - A change applies at once on the replica that served it and within 30 seconds
   on the others; a changed rule keeps what it already counted.
@@ -522,7 +524,7 @@ deployment mint and print one anyway.
 whose `user` field names someone other than an ordinary key's user (service
 keys and the master key name users by design); a key's own value
 overrides it, as [Mismatched `user` fields](api-keys.md#mismatched-user-fields)
-describes. It is a runtime setting, changed on the Settings page or with
+describes. It is a runtime setting, changed on the Gateway page or with
 `PATCH /api/v1/settings`.
 
 ### Search tools on a key's model list
@@ -1037,7 +1039,7 @@ is read first and the file only when the header is absent.
   a service that uses it to credit DB-IP, for example with a link to
   `https://db-ip.com` where the service names its data sources. A file reaches
   Otari in one of two ways:
-  - Upload it in the **Country file** card on the dashboard's Settings page, or
+  - Upload it in the **Country file** card on the dashboard's Gateway page, or
     with `PUT /api/v1/settings/country-database` (a country database, up to
     32 MiB). Otari stores it in the database; the uploading replica reads it at
     once and the others within 30 seconds. A rejected file, or one a replica
@@ -1154,7 +1156,7 @@ prices stays unpriced rather than guessing, so set a price for it or name the
 provider.
 
 Default pricing is off by default because provider catalogs and reseller rates
-change. Turning it on, from Settings or the dashboard's **Enable default
+change. Turning it on, from the Gateway page or the dashboard's **Enable default
 pricing**, or in YAML or the environment followed by a restart, switches on the
 hosted providers' models that were offered switched off for want of a price and
 that it prices ([Hosted providers](hosted-providers.md)).
@@ -1279,20 +1281,20 @@ the stated charge too, rather than recorded with no cost.
 Models page to a visitor with no credential, so a deployment can show what it
 serves before anyone signs up. A visitor sees the configured `providers:`
 instances and any hosted models the deployment serves to every organization,
-priced at the deployment's rates, and never a hosted provider restricted to one
-organization, an organization's
-override, key-scoped allow-list, or usage. A caller who sends a credential is
-served as that caller, valid or not. The setting is off by default and can be
-changed at runtime.
+priced at the deployment's rates, and never models restricted to one
+organization, an organization's overrides, key-scoped allow-lists, or usage.
+A caller who sends a credential is served as that caller, valid or not. The
+setting is off by default and can be changed at runtime.
 
-The same setting publishes the Providers pages: `GET /api/v1/catalog/providers`
-lists every provider instance offering a model the caller may see, with how many,
-and `GET /api/v1/catalog/providers/{name}` lists that instance's models at its own
-rates for the caller. Both are read from the Models catalog, so a provider is
-listed exactly when one of its models is, and an instance the caller may not see
-answers 404. A hosted provider links its own terms of service and privacy policy
-there through its `terms_url` and `privacy_url`, each an absolute `http` or `https`
-address with no username or password; a `providers:` instance has neither.
+The same setting makes the Providers pages public. `GET /api/v1/catalog/providers`
+lists every hosted provider, including disabled providers and those restricted
+to one organization. Visitors can see their instance names, implementations,
+terms of service and privacy links. Other providers appear only when the caller
+can see at least one of their models.
+
+Counts and `GET /api/v1/catalog/providers/{name}` include only models the caller
+can see in the Models catalog, at that caller's rates. A hosted provider with
+no visible models has a count of zero and an empty model list.
 
 Anonymous reads are throttled per client address by
 `public_catalog_rate_limit_per_minute`, sixty a minute by default and its own
@@ -1724,6 +1726,15 @@ file or environment, then to the built-in default.
   together. Default 10. Once it is reached, later rounds no longer offer either
   tool, and a call past it within one round gets a tool error the model can
   recover from.
+- `file_search_call_timeout`: how many seconds one call of the
+  [file search tool](vector-stores.md#the-file-search-tool) may take over all
+  the vector stores it searches, above 0 and at most 600. Default 60. When it
+  runs out, the model gets what the stores already searched found.
+- `file_search_max_calls`: how many file search calls one request may make, at
+  least 1. Default 10. It is separate from `web_search_max_calls`: changing one
+  does not change the other. Once it is reached, later rounds no longer offer
+  the tool, and a call past it within one round gets a tool error the model can
+  recover from.
 
 A default that names no instance, set in the file or earlier at runtime, is treated
 as unset, with a warning at startup, or from the refresh that first finds it so.
@@ -1930,7 +1941,7 @@ anybody.
 No transport writes a message to the log, because a verification or invitation
 link is a bearer credential and a log is read by people the message was never
 addressed to. Use the development mail sink above instead. Test delivery from
-Settings or `POST /api/v1/settings/mail/test`.
+the Gateway page or `POST /api/v1/settings/mail/test`.
 
 Every outcome that depends on somebody receiving a message is decided by one
 question: whether a link reaches a mailbox. Where it does not, an invitation
@@ -2155,7 +2166,7 @@ ID, never its email.
 
 To turn Contact on, set `feedback_enabled: true` in YAML or
 `OTARI_FEEDBACK_ENABLED=true`, then restart. Off, the endpoint is not mounted
-and the Contact entry is hidden. This setting is visible in Settings but cannot
+and the Contact entry is hidden. This setting is visible on the Gateway page but cannot
 be changed there at runtime.
 
 Each signed-in person (and the master key) can send five messages every ten

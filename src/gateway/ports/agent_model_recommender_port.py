@@ -32,14 +32,22 @@ class SubagentSpawn:
 
 @dataclass(frozen=True)
 class Quote:
-    """``None`` ``charge`` is pass-through (caller pays what upstream charged); ``served_by`` names
-    the provider when the label does not, so the country gate still applies.
+    """``None`` ``charge`` is pass-through (caller pays what upstream charged). When ``provider`` and
+    ``model`` are labels, ``served_by`` and ``served_model`` must name the real ones: the country gate
+    and the provider filters judge the label otherwise. A wrapper keeps them with ``replace``.
     """
 
     provider: str
     model: str
     charge: Decimal | None = None
     served_by: str | None = None
+    served_model: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.served_by is None) != (self.served_model is None):
+            raise RecommenderNotConfiguredError(
+                "A quote names served_by and served_model together, or the provider filters can't judge it"
+            )
 
 
 @dataclass(frozen=True)

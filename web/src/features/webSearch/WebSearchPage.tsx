@@ -1,5 +1,12 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
+import type { SearchToolsResponse } from "@/client"
+import { Button } from "@/design-system/actions/Button"
+import {
+  PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
+} from "@/design-system/data/TablePagination"
+import { Dialog, DialogSection } from "@/design-system/feedback/Dialog"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
@@ -13,6 +20,7 @@ import { useSettings } from "@/shared/api/settings"
 import {
   useSearchProviders,
   useSearchTools,
+  useSearchToolsPage,
   useToolSettings,
   useUpdateToolSettings,
 } from "@/shared/api/tools"
@@ -41,24 +49,117 @@ import {
 // shows the row and the page words the refusal itself, asking nothing first.
 // The workspace's own web access stays on Tools > Web search.
 
-type Dialog =
+type ToolDialogState =
   | { type: "none" }
   | { type: "add"; kind: WebToolKind }
   | { type: "edit"; tool: ListedWebTool }
   | { type: "price"; row: ToolRateRow; current: number | undefined }
   | { type: "remove"; tool: ListedWebTool }
 
+function useWebToolPage(kind: WebToolKind, enabled: boolean) {
+  const [paging, setPaging] = useState({
+    page: 0,
+    pageSize: PAGE_SIZE_OPTIONS[0],
+  })
+  const query = useSearchToolsPage(kind, paging, enabled)
+  const { page, pageSize } = paging
+  const completePage =
+    page === 0 && !query.isPlaceholderData && !query.data?.has_more
+      ? query.data
+      : undefined
+  const total = query.data?.stored_total ?? completePage?.stored.length ?? null
+  const lastPage =
+    total === null ? page : Math.max(0, Math.ceil(total / pageSize) - 1)
+
+  useEffect(() => {
+    if (!query.isPlaceholderData && page > lastPage) {
+      setPaging({ page: lastPage, pageSize })
+    }
+  }, [lastPage, page, pageSize, query.isPlaceholderData])
+
+  return {
+    query,
+    completePage,
+    pagination: {
+      ...paging,
+      total,
+      rowsOnPage:
+        (query.isPlaceholderData
+          ? rowsOnPageOf(total, page, pageSize)
+          : query.data?.stored.length) ?? 0,
+      onPageChange: (page: number) => setPaging({ page, pageSize }),
+      onPageSizeChange: (pageSize: number) => setPaging({ page: 0, pageSize }),
+      isFetching: query.isFetching,
+      hasNextFallback: query.data?.has_more,
+      label: `stored ${kind} tools`,
+    },
+  }
+}
+
 export function WebSearchPage() {
   const { isOperator, isSettled } = useDeploymentOperator()
-  const searchList = useSearchTools("search", isOperator)
-  const fetchList = useSearchTools("fetch", isOperator)
+  const {
+    query: searchList,
+    pagination: searchPaging,
+    completePage: completeSearchPage,
+  } = useWebToolPage("search", isOperator)
+  const {
+    query: fetchList,
+    pagination: fetchPaging,
+    completePage: completeFetchPage,
+  } = useWebToolPage("fetch", isOperator)
   const searchCatalog = useSearchProviders("search", isOperator)
   const fetchCatalog = useSearchProviders("fetch", isOperator)
   const toolSettings = useToolSettings(isOperator)
   const settings = useSettings(isOperator)
   const setDefault = useUpdateToolSettings()
-  const [dialog, setDialog] = useState<Dialog>({ type: "none" })
+  const [dialog, setDialog] = useState<ToolDialogState>({ type: "none" })
   const [openCount, setOpenCount] = useState(0)
+  const [dialogInventory, setDialogInventory] = useState<{
+    search?: SearchToolsResponse
+    fetch: SearchToolsResponse
+  }>()
+  const dialogKind =
+    dialog.type === "add"
+      ? dialog.kind
+      : dialog.type === "edit"
+        ? dialog.tool.kind
+        : undefined
+  const needsSearchInventory = dialog.type === "add"
+  const needsFetchInventory = needsSearchInventory || dialogKind === "search"
+  const searchInventoryQuery = useSearchTools(
+    "search",
+    isOperator && needsSearchInventory && !completeSearchPage,
+  )
+  const fetchInventoryQuery = useSearchTools(
+    "fetch",
+    isOperator && needsFetchInventory && !completeFetchPage,
+  )
+  const currentSearchInventory = needsSearchInventory
+    ? (completeSearchPage ?? searchInventoryQuery.data)
+    : undefined
+  const currentFetchInventory = needsFetchInventory
+    ? (completeFetchPage ?? fetchInventoryQuery.data)
+    : undefined
+  // A create can make the first page incomplete before the full inventory arrives.
+  if (
+    currentFetchInventory &&
+    (!needsSearchInventory || currentSearchInventory) &&
+    (dialogInventory?.search !== currentSearchInventory ||
+      dialogInventory?.fetch !== currentFetchInventory)
+  ) {
+    setDialogInventory({
+      search: currentSearchInventory,
+      fetch: currentFetchInventory,
+    })
+  }
+  const searchInventory = currentSearchInventory ?? dialogInventory?.search
+  const fetchInventory = currentFetchInventory ?? dialogInventory?.fetch
+  const waitingForSearch = needsSearchInventory && !searchInventory
+  const waitingForFetch = needsFetchInventory && !fetchInventory
+  const inventoryError =
+    (waitingForSearch && searchInventoryQuery.error) ||
+    (waitingForFetch && fetchInventoryQuery.error)
 
   // Gated on the answer as well as the queries: a disabled query still answers
   // whatever another page left in the cache.
@@ -115,11 +216,10 @@ export function WebSearchPage() {
     ? ""
     : settingOf("web_search_default_tool")
   const fetchDefault = settingOf("web_fetch_default_tool") || BUILTIN_FETCH
-  const takenNames = [...searchTools, ...fetchTools].map((tool) => tool.name)
-
-  const isUnpriced = [...searchRows, ...fetchRows].some(
-    (row) => row.price.state === "unpriced",
-  )
+  const showPricingWarning =
+    !completeSearchPage ||
+    !completeFetchPage ||
+    [...searchRows, ...fetchRows].some((row) => row.price.state === "unpriced")
   // The page below the title waits for the tools, since the organization-key
   // row alone would be pushed down by every tool listed above it, and for
   // whether the require_pricing banner over them shows: the setting, and when it is on,
@@ -130,12 +230,15 @@ export function WebSearchPage() {
     !settings.isPending &&
     (settings.data?.require_pricing !== true ||
       reads.every((read) => !read.isPending))
-
   const openAdd = (kind: WebToolKind) => {
+    setDialogInventory(undefined)
     setOpenCount((count) => count + 1)
     setDialog({ type: "add", kind })
   }
-  const close = () => setDialog({ type: "none" })
+  const close = () => {
+    setDialogInventory(undefined)
+    setDialog({ type: "none" })
+  }
   const priceRow = (
     kind: ToolRateRow["kind"],
     modelKey: string,
@@ -177,13 +280,6 @@ export function WebSearchPage() {
     isSettingDefault: setDefault.isPending,
   })
 
-  const dialogKind =
-    dialog.type === "add"
-      ? dialog.kind
-      : dialog.type === "edit"
-        ? dialog.tool.kind
-        : undefined
-
   return (
     <div className="flex flex-col gap-4">
       <PageIntro title="Web search" />
@@ -193,7 +289,7 @@ export function WebSearchPage() {
       />
       {isLayoutKnown ? (
         <>
-          {isUnpriced && settings.data?.require_pricing === true ? (
+          {showPricingWarning && settings.data?.require_pricing === true ? (
             <InfoBanner tone="warning">
               require_pricing is on, so a call on an unpriced tool is refused
               with 402 before it runs. A rate of 0 prices a tool as free.
@@ -203,6 +299,7 @@ export function WebSearchPage() {
           <WebToolsTable
             {...tableProps("search")}
             rows={searchRows}
+            pagination={searchPaging}
             defaultName={searchDefault}
             isLoading={searchList.isLoading}
             error={searchList.error}
@@ -210,6 +307,7 @@ export function WebSearchPage() {
           <WebToolsTable
             {...tableProps("fetch")}
             rows={fetchRows}
+            pagination={fetchPaging}
             defaultName={fetchDefault}
             isLoading={fetchList.isLoading}
             error={fetchList.error}
@@ -222,7 +320,7 @@ export function WebSearchPage() {
         <PageLoading label="Loading web search…" />
       )}
 
-      {dialogKind ? (
+      {dialogKind && !waitingForSearch && !waitingForFetch ? (
         <WebToolDialog
           // Every opening starts from blank, or from the stored tool.
           key={dialog.type === "edit" ? dialog.tool.name : openCount}
@@ -233,8 +331,17 @@ export function WebSearchPage() {
               ? searchCatalog.data
               : fetchCatalog.data) ?? []
           }
-          takenNames={takenNames}
-          fetchTools={fetchTools}
+          takenNames={
+            searchInventory && fetchInventory
+              ? [
+                  ...searchInventory.stored,
+                  ...searchInventory.config,
+                  ...fetchInventory.stored,
+                  ...fetchInventory.config,
+                ].map((tool) => tool.name)
+              : []
+          }
+          fetchTools={listWebTools("fetch", fetchInventory)}
           fetchProviders={fetchCatalog.data ?? []}
           fetchDefault={fetchDefault}
           currentPrice={
@@ -243,6 +350,38 @@ export function WebSearchPage() {
           onClose={close}
           onAddAnother={() => openAdd(dialogKind)}
         />
+      ) : dialogKind ? (
+        <Dialog
+          isOpen
+          onOpenChange={(open) => {
+            if (!open) close()
+          }}
+          title="Tool inventory"
+          actions={
+            inventoryError ? (
+              <Button
+                onPress={() => {
+                  if (waitingForSearch && searchInventoryQuery.isError) {
+                    void searchInventoryQuery.refetch()
+                  }
+                  if (waitingForFetch && fetchInventoryQuery.isError) {
+                    void fetchInventoryQuery.refetch()
+                  }
+                }}
+              >
+                Retry
+              </Button>
+            ) : undefined
+          }
+        >
+          <DialogSection>
+            {inventoryError ? (
+              <ErrorBanner error={inventoryError} />
+            ) : (
+              <PageLoading label="Loading the tool inventory…" />
+            )}
+          </DialogSection>
+        </Dialog>
       ) : null}
       {dialog.type === "price" ? (
         <ToolRateForm

@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query"
 import {
   act,
   fireEvent,
@@ -20,6 +24,7 @@ import type {
 } from "@/client"
 import { ModelDetailPage } from "@/features/models/ModelDetailPage"
 import { API_ROOT } from "@/shared/api/client"
+import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
@@ -108,6 +113,7 @@ function offering(overrides: Partial<CatalogOffering>): CatalogOffering {
     provider_type: "nebius",
     credential: "deployment",
     discovered: true,
+    provider_filtered: false,
     zero_data_retention: false,
     context_window: 200_000,
     max_output_tokens: 128_000,
@@ -151,6 +157,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       price_reference: "fireworks:glm-5p3",
     }),
   ],
+  hidden_by_provider_filters: false,
   also_available_from: [{ provider_type: "groq", name: "Groq" }],
 }
 
@@ -158,6 +165,7 @@ const CATALOG: CatalogResponse = {
   default_pricing: true,
   defaults_as_of: null,
   metadata_available: true,
+  hidden_by_provider_filters: 0,
   count: 2,
   models: [GLM, KIMI],
 }
@@ -173,7 +181,9 @@ function mockApi(
   options: {
     catalog?: CatalogResponse
     context?: OrganizationContext
-    detail?: CatalogModelDetail
+    /** Read on every request, so a test can change what the next read sees. */
+    detail?: CatalogModelDetail | (() => CatalogModelDetail)
+    filters?: Record<string, unknown> | (() => Record<string, unknown>)
   } = {},
 ) {
   const catalog = options.catalog ?? CATALOG
@@ -181,7 +191,10 @@ function mockApi(
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes(`${API_ROOT}/catalog/models/z-ai/glm-5.3`)) {
-      const detail = options.detail ?? GLM_DETAIL
+      const detail =
+        typeof options.detail === "function"
+          ? options.detail()
+          : (options.detail ?? GLM_DETAIL)
       // As the gateway answers: measured speed only when asked for.
       return jsonResponse(
         url.includes("include_speed=true")
@@ -199,6 +212,19 @@ function mockApi(
       return jsonResponse({ detail: "Model 'nope' not found" }, 404)
     }
     if (url.includes(`${API_ROOT}/catalog/models`)) return jsonResponse(catalog)
+    if (url.includes("/organizations/me/provider-filters")) {
+      const filters =
+        typeof options.filters === "function"
+          ? options.filters()
+          : (options.filters ?? {})
+      return jsonResponse({
+        allowed_providers: null,
+        blocked_providers: [],
+        allowed_vendors: null,
+        blocked_vendors: [],
+        ...filters,
+      })
+    }
     if (url.includes(`${API_ROOT}/organizations/me`))
       return jsonResponse(context)
     return jsonResponse([])
@@ -1368,5 +1394,237 @@ describe("ModelDetailPage", () => {
     ).toBeInTheDocument()
     expect(within(grid).getByText("DEFAULT")).toBeInTheDocument()
     expect(within(grid).getByText("YOUR RATE")).toBeInTheDocument()
+  })
+
+  describe("a workspace's provider filters", () => {
+    const context = organizationContext({
+      workspace_memberships: [
+        {
+          workspace_id: "44444444-4444-4444-4444-444444444444",
+          name: "Platform",
+          role: "owner",
+        },
+      ],
+    })
+
+    afterEach(() => {
+      focusManager.setFocused(undefined)
+    })
+
+    function renderFiltered(
+      detail: CatalogModelDetail | (() => CatalogModelDetail),
+      filters: Record<string, unknown> | (() => Record<string, unknown>) = {},
+    ) {
+      mockApi({ context, detail, filters })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelDetailPage modelId="z-ai/glm-5.3" />
+        </SelectedWorkspaceProvider>,
+      )
+    }
+
+    it("tags a filtered offering with its rule, mutes it and prices from the allowed ones", async () => {
+      renderFiltered(
+        {
+          ...GLM_DETAIL,
+          offerings: GLM_DETAIL.offerings.map((offering) => ({
+            ...offering,
+            provider_filtered: offering.provider === "fireworks",
+          })),
+        },
+        { blocked_providers: ["fireworks"] },
+      )
+
+      const offerings = await screen.findByRole("grid", {
+        name: "Offerings of GLM-5.3",
+      })
+      const tag = await within(offerings).findByText(
+        "Blocked by your organization",
+      )
+      expect(tag.closest(".text-subtle")).not.toBeNull()
+      expect(
+        within(offerings).getByText("zai-org/GLM-5.3").closest(".text-subtle"),
+      ).toBeNull()
+      // The headline counts what the workspace can use, as the table shows.
+      expect(
+        screen.getByText(
+          /1 offering your organization can use, of 2; its filters set aside the rest\./,
+        ),
+      ).toBeInTheDocument()
+      expect(screen.getByText("1 of 2")).toBeInTheDocument()
+      expect(
+        screen.getByText("allowed for your organization"),
+      ).toBeInTheDocument()
+      // Fireworks' input rate is cheaper, but it is filtered out.
+      expect(screen.getAllByText("per 1M tokens, on Nebius")).toHaveLength(2)
+      expect(
+        screen.getByRole("button", { name: "Use this model" }),
+      ).toBeInTheDocument()
+    })
+
+    it("names the workspace where its own lists set an offering aside", async () => {
+      renderFiltered({
+        ...GLM_DETAIL,
+        offerings: GLM_DETAIL.offerings.map((offering) => ({
+          ...offering,
+          provider_filtered: offering.provider === "fireworks",
+          filtered_by:
+            offering.provider === "fireworks" ? ("workspace" as const) : null,
+        })),
+      })
+
+      const offerings = await screen.findByRole("grid", {
+        name: "Offerings of GLM-5.3",
+      })
+      expect(
+        await within(offerings).findByText("Filtered out in this workspace"),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/1 offering this workspace can use, of 2/),
+      ).toBeInTheDocument()
+      expect(screen.getByText("allowed in this workspace")).toBeInTheDocument()
+    })
+
+    it("tags an offering left off the allowed list as not allowed, not blocked", async () => {
+      renderFiltered(
+        {
+          ...GLM_DETAIL,
+          offerings: GLM_DETAIL.offerings.map((offering) => ({
+            ...offering,
+            provider_filtered: offering.provider === "fireworks",
+          })),
+        },
+        { allowed_providers: ["nebius"] },
+      )
+
+      const offerings = await screen.findByRole("grid", {
+        name: "Offerings of GLM-5.3",
+      })
+      expect(
+        await within(offerings).findByText("Not allowed by your organization"),
+      ).toBeInTheDocument()
+      expect(
+        within(offerings).queryByText("Blocked by your organization"),
+      ).toBeNull()
+    })
+
+    it("moves a drawer's pin off a provider the filters ignore once the tab is back in focus", async () => {
+      let isBlocked = false
+      renderFiltered(
+        () => ({
+          ...GLM_DETAIL,
+          offerings: GLM_DETAIL.offerings.map((offering) => ({
+            ...offering,
+            provider_filtered: isBlocked && offering.provider === "fireworks",
+          })),
+        }),
+        () => (isBlocked ? { blocked_providers: ["fireworks"] } : {}),
+      )
+      const user = userEvent.setup()
+
+      await user.click(
+        await screen.findByRole("button", { name: "Use this model" }),
+      )
+      const drawer = await screen.findByRole("dialog", {
+        name: "Use this model",
+      })
+      await user.click(
+        within(drawer).getByRole("button", { name: /Let the gateway choose/ }),
+      )
+      await user.click(screen.getByRole("option", { name: /^Fireworks/ }))
+      const curl = () =>
+        (within(drawer).getByLabelText("cURL") as HTMLTextAreaElement).value
+      await waitFor(() =>
+        expect(curl()).toContain('"model": "fireworks:z-ai/glm-5.3"'),
+      )
+
+      // Saved from another tab, inside the reads' minute of freshness.
+      isBlocked = true
+      act(() => {
+        focusManager.setFocused(false)
+        focusManager.setFocused(true)
+      })
+
+      expect(
+        await within(drawer).findByText(/Your organization blocks Fireworks/),
+      ).toBeInTheDocument()
+      expect(
+        within(drawer).getByText(/so a request pinned to/),
+      ).toHaveTextContent(
+        "Your organization blocks Fireworks AI, so a request pinned to fireworks:z-ai/glm-5.3 is refused. The request below uses the default instead.",
+      )
+      expect(curl()).toContain('"model": "z-ai/glm-5.3"')
+      expect(curl()).not.toContain("fireworks:")
+      expect(
+        within(drawer).getByRole("button", { name: /Let the gateway choose/ }),
+      ).toBeInTheDocument()
+    })
+
+    it("offers no request once the filters leave an open drawer's model no provider", async () => {
+      let isHidden = false
+      renderFiltered(
+        () => ({
+          ...GLM_DETAIL,
+          hidden_by_provider_filters: isHidden,
+          offerings: GLM_DETAIL.offerings.map((offering) => ({
+            ...offering,
+            provider_filtered: isHidden,
+          })),
+        }),
+        () => (isHidden ? { allowed_providers: ["groq"] } : {}),
+      )
+      const user = userEvent.setup()
+
+      await user.click(
+        await screen.findByRole("button", { name: "Use this model" }),
+      )
+      const drawer = await screen.findByRole("dialog", {
+        name: "Use this model",
+      })
+      expect(within(drawer).getByLabelText("cURL")).toBeInTheDocument()
+
+      isHidden = true
+      act(() => {
+        focusManager.setFocused(false)
+        focusManager.setFocused(true)
+      })
+
+      expect(
+        await within(drawer).findByText(
+          /No allowed provider serves this model, so there is no request to make\./,
+        ),
+      ).toBeInTheDocument()
+      expect(within(drawer).queryByLabelText("cURL")).toBeNull()
+      expect(
+        within(drawer).queryByRole("button", {
+          name: /Let the gateway choose/,
+        }),
+      ).toBeNull()
+    })
+
+    it("says no allowed provider serves a hidden model, and offers the filters", async () => {
+      renderFiltered({
+        ...GLM_DETAIL,
+        hidden_by_provider_filters: true,
+        offerings: GLM_DETAIL.offerings.map((offering) => ({
+          ...offering,
+          provider_filtered: true,
+        })),
+      })
+
+      expect(
+        await screen.findByText(
+          /No provider your organization allows serves this model\./,
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Change filters" }),
+      ).toHaveAttribute("href", "/organization/provider-access")
+      expect(screen.getByText("0 of 2")).toBeInTheDocument()
+      expect(screen.getAllByText("no allowed provider")).toHaveLength(2)
+      expect(
+        screen.queryByRole("button", { name: "Use this model" }),
+      ).not.toBeInTheDocument()
+    })
   })
 })

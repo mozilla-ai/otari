@@ -27,6 +27,8 @@ from gateway.services.inference import (
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
 from gateway.services.tools import ToolUseBudget, provider_web_searches
+from gateway.services.tools._file_search_responses import FILE_SEARCH_CALL_ID_PREFIX
+from gateway.services.tools._web_search_responses import WEB_SEARCH_CALL_ID_PREFIX
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -390,13 +392,68 @@ _IMAGE_PART = {"type": "input_image", "image_url": "data:image/png;base64,AA"}
     "item",
     [
         {"role": "developer", "content": [{"type": "input_text", "text": "rules"}, _IMAGE_PART]},
-        {"type": "function_call_output", "call_id": "call_1", "output": [_IMAGE_PART]},
+        {"role": "assistant", "content": [_IMAGE_PART]},
+        {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "input_image", "file_id": "f"}]},
     ],
-    ids=["system", "tool-output"],
+    ids=["system", "assistant", "tool-image-without-url"],
 )
-async def test_non_text_part_in_a_string_only_message_is_refused(item: dict[str, Any]) -> None:
+async def test_unrepresentable_image_is_refused(item: dict[str, Any]) -> None:
     with pytest.raises(UnsupportedParameterError, match="input_image"):
         await _call({}, _completion({"content": "ok"}), input_data=[item])
+
+
+@pytest.mark.asyncio
+async def test_tool_images_follow_all_parallel_results_before_the_next_turn() -> None:
+    captured: dict[str, Any] = {}
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        provider="vllm",
+        input_data=[
+            {"type": "function_call", "call_id": "a", "name": "read", "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "a", "output": [_IMAGE_PART]},
+            {"type": "reasoning", "summary": []},
+            {
+                "type": "function_call_output",
+                "call_id": "b",
+                "output": [
+                    {"type": "input_text", "text": "Page 2 "},
+                    {"type": "input_image", "image_url": "https://example.com/b.png", "detail": "low"},
+                ],
+            },
+            {"role": "user", "content": "Compare them."},
+        ],
+    )
+    assert captured["messages"][1:] == [
+        {"role": "tool", "tool_call_id": "a", "content": "[tool image 1]"},
+        {"role": "tool", "tool_call_id": "b", "content": "Page 2 [tool image 2]"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "[tool image 1]"},
+                {"type": "image_url", "image_url": {"url": _IMAGE_PART["image_url"]}},
+                {"type": "text", "text": "[tool image 2]"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/b.png", "detail": "low"}},
+            ],
+        },
+        {"role": "user", "content": "Compare them."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_trailing_orphan_tool_image_is_preserved() -> None:
+    captured: dict[str, Any] = {}
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        input_data=[{"type": "function_call_output", "call_id": "gone", "output": [_IMAGE_PART]}],
+    )
+    assert captured["messages"][0] == {"role": "user", "content": "[tool result]\n[tool image 1]"}
+    assert captured["messages"][1]["content"][-1] == {
+        "type": "image_url",
+        "image_url": {"url": _IMAGE_PART["image_url"]},
+    }
 
 
 # ---------- non-streaming response ----------
@@ -453,6 +510,20 @@ def test_echoed_bridge_reasoning_is_stripped_but_a_providers_own_survives() -> N
     result = strip_gateway_minted_items([message, minted, minted_reference, own, own_reference])
 
     assert result == [message, own, own_reference]
+
+
+@pytest.mark.parametrize("prefix", [FILE_SEARCH_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX])
+def test_a_reference_to_a_gateway_run_search_is_stripped_with_the_item(prefix: str) -> None:
+    # No provider stored the gateway's own search items, so a reference to one would name nothing.
+    kind = "file_search_call" if prefix == FILE_SEARCH_CALL_ID_PREFIX else "web_search_call"
+    minted = {"type": kind, "id": f"{prefix}abc", "status": "completed"}
+    minted_reference = {"type": "item_reference", "id": f"{prefix}abc"}
+    own_reference = {"type": "item_reference", "id": "fs_68a1b2c3"}
+    message = {"role": "user", "content": "hi"}
+
+    result = strip_gateway_minted_items([message, minted, minted_reference, own_reference])
+
+    assert result == [message, own_reference]
 
 
 @pytest.mark.asyncio

@@ -9,15 +9,25 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.sql import UsageScope
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.models.tenancy import MANAGEMENT_ROLES, Organization, User, Workspace
 from gateway.repositories.tenancy import (
+    OrganizationRepository,
     UserRepository,
     WorkspaceMemberRepository,
     WorkspaceRepository,
     ids_in_organization,
 )
 from gateway.services.tenancy.organization_service import OrganizationService
+
+
+async def workspace_organizations(db: AsyncSession | UnitOfWork) -> dict[uuid.UUID, uuid.UUID]:
+    return await WorkspaceRepository(db).list_workspace_organizations()
+
+
+async def lock_organization_settings(uow: UnitOfWork, organization_id: uuid.UUID) -> None:
+    await OrganizationRepository(uow).lock_settings(organization_id)
 
 
 async def resolve_visible_workspace(
@@ -71,14 +81,28 @@ async def has_workspace_management_access(
     workspace: Workspace,
     organizations: OrganizationService,
 ) -> bool:
-    organization_membership = await organizations.members.get_active_by_organization_and_user(
-        workspace.organization_id,
-        user.id,
+    return await _manages_workspace(
+        db,
+        user_id=user.id,
+        workspace_id=workspace.id,
+        organization_id=workspace.organization_id,
+        organizations=organizations,
     )
+
+
+async def _manages_workspace(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    organizations: OrganizationService,
+) -> bool:
+    organization_membership = await organizations.members.get_active_by_organization_and_user(organization_id, user_id)
     if organization_membership is not None and organization_membership.role in MANAGEMENT_ROLES:
         return True
 
-    membership = await WorkspaceMemberRepository(db).get_active_by_workspace_and_user(workspace.id, user.id)
+    membership = await WorkspaceMemberRepository(db).get_active_by_workspace_and_user(workspace_id, user_id)
     return membership is not None and membership.role in MANAGEMENT_ROLES
 
 
@@ -109,6 +133,11 @@ class WorkspaceAccess:
         return await resolve_visible_workspace(
             self._db, user=user, workspace_id=workspace_id, organizations=self._organizations
         )
+
+    async def require_organization_management_access(self, *, user: User) -> Organization:
+        organization = await self._organizations.get_active_organization_for_user(user)
+        await self._organizations.require_active_organization_management_access(user=user, organization=organization)
+        return organization
 
     async def readable_usage(self, *, user: User, workspace_id: uuid.UUID | None) -> UsageScope:
         visible = await resolve_visible_workspace_scope(self._db, user=user, organizations=self._organizations)
@@ -155,6 +184,21 @@ class WorkspaceAccess:
     async def has_workspace_management_access(self, *, user: User, workspace: Workspace) -> bool:
         return await has_workspace_management_access(
             self._db, user=user, workspace=workspace, organizations=self._organizations
+        )
+
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+        """The same rule as ``has_workspace_management_access``, for a caller holding ids only. A
+        workspace that does not exist is managed by nobody.
+        """
+        organization_id = await WorkspaceRepository(self._db).get_organization_id(workspace_id)
+        if organization_id is None:
+            return False
+        return await _manages_workspace(
+            self._db,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            organization_id=organization_id,
+            organizations=self._organizations,
         )
 
     async def lock_and_recheck_management(
@@ -233,6 +277,8 @@ async def resolve_visible_workspace_scope(
 
 
 __all__ = [
+    "workspace_organizations",
+    "lock_organization_settings",
     "VisibleWorkspaceScope",
     "WorkspaceAccess",
     "has_workspace_management_access",

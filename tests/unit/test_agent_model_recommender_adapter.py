@@ -165,9 +165,23 @@ def test_the_quote_is_the_stored_router_at_the_most_a_call_can_cost() -> None:
     quote = recommender.quote()
 
     # 65,536 input tokens at $20 per million, and nothing for output.
-    assert quote == Quote(provider="otari", model="subagent-router", charge=Decimal("1.310720"), served_by="openrouter")
+    assert quote == Quote(
+        provider="otari",
+        model="subagent-router",
+        charge=Decimal("1.310720"),
+        served_by="openrouter",
+        served_model="stored-decider",
+    )
     assert recommender.quoted is not None
     assert recommender.quoted.model == "stored-decider"
+
+
+@pytest.mark.parametrize(("served_by", "served_model"), [("openrouter", None), (None, "stored-decider")])
+def test_a_quote_cannot_hide_half_of_its_route_from_the_filters(
+    served_by: str | None, served_model: str | None
+) -> None:
+    with pytest.raises(RecommenderNotConfiguredError, match="together"):
+        Quote(provider="otari", model="subagent-router", served_by=served_by, served_model=served_model)
 
 
 def test_a_free_router_quotes_and_charges_nothing() -> None:

@@ -9,6 +9,11 @@ from contextlib import aclosing
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from openai.types.responses import (
+    ResponseFileSearchCallCompletedEvent,
+    ResponseFileSearchCallInProgressEvent,
+    ResponseFileSearchCallSearchingEvent,
+)
 from openai.types.responses.response_output_item_added_event import ResponseOutputItemAddedEvent
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
@@ -38,10 +43,14 @@ from gateway.services.tool_format import openai_to_responses_tools
 from gateway.services.tool_usage import is_tool_error
 from gateway.services.tools import (
     MAX_USES_EXCEEDED_ERROR,
+    AdmittedFileSearch,
+    CitedResponsesStream,
     Dialect,
+    FileSearchCitations,
     NativeCall,
     Refusal,
     ToolUseBudget,
+    cite_response,
     is_capped_call,
     native_rendering,
     owning_backend,
@@ -498,6 +507,7 @@ class _ResponsesToolLoopStrategy:
             tools=self._native_tools,
         )
         transcript.extend(outputs)
+        _sent_to_the_model(pool)
         if acc is not None:
             acc["compactions"].extend(_compaction_items(output))
 
@@ -685,20 +695,31 @@ class _ResponsesToolLoopStrategy:
             acc["next_output_index"] += 1
             acc["shown_items"][output_index] = item
             acc["rewritten"] = True
-            for event_cls, event_type in (
-                (ResponseOutputItemAddedEvent, "response.output_item.added"),
-                (ResponseOutputItemDoneEvent, "response.output_item.done"),
-            ):
-                sequence = acc["next_sequence"]
-                acc["next_sequence"] = sequence + 1
+            events.append(
+                ResponseOutputItemAddedEvent(
+                    type="response.output_item.added",
+                    item=_as_started(item),
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
+            for event_cls, event_type in _progress_events(item):
                 events.append(
                     event_cls(
-                        type=event_type,  # type: ignore[arg-type]
-                        item=item,
+                        type=event_type,
+                        item_id=item.id,
                         output_index=output_index,
-                        sequence_number=sequence,
+                        sequence_number=_take_sequence(acc),
                     )
                 )
+            events.append(
+                ResponseOutputItemDoneEvent(
+                    type="response.output_item.done",
+                    item=item,
+                    output_index=output_index,
+                    sequence_number=_take_sequence(acc),
+                )
+            )
         return events
 
     async def advance_stream_transcript(
@@ -729,11 +750,56 @@ class _ResponsesToolLoopStrategy:
                 replay_items.append(call)
         transcript.extend(_items_to_dicts(replay_items))
         transcript.extend(await _execute_stream_owned(state, pool, budget=self._budget, tools=self._native_tools))
+        _sent_to_the_model(pool)
         return
         yield  # pragma: no cover - makes this a no-event async iterator
 
 
+def _take_sequence(acc: dict[str, Any]) -> int:
+    sequence: int = acc["next_sequence"]
+    acc["next_sequence"] = sequence + 1
+    return sequence
+
+
+# The events a native item's own type announces between its added and done events, as OpenAI streams them.
+_FILE_SEARCH_PROGRESS: tuple[tuple[Any, str], ...] = (
+    (ResponseFileSearchCallInProgressEvent, "response.file_search_call.in_progress"),
+    (ResponseFileSearchCallSearchingEvent, "response.file_search_call.searching"),
+)
+
+
+def _as_started(item: Any) -> Any:
+    """``item`` as ``output_item.added`` carries it: a file search still in progress, with no results yet."""
+    if getattr(item, "type", None) != "file_search_call":
+        return item
+    return item.model_copy(update={"status": "in_progress", "results": None})
+
+
+def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:
+    """The progress events ``item`` is streamed with: a file search's, ending in completed where it completed."""
+    if getattr(item, "type", None) != "file_search_call":
+        return ()
+    if getattr(item, "status", None) != "completed":
+        return _FILE_SEARCH_PROGRESS
+    return (*_FILE_SEARCH_PROGRESS, (ResponseFileSearchCallCompletedEvent, "response.file_search_call.completed"))
+
+
 _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()
+
+
+def _file_search_citations(pool: ToolBackend) -> FileSearchCitations | None:
+    """The passages the request's file search showed the model, which the answer may cite; ``None`` without it."""
+    owner = owning_backend(pool, AdmittedFileSearch.TOOL_NAME)
+    if not owner.owns_tool(AdmittedFileSearch.TOOL_NAME):
+        return None
+    citations = getattr(owner, "citations", None)
+    return citations if isinstance(citations, FileSearchCitations) else None
+
+
+def _sent_to_the_model(pool: ToolBackend) -> None:
+    """Passages become citable only once a transcript carrying them goes to the model's next round."""
+    if (citations := _file_search_citations(pool)) is not None:
+        citations.sent()
 
 
 def _strategy_for(
@@ -761,7 +827,7 @@ async def responses_tool_loop(
     """Lock-in matters more here: call_ids and reasoning items in a Responses transcript cannot be
     replayed against another provider.
     """
-    return await run_tool_loop(
+    result = await run_tool_loop(
         strategy=_strategy_for(use_budget, native_tools=native_tools, native_capture=native_capture),
         native_capture=native_capture,
         completion_kwargs=completion_kwargs,
@@ -771,6 +837,9 @@ async def responses_tool_loop(
         round_gate=round_gate,
         use_budget=use_budget,
     )
+    if (citations := _file_search_citations(pool)) is not None:
+        cite_response(result, citations)
+    return result
 
 
 async def responses_tool_loop_stream(
@@ -803,5 +872,20 @@ async def responses_tool_loop_stream(
             native_capture=native_capture,
         )
     ) as inner:
-        async for event in inner:
-            yield event
+        citations = _file_search_citations(pool)
+        if citations is None:
+            async for event in inner:
+                yield event
+            return
+        cited = CitedResponsesStream(citations)
+        try:
+            async for event in inner:
+                for shown in cited.events(event):
+                    yield shown
+        except Exception:
+            # Text held back as a possible marker was written by the model; the client gets it before the error.
+            for shown in cited.flush():
+                yield shown
+            raise
+        for shown in cited.flush():
+            yield shown

@@ -15,6 +15,8 @@ from gateway.metrics import REGISTRY, Counter, Gauge, Histogram
 from gateway.models.money import to_usd_or_none
 from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, SERVED_HERE_SLUG, UsageLog
 from gateway.ports.usage_signal_port import RecordedUsage, UsageSignalPort
+from gateway.schemas.usage_and_telemetry import OfferingRatesRecord, read_routing_plan
+from gateway.services.pricing import routing_outcome
 from gateway.services.traces import LlmCall, RequestTraces
 
 QUEUE_DEPTH = Gauge(
@@ -295,7 +297,25 @@ class TracingLogWriter:
         await self._inner.stop()
 
 
+def _rates(record: OfferingRatesRecord | None) -> dict[str, float]:
+    if record is None:
+        return {}
+    rates = {"input": record.input_per_million, "output": record.output_per_million}
+    if record.cache_read_per_million is not None:
+        rates["cache_read"] = record.cache_read_per_million
+    if record.cache_write_per_million is not None:
+        rates["cache_write"] = record.cache_write_per_million
+    return rates
+
+
 def _llm_call(log: UsageLog) -> LlmCall:
+    plan = read_routing_plan(log.routing_plan)
+    outcome = routing_outcome(log, plan)
+    planned = (
+        next((attempt for attempt in plan.attempts if attempt.selector == f"{log.provider}:{log.model}"), None)
+        if plan is not None
+        else None
+    )
     tokens = billable_usage(
         input_tokens=log.prompt_tokens or 0,
         output_tokens=log.completion_tokens or 0,
@@ -324,6 +344,15 @@ def _llm_call(log: UsageLog) -> LlmCall:
         dispatch_ms=log.dispatch_ms,
         # Recorded only on an answer encrypted to the client, so the mark never claims a privacy that did not hold.
         private_inference=log.enclave_attestation is not None,
+        first_choice=plan.first_choice if plan is not None else None,
+        routing_reason=planned.reason if planned is not None else None,
+        routing_move=outcome.move,
+        first_choice_cost=outcome.first_choice_cost,
+        rates=_rates(planned.rates if planned is not None else None),
+        first_choice_rates=_rates(plan.first_choice_rates if plan is not None else None),
+        error_code=log.error_code,
+        error_reason=log.error_reason,
+        stream_cut_by=log.stream_cut_by,
     )
 
 

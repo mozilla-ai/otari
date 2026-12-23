@@ -104,5 +104,31 @@ export const FourOptions: Story = {
   },
 }
 
+/** A default until someone presses it, even when it is already selected. */
+export const DefaultUntilPressed: Story = {
+  render: () => {
+    const [chosen, setChosen] = useState<string>()
+    const value = chosen ?? "light"
+    return (
+      <div className="flex flex-col gap-2">
+        <Segmented
+          label="Appearance"
+          size="md"
+          value={value}
+          onChange={setChosen}
+          onReselect={() => setChosen(value)}
+          options={[
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+          ]}
+        />
+        <span className="text-caption">
+          {chosen ? "Chosen" : "Following the system"}
+        </span>
+      </div>
+    )
+  },
+}
+
 /** The selected track on the dark artboard, where its fill is its own value. */
 export const Dark: Story = { globals: { theme: "dark" } }

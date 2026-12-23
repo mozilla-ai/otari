@@ -112,6 +112,7 @@ GET /api/v1/vector_stores/{vector_store_id}/files                # not yet wrapp
 GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}      # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}     # not yet wrapped
 DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}   # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/search              # not yet wrapped
 # Decisions: added to the gateway spec, not yet wrapped by any SDK shell. The
 # alias exists so TypeSafe's SDK and llama-server clients work unchanged, so an
 # otari SDK wrapping decisions would wrap the canonical path only.
@@ -392,6 +393,7 @@ GET /api/v1/catalog/models/{model_id}               # not yet wrapped
 GET /api/v1/catalog/providers                       # not yet wrapped
 GET /api/v1/catalog/providers/{name}                # not yet wrapped
 POST /api/v1/catalog/selectors/refresh              # not yet wrapped
+POST /api/v1/catalog/provider-filters/preview       # dashboard-only
 # Providers
 GET /api/v1/providers/catalog/{provider_id}         # not yet wrapped
 GET /api/v1/providers/health                        # not yet wrapped
@@ -435,6 +437,8 @@ DELETE /api/v1/scoped-budgets/{budget_id}                       # not yet wrappe
 # and an SDK caller holds a workspace key rather than an operator identity, so
 # there is nothing here for a shell to wrap.
 GET /api/v1/admin/access                                        # dashboard-only
+GET /api/v1/admin/audit-events                                  # dashboard-only
+GET /api/v1/admin/audit-events/export                           # dashboard-only
 DELETE /api/v1/admin/blocked-emails/{entry_id}                  # dashboard-only
 GET /api/v1/admin/blocked-emails                                # dashboard-only
 POST /api/v1/admin/blocked-emails                               # dashboard-only
@@ -520,11 +524,15 @@ POST /api/v1/organizations/me/spend-ceilings                    # dashboard-only
 GET /api/v1/organizations/me/spend-ceilings/mine                # dashboard-only
 PATCH /api/v1/organizations/me/spend-ceilings/{ceiling_id}      # dashboard-only
 DELETE /api/v1/organizations/me/spend-ceilings/{ceiling_id}     # dashboard-only
+GET /api/v1/organizations/me/audit-events                       # dashboard-only
+GET /api/v1/organizations/me/audit-events/export                # dashboard-only
 GET /api/v1/organizations/me/guardrails                         # operator surface
 POST /api/v1/organizations/me/guardrails                        # operator surface
 PATCH /api/v1/organizations/me/guardrails/{guardrail_id}        # operator surface
 DELETE /api/v1/organizations/me/guardrails/{guardrail_id}       # operator surface
 POST /api/v1/organizations/me/guardrails/{guardrail_id}/test    # operator surface
+GET /api/v1/organizations/me/provider-filters                   # dashboard-only
+PUT /api/v1/organizations/me/provider-filters                   # dashboard-only
 # The definitions those mandates will point at: what a guardrail *is*, where the
 # mandate says where it runs. Excluded on the `/organizations/me` ground rather
 # than the operator one above, which is the same ground the provider-key form
@@ -584,6 +592,8 @@ PUT /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}            # d
 DELETE /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}         # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
 # The workspace's web-search configuration (otari#656) is the same shape of
 # surface for the same reason: whoever administers the workspace decides whether
 # it may search and how far, not the key-holder searching inside it. An SDK
