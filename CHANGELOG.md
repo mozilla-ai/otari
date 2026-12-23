@@ -4,6 +4,28 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.84.0](https://github.com/mozilla-ai/otari/releases/tag/v0.84.0) - 2026-12-23
+
+
+
+### Bug Fixes
+
+- **dashboard:** Keep the trace tree scrollbar clear of the resize handle in [#4213](https://github.com/mozilla-ai/otari/pull/4213) by [@Engsam1990](https://github.com/Engsam1990) ([`2ed2e49`](https://github.com/mozilla-ai/otari/commit/2ed2e49fecd88d3ddf1f182bafc9cf1caaf99563))
+- **deps:** Move pnpm, parse5 and es-toolkit past their advisories in [#4282](https://github.com/mozilla-ai/otari/pull/4282) by [@jigjigjig](https://github.com/jigjigjig) ([`23033b5`](https://github.com/mozilla-ai/otari/commit/23033b5aab958fbf6150b5038a8846083b8f73e2))
+
+
+### Features
+
+- **vector-stores:** Add otari worker and queue metrics in [#4274](https://github.com/mozilla-ai/otari/pull/4274) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`2c8d845`](https://github.com/mozilla-ai/otari/commit/2c8d8450bb642679b2b2c1f508ff0d2828773560))
+- **web:** One set of line rules for every page, checked in CI in [#4281](https://github.com/mozilla-ai/otari/pull/4281) by [@jigjigjig](https://github.com/jigjigjig) ([`a71bf76`](https://github.com/mozilla-ai/otari/commit/a71bf76c0467a9c1255415c91f58399b214ac3a6))
+
+
+
+### New Contributors
+
+- [@Engsam1990](https://github.com/Engsam1990) made their first contribution in [#4213](https://github.com/mozilla-ai/otari/pull/4213)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.83.0...v0.84.0
 ## [0.83.0](https://github.com/mozilla-ai/otari/releases/tag/v0.83.0) - 2026-12-22
 
 
