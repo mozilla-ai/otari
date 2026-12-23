@@ -87,12 +87,18 @@ async def test_an_app_stopped_during_startup_never_runs_a_full_pass(monkeypatch:
 
 
 @pytest.mark.parametrize(
-    ("replaces", "cache_ttl_seconds", "settles"),
-    [("refresher", 3600, 1), ("request", 3600, 1), ("nobody", 3600, 0), ("refresher", 0, 0)],
+    ("replaces", "metadata", "cache_ttl_seconds", "settles"),
+    [
+        ("refresher", True, 3600, 1),
+        ("refresher", False, 3600, 1),
+        ("request", True, 3600, 1),
+        ("nobody", True, 3600, 0),
+        ("refresher", True, 0, 0),
+    ],
 )
 @pytest.mark.asyncio
 async def test_the_catalog_refresher_settles_once_after_the_catalog_was_replaced(
-    monkeypatch: pytest.MonkeyPatch, replaces: str, cache_ttl_seconds: int, settles: int
+    monkeypatch: pytest.MonkeyPatch, replaces: str, metadata: bool, cache_ttl_seconds: int, settles: int
 ) -> None:
     passes: list[None] = []
     ticks = 0
@@ -120,7 +126,7 @@ async def test_the_catalog_refresher_settles_once_after_the_catalog_was_replaced
     monkeypatch.setattr(pricing_refresh_service, "load_stored_models_dev_catalog", _load)
     monkeypatch.setattr(pricing_refresh_service, "download_models_dev_catalog_if_due", _download)
     monkeypatch.setattr(pricing_refresh_service, "settle_heap", lambda: passes.append(None))
-    config = GatewayConfig(models_dev_metadata=True, models_dev_cache_ttl_seconds=cache_ttl_seconds)
+    config = GatewayConfig(models_dev_metadata=metadata, models_dev_cache_ttl_seconds=cache_ttl_seconds)
     refresher = asyncio.create_task(pricing_refresh_service.run_catalog_refresher(config, interval=0.001))
     async with asyncio.timeout(30):
         while ticks < 2:

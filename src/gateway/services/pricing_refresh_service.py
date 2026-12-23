@@ -707,8 +707,8 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
             )
         except Exception:
             logger.warning("models.dev catalog refresh failed; retrying in %ss", interval, exc_info=True)
-        # Not while every read replaces the catalog, which would make this a full pass at every tick.
-        if background_catalog_enabled(config) and (replaced := catalog_replacements()) != settled:
+        # With no caching every read replaces the catalog, so this would be a full pass at every tick.
+        if config.models_dev_cache_ttl_seconds > 0 and (replaced := catalog_replacements()) != settled:
             settled = replaced
             settle_heap()
         await asyncio.sleep(interval)
