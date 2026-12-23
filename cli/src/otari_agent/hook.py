@@ -124,8 +124,8 @@ def _hook_evidence_paths(target: str, repo: Path, root: Path) -> list[str]:
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
     candidates = [
         relative
-        for candidate in (lexical, lexical.resolve())
-        if (relative := _guardrails_relative_to(candidate, root)) is not None
+        for candidate, base in ((lexical, root), (lexical.resolve(), root.resolve()))
+        if (relative := _guardrails_relative_to(candidate, base)) is not None
     ]
     return list(dict.fromkeys(candidates))
 
@@ -223,32 +223,22 @@ def _prepare_hook_commands(
     return _bound_commands_for_submission(stripped, _hook_command_phrases(spec), report_notice)
 
 
-def _hook_find_repo_root(start: Path, *, resolve: bool = True) -> Path | None:
-    current = start.resolve() if resolve else start
-    for candidate in (current, *current.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return None
+def _hook_is_repo_root(path: Path) -> bool:
+    try:
+        return (path / ".git").exists()
+    except OSError:
+        # Python 3.13 raises for a directory this user cannot search.
+        return False
+
+
+def _hook_find_repo_root(start: Path) -> Path | None:
+    current = start.resolve()
+    return next((path for path in (current, *current.parents) if _hook_is_repo_root(path)), None)
 
 
 def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
-    """The repository an edit or read call's own target lives in, when the call's `cwd` is not inside it.
-
-    `cwd` is where the session started, not necessarily where it is editing:
-    a folder holding several repositories, a second repository added with
-    `--add-dir`, or any session whose `cwd` sits outside the file it touches.
-    Rooting only at `cwd` left such an edit with no repository at all, or
-    with one its target lies outside of, and either way every gate, the
-    user's own included, was skipped with nothing said.
-
-    Only a target `root` cannot name at all moves the check: one whose
-    lexical or resolved spelling lies inside `root` keeps being evaluated
-    against it exactly as before, nested repositories included. Checking
-    only the lexical spelling would let a link in another repository that
-    points into `root` (say at its `.env`) carry the check away from the
-    one policy that names it (CWE-59). When the check does move, the lexical
-    spelling picks the repository, the same name `_hook_evidence_paths`
-    submits first.
+    """The repository whose gates cover an edit or read call's target: `root` whenever it can name the
+    target by either spelling (CWE-59), else the first repository holding the target that has a guardrail.
     """
     if payload.get("hook_event_name") != "PreToolUse":
         return root
@@ -268,7 +258,13 @@ def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, ro
         return root
     requested = Path(target)
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    return _hook_find_repo_root(lexical.parent, resolve=False) or _hook_find_repo_root(lexical.resolve().parent) or root
+    named = [path for path in lexical.parents if _hook_is_repo_root(path)]
+    # A directory link to a repository belongs to the repository holding the link, so that one goes first.
+    holding = next((path for path in named if not path.is_symlink()), None)
+    resolved = _hook_find_repo_root(lexical.resolve().parent)
+    candidates = [path for path in (holding, *named[:1], resolved) if path is not None]
+    guarded = (path for path in candidates if _hook_discover_guardrail_files(path))
+    return next(guarded, candidates[0] if candidates else root)
 
 
 # `guardrails.yml` and `guardrails/` can coexist and the file composes first; `verifiers/` is a

@@ -4052,7 +4052,7 @@ _REQUIRED_ENV_GATE_YAML = (
 
 
 def test_an_edit_target_outside_the_cwd_repo_is_checked_against_its_own_repo(tmp_path: Path) -> None:
-    """A session whose cwd holds several repositories still gates an edit inside one of them (#3575)."""
+    """A session whose cwd holds several repositories still gates an edit inside one of them."""
     workspace = tmp_path / "workspace"
     target_repo = workspace / "repo1"
     (target_repo / ".git").mkdir(parents=True)
@@ -4172,3 +4172,69 @@ def test_a_symlink_in_target_repo_into_another_repo_keeps_lexical_repo(tmp_path:
     result = _invoke(payload)
     assert result.exit_code == 2, result.output
     assert "no-env" in result.output
+
+
+def _write_payload(cwd: Path, target: Path) -> dict[str, object]:
+    return {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(cwd),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    }
+
+
+def _repo_forbidding_env(path: Path, forbidden: str = ".env") -> Path:
+    (path / ".git").mkdir(parents=True)
+    _guardrail_path(path).write_text(_REQUIRED_ENV_GATE_YAML.replace("['.env']", f"['{forbidden}']"), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("name", [".env", "config"])
+def test_a_repo_reached_through_a_directory_link_keeps_its_gates(tmp_path: Path, name: str) -> None:
+    real = _repo_forbidding_env(tmp_path / "real")
+    (real / "config").symlink_to(real / ".env")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "alias").symlink_to(real)
+    result = _invoke(_write_payload(workspace, workspace / "alias" / name))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_in_a_repo_without_a_guardrail_is_checked_against_the_repo_it_points_into(tmp_path: Path) -> None:
+    real = _repo_forbidding_env(tmp_path / "real")
+    unguarded = tmp_path / "unguarded"
+    (unguarded / ".git").mkdir(parents=True)
+    (unguarded / "link").symlink_to(real / ".env")
+    result = _invoke(_write_payload(tmp_path, unguarded / "link"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_to_another_repo_root_is_checked_against_the_repo_holding_the_link(tmp_path: Path) -> None:
+    holder = _repo_forbidding_env(tmp_path / "holder", "link/.env")
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (holder / "link").symlink_to(other)
+    result = _invoke(_write_payload(tmp_path, holder / "link" / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_target_under_an_unsearchable_directory_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    private = tmp_path / "private"
+    exists = Path.exists
+
+    def deny(self: Path, *args: object, **kwargs: object) -> bool:
+        if self.is_relative_to(private):
+            raise PermissionError(13, "Permission denied", str(self))
+        return exists(self)
+
+    monkeypatch.setattr(Path, "exists", deny)
+    result = _invoke(_write_payload(session_repo, private / "x" / "y"))
+    assert result.exit_code == 0, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
