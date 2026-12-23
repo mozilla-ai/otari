@@ -24,7 +24,11 @@ Choose **Allow all except** to block the names you select, or **Only allow** to 
 
 ### Limit one workspace further
 
-An organization owner or admin, or an owner or admin of the workspace, can set the same lists for one workspace: open the account menu and choose **Settings**, then **Workspace** → **Model & provider access**. For a workspace other than the selected one, open it from **Organization** → **Workspaces**. A workspace only narrows what the organization allows. A name the organization blocks stays blocked, even where the workspace lists it as allowed, and a refused request says whether the organization or the workspace blocked it.
+An organization owner or admin, or an owner or admin of the workspace, can set the same lists for one workspace. From the main dashboard, select the workspace in the top-left corner, then open the account menu and choose **Settings**, then **Workspace** → **Model & provider access**.
+
+An organization owner or admin can also open another workspace without switching to it: choose **Settings**, then **Organization** → **Workspaces**, click the workspace, and select its **Model & provider access** tab. Owners and admins of a workspace alone don't have the **Workspaces** page, so they switch to the workspace as above.
+
+A workspace only narrows what the organization allows. A name the organization blocks stays blocked, even where the workspace lists it as allowed, and a refused request says whether the organization or the workspace blocked it.
 
 ## Configure a guardrail
 
