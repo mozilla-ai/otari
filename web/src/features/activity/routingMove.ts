@@ -1,5 +1,4 @@
 import type { UsageEntry } from "@/client"
-import { formatRate } from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import {
   findPricingSelector,
@@ -13,8 +12,6 @@ import {
 // `routing_move` only when that cost more or cannot be compared, so every helper
 // here describes a row worth a second look.
 
-type RoutingPlanRecord = NonNullable<UsageEntry["routing_plan"]>
-export type PlanRates = NonNullable<RoutingPlanRecord["first_choice_rates"]>
 export type RoutingMove = NonNullable<UsageEntry["routing_move"]>
 export type MoveTone = "warning" | "info"
 
@@ -55,11 +52,6 @@ export function describePlanReason(
 ): string | null {
   if (!reason) return null
   return PLAN_REASONS[reason] ?? reason.replaceAll("_", " ")
-}
-
-export function formatRates(rates: PlanRates | null | undefined): string {
-  if (!rates) return "no price"
-  return `${formatRate(rates.input_per_million)} / ${formatRate(rates.output_per_million)}`
 }
 
 // A null cost is a missing price, which "$0.00" would pass off as free.
