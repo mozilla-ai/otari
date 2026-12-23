@@ -25,6 +25,7 @@ from gateway.services.model_catalog_service import (
     ModelsDevRefusedError,
     background_catalog_enabled,
     catalog_refresh_interval,
+    catalog_replacements,
     catalog_source_changed,
     clear_catalog_cache,
     fetch_models_dev_document,
@@ -691,13 +692,13 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
     """Re-checks background_catalog_enabled every tick because models_dev_metadata and
     models_dev_cache_ttl_seconds are runtime-settable.
     """
+    settled = catalog_replacements()
     while True:
-        replaced = False
         try:
             async with create_session() as session:
-                replaced = await load_stored_models_dev_catalog(session)
+                await load_stored_models_dev_catalog(session)
             if background_catalog_enabled(config):
-                replaced = await download_models_dev_catalog_if_due(config) or replaced
+                await download_models_dev_catalog_if_due(config)
         except asyncio.CancelledError:
             raise
         except DATABASE_ERRORS as exc:
@@ -706,6 +707,8 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
             )
         except Exception:
             logger.warning("models.dev catalog refresh failed; retrying in %ss", interval, exc_info=True)
-        if replaced:
+        # Not while every read replaces the catalog, which would make this a full pass at every tick.
+        if background_catalog_enabled(config) and (replaced := catalog_replacements()) != settled:
+            settled = replaced
             settle_heap()
         await asyncio.sleep(interval)

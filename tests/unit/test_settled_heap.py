@@ -4,12 +4,15 @@ import asyncio
 import gc
 import weakref
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import cast
 
 import pytest
 
 from gateway.core import heap
 from gateway.core.config import GatewayConfig
-from gateway.services import pricing_refresh_service
+from gateway.services import model_catalog_service, pricing_refresh_service
+from gateway.types.models_dev import ModelsDevCatalog
 
 
 class _Cycle:
@@ -84,35 +87,49 @@ async def test_an_app_stopped_during_startup_never_runs_a_full_pass(monkeypatch:
 
 
 @pytest.mark.parametrize(
-    ("stored", "downloaded", "settles"), [(False, False, 0), (True, False, 1), (False, True, 1), (True, True, 1)]
+    ("replaces", "cache_ttl_seconds", "settles"),
+    [("refresher", 3600, 1), ("request", 3600, 1), ("nobody", 3600, 0), ("refresher", 0, 0)],
 )
 @pytest.mark.asyncio
-async def test_the_catalog_refresher_settles_only_after_it_replaced_the_catalog(
-    monkeypatch: pytest.MonkeyPatch, stored: bool, downloaded: bool, settles: int
+async def test_the_catalog_refresher_settles_once_after_the_catalog_was_replaced(
+    monkeypatch: pytest.MonkeyPatch, replaces: str, cache_ttl_seconds: int, settles: int
 ) -> None:
     passes: list[None] = []
-    ticked = asyncio.Event()
+    ticks = 0
 
     class _Session:
         async def __aenter__(self) -> None: ...
 
         async def __aexit__(self, *_exc: object) -> None: ...
 
+    def _replace() -> None:
+        model_catalog_service.serve_catalog(cast(ModelsDevCatalog, object()), datetime.now(UTC), None)
+
     async def _load(_session: object) -> bool:
-        return stored
+        nonlocal ticks
+        ticks += 1
+        if replaces == "refresher" and ticks == 1:
+            _replace()
+            raise RuntimeError("the new catalog could not be stored")
+        return False
 
     async def _download(_config: GatewayConfig) -> bool:
-        ticked.set()
-        return downloaded
+        return False
 
     monkeypatch.setattr(pricing_refresh_service, "create_session", _Session)
     monkeypatch.setattr(pricing_refresh_service, "load_stored_models_dev_catalog", _load)
     monkeypatch.setattr(pricing_refresh_service, "download_models_dev_catalog_if_due", _download)
     monkeypatch.setattr(pricing_refresh_service, "settle_heap", lambda: passes.append(None))
-    refresher = asyncio.create_task(pricing_refresh_service.run_catalog_refresher(GatewayConfig(), interval=3600))
+    config = GatewayConfig(models_dev_metadata=True, models_dev_cache_ttl_seconds=cache_ttl_seconds)
+    refresher = asyncio.create_task(pricing_refresh_service.run_catalog_refresher(config, interval=0.001))
     async with asyncio.timeout(30):
-        await ticked.wait()
-        await asyncio.sleep(0)
+        while ticks < 2:
+            await asyncio.sleep(0)
+        if replaces == "request":
+            _replace()
+        seen = ticks
+        while ticks < seen + 3:
+            await asyncio.sleep(0.001)
 
     await _stop(refresher)
 
