@@ -347,6 +347,10 @@ scrape_configs:
       - targets: ["otari.example.com:8000"]
 ```
 
+What to watch is under [Watch the connection pool](deployment.md#watch-the-connection-pool),
+[Watch providers and refusals](deployment.md#watch-providers-and-refusals) and
+[Alert on ingestion](deployment.md#alert-on-ingestion).
+
 ## Custom documentation
 
 The dashboard's Docs link opens docs.otari.ai unless `docs_url` names
@@ -363,4 +367,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/v0.83.0/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/v0.84.0/web/README.md).
