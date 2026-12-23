@@ -107,6 +107,7 @@ class _CatalogCache:
     source: str | None = None
     ok: bool = False
     at: float = 0.0  # time.monotonic() of the last attempt, 0.0 when never tried
+    replaced: int = 0  # how many times data was
 
 
 _cache = _CatalogCache()
@@ -161,7 +162,13 @@ def serve_catalog(catalog: ModelsDevCatalog, fetched_at: datetime, source: str |
     _cache.data = catalog
     _cache.fetched_at = fetched_at
     _cache.source = source
+    _cache.replaced += 1
     _bundled = None
+
+
+def catalog_replacements() -> int:
+    """How many times this process replaced the catalog it serves, whoever asked for it."""
+    return _cache.replaced
 
 
 def clear_catalog_cache() -> None:

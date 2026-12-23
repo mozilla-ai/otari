@@ -91,6 +91,7 @@ from gateway.core.error_codes import (
     error_headers,
 )
 from gateway.core.feature import CoreFeature, Worker
+from gateway.core.heap import keep_heap_settled
 from gateway.core.unit_of_work import create_unit_of_work, create_unit_of_work_with_session
 from gateway.dashboard import (
     DASHBOARD_PACKAGE_PATH,
@@ -1283,6 +1284,7 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        heap: asyncio.Task[None] | None = None
         app_workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         mcp_serving = AsyncExitStack()
         try:
@@ -1324,8 +1326,11 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
                     *startup_notice(config, __version__, generated_master_key),
                     level=logging.INFO if generated_master_key is None else logging.CRITICAL,
                 )
+            heap = asyncio.create_task(keep_heap_settled())
             yield
         finally:
+            if heap is not None:
+                await _stop_refreshers([(heap, "heap")])
             for task in app.state.app_worker_tasks:
                 task.remove_done_callback(ingestion_ended)
             # Started last, so stopped first, while the writers they record through still run.
