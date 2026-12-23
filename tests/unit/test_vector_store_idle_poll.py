@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,9 +28,9 @@ async def test_waits_double_to_the_longest_and_start_over_once_work_is_found(
     monkeypatch.setattr(work_queued, "wait", wait)
     poll = IdlePoll(2.0, 30.0)
     for _ in range(6):
-        await poll.rest()
+        await poll.rest(work_queued.raised)
     poll.start_over()
-    await poll.rest()
+    await poll.rest(work_queued.raised)
 
     assert waits == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 2.0]
 
@@ -38,7 +39,7 @@ async def test_waits_double_to_the_longest_and_start_over_once_work_is_found(
 async def test_queued_work_ends_a_long_wait_and_puts_the_loop_back_on_the_short_poll() -> None:
     poll = IdlePoll(1.0, 3600.0)
     poll._wait = 3600.0
-    resting = asyncio.create_task(poll.rest())
+    resting = asyncio.create_task(poll.rest(work_queued.raised))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
 
@@ -49,9 +50,77 @@ async def test_queued_work_ends_a_long_wait_and_puts_the_loop_back_on_the_short_
 
 
 @pytest.mark.asyncio
+async def test_work_queued_while_a_loop_looks_puts_it_back_on_the_short_poll() -> None:
+    poll = IdlePoll(0.001, 3600.0)
+    poll._wait = 3600.0
+    seen = work_queued.raised
+
+    work_queued.raise_()
+
+    await asyncio.wait_for(poll.rest(seen), timeout=5)
+
+
+class _Queue:
+    """Workers over one job, which is not due while ``due`` is false."""
+
+    def __init__(self) -> None:
+        self.unfinished = self.due = False
+        self.looks = 0
+        self.ingested = asyncio.Event()
+
+    async def run_once(self) -> bool:
+        self.looks += 1
+        if not self.due:
+            return False
+        self.unfinished = self.due = False
+        self.ingested.set()
+        return True
+
+    async def any_unfinished(self) -> bool:
+        return self.unfinished
+
+    async def remove_once(self) -> bool:
+        return False
+
+    async def any_unremoved(self) -> bool:
+        return False
+
+    async def sweep_kept(self) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_workers_look_less_often_only_while_nothing_is_unfinished() -> None:
+    queue = _Queue()
+    workers = asyncio.create_task(
+        VectorStoreIngestion.run_workers(
+            lambda: cast(VectorStoreIngestion, queue), concurrency=1, poll_interval=0.001, longest_wait=3600.0
+        )
+    )
+    try:
+        await asyncio.sleep(0.5)
+        # Doubling from 1 ms, a loop has looked ten times by then; on the short poll, hundreds.
+        assert 1 <= queue.looks <= 12
+
+        # A job waiting for its next try, which raises no signal when it comes due.
+        queue.unfinished = True
+        work_queued.raise_()
+        before = queue.looks
+        async with asyncio.timeout(10):
+            while queue.looks < before + 20:
+                await asyncio.sleep(0.001)
+        queue.due = True
+        await asyncio.wait_for(queue.ingested.wait(), timeout=1)
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=10)
+
+
+@pytest.mark.asyncio
 async def test_queued_work_does_not_shorten_a_wait_that_never_grows() -> None:
     poll = IdlePoll(3600.0, 3600.0)
-    resting = asyncio.create_task(poll.rest())
+    resting = asyncio.create_task(poll.rest(work_queued.raised))
     await asyncio.sleep(0)
 
     work_queued.raise_()

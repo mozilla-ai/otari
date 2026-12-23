@@ -13,9 +13,11 @@ class WorkSignal:
     """
 
     def __init__(self) -> None:
+        self.raised = 0
         self._waiting: set[asyncio.Event] = set()
 
     def raise_(self) -> None:
+        self.raised += 1
         for event in self._waiting:
             event.set()
 
@@ -47,14 +49,21 @@ class IdlePoll:
         self._longest = longest
         self._wait = first
 
+    @property
+    def grows(self) -> bool:
+        return self._longest > self._first
+
     def start_over(self) -> None:
         self._wait = self._first
 
-    async def rest(self) -> None:
-        if self._longest <= self._first:
+    async def rest(self, seen: int) -> None:
+        """``seen`` is ``work_queued.raised`` from before the look that found nothing."""
+        if not self.grows:
             await asyncio.sleep(self._first)
             return
+        if work_queued.raised != seen:
+            self.start_over()
         wait = self._wait
         self._wait = min(wait * 2, self._longest)
         if await work_queued.wait(wait):
-            self._wait = self._first
+            self.start_over()

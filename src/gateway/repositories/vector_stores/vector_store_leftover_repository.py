@@ -109,6 +109,11 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         )
         return result.scalar_one_or_none() is not None
 
+    async def any_left(self) -> bool:
+        """Whether any removal is still to be done, due or not."""
+        result = await self.db.execute(select(VectorStoreLeftover.id).limit(1))
+        return result.scalar_one_or_none() is not None
+
     async def backlog(self, now: datetime) -> tuple[int, datetime | None]:
         """How many records are due and since when the first has been."""
         result = await self.db.execute(

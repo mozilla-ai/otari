@@ -84,6 +84,7 @@ from gateway.services.vector_stores import (
     _ingestion,
 )
 from gateway.services.vector_stores._database import OwnedDatabaseTransport
+from gateway.services.vector_stores._idle import work_queued
 from gateway.types.key_scope import KeyScopeSet
 
 from ._vector_database_fake import FakeDatabases, run_removals, run_removals_to_the_end
@@ -1505,10 +1506,12 @@ def test_a_resumed_file_gets_its_tries_back_and_is_billed_to_the_key_that_resume
     calls = len(embeddings.inputs)
 
     key_id, second = _second_key(client, master_key_header)
+    raised = work_queued.raised
     resumed = client.post(
         f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=second | {"CF-IPCountry": "DE"}
     )
     assert resumed.status_code == 200, resumed.text
+    assert work_queued.raised > raised
     assert _run(client, worker) is True
 
     assert _file(client, second, ready, file_id)["status"] == "completed"
@@ -1518,6 +1521,33 @@ def test_a_resumed_file_gets_its_tries_back_and_is_billed_to_the_key_that_resume
     billed = [row.api_key_id for row in test_db.execute(select(UsageLog)).scalars()]
     assert billed.count(api_key_obj["id"]) == calls
     assert billed.count(key_id) == len(embeddings.inputs) - calls > 0
+
+
+def test_a_file_waiting_for_its_next_try_and_a_removal_not_yet_due_count_as_unfinished(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+) -> None:
+    worker = _worker(client, fake_db)
+    later = _worker(client, fake_db, clock=lambda: datetime.now(UTC) + timedelta(hours=1))
+    portal = client.portal
+    assert portal is not None
+    assert not portal.call(worker.any_unfinished)
+    file_id = _attach(client, api_key_header, ready)
+    fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+    assert _run(client, worker) is True
+    assert _run(client, worker) is False
+    assert portal.call(worker.any_unfinished)
+    assert _run(client, later) is True
+    assert not portal.call(worker.any_unfinished)
+
+    assert not portal.call(worker.any_unremoved)
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert portal.call(worker.remove_once) is True
+    assert portal.call(worker.remove_once) is False
+    assert portal.call(worker.any_unremoved)
 
 
 def test_a_worker_reports_on_its_job_while_a_step_hangs(

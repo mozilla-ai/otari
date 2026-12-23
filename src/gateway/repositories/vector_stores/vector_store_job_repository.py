@@ -130,6 +130,21 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         result = await self.db.execute(select(or_(*waiting)))
         return bool(result.scalar_one())
 
+    async def any_unfinished(self) -> bool:
+        """Whether any job is queued, waiting for its next try, or running in some process."""
+        # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
+        waiting = (
+            select(VectorStoreJob.id)
+            .where(
+                VectorStoreJob.status == literal_column(f"'{status.value}'"),
+                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+            )
+            .exists()
+            for status in _READY_SINCE
+        )
+        result = await self.db.execute(select(or_(*waiting)))
+        return bool(result.scalar_one())
+
     async def backlog(self, *, now: datetime, lease: timedelta) -> JobBacklog:
         """Waiting is what ``claim_next`` could take: a running job past its lease counts there, not as running,
         and one waiting out a retry counts nowhere.
