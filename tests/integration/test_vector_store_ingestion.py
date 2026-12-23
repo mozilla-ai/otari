@@ -1530,21 +1530,24 @@ def test_a_file_waiting_for_its_next_try_and_a_removal_not_yet_due_count_as_unfi
     embeddings: Embeddings,
     ready: str,
 ) -> None:
-    worker = _worker(client, fake_db)
-    later = _worker(client, fake_db, clock=lambda: datetime.now(UTC) + timedelta(hours=1))
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock)
     portal = client.portal
     assert portal is not None
     assert not portal.call(worker.any_unfinished)
     file_id = _attach(client, api_key_header, ready)
+    clock.now = datetime.now(UTC)
     fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
     assert _run(client, worker) is True
     assert _run(client, worker) is False
     assert portal.call(worker.any_unfinished)
-    assert _run(client, later) is True
+    clock.now += timedelta(hours=1)
+    assert _run(client, worker) is True
     assert not portal.call(worker.any_unfinished)
 
     assert not portal.call(worker.any_unremoved)
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    clock.now = datetime.now(UTC)
     assert portal.call(worker.remove_once) is True
     assert portal.call(worker.remove_once) is False
     assert portal.call(worker.any_unremoved)
