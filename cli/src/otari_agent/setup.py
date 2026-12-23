@@ -904,7 +904,7 @@ def _read_adopted_key() -> str:
 )
 @click.option(
     "--model",
-    help="The model the tools start on. Default: one your own provider key serves, else a low-cost coding model.",
+    help="The model the tools start on. Default: one your own provider key serves, else the newest DeepSeek V4 Flash.",
 )
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
 @click.option(
@@ -1455,8 +1455,9 @@ def _connect(
         offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
-        elif not model and offered and same_gateway and (moved := _moved_start(previous, offered[0], chat)):
-            say(ui.warn(moved))
+        elif not model and offered and same_gateway and previous.get("moved_notice") != offered[0]:
+            if moved := _moved_start(previous, offered[0], chat):
+                say(ui.warn(moved))
         picked = bool(offered) and (
             (refused is None and offered[0] == model)
             or (same_gateway and bool(previous.get("model_picked")) and offered[0] == previous.get("model"))
@@ -1829,7 +1830,7 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
     elif use_all or coding:
         preferences["all"] = use_all
     preferences["added"] = added
-    chosen = picker.selection(chat, picker.saved_start(manifest), preferences)
+    chosen = picker.selection(chat, picker.saved_start(manifest), picker.with_own_start(chat, manifest, preferences))
     if use_all or coding or action in ("add", "remove"):
         with _state_lock():
             _current_settings(manifest, key)
@@ -1915,7 +1916,7 @@ def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> 
 
 
 def _start_selection(chat: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
-    preferences = {**_preferences(manifest), **picker.with_own_start(chat, manifest)}
+    preferences = picker.with_own_start(chat, manifest, _preferences(manifest))
     chosen = picker.selection(chat, picker.saved_start(manifest), preferences)
     start = next(iter(chosen), None)
     if start is not None and (moved := _moved_start(manifest, start, chat)):

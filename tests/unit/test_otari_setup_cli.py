@@ -5953,3 +5953,8 @@ def test_a_launch_moves_to_the_own_key_model_before_the_default(
     assert f"start on {own}" in " ".join(result.stderr.split())
     # The retired model is gone here, so there is no way back to offer.
     assert "To go back" not in result.stderr
+    listed = CliRunner().invoke(cli, ["models"])
+    assert f"{own} (default)" in listed.output
+    again = CliRunner().invoke(cli, _fresh_setup_args())
+    assert again.exit_code == 0, again.output
+    assert "instead of" not in again.output

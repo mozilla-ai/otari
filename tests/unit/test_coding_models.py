@@ -93,6 +93,17 @@ def test_without_that_family_the_default_start_takes_what_coding_tools_send() ->
     assert picker.default_start({}) is None
 
 
+def test_the_newest_flash_is_known_without_release_dates_and_across_a_new_year() -> None:
+    undated = [
+        _served("x:deepseek-v4.1-flash-1017"),
+        _served("x:deepseek-v4.1-flash-1214"),
+        _served("x:deepseek-v4-flash"),
+    ]
+    assert picker.default_start(picker.chat_models(undated)) == "x:deepseek-v4.1-flash-1214"
+    dated = [_served("x:deepseek-v4.1-flash-0115", "2027-01-15"), _served("x:deepseek-v4.1-flash-1214", "2026-12-14")]
+    assert picker.default_start(picker.chat_models(dated)) == "x:deepseek-v4.1-flash-0115"
+
+
 def test_the_default_start_is_found_behind_a_provider_prefix() -> None:
     rows = [_served("a:my-coder"), _served("deepinfra:deepseek-v4.1-flash-1214")]
     assert picker.default_start(picker.chat_models(rows)) == "deepinfra:deepseek-v4.1-flash-1214"

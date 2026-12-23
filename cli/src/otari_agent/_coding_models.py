@@ -13,7 +13,7 @@ _CODING = re.compile(
 )
 # The family to start on: low-cost open-weight models with several providers. A longer name is a speed,
 # price or region tier of the same model.
-_START = re.compile(r"deepseek-v4(?:\.\d+)?-flash(?:-\d{4})?", re.IGNORECASE)
+_START = re.compile(r"deepseek-v4(?:\.(\d+))?-flash(?:-(\d{4}))?", re.IGNORECASE)
 # Takes no reasoning setting, and coding tools send one. Kept only where a person chose it.
 RETIRED_START = "alibaba/qwen3-coder-30b-a3b-instruct"
 type Catalog = dict[str, dict[str, Any]]
@@ -82,9 +82,8 @@ def saved_start(manifest: dict[str, Any]) -> str | None:
     return model if kept or model != RETIRED_START else None
 
 
-def with_own_start(chat: Catalog, manifest: dict[str, Any]) -> dict[str, Any]:
+def with_own_start(chat: Catalog, manifest: dict[str, Any], preferences: dict[str, Any]) -> dict[str, Any]:
     """Whoever leaves the retired start gets their own key's model, even one the picker does not call coding."""
-    preferences: dict[str, Any] = manifest.get("model_preferences") or {}
     own = own_key_start(chat)
     if own is None or manifest.get("model") != RETIRED_START or saved_start(manifest) is not None:
         return preferences
@@ -99,9 +98,14 @@ def _takes(row: dict[str, Any], *parameters: str) -> bool:
 def default_start(chosen: Catalog) -> str | None:
     """The newest of the ``_START`` family, then the first that fits a coding tool, then the first."""
     usable = {name: row for name, row in chosen.items() if _chats(row)} or chosen
-    family = [name for name, row in usable.items() if _START.fullmatch(_bare(name)) and _takes(row, "tools")]
+    # The snapshot is a month and day, so it only decides where no release date does.
+    family = [
+        (int(found[1] or 0), str(row.get("release_date") or ""), found[2] or "", name)
+        for name, row in usable.items()
+        if (found := _START.fullmatch(_bare(name))) and _takes(row, "tools")
+    ]
     if family:
-        return max(family, key=lambda name: str(usable[name].get("release_date") or ""))
+        return max(family)[-1]
     fits = (name for name, row in usable.items() if _takes(row, "tools", "reasoning"))
     return next(fits, next(iter(usable), None))
 
