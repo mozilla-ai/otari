@@ -6,15 +6,16 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlmodel import SQLModel
+from sqlalchemy import delete, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel, col
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 from gateway.core.config import GatewayConfig
 from gateway.models.pricing import ModelPricing, OrganizationModelPricing
 from gateway.models.provider_keys import OrgProviderKey, OrgProviderKeyModel
 from gateway.models.tenancy import Organization, Workspace
-from gateway.services.catalog import offering_input_rate, reset_selector_index
+from gateway.services.catalog import current_selector_index, offering_input_rate, reset_selector_index
 from gateway.services.selector_index_service import rebuild_selector_index
 
 
@@ -86,3 +87,114 @@ def test_organization_override_rate_reaches_the_selector_index(tmp_path: Path) -
             await engine.dispose()
 
     asyncio.run(main())
+
+
+def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_changed(tmp_path: Path) -> None:
+    config = GatewayConfig(master_key="k", providers={}, model_discovery=False, models_dev_metadata=False)
+
+    async def main() -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reuse.db'}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(SQLModel.metadata.create_all)
+            now = datetime.now(UTC)
+            acme, globex = uuid.uuid4(), uuid.uuid4()
+            async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+                for organization_id, name in ((acme, "acme"), (globex, "globex")):
+                    key_id = uuid.uuid4()
+                    session.add_all(
+                        [
+                            Organization(id=organization_id, name=name, slug=name),
+                            Workspace(id=uuid.uuid4(), organization_id=organization_id, name="default"),
+                            OrgProviderKey(
+                                id=key_id,
+                                organization_id=organization_id,
+                                provider="openai",
+                                name=name,
+                                api_base="https://api.example.com/v1",
+                            ),
+                            *(
+                                OrgProviderKeyModel(
+                                    organization_id=organization_id,
+                                    org_provider_key_id=key_id,
+                                    model=model,
+                                    enabled=True,
+                                )
+                                for model in ("gpt-4o", "gpt-4o-mini")
+                            ),
+                            OrganizationModelPricing(
+                                organization_id=organization_id,
+                                model_key="openai:gpt-4o",
+                                effective_from=now,
+                                input_price_per_million=Decimal("1.00"),
+                                output_price_per_million=Decimal("4.00"),
+                                origin="api",
+                            ),
+                        ]
+                    )
+                session.add(
+                    ModelPricing(
+                        model_key="openai:gpt-4o",
+                        effective_at=now,
+                        input_price_per_million=Decimal("2.50"),
+                        output_price_per_million=Decimal("10.00"),
+                    )
+                )
+
+                async def views() -> tuple[object, object]:
+                    await session.commit()
+                    await rebuild_selector_index(session, config, model_provider=None)
+                    organizations = current_selector_index().organizations
+                    return organizations[acme], organizations[globex]
+
+                acme_first, globex_first = await views()
+                acme_again, globex_again = await views()
+                assert acme_again is acme_first
+                assert globex_again is globex_first
+
+                await _set_price(session, acme, Decimal("3.00"))
+                acme_repriced, globex_untouched = await views()
+                assert acme_repriced is not acme_first
+                assert globex_untouched is globex_first
+                assert offering_input_rate("openai:gpt-4o", organization_id=acme) == 3.0
+                assert offering_input_rate("openai:gpt-4o", organization_id=globex) == 1.0
+
+                await session.execute(
+                    delete(OrganizationModelPricing).where(col(OrganizationModelPricing.organization_id) == acme)
+                )
+                await views()
+                assert offering_input_rate("openai:gpt-4o", organization_id=acme) == 2.5
+
+                await session.execute(update(ModelPricing).values(input_price_per_million=Decimal("5.00")))
+                _acme, globex_on_new_deployment = await views()
+                assert globex_on_new_deployment is not globex_first
+                assert offering_input_rate("openai:gpt-4o", organization_id=acme) == 5.0
+
+                await session.execute(
+                    update(OrgProviderKeyModel)
+                    .where(
+                        col(OrgProviderKeyModel.organization_id) == acme,
+                        col(OrgProviderKeyModel.model) == "gpt-4o-mini",
+                    )
+                    .values(enabled=False)
+                )
+                await views()
+                assert offering_input_rate("openai:gpt-4o", organization_id=acme) == 5.0
+                assert "openai:gpt-4o-mini" not in str(current_selector_index().organizations[acme])
+                assert "openai:gpt-4o-mini" in str(current_selector_index().organizations[globex])
+        finally:
+            await engine.dispose()
+
+    reset_selector_index()
+    try:
+        asyncio.run(main())
+    finally:
+        reset_selector_index()
+
+
+async def _set_price(session: AsyncSession, organization_id: uuid.UUID, price: Decimal) -> None:
+    await session.execute(
+        update(OrganizationModelPricing)
+        .where(col(OrganizationModelPricing.organization_id) == organization_id)
+        .values(input_price_per_million=price)
+    )
