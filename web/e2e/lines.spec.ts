@@ -130,13 +130,24 @@ async function settle(page: Page, state: keyof typeof STATES) {
   await expect(page.locator("main")).toBeVisible()
   if (state === "loading") {
     await page.waitForTimeout(700)
+    await expectRealPage(page)
     return
   }
   await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {})
   await expect(
     page.locator("main :is([data-loading], .animate-pulse, .spinner)"),
   ).toHaveCount(0)
+  await expectRealPage(page)
   await painted(page)
+}
+
+/** A page that failed to load, or found nothing, has few lines to get wrong. */
+async function expectRealPage(page: Page) {
+  const main = page.locator("main")
+  await expect(main.getByRole("alert")).toHaveCount(0)
+  await expect(
+    main.getByText(/^(.+ not found|No .+ at this link)$/),
+  ).toHaveCount(0)
 }
 
 /** The frame after a resize, once the page's gutter has followed it. */
@@ -216,7 +227,8 @@ const OPENED: [
 
 for (const address of [
   "/models",
-  "/models/openai/gpt-parity-priced",
+  // Signed out, only a hosted provider's models have a page.
+  "/models/deepseek/deepseek-v3.2",
   "/providers",
   `/providers/${LINES.hostedProvider}`,
 ]) {
