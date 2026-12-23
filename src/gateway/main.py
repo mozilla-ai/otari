@@ -1102,6 +1102,25 @@ async def _use_local_secret_key(config: GatewayConfig) -> None:
     use_local_secret_key(key_file, may_generate=key_file.exists() or not await holds_encrypted_secrets())
 
 
+class _GatewayApp(FastAPI):
+    def setup(self) -> None:
+        self._openapi_body: tuple[dict[str, Any], str, bytes] | None = None
+        if self.openapi_url:
+            # Before FastAPI's own route for it, which encodes the whole schema again on every read.
+            self.add_route(self.openapi_url, self._serve_openapi, include_in_schema=False)
+        super().setup()
+
+    async def _serve_openapi(self, request: Request) -> Response:
+        root_path = request.scope.get("root_path", "").rstrip("/") if self.root_path_in_servers else ""
+        schema = self.openapi()
+        if (last := self._openapi_body) is None or last[0] is not schema or last[1] != root_path:
+            served = schema
+            if root_path and root_path not in {server.get("url") for server in schema.get("servers", [])}:
+                served = {**schema, "servers": [{"url": root_path}, *schema.get("servers", [])]}
+            last = self._openapi_body = (schema, root_path, bytes(JSONResponse(served).body))
+        return Response(last[2], media_type="application/json")
+
+
 def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
 
     @asynccontextmanager
@@ -1439,7 +1458,7 @@ def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
     register_builtin_fetcher()
 
     serves_docs = config.enable_docs and not worker_only
-    app = FastAPI(
+    app = _GatewayApp(
         title="otari",
         description="Otari, an OpenAI-compatible AI gateway with API key management",
         version=__version__,
