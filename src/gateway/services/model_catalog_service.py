@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 import httpx
 
 from gateway.core.config import GatewayConfig
-from gateway.core.heap import settle_heap
 from gateway.log_config import logger
 from gateway.services.pricing import bundled_catalog
 from gateway.types.model_endpoint import ModelEndpoint, models_dev_endpoints
@@ -163,7 +162,6 @@ def serve_catalog(catalog: ModelsDevCatalog, fetched_at: datetime, source: str |
     _cache.fetched_at = fetched_at
     _cache.source = source
     _bundled = None
-    settle_heap()
 
 
 def clear_catalog_cache() -> None:

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, create_session, describe_database_error
+from gateway.core.heap import settle_heap
 from gateway.log_config import logger
 from gateway.models.pricing import PricingSnapshot, PricingSnapshotHistory
 from gateway.services.model_catalog_service import (
@@ -691,11 +692,12 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
     models_dev_cache_ttl_seconds are runtime-settable.
     """
     while True:
+        replaced = False
         try:
             async with create_session() as session:
-                await load_stored_models_dev_catalog(session)
+                replaced = await load_stored_models_dev_catalog(session)
             if background_catalog_enabled(config):
-                await download_models_dev_catalog_if_due(config)
+                replaced = await download_models_dev_catalog_if_due(config) or replaced
         except asyncio.CancelledError:
             raise
         except DATABASE_ERRORS as exc:
@@ -704,4 +706,6 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
             )
         except Exception:
             logger.warning("models.dev catalog refresh failed; retrying in %ss", interval, exc_info=True)
+        if replaced:
+            settle_heap()
         await asyncio.sleep(interval)

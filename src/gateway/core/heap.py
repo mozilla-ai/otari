@@ -2,34 +2,38 @@
 
 A full collection walks every tracked object with the event loop stopped, and the route table and model catalogs are
 most of them. An exempt object is still freed when its last reference goes, but a reference cycle among exempt objects
-is not, so exempting is for when long-lived data has just been loaded, never for a timer.
+waits for the next settle.
 """
 
 import asyncio
 import gc
 
-SETTLE_AFTER_SECONDS = (5.0, 85.0)
-"""Once startup's own work is done, then once the periodic caches have filled, the selector index among them."""
+SETTLE_AFTER_SECONDS = 5.0
+"""Startup's own work is done by then."""
 
-_serving = False
+_serving = 0
 
 
 def settle_heap() -> None:
-    """Exempt everything alive now. Outside ``keep_heap_settled`` nothing is exempted."""
+    """Collect everything, then exempt what is left. Outside ``keep_heap_settled`` this does nothing.
+
+    It is itself a full pass, so call it when long-lived data has been replaced, never on a request.
+    """
     if _serving:
+        gc.unfreeze()
         gc.collect()
         gc.freeze()
 
 
 async def keep_heap_settled() -> None:
-    """Runs while the app serves; what it exempted is collected as usual once it stops."""
+    """Runs while an app serves; once the last one stops, nothing stays exempt."""
     global _serving
-    _serving = True
+    _serving += 1
     try:
-        for wait in SETTLE_AFTER_SECONDS:
-            await asyncio.sleep(wait)
-            settle_heap()
+        await asyncio.sleep(SETTLE_AFTER_SECONDS)
+        settle_heap()
         await asyncio.Event().wait()
     finally:
-        _serving = False
-        gc.unfreeze()
+        _serving -= 1
+        if not _serving:
+            gc.unfreeze()
