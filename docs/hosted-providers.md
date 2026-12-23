@@ -451,12 +451,12 @@ preview does. With `default_pricing` off, only an
 
 On a workspace's **Model & provider access** page, an organization or workspace
 owner or admin can switch a hosted provider off for that workspace or narrow it
-to some of its models. Workspace members can read the setting. To open the page
-as an owner or admin, select the workspace in the top-left corner, then open the
-account menu and choose **Settings**, then **Workspace** →
-**Model & provider access**. An organization owner or admin can also open
-another workspace from **Organization** → **Workspaces** and select its
-**Model & provider access** tab.
+to some of its models. Workspace members can read the setting through the API.
+To open the page as an owner or admin, go to the main dashboard and select the
+workspace in the top-left corner, then open the account menu and choose
+**Settings**, then **Workspace** → **Model & provider access**. An organization
+owner or admin can also open another workspace from **Organization** →
+**Workspaces** and select its **Model & provider access** tab.
 
 - A workspace can only take away, never add a provider or model.
 - A refused request gets `403`, as for a model an API key may not use, and the
