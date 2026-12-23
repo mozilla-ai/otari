@@ -6,10 +6,9 @@ import asyncio
 
 
 class WorkSignal:
-    """Work queued in this process puts its idle loops back on the short poll.
+    """Work queued in this process makes its idle loops look at once.
 
-    It may be raised before the queuing transaction commits: a loop that looks too early is on the short poll by
-    then, so it looks again after one ``poll_interval``.
+    Raise it only once the work is committed: a loop that looks sooner finds nothing and rests again.
     """
 
     def __init__(self) -> None:
@@ -21,18 +20,17 @@ class WorkSignal:
         for event in self._waiting:
             event.set()
 
-    async def wait(self, seconds: float) -> bool:
-        """Whether work was queued before ``seconds`` ran out."""
+    async def wait(self, seconds: float) -> None:
+        """Returns after ``seconds``, or sooner once work is queued."""
         event = asyncio.Event()
         self._waiting.add(event)
         try:
             async with asyncio.timeout(seconds):
                 await event.wait()
         except TimeoutError:
-            return False
+            pass
         finally:
             self._waiting.discard(event)
-        return True
 
 
 work_queued = WorkSignal()
@@ -61,9 +59,9 @@ class IdlePoll:
         if not self.grows:
             await asyncio.sleep(self._first)
             return
+        if work_queued.raised == seen:
+            wait = self._wait
+            self._wait = min(wait * 2, self._longest)
+            await work_queued.wait(wait)
         if work_queued.raised != seen:
-            self.start_over()
-        wait = self._wait
-        self._wait = min(wait * 2, self._longest)
-        if await work_queued.wait(wait):
             self.start_over()

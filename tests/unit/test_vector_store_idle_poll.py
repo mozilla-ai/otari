@@ -21,9 +21,8 @@ async def test_waits_double_to_the_longest_and_start_over_once_work_is_found(
 ) -> None:
     waits: list[float] = []
 
-    async def wait(seconds: float) -> bool:
+    async def wait(seconds: float) -> None:
         waits.append(seconds)
-        return False
 
     monkeypatch.setattr(work_queued, "wait", wait)
     poll = IdlePoll(2.0, 30.0)
@@ -50,14 +49,28 @@ async def test_queued_work_ends_a_long_wait_and_puts_the_loop_back_on_the_short_
 
 
 @pytest.mark.asyncio
-async def test_work_queued_while_a_loop_looks_puts_it_back_on_the_short_poll() -> None:
-    poll = IdlePoll(0.001, 3600.0)
+async def test_work_queued_while_a_loop_looks_makes_it_look_again_at_once() -> None:
+    poll = IdlePoll(60.0, 3600.0)
     poll._wait = 3600.0
     seen = work_queued.raised
 
     work_queued.raise_()
 
     await asyncio.wait_for(poll.rest(seen), timeout=5)
+    assert poll._wait == 60.0
+
+
+@pytest.mark.asyncio
+async def test_work_queued_just_as_a_wait_runs_out_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    poll = IdlePoll(1.0, 3600.0)
+
+    async def runs_out(_seconds: float) -> None:
+        work_queued.raise_()
+
+    monkeypatch.setattr(work_queued, "wait", runs_out)
+    await poll.rest(work_queued.raised)
+
+    assert poll._wait == 1.0
 
 
 class _Queue:

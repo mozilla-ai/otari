@@ -121,7 +121,7 @@ async def stage_file_removal(
             key=str,
         )
         chunk_ids = list(await repos.chunks.ids_for_generations(store.id, file_id, generations))
-        work_queued.raise_()
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=file_id,
@@ -143,7 +143,7 @@ async def stage_store_removal(
     The caller locks the store.
     """
     if store.collection_created or store.embedding_target is not None or store.next_index_version is not None:
-        work_queued.raise_()
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=None,

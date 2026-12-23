@@ -969,7 +969,7 @@ class VectorStoreService:
             raise VectorStoreFileAlreadyAttachedError from None
         except StoreGone:
             raise VectorStoreNotFoundError from None
-        work_queued.raise_()
+        self._repos.jobs.after_commit(work_queued.raise_)
         await self._repos.jobs.enqueue(
             vector_store_id=store_id,
             workspace_id=caller.workspace_id,
@@ -994,7 +994,7 @@ class VectorStoreService:
         ):
             raise VectorStoreFileAlreadyAttachedError
         now = _now()
-        work_queued.raise_()
+        self._repos.jobs.after_commit(work_queued.raise_)
         requeued = await self._repos.jobs.requeue_kept(
             job.id,
             attempts=job.attempts,
