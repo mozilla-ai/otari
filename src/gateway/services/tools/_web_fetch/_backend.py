@@ -5,6 +5,7 @@ loops' generic text, and none carries a URL, a body or an exception's text.
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Self
 
@@ -68,6 +69,21 @@ _BUILTIN_TEXTS = {
 _BUILTIN_FAILED_TEXT = "[tool error] Web Fetch failed"
 
 
+@dataclass(frozen=True)
+class PageRead:
+    """What a fetch gave the model of the page it read: never the text."""
+
+    title: str
+    retrieved_at: datetime
+    # Whether the download, the extraction or the result limit cut the page's text.
+    truncated: bool
+    # The characters of the page's text in the result, headers and notices left out.
+    text_chars: int
+    # The address the model asked for and the one the page was served from, query strings included.
+    # A link in the answer is compared with them; no response or log carries them.
+    addresses: tuple[str, ...]
+
+
 class WebFetchBackend:
     def __init__(
         self,
@@ -92,7 +108,9 @@ class WebFetchBackend:
         self._client: httpx.AsyncClient | None = None
         self._entered = False
         self._last_page: FetchedPage | None = None
+        self._last_read: PageRead | None = None
         self._last_failure: WebToolFailure | None = None
+        self.reads: dict[str, PageRead] = {}
 
     async def __aenter__(self) -> Self:
         if self._builtin:
@@ -132,12 +150,19 @@ class WebFetchBackend:
         failure, self._last_failure = self._last_failure, None
         return failure
 
+    def keep_last_read(self, key: str) -> None:
+        """Hold what the last fetch gave the model under ``key``, the ID its call is reported with."""
+        read, self._last_read = self._last_read, None
+        if read is not None:
+            self.reads[key] = read
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         if not self.owns_tool(name):
             raise KeyError(f"WebFetchBackend does not own tool {name!r}")
         if not self._entered:
             raise RuntimeError("WebFetchBackend not entered as an async context manager")
         self._last_page = None
+        self._last_read = None
         self._last_failure = None
         started = datetime.now(UTC)
         if self._cap is not None and not self._cap.claim():
@@ -188,7 +213,8 @@ class WebFetchBackend:
                 return self._refused(fetched.failure.tag, _BUILTIN_TEXTS[fetched.failure.tag])
             return self._failed(fetched.failure, fetched.status)
         self._last_page = fetched
-        return _page_text(fetched)
+        text, self._last_read = _page_result(fetched)
+        return text
 
     def _refused(self, tag: str, text: str) -> str:
         self._last_failure = WebToolFailure.of(None, None, tag)
@@ -204,7 +230,7 @@ class WebFetchBackend:
         return _BUILTIN_TEXTS.get(failure.tag, _BUILTIN_FAILED_TEXT)
 
 
-def _page_text(page: FetchedPage) -> str:
+def _page_result(page: FetchedPage) -> tuple[str, PageRead]:
     requested, final = fetched_url(page.url), fetched_url(page.final_url)
     source = final or requested
     lines = [f"Source: {source.display_url if source is not None else ''}"]
@@ -212,9 +238,24 @@ def _page_text(page: FetchedPage) -> str:
         lines.append(f"Requested: {requested.display_url}")
     if content_type := " ".join(page.content_type.split()):
         lines.append(f"Content-Type: {content_type}")
-    lines.extend((_UNTRUSTED_NOTICE, "", "---", page.text))
+    lines.extend((_UNTRUSTED_NOTICE, "", "---"))
+    head = "\n".join(lines) + "\n"
+    notices = ""
     if page.source_truncated:
-        lines.append(_SOURCE_TRUNCATION_NOTICE)
+        notices += f"\n{_SOURCE_TRUNCATION_NOTICE}"
     if page.text_truncated:
-        lines.append(_EXTRACTION_TRUNCATION_NOTICE)
-    return truncate_utf8("\n".join(lines), WEB_RETRIEVAL_RESULT_MAX_BYTES, suffix=_RESULT_TRUNCATION_NOTICE).text
+        notices += f"\n{_EXTRACTION_TRUNCATION_NOTICE}"
+    result = truncate_utf8(
+        f"{head}{page.text}{notices}", WEB_RETRIEVAL_RESULT_MAX_BYTES, suffix=_RESULT_TRUNCATION_NOTICE
+    )
+    given = len(page.text)
+    if result.truncated:
+        given = max(0, min(given, len(result.text) - len(_RESULT_TRUNCATION_NOTICE) - len(head)))
+    read = PageRead(
+        title=page.title,
+        retrieved_at=datetime.now(UTC),
+        truncated=page.source_truncated or page.text_truncated or result.truncated,
+        text_chars=given,
+        addresses=tuple(dict.fromkeys(address for address in (page.url, page.final_url) if address)),
+    )
+    return result.text, read
