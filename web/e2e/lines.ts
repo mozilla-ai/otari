@@ -56,8 +56,9 @@ function measure(): LineProblem[] {
   const NOT_LINES =
     "svg, input, textarea, select, pre, code, [role=combobox], [role=radiogroup], [role=group], [role=tree], .recharts-wrapper, [role=img], [data-lines=ignore]"
 
-  const RECORDS =
-    "tr, li, .otari-collection:not(.otari-kpis) > :not(.otari-collection, .table__scroll-container, ul, ol, dl)"
+  const ROWS =
+    "tr, .otari-collection > :is(ul, ol) > li, .otari-collection:not(.otari-kpis) > :not(.otari-collection, .table__scroll-container, ul, ol, dl)"
+  const RECORDS = `li, ${ROWS}`
 
   const inkOf = (token: string, under: Element): string => {
     const probe = document.createElement("i")
@@ -119,7 +120,7 @@ function measure(): LineProblem[] {
     }
 
     const pieces: Line[] = []
-    const strays: { el: Element; side: "Top" | "Bottom" }[] = []
+    const strays: Pick<Line, "left" | "right" | "y" | "el">[] = []
     const uprights: Upright[] = []
     const frames: { el: Element; box: DOMRect }[] = []
     for (const el of scope.querySelectorAll("*")) {
@@ -142,9 +143,13 @@ function measure(): LineProblem[] {
       const paints = (side: "Top" | "Bottom" | "Left" | "Right") =>
         isDrawn(side) && isOurs(side)
       // A box closed in another color is a control or a warning, not a line.
-      if (!(isDrawn("Left") && isDrawn("Right")))
-        for (const side of ["Top", "Bottom"] as const)
-          if (isDrawn(side) && !isOurs(side)) strays.push({ el, side })
+      if (!(isDrawn("Left") && isDrawn("Right"))) {
+        const { left, right, top, bottom } = el.getBoundingClientRect()
+        if (isDrawn("Top") && !isOurs("Top"))
+          strays.push({ left, right, y: top, el })
+        if (isDrawn("Bottom") && !isOurs("Bottom"))
+          strays.push({ left, right, y: bottom - 1, el })
+      }
       const [top, bottom, left, right] = [
         paints("Top"),
         paints("Bottom"),
@@ -198,22 +203,38 @@ function measure(): LineProblem[] {
         })
     }
 
-    // A row of cells draws one line.
-    const lines: Line[] = []
-    for (const piece of pieces.sort((a, b) => a.y - b.y || a.left - b.left)) {
-      const joined = lines.findLast(
-        (line) =>
-          Math.abs(line.y - piece.y) < 0.6 &&
-          line.framed === piece.framed &&
-          piece.left <= line.right + 1.5 &&
-          piece.right >= line.left - 1.5,
-      )
-      if (joined) {
-        joined.left = Math.min(joined.left, piece.left)
-        joined.right = Math.max(joined.right, piece.right)
-        joined.isMixed ||= joined.ink !== piece.ink
-      } else lines.push({ ...piece })
+    /** A row of cells draws one line. */
+    function join<Piece extends Pick<Line, "left" | "right" | "y">>(
+      from: Piece[],
+      isSame: (line: Piece, piece: Piece) => boolean,
+      onJoin?: (line: Piece, piece: Piece) => void,
+    ): Piece[] {
+      const joined: Piece[] = []
+      for (const piece of from.sort((a, b) => a.y - b.y || a.left - b.left)) {
+        const line = joined.findLast(
+          (other) =>
+            Math.abs(other.y - piece.y) < 0.6 &&
+            piece.left <= other.right + 1.5 &&
+            piece.right >= other.left - 1.5 &&
+            isSame(other, piece),
+        )
+        if (!line) {
+          joined.push({ ...piece })
+          continue
+        }
+        line.left = Math.min(line.left, piece.left)
+        line.right = Math.max(line.right, piece.right)
+        onJoin?.(line, piece)
+      }
+      return joined
     }
+    const lines = join(
+      pieces,
+      (line, piece) => line.framed === piece.framed,
+      (line, piece) => {
+        line.isMixed ||= line.ink !== piece.ink
+      },
+    )
     const inView = (y: number) =>
       isPage || (y > bounds.top - 2 && y < bounds.bottom - 2)
 
@@ -225,11 +246,12 @@ function measure(): LineProblem[] {
 
     /** Both ends of every line touch a wall, or a line that crosses it. */
     function reach() {
-      const lands = (x: number, y: number) =>
+      const lands = (x: number, y: number, row?: Element) =>
         Math.abs(x - leftWall) <= 1.5 ||
         Math.abs(x - rightWall) <= 1.5 ||
         uprights.some(
           (up) =>
+            !row?.contains(up.el) &&
             Math.abs(up.x - x) <= 1.6 &&
             y >= up.top - 1.5 &&
             y <= up.bottom + 1.5,
@@ -251,6 +273,34 @@ function measure(): LineProblem[] {
             line.y,
             `${name(line.el)} draws a line ${short.join(", ")}`,
           )
+      }
+      // A fill shows on hover, so the box it paints is measured instead: the
+      // row's, or that of the link or button that fills the row.
+      for (const row of scope.querySelectorAll(ROWS)) {
+        const across = row.getBoundingClientRect().width * 0.6
+        for (const el of [
+          row,
+          ...[
+            ...row.querySelectorAll(
+              ":scope > :is(a, button), :scope > article > :is(a, button)",
+            ),
+          ].filter((el) => el.getBoundingClientRect().width > across),
+        ]) {
+          if (!mine(el) || el.closest(NOT_LINES) || !seen(el)) continue
+          const box = el.getBoundingClientRect()
+          const [from, to] = clip(el)
+          const y = box.top + box.height / 2
+          if (box.height < 2 || !inView(y)) continue
+          if (
+            !lands(Math.max(box.left, from), y, row) ||
+            !lands(Math.min(box.right, to), y, row)
+          )
+            report(
+              "reach",
+              y,
+              `${name(el)} is a row that stops short of a wall`,
+            )
+        }
       }
       const meets = (x: number, y: number) =>
         Math.abs(y - bounds.top) <= 1.5 ||
@@ -368,23 +418,26 @@ function measure(): LineProblem[] {
         if (box.width < 2 || isScrolling(el)) continue
         // Cut with an ellipsis, text ends where the box that cuts it does.
         const [from, to] = clip(el.firstChild ?? el)
-        // A frame has walls of its own.
-        const frame = el.closest(".otari-frame")
-        const walls = frame?.getBoundingClientRect()
-        const owed = frame ? gutterOf(frame) : ofScope
-        const left = Math.round(
-          Math.max(box.left, from) - (walls?.left ?? leftWall),
-        )
-        const right = Math.round(
-          (walls?.right ?? rightWall) - Math.min(box.right, to),
-        )
+        // A frame and a split column have walls of their own, up to the side
+        // they share with the page.
+        const frame = el.closest(".otari-frame, .otari-column")
+        const inner = frame?.getBoundingClientRect()
+        const spare = [
+          [Math.max(box.left, from), inner?.left ?? leftWall, leftWall, 1],
+          [Math.min(box.right, to), inner?.right ?? rightWall, rightWall, -1],
+        ].map(([edge, wall, outer, inward]) => {
+          const isOuter = !frame || Math.abs(wall - outer) <= 1.5
+          const owed = isOuter ? ofScope : gutterOf(frame)
+          return { sits: Math.round((edge - wall) * inward), owed }
+        })
+        const short = spare.find(({ sits, owed }) => sits < owed - 1)
         const at = Math.round(box.top)
-        if ((left >= owed - 1 && right >= owed - 1) || seenAt.has(at)) continue
+        if (!short || seenAt.has(at)) continue
         seenAt.add(at)
         report(
           "gutter",
           box.top,
-          `${what} sits ${Math.min(left, right)}px from the wall, inside the ${Math.round(owed)}px gutter`,
+          `${what} sits ${short.sits}px from the wall, inside the ${Math.round(short.owed)}px gutter`,
         )
       }
     }
@@ -488,16 +541,14 @@ function measure(): LineProblem[] {
           isRecord: el.matches(RECORDS),
           opens: el.matches(".otari-toolbar, h2, h3"),
         }))
-      for (const { el, side } of strays) {
-        const box = el.getBoundingClientRect()
-        const y = side === "Top" ? box.top : box.bottom - 1
-        if (box.width >= 200 && inView(y))
+      // A cell's border is a line however narrow; a control's is not.
+      for (const { el, left, right, y } of join(strays, () => true))
+        if ((right - left >= 200 || el.matches("td, th")) && inView(y))
           report(
             "rank",
             y,
             `${name(el)} draws a line that is neither border-border nor border-border-subtle`,
           )
-      }
       for (const line of lines) {
         if (line.framed || line.right - line.left < 200 || !inView(line.y))
           continue
