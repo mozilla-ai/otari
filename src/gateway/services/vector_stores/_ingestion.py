@@ -69,6 +69,7 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
+from gateway.services.vector_stores._idle import IdlePoll
 from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
 
 _RESERVED_KEYS = frozenset(
@@ -582,9 +583,16 @@ class VectorStoreIngestion:
 
     @staticmethod
     async def run_workers(
-        build: Callable[[], "VectorStoreIngestion"], *, concurrency: int, poll_interval: float
+        build: Callable[[], "VectorStoreIngestion"],
+        *,
+        concurrency: int,
+        poll_interval: float,
+        longest_wait: float | None = None,
     ) -> None:
         """Each loop waits once before its first look, so the app it serves has finished starting.
+
+        While nothing turns up, a loop's wait doubles from ``poll_interval`` to ``longest_wait``, which is also the
+        longest a job queued by another process waits to be found. One queued by this process ends the wait.
 
         Cleanup has loops of its own: it waits on tenants' databases, which may never
         answer, and must not hold up a file.
@@ -592,8 +600,9 @@ class VectorStoreIngestion:
         Stopping it raises ``FilesNotHandedBackError`` when a file could not be put back in the queue.
         """
 
-        async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float) -> None:
+        async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float, longest: float) -> None:
             await asyncio.sleep(poll_interval)
+            poll = IdlePoll(idle, longest)
             while True:
                 try:
                     ran = await step()
@@ -603,18 +612,23 @@ class VectorStoreIngestion:
                     # A cancelled step is not this loop's stop: ending here would end the loop
                     # silently, since a task group takes it for a stop.
                     logger.warning("Vector store %s was interrupted; retrying in %ss", kind, idle)
+                    poll.start_over()
                     ran = False
                 except Exception:
                     # An escaping error would end this loop and nothing restarts it.
                     logger.warning("Vector store %s failed; retrying in %ss", kind, idle, exc_info=True)
+                    poll.start_over()
                     ran = False
                 if _being_stopped():
                     raise asyncio.CancelledError
-                if not ran:
-                    await asyncio.sleep(idle)
+                if ran:
+                    poll.start_over()
+                else:
+                    await poll.rest()
 
         # A task group, not gather: gather returns on the first loop to end, leaving another mid-
         # transaction while the app closes its engine.
+        longest = poll_interval if longest_wait is None else longest_wait
         stragglers: set[asyncio.Future[Any]] = set()
         token = _STRAGGLERS.set(stragglers)
         not_handed_back: list[uuid.UUID] = []
@@ -622,11 +636,11 @@ class VectorStoreIngestion:
         try:
             async with asyncio.TaskGroup() as group:
                 for _ in range(concurrency):
-                    group.create_task(loop("ingestion", build().run_once, poll_interval))
+                    group.create_task(loop("ingestion", build().run_once, poll_interval, longest))
                 cleanup = build()
                 for _ in range(_REMOVAL_LOOPS):
-                    group.create_task(loop("removal", cleanup.remove_once, poll_interval))
-                group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT))
+                    group.create_task(loop("removal", cleanup.remove_once, poll_interval, longest))
+                group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT, _KEPT_SWEEP_WAIT))
         except asyncio.CancelledError:
             if not_handed_back:
                 raise FilesNotHandedBackError(f"{len(not_handed_back)} file(s) could not be handed back") from None

@@ -348,12 +348,18 @@ async def _call_reaching_exactly(
         return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
 
 
+_LONGEST_IDLE_WAIT = 30.0
+
+
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:
     if app is None:
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return
+    poll_interval = config.vector_store_ingestion_poll_interval_sec
     await VectorStoreIngestion.run_workers(
         lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
         concurrency=config.vector_store_ingestion_concurrency,
-        poll_interval=config.vector_store_ingestion_poll_interval_sec,
+        poll_interval=poll_interval,
+        # Work is queued through the API, so a process that serves none never learns of it but by looking.
+        longest_wait=max(poll_interval, _LONGEST_IDLE_WAIT) if app.state.serves_api else None,
     )

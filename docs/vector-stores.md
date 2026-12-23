@@ -483,7 +483,9 @@ two at once, apart from the files it ingests, so neither holds up the other.
 With it off in every process, removals wait in the gateway's database until one
 is turned on. With none due, a process looks again every
 `vector_store_ingestion_poll_interval_sec` (2 seconds by default), so a first
-removal can wait that long. Within a process, the two never work at once on
+removal can wait that long. A process that serves the API looks less and less
+often while it finds nothing, down to every 30 seconds, and at once when a file
+or store is removed through it. Within a process, the two never work at once on
 databases with the same provider and address, whichever connection they are
 reached through and however the address is written. So one that does not answer
 keeps one of the two waiting, at most 25 seconds a try, while the other goes on
