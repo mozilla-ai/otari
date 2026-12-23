@@ -312,10 +312,6 @@ constraint-dependencies = [
 #   curl -s -d '{"package":{"name":"orjson","ecosystem":"PyPI"},"version":"<new>"}' \
 #     https://api.osv.dev/v1/query | jq .vulns
 # Until a version answers "{}", the override has nothing to name but the marker.
-# Every e2b release caps wcmatch below 13, and 13.0 is the first release that
-# closes CVE-2026-141598. e2b calls only wcmatch.glob, to list the files of a
-# template build, and the gateway builds no template. Remove this once e2b allows
-# wcmatch 13.
 override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
