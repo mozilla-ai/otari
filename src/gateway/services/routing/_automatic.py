@@ -108,6 +108,10 @@ def preferred_region(settings: AutomaticRouting, headers: Mapping[str, str]) -> 
     return settings.default_region
 
 
+def _offering_hint(settings: AutomaticRouting, attempt: Attempt) -> AutomaticOffering:
+    return settings.offerings.get(attempt.selector, settings.offerings.get(attempt.instance, AutomaticOffering()))
+
+
 @dataclass
 class _Health:
     active: int = 0
@@ -153,7 +157,7 @@ class AutomaticSelection:
 
     def refuse(self, attempt: Attempt) -> None:
         self.forget(attempt)
-        self.router.remember_refusal(self.scope, f"{attempt.instance}:{attempt.model}")
+        self.router.remember_refusal(self.scope, attempt.selector)
 
     def forget_key(self, key: str) -> None:
         previous = self.router.affinities.get(self.affinity) if self.affinity else None
@@ -166,7 +170,7 @@ class AutomaticSelection:
 
     def start(self, attempt: Attempt) -> AutomaticObservation:
         attempt = self._ranked(attempt)
-        selector = f"{attempt.instance}:{attempt.model}"
+        selector = attempt.selector
         key = self.router.candidate_key(attempt)
         health = self.router._health(key)
         if health is not None:
@@ -234,7 +238,6 @@ class AutomaticObservation:
                 old = self.health.latency.get(self.selection.mode)
                 value = 0.8 * old[0] + 0.2 * elapsed if old and now - old[1] < _TTL else elapsed
                 self.health.latency[self.selection.mode] = (value, now)
-            if success:
                 # A slow success still recovers from an earlier failure; only its slow start keeps counting.
                 self.health.cooldown = 0
                 if not slow:
@@ -402,13 +405,13 @@ class AutomaticRouter:
         from gateway.services.routing.compiler import DroppedCandidate, PlanRanking
 
         now = self.clock()
-        keys = {f"{a.instance}:{a.model}": self.candidate_key(a) for a in plan.attempts}
+        keys = {a.selector: self.candidate_key(a) for a in plan.attempts}
         cooling: set[str] = set()
         # Cooling after a failure, which a session leaves; one cooling only after a slow start keeps it.
         failing: set[str] = set()
         refused: set[str] = set()
         for attempt in plan.attempts:
-            selector = f"{attempt.instance}:{attempt.model}"
+            selector = attempt.selector
             health = self.health.get(keys[selector])
             account = self.accounts.get(self.account_key(attempt, tenant))
             if (health and health.cooldown > now) or (account and account[0] > now):
@@ -433,21 +436,21 @@ class AutomaticRouter:
             """A refusal comes first: an unpriced offering may still serve, one that refused this
             caller will not.
             """
-            selector = f"{attempt.instance}:{attempt.model}"
-            hint = settings.offerings.get(selector, settings.offerings.get(attempt.instance, AutomaticOffering()))
+            selector = attempt.selector
+            hint = _offering_hint(settings, attempt)
             locality = 0 if region is None or hint.region == region else 1
             return selector in refused, costs.get(selector) is None, selector in cooling, selector not in own, locality
 
         floors: dict[tuple[bool, bool, bool, bool, int], Decimal] = {}
         for attempt in plan.attempts:
-            cost = costs.get(f"{attempt.instance}:{attempt.model}")
+            cost = costs.get(attempt.selector)
             if cost is not None:
                 bucket = group(attempt)
                 floors[bucket] = min(floors.get(bucket, cost), cost)
 
         def score(attempt: Attempt) -> tuple[bool, bool, bool, bool, int, float, int]:
-            selector = f"{attempt.instance}:{attempt.model}"
-            hint = settings.offerings.get(selector, settings.offerings.get(attempt.instance, AutomaticOffering()))
+            selector = attempt.selector
+            hint = _offering_hint(settings, attempt)
             health = self.health.get(keys[selector])
             cost = costs.get(selector)
             load = health.active / hint.capacity if health else 0.0
@@ -462,15 +465,15 @@ class AutomaticRouter:
             )
 
         ranked = sorted(plan.attempts, key=score)
-        bound = next((a for a in ranked if keys[f"{a.instance}:{a.model}"] == sticky), None)
+        bound = next((a for a in ranked if keys[a.selector] == sticky), None)
         if bound is not None:
             refusing, unpriced, _, foreign, locality = group(bound)
             if (
                 not refusing
-                and f"{bound.instance}:{bound.model}" not in failing
+                and bound.selector not in failing
                 and locality == 0
                 and (not unpriced or all(group(a)[1] for a in ranked))
-                and (not foreign or group(ranked[0])[3] or f"{ranked[0].instance}:{ranked[0].model}" in failing)
+                and (not foreign or group(ranked[0])[3] or ranked[0].selector in failing)
             ):
                 ranked.remove(bound)
                 ranked.insert(0, bound)
@@ -481,7 +484,7 @@ class AutomaticRouter:
         ordered = ranked[:limit]
 
         def left_out(attempt: Attempt) -> DroppedCandidate:
-            selector = f"{attempt.instance}:{attempt.model}"
+            selector = attempt.selector
             if selector in cooling:
                 return DroppedCandidate(selector, "cooling", "cooling down after a slow or failed response")
             return DroppedCandidate(selector, "over_cap", f"below the best {limit} offerings")

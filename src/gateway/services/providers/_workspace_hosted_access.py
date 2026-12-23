@@ -252,11 +252,17 @@ def provider_filter_admits_provider(stored: StoredProviderFilter, *names: str) -
     return _provider_refusal(stored, names) is None
 
 
-def provider_filter_admits_vendor(stored: StoredProviderFilter, vendor: str) -> bool:
+def _vendor_refusal(stored: StoredProviderFilter, vendor: str) -> ProviderFilterRefusal | None:
     name = vendor.lower()
     if name in stored.blocked_vendors:
-        return False
-    return stored.allowed_vendors is None or name in stored.allowed_vendors
+        return ProviderFilterRefusal("vendor", "blocked", vendor)
+    if stored.allowed_vendors is not None and name not in stored.allowed_vendors:
+        return ProviderFilterRefusal("vendor", "allowed", vendor)
+    return None
+
+
+def provider_filter_admits_vendor(stored: StoredProviderFilter, vendor: str) -> bool:
+    return _vendor_refusal(stored, vendor) is None
 
 
 def _stored_filter_refusal(
@@ -265,10 +271,8 @@ def _stored_filter_refusal(
     # A maker rule refuses the model on every provider, so it is the one named where both apply.
     if model is not None and (stored.allowed_vendors is not None or stored.blocked_vendors):
         vendor = filter_vendor_of(implementation, model)
-        if vendor.lower() in stored.blocked_vendors:
-            return ProviderFilterRefusal("vendor", "blocked", vendor)
-        if not provider_filter_admits_vendor(stored, vendor):
-            return ProviderFilterRefusal("vendor", "allowed", vendor)
+        if (refusal := _vendor_refusal(stored, vendor)) is not None:
+            return refusal
     return _provider_refusal(stored, names)
 
 
