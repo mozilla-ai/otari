@@ -4238,3 +4238,20 @@ def test_a_target_under_an_unsearchable_directory_does_not_crash(
     result = _invoke(_write_payload(session_repo, private / "x" / "y"))
     assert result.exit_code == 0, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_a_target_repo_with_an_unreadable_guardrail_directory_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_repo = _repo_forbidding_env(tmp_path / "repo")
+    is_file = Path.is_file
+
+    def deny(self: Path, *args: object, **kwargs: object) -> bool:
+        if self.is_relative_to(target_repo / ".otari"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", deny)
+    result = _invoke(_write_payload(tmp_path, target_repo / "README.md"))
+    assert result.exit_code == 0, result.output
+    assert "no gate is being enforced" in result.output

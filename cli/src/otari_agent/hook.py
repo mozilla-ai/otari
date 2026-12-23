@@ -236,6 +236,13 @@ def _hook_find_repo_root(start: Path) -> Path | None:
     return next((path for path in (current, *current.parents) if _hook_is_repo_root(path)), None)
 
 
+def _hook_has_guardrail(root: Path) -> bool:
+    try:
+        return bool(_hook_discover_guardrail_files(root))
+    except OSError:
+        return False
+
+
 def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
     """The repository whose gates cover an edit or read call's target: `root` whenever it can name the
     target by either spelling (CWE-59), else the first repository holding the target that has a guardrail.
@@ -263,7 +270,7 @@ def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, ro
     holding = next((path for path in named if not path.is_symlink()), None)
     resolved = _hook_find_repo_root(lexical.resolve().parent)
     candidates = [path for path in (holding, *named[:1], resolved) if path is not None]
-    guarded = (path for path in candidates if _hook_discover_guardrail_files(path))
+    guarded = (path for path in candidates if _hook_has_guardrail(path))
     return next(guarded, candidates[0] if candidates else root)
 
 
@@ -1845,7 +1852,11 @@ def hook(
     if root is None:
         return
 
-    guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
+    try:
+        guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
+    except OSError as exc:
+        _hook_not_enforcing(f"could not read the guardrails of {root} ({exc}); no gate is being enforced.")
+        return
     if not guardrail_files:
         moved = _guardrail_moved_notice(root)
         if moved is not None:
