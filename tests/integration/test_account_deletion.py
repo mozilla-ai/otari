@@ -1299,15 +1299,23 @@ def _invite(session_factory: Callable[[], Session], organization_id: uuid.UUID, 
         session.close()
 
 
+@pytest.mark.parametrize(
+    ("account_email", "invitation_email"),
+    [
+        (EMAIL, EMAIL),
+        ("ada@m\u00fcnchen.de", "ada@m\u00fcnchen.de"),
+        ("ada@m\u00fcnchen.de", "ada@xn--mnchen-3ya.de"),
+    ],
+)
 def test_invitations_to_the_deleted_address_are_withdrawn_everywhere(
-    client: TestClient, db_session_factory: Callable[[], Session]
+    client: TestClient, db_session_factory: Callable[[], Session], account_email: str, invitation_email: str
 ) -> None:
     other = _add_account(db_session_factory, email="grace@example.com")
-    account = _add_account(db_session_factory)
-    to_account = _invite(db_session_factory, other.organization_id, EMAIL)
+    account = _add_account(db_session_factory, email=account_email)
+    to_account = _invite(db_session_factory, other.organization_id, invitation_email)
     to_someone_else = _invite(db_session_factory, other.organization_id, "linus@example.com")
 
-    assert _delete(client, account, current_password=PASSWORD).status_code == 204
+    assert _delete(client, account, confirm_email=account_email, current_password=PASSWORD).status_code == 204
 
     session = db_session_factory()
     try:

@@ -224,12 +224,13 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         )
 
     async def delete_addressed_to(self, email: str) -> None:
-        address = stored_address(email)
-        if address is None:
-            return
+        # Invitations written before IDNA normalization can retain the account's Unicode domain.
+        addresses = {email.strip().lower()}
+        if (address := stored_address(email)) is not None:
+            addresses.add(address)
         await self.db.execute(
             delete(OrganizationInvitation)
-            .where(OrganizationInvitation.email == address)
+            .where(OrganizationInvitation.email.in_(addresses))
             .execution_options(synchronize_session=False)
         )
 
