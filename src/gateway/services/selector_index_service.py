@@ -463,7 +463,9 @@ class _LastBuild:
 
     def __init__(self) -> None:
         self.catalog: ModelsDevCatalog | None = None
-        self.deployment: tuple[list[OfferingRow], list[OfferingSeed]] = ([], [])
+        self.deployment: tuple[list[OfferingRow], list[OfferingSeed], list[list[str]]] = ([], [], [])
+        """Its rows, their seeds, and the keys an organization's price for each is found under, which follow the
+        hosted regions this process knows."""
         self.views: dict[uuid.UUID, _BuiltView] = {}
 
 
@@ -492,7 +494,11 @@ async def _organization_views(
     slug_providers = await resolve_all_organizations_slug_providers(db)
     as_of = normalize_effective_at(None)
     rates = await load_organization_input_rates(db, offered.keys(), as_of)
-    offerings_now = (list(deployment.rows.values()), list(deployment.seeds.values()))
+    offerings_now = (
+        list(deployment.rows.values()),
+        list(deployment.seeds.values()),
+        [pricing_key_forms(selector) for selector in deployment.rows],
+    )
     unchanged = _last_build.catalog is catalog and _last_build.deployment == offerings_now
     previous = _last_build.views if unchanged else {}
     built: dict[uuid.UUID, _BuiltView] = {}

@@ -16,7 +16,7 @@ from gateway.core.config import GatewayConfig
 from gateway.models.pricing import ModelPricing, OrganizationModelPricing
 from gateway.models.provider_keys import OrgProviderKey, OrgProviderKeyModel
 from gateway.models.tenancy import Organization, Workspace
-from gateway.services import selector_index_service
+from gateway.services import pricing_service, selector_index_service
 from gateway.services.catalog import (
     OrganizationSelectors,
     build_organization_selectors,
@@ -151,12 +151,23 @@ def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_
                             ),
                         ]
                     )
-                session.add(
+                session.add_all(
                     ModelPricing(
-                        model_key="openai:gpt-4o",
+                        model_key=model_key,
                         effective_at=now,
                         input_price_per_million=Decimal("2.50"),
                         output_price_per_million=Decimal("10.00"),
+                    )
+                    for model_key in ("openai:gpt-4o", "fleet@sg:gpt-4o")
+                )
+                session.add(
+                    OrganizationModelPricing(
+                        organization_id=acme,
+                        model_key="fleet:gpt-4o",
+                        effective_from=now,
+                        input_price_per_million=Decimal("0.50"),
+                        output_price_per_million=Decimal("2.00"),
+                        origin="api",
                     )
                 )
 
@@ -186,6 +197,15 @@ def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_
                     assert acme_defaulted is not acme_first
                 acme_first, globex_first = await views()
                 assert acme_first is not acme_defaulted
+
+                with monkeypatch.context() as regions:
+                    regions.setattr(pricing_service, "_region_parent", hosted_name_index.hosted_region_parent)
+                    assert offering_input_rate("fleet@sg:gpt-4o", organization_id=acme) == 2.5
+                    # This process learns that the provider is hosted, so its region takes the provider's price.
+                    regions.setattr(hosted_name_index, "_providers", frozenset({"fleet"}))
+                    await views()
+                    assert offering_input_rate("fleet@sg:gpt-4o", organization_id=acme) == 0.5
+                acme_first, globex_first = await views()
 
                 forget_selector_index()
                 acme_after_reset, _globex = await views()
