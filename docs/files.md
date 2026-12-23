@@ -409,8 +409,8 @@ in order:
 
 1. `model_capabilities` **config override**: authoritative (see
   [Capabilities](models.md#capabilities) for its syntax).
-2. **Known model exceptions** apply when the provider flag misses a model's
-  capabilities. Otari forwards images to [Mistral 5 Flash and Nano](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview)
+2. **Known model exceptions** apply where the provider's flag is wrong for one
+  of its models, in either direction. Otari forwards images to [Mistral 5 Flash and Nano](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview)
   under both the `mistral-5-` and `mistral-5-0-` names. It reads images as text
   for `deepseek-v4-pro`, which silently ignores them, even though
   `deepseek-flash` accepts images.
