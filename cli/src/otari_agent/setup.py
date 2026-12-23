@@ -788,6 +788,7 @@ def _write_manifest(
     selection: list[str] | None = None,
     profiles: dict[Path, str] | None = None,
     checked_hermes: bool = False,
+    model_picked: bool = False,
 ) -> None:
     """`files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower
     rerun skipped.
@@ -799,6 +800,8 @@ def _write_manifest(
     document["picker_generation"] = secrets.token_hex(16)
     if model_preferences or model:
         document["model_preferences"] = model_preferences or {}
+    if model_picked:
+        document["model_picked"] = True
     if key and selection:
         document["environment_picker"] = _environment_picker(url, key, selection)
     if any(item.tool == "hermes" for item in configured) or (
@@ -901,7 +904,7 @@ def _read_adopted_key() -> str:
 )
 @click.option(
     "--model",
-    help="The model the tools start on. Default: one your own provider key serves, else the first coding model.",
+    help="The model the tools start on. Default: one your own provider key serves, else the newest DeepSeek V4 Flash.",
 )
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
 @click.option(
@@ -1441,7 +1444,7 @@ def _connect(
         preferences = _preferences(previous) if same_gateway else {}
         if model and model in chat and not picker.is_coding(model):
             preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
-        wanted = model or (previous.get("model") if same_gateway else None)
+        wanted = model or (picker.saved_start(previous) if same_gateway else None)
         own = picker.own_key_start(chat)
         if own is not None and wanted not in chat:
             wanted = own
@@ -1452,6 +1455,13 @@ def _connect(
         offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
+        elif not model and offered and same_gateway and previous.get("moved_notice") != offered[0]:
+            if moved := _moved_start(previous, offered[0], chat):
+                say(ui.warn(moved))
+        picked = bool(offered) and (
+            (refused is None and offered[0] == model)
+            or (same_gateway and bool(previous.get("model_picked")) and offered[0] == previous.get("model"))
+        )
         configured: list[Configured] = []
         pending: dict[Path, str] = {}
         skills: list[dict[str, Any]] = []
@@ -1542,6 +1552,7 @@ def _connect(
                     selection=offered,
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
+                    model_picked=picked,
                 )
             written_manifest = _read_manifest()
         # A package update cannot be rolled back with the profiles.
@@ -1819,7 +1830,8 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
     elif use_all or coding:
         preferences["all"] = use_all
     preferences["added"] = added
-    chosen = picker.selection(chat, manifest.get("model"), preferences)
+    upcoming = {**manifest, "model_preferences": preferences}
+    chosen = picker.selection(chat, picker.saved_start(upcoming), picker.with_own_start(chat, upcoming, preferences))
     if use_all or coding or action in ("add", "remove"):
         with _state_lock():
             _current_settings(manifest, key)
@@ -1883,7 +1895,7 @@ def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any], key: st
 def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeyStore | None = None) -> dict[str, Any]:
     # Two tools can finish refreshing at once. Keep the other tool's new fingerprint.
     current = _read_manifest()
-    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh"}
+    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh", "moved_notice"}
     if (
         (store or KeyStore(manifest["url"])).load() != key
         or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
@@ -1891,6 +1903,31 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
     ):
         raise _SettingsChanged("Otari settings changed during discovery. Launch again.")
     return current
+
+
+def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> str | None:
+    retired = manifest.get("model") == picker.RETIRED_START and picker.saved_start(manifest) is None
+    if not retired or start == picker.RETIRED_START:
+        return None
+    back = f" To go back, run otari setup --model {picker.RETIRED_START}." if picker.RETIRED_START in chat else ""
+    return (
+        f"Your tools now start on {start} instead of {picker.RETIRED_START}, which does not support everything "
+        f"they send.{back}"
+    )
+
+
+def _start_selection(chat: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
+    preferences = picker.with_own_start(chat, manifest, _preferences(manifest))
+    chosen = picker.selection(chat, picker.saved_start(manifest), preferences)
+    start = next(iter(chosen), None)
+    if start is not None and (moved := _moved_start(manifest, start, chat)):
+        with _state_lock():
+            seen = _current_settings(manifest, key).get("moved_notice") == start
+            if not seen:
+                update_manifest(moved_notice=start)
+        if not seen:
+            click.echo(ui.warn(moved), err=True)
+    return chosen
 
 
 def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
@@ -1912,7 +1949,7 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
             raise
         click.echo(ui.warn("Could not refresh models. Using the last saved selection."), err=True)
         return ids
-    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    chosen = _start_selection(chat, manifest, key)
     names = list(_require_selection(chosen, manifest, key))
     snapshot = _environment_picker(base, key, names)
     with _state_lock():
@@ -1975,7 +2012,7 @@ def _refresh_opencode(
             click.echo(ui.warn("Could not refresh OpenCode models. Using the last saved catalog."), err=True)
             return _launch_config(_opencode.for_launch(old, major))
 
-    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    chosen = _start_selection(chat, manifest, key)
     saved = _opencode.configuration(base, chosen, list(chosen), major=major) if chosen else None
     for i, arg in enumerate(arguments):
         if arg == "--":
@@ -2044,7 +2081,7 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
         chosen: picker.Catalog = {}
         try:
             chat = _launch_catalog(manifest, key)
-            chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+            chosen = _start_selection(chat, manifest, key)
             _require_selection(chosen, manifest, key)
             catalog = _launch_codex_catalog(binary, chosen, manifest, key, config) if tool.id == "codex" else None
         except SetupError as error:

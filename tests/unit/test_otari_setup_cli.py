@@ -5811,3 +5811,165 @@ def test_a_switch_that_cannot_read_the_stored_key_says_so(home: Path, monkeypatc
 
 def _keychain_refuses(_: object) -> None:
     raise otari_setup.SetupError("The Keychain refused")
+
+
+_QWEN = "alibaba/qwen3-coder-30b-a3b-instruct"
+_START = "deepseek/deepseek-v4.1-flash-1214"
+
+
+def _set_up_on(home: Path, monkeypatch: pytest.MonkeyPatch, *served: str, arguments: tuple[str, ...] = ()) -> Any:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, models=served)
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), *arguments])
+    assert result.exit_code == 0, result.output
+    return result
+
+
+def test_a_first_setup_starts_on_the_default_model(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _set_up_on(home, monkeypatch, _QWEN, _START)
+
+    assert _starts_on(home) == _START
+    assert set(_aliases(home).values()) == {_START}
+    assert "instead of" not in result.output
+    assert "model_picked" not in otari_setup._read_manifest()  # noqa: SLF001
+
+
+def test_setup_moves_off_the_model_it_chose_itself(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_on(home, monkeypatch, _QWEN)
+    assert set(_aliases(home).values()) == {_QWEN}
+
+    result = _set_up_on(home, monkeypatch, _QWEN, _START)
+
+    assert _starts_on(home) == _START
+    assert set(_aliases(home).values()) == {_START}
+    assert f"otari setup --model {_QWEN}" in " ".join(result.output.split())
+
+
+def test_a_picked_model_survives_setup_and_launch(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_up_on(home, monkeypatch, _QWEN, _START, arguments=("--model", _QWEN))
+    result = _set_up_on(home, monkeypatch, _QWEN, _START)
+    launch = CliRunner().invoke(cli, ["claude"])
+
+    assert launch.exit_code == 0, launch.output
+    assert _starts_on(home) == _QWEN
+    assert "instead of" not in result.output + launch.output
+
+
+def test_a_pick_the_workspace_does_not_serve_is_not_recorded(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_on(home, monkeypatch, _QWEN, arguments=("--model", "vendor/gone-coder"))
+
+    assert _starts_on(home) == _QWEN
+    assert "model_picked" not in otari_setup._read_manifest()  # noqa: SLF001
+
+
+def test_every_launcher_moves_off_the_model_setup_chose_and_says_so_once(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _tool_files(KeyStore(URL))
+    otari_setup._write_manifest(URL, written, _QWEN, key=KEY)  # noqa: SLF001
+    _use_gateway(monkeypatch, models=(_QWEN, _START))
+    runner = CliRunner()
+
+    first = runner.invoke(cli, ["claude"])
+    assert first.exit_code == 0, first.output
+    assert f"start on {_START} instead of {_QWEN}" in " ".join(first.stderr.split())
+    assert set(_aliases(home).values()) == {_START}
+    assert _starts_on(home) == _START
+
+    hermes = runner.invoke(cli, ["hermes", "--list-models"])
+    assert hermes.stdout.splitlines() == [_START, _QWEN]
+    for tool in ("codex", "opencode"):
+        result = runner.invoke(cli, [tool])
+        assert result.exit_code == 0, result.output
+        assert "instead of" not in result.output
+    assert f'model = "{_START}"' in (home / ".codex" / "otari.config.toml").read_text()
+    opencode = json.loads((home / ".config" / "otari" / "opencode.json").read_text())
+    assert opencode["model"] == f"otari/{_START}"
+    # Launching never rewrites the saved choice, so two tools can start at once.
+    assert otari_setup._read_manifest()["model"] == _QWEN  # noqa: SLF001
+
+
+def test_a_workspace_that_only_serves_the_old_model_keeps_it(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_up_on(home, monkeypatch, _QWEN)
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    assert _starts_on(home) == _QWEN
+    assert "instead of" not in result.output
+
+
+def test_otari_pi_moves_off_the_model_setup_chose(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    otari_setup._write_manifest(URL, [], _QWEN)  # noqa: SLF001
+    _use_gateway(monkeypatch, models=(_QWEN, _START))
+
+    assert CliRunner().invoke(cli, ["pi"]).exit_code == 0
+    assert pi_launched[0][2]["OTARI_MODELS"] == f"{_START},{_QWEN}"
+
+
+def test_an_own_key_model_comes_before_the_default(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    gateway.rows = [{"id": _QWEN}, {"id": _START}, {"id": gateway.own, "own_key": True}]
+    otari_setup._write_manifest(URL, [], _QWEN)  # noqa: SLF001
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code == 0, result.output
+    assert gateway.tested == [gateway.own]
+    assert _starts_on(home) == gateway.own
+
+
+def test_an_unfunded_setup_tests_the_default_and_reports_no_funds(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = _OwnKeyGateway()
+    gateway.rows = [{"id": _QWEN}, {"id": _START}]
+
+    result = _own_key_setup(monkeypatch, gateway)
+
+    assert result.exit_code != 0
+    assert gateway.tested == [_START]
+    assert json.loads(result.stdout)["reason"] == "no_funds"
+    assert _starts_on(home) == _START
+
+
+@pytest.mark.parametrize("own", ["vendor/own-coder", "vendor/own-chat"])
+def test_a_launch_moves_to_the_own_key_model_before_the_default(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    otari_setup._write_manifest(URL, _tool_files(KeyStore(URL)), _QWEN, key=KEY)  # noqa: SLF001
+    gateway = _OwnKeyGateway(own)
+    gateway.rows = [{"id": _START}, {"id": own, "own_key": True}]
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+
+    result = CliRunner().invoke(cli, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    assert _starts_on(home) == own
+    assert f"start on {own}" in " ".join(result.stderr.split())
+    # The retired model is gone here, so there is no way back to offer.
+    assert "To go back" not in result.stderr
+    listed = CliRunner().invoke(cli, ["models"])
+    assert f"{own} (default)" in listed.output
+    again = CliRunner().invoke(cli, _fresh_setup_args())
+    assert again.exit_code == 0, again.output
+    assert "instead of" not in again.output
+
+
+def test_adding_the_old_model_counts_what_the_next_launch_selects(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    otari_setup._write_manifest(URL, _tool_files(KeyStore(URL)), _QWEN, key=KEY)  # noqa: SLF001
+    gateway = _OwnKeyGateway("vendor/own-chat")
+    gateway.rows = [{"id": _QWEN}, {"id": _START}, {"id": gateway.own, "own_key": True}]
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+
+    for action, start, count in (("add", _QWEN, 2), ("remove", gateway.own, 3)):
+        changed = CliRunner().invoke(cli, ["models", action, _QWEN])
+        assert f"{count} models selected" in changed.output
+        listed = CliRunner().invoke(cli, ["hermes", "--list-models"]).stdout.splitlines()
+        assert (listed[0], len(listed)) == (start, count)
