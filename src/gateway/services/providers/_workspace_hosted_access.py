@@ -416,7 +416,7 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
     async with uow:
         org_filters = await OrganizationProviderFilterRepository(uow).all_filters()
         workspace_filters = await WorkspaceProviderFilterRepository(uow).all_filters()
-        workspace_orgs = await workspace_organizations(uow)
+        workspace_orgs = await workspace_organizations(uow, org_filters)
     if number == _applied_refresh:
         _org_filters, _workspace_filters, _workspace_orgs = org_filters, workspace_filters, workspace_orgs
 
