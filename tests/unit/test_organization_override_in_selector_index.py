@@ -16,6 +16,7 @@ from gateway.core.config import GatewayConfig
 from gateway.models.pricing import ModelPricing, OrganizationModelPricing
 from gateway.models.provider_keys import OrgProviderKey, OrgProviderKeyModel
 from gateway.models.tenancy import Organization, Workspace
+from gateway.services import selector_index_service
 from gateway.services.catalog import (
     OrganizationSelectors,
     build_organization_selectors,
@@ -177,6 +178,14 @@ def test_a_rebuild_carries_an_unchanged_view_over_and_replaces_one_whose_inputs_
                     assert acme_private is not acme_first
                     assert acme_private != acme_first
                 acme_first, globex_first = await views()
+
+                with monkeypatch.context() as defaults:
+                    # Default prices on for one rebuild, too briefly for the deployment's own rates to show it.
+                    defaults.setattr(selector_index_service, "default_pricing_enabled", lambda: True)
+                    acme_defaulted, _globex = await views()
+                    assert acme_defaulted is not acme_first
+                acme_first, globex_first = await views()
+                assert acme_first is not acme_defaulted
 
                 forget_selector_index()
                 acme_after_reset, _globex = await views()

@@ -452,8 +452,9 @@ class _BuiltView:
     """The keys' selectors and the provider behind each slug, which alone decide ``own`` and ``shared``."""
     own: list[tuple[OfferingSeed, str]]
     shared: list[str]
-    priced: tuple[Mapping[str, float], list[OfferingRow]]
-    """The organization's prices, and the rows of its own offerings, which say if a provider is private."""
+    priced: tuple[bool, Mapping[str, float], list[OfferingRow]]
+    """Whether default prices were on, the organization's prices, and the rows of its own offerings, which say if a
+    provider is private."""
     view: OrganizationSelectors
 
 
@@ -526,7 +527,8 @@ async def _organization_views(
             )
             for seed, instance in own
         ]
-        if last is not None and last.priced == (overrides, own_rows):
+        priced = (default_pricing_enabled(), overrides, own_rows)
+        if last is not None and last.priced == priced:
             built[organization_id] = last
             await asyncio.sleep(0)
             continue
@@ -567,7 +569,7 @@ async def _organization_views(
             _identities(union.values()),
             _names(union.values()),
         )
-        built[organization_id] = _BuiltView(named, own, shared, (overrides, own_rows), view)
+        built[organization_id] = _BuiltView(named, own, shared, priced, view)
         # An organization's view is computed without a wait, so hand the loop back between them.
         await asyncio.sleep(0)
     _last_build.catalog, _last_build.deployment, _last_build.views = catalog, offerings_now, built
