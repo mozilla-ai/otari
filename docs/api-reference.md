@@ -435,8 +435,10 @@ Positions count Unicode characters of the answer's text: the first choice's
 joined in the order they arrived.
 
 A stream sends the trace once, in a chunk of its own right before the chunk that
-carries the `finish_reason`. Like the `otari_tool_calls` chunks, it has one choice
-whose `delta` is empty.
+carries the `finish_reason`. With several choices (`n` above 1), that is the
+last such chunk of the stream, sent after all of the first choice's text. Like
+the `otari_tool_calls` chunks, the trace's chunk has one choice whose `delta` is
+empty.
 
 The trace is left out when the request has no search or fetch tool that Otari
 runs. It is also left out when the request gives the provider a tool of its own

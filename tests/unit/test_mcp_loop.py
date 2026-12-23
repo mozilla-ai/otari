@@ -3096,6 +3096,29 @@ async def test_a_stream_whose_final_chunk_is_another_choices_sends_the_trace_of_
 
 
 @pytest.mark.asyncio
+async def test_a_stream_waits_for_the_first_choices_text_when_another_choice_finishes_in_the_same_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both = _chunk(content="See ")
+    both.choices.append(ChunkChoice(delta=ChoiceDelta(), finish_reason="stop", index=1))
+
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [both, _chunk(content="https://a"), _chunk(finish="stop")],
+    )
+
+    traced = [index for index, chunk in enumerate(chunks) if _trace(chunk) is not None]
+    assert traced == [len(chunks) - 2]
+    assert [choice.finish_reason for choice in chunks[-1].choices] == ["stop"]
+    trace = _trace(chunks[traced[0]])
+    assert trace is not None
+    [citation] = trace["citations"]
+    assert citation["marker_span"] == {"start_index": 4, "end_index": 13}
+    assert [result["cited"] for result in trace["searches"][0]["results"]] == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_streams_positions_count_in_all_the_text_the_client_received(monkeypatch: pytest.MonkeyPatch) -> None:
     """Text the model wrote before it searched reaches the client too, ahead of the answer's last round."""
     chunks = await _streamed_chunks(

@@ -757,15 +757,17 @@ class _TracedStream:
     def report_before(self, chunk: ChatCompletionChunk) -> ChatCompletionChunk | None:
         """The chunk carrying the trace, once, when ``chunk`` is the one that finishes the answer.
 
-        The stream's one finishing chunk may be any choice's, so every choice is read for it.
+        The stream strategy holds back the chunk whose first listed choice carries a
+        ``finish_reason`` and sends it after every other chunk with choices, so that chunk finishes
+        the answer whichever choice it is for, and the first choice's text is whole by then.
         """
         self._entries.extend(getattr(chunk, OTARI_TOOL_CALLS_FIELD, None) or [])
-        finishes = False
-        for choice in chunk.choices or []:
-            finishes = finishes or bool(choice.finish_reason)
+        choices = chunk.choices or []
+        for choice in choices:
             content = getattr(choice.delta, "content", None)
             if choice.index == 0 and isinstance(content, str):
                 self._text.append(content)
+        finishes = bool(choices and choices[0].finish_reason)
         if not finishes or self._reported:
             return None
         self._reported = True
