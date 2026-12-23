@@ -44,7 +44,7 @@ def test_nothing_is_exempt_outside_a_serving_app() -> None:
 
 @pytest.mark.asyncio
 async def test_live_objects_are_exempt_until_the_last_app_stops(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(heap, "SETTLE_AFTER_SECONDS", 0.0)
+    monkeypatch.setattr(heap, "EXEMPT_AFTER_SECONDS", (0.0,))
     first = asyncio.create_task(heap.keep_heap_settled())
     second = asyncio.create_task(heap.keep_heap_settled())
     await _settled()
@@ -58,7 +58,7 @@ async def test_live_objects_are_exempt_until_the_last_app_stops(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_a_cycle_alive_at_one_settle_is_freed_by_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(heap, "SETTLE_AFTER_SECONDS", 0.0)
+    monkeypatch.setattr(heap, "EXEMPT_AFTER_SECONDS", (0.0,))
     cycle = _Cycle()
     freed = weakref.ref(cycle)
     serving = asyncio.create_task(heap.keep_heap_settled())
@@ -74,7 +74,7 @@ async def test_a_cycle_alive_at_one_settle_is_freed_by_the_next(monkeypatch: pyt
 @pytest.mark.asyncio
 async def test_an_app_stopped_during_startup_never_runs_a_full_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     passes: list[None] = []
-    monkeypatch.setattr(heap, "settle_heap", lambda: passes.append(None))
+    monkeypatch.setattr(heap, "_exempt_what_is_left", lambda: passes.append(None))
     serving = asyncio.create_task(heap.keep_heap_settled())
     await asyncio.sleep(0)
 
