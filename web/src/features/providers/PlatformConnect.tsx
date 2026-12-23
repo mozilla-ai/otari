@@ -15,6 +15,11 @@ export const PLATFORM_KEYS_URL = "https://otari.ai/dashboard/#/keys"
 /** The hosted provider a connection stores. */
 export const PLATFORM_PROVIDER_NAME = "otari-ai"
 
+// The gateway reserves the otari prefix for its own tool prices.
+export function hostedProviderNameOverride(provider: string) {
+  return provider === "otari" ? PLATFORM_PROVIDER_NAME : undefined
+}
+
 const ENDED_COPY: Partial<Record<PlatformConnectStatus["status"], string>> = {
   expired: "The code expired before it was approved.",
   denied: "The request was declined on otari.ai.",
