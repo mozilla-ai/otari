@@ -701,11 +701,13 @@ _CALLER_TOOL_TYPES = ("function", "custom")
 _WEB_SEARCH_OPTIONS = "web_search_options"
 
 
-def _has_web_search_options(completion_kwargs: dict[str, Any]) -> bool:
-    """The option reaches the provider as an argument of the call or forwarded in ``extra_body``."""
+def _sent_to_provider(completion_kwargs: dict[str, Any], field: str) -> list[Any]:
+    """A field reaches the provider as an argument of the call or forwarded in ``extra_body``, which
+    carries an instance's ``request_fields`` and an endpoint's default parameters.
+    """
     extra_body = completion_kwargs.get("extra_body")
     forwarded = extra_body if isinstance(extra_body, dict) else {}
-    return any(fields.get(_WEB_SEARCH_OPTIONS) is not None for fields in (completion_kwargs, forwarded))
+    return [fields[field] for fields in (completion_kwargs, forwarded) if fields.get(field) is not None]
 
 
 def _reports_search_trace(completion_kwargs: dict[str, Any], native_tools: frozenset[str]) -> bool:
@@ -714,11 +716,12 @@ def _reports_search_trace(completion_kwargs: dict[str, Any], native_tools: froze
     A tool the provider runs may search or read pages that no entry here reports, so a request
     that leaves the provider one, or ``web_search_options``, gets no trace.
     """
-    if not native_tools & _WEB_TOOLS or _has_web_search_options(completion_kwargs):
+    if not native_tools & _WEB_TOOLS or _sent_to_provider(completion_kwargs, _WEB_SEARCH_OPTIONS):
         return False
     return all(
-        isinstance(tool, dict) and tool.get("type") in _CALLER_TOOL_TYPES
-        for tool in completion_kwargs.get("tools") or []
+        isinstance(tools, list)
+        and all(isinstance(tool, dict) and tool.get("type") in _CALLER_TOOL_TYPES for tool in tools)
+        for tools in _sent_to_provider(completion_kwargs, "tools")
     )
 
 
@@ -752,16 +755,17 @@ class _TracedStream:
         self._reported = False
 
     def report_before(self, chunk: ChatCompletionChunk) -> ChatCompletionChunk | None:
-        """The chunk carrying the trace, once, when ``chunk`` is the one that finishes the answer."""
+        """The chunk carrying the trace, once, when ``chunk`` is the one that finishes the answer.
+
+        The stream's one finishing chunk may be any choice's, so every choice is read for it.
+        """
         self._entries.extend(getattr(chunk, OTARI_TOOL_CALLS_FIELD, None) or [])
         finishes = False
         for choice in chunk.choices or []:
-            if choice.index != 0:
-                continue
-            content = getattr(choice.delta, "content", None)
-            if isinstance(content, str):
-                self._text.append(content)
             finishes = finishes or bool(choice.finish_reason)
+            content = getattr(choice.delta, "content", None)
+            if choice.index == 0 and isinstance(content, str):
+                self._text.append(content)
         if not finishes or self._reported:
             return None
         self._reported = True

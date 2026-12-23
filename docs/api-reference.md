@@ -412,10 +412,12 @@ Otari does not ask the model to cite, and it does not change the answer. A
 citation is a link the model wrote on its own, as a Markdown link or a bare URL,
 to a page a search returned or to a page that was read. An answer with no such
 link has an empty `citations` list, so a caller who wants citations asks for
-links in its own system prompt. A link to a page whose fetch failed is not a
-citation. A bare URL ends at whitespace, at a bracket or quote that closes
-around it, or where text in another script follows it with no space; the
-punctuation after it is left out unless the address itself ends with it.
+links in its own system prompt. A fetch that failed does not make a link a
+citation: a link to that page is one only when a search returned the page too,
+and its `page_index` is `null`. A bare URL ends at whitespace, at a bracket or
+quote that closes around it, or where text in another script follows it with no
+space; the punctuation after it is left out unless the address itself ends with
+it.
 
 Two addresses are the same page when their host, path and query string match:
 `https://www.youtube.com/watch?v=AAA` and `https://www.youtube.com/watch?v=ZZZ`
@@ -439,7 +441,8 @@ whose `delta` is empty.
 The trace is left out when the request has no search or fetch tool that Otari
 runs. It is also left out when the request gives the provider a tool of its own
 (any tool that is not a `function` or `custom` tool, or `web_search_options`),
-since the provider may search or read pages that Otari does not see. Otari
+also when a provider instance or an endpoint's defaults forward one, since the
+provider may search or read pages that Otari does not see. Otari
 detects nothing else: a model that searches by itself, or through another field
 a provider instance forwards, gets a trace too, and that trace holds only the
 searches Otari ran.

@@ -2936,6 +2936,8 @@ async def test_an_answer_has_no_trace_unless_the_request_has_a_search_or_fetch_t
         {"tools": [{"google_search": {}}]},
         {"web_search_options": {}},
         {"extra_body": {"web_search_options": {}}},
+        {"extra_body": {"tools": [{"type": "web_search"}]}},
+        {"extra_body": {"tools": 1}},
     ],
 )
 @pytest.mark.asyncio
@@ -2974,6 +2976,22 @@ async def test_the_callers_own_tools_leave_the_trace_in(
     assert trace is not None
     assert [search["queries"] for search in trace["searches"]] == [["first"]]
     assert trace["citations"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_function_tool_forwarded_to_the_provider_leaves_the_trace_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    forwarded = {"type": "function", "function": {"name": "endpoint_tool", "parameters": {}}}
+
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first")]),
+        _completion(finish="stop", content="done"),
+        request={"extra_body": {"tools": [forwarded], "web_search_options": None}},
+    )
+
+    trace = _trace(result)
+    assert trace is not None
+    assert [search["queries"] for search in trace["searches"]] == [["first"]]
 
 
 @pytest.mark.asyncio
@@ -3045,6 +3063,36 @@ async def test_a_stream_sends_the_trace_once_right_before_its_final_chunk(monkey
     span = citation["marker_span"]
     assert text[span["start_index"] : span["end_index"]] == "https://a"
     assert citation["result"] == {"search_index": 0, "position": 1}
+
+
+def _of_the_second_choice(chunk: ChatCompletionChunk) -> ChatCompletionChunk:
+    chunk.choices[0].index = 1
+    return chunk
+
+
+@pytest.mark.asyncio
+async def test_a_stream_whose_final_chunk_is_another_choices_sends_the_trace_of_the_first_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [
+            _chunk(content="See https://a"),
+            _of_the_second_choice(_chunk(content="Or https://a and https://a")),
+            _chunk(finish="stop"),
+            _of_the_second_choice(_chunk(finish="stop")),
+        ],
+    )
+
+    traced = [index for index, chunk in enumerate(chunks) if _trace(chunk) is not None]
+    assert traced == [len(chunks) - 2]
+    [final_choice] = chunks[-1].choices
+    assert (final_choice.index, final_choice.finish_reason) == (1, "stop")
+    trace = _trace(chunks[traced[0]])
+    assert trace is not None
+    [citation] = trace["citations"]
+    assert citation["marker_span"] == {"start_index": 4, "end_index": 13}
 
 
 @pytest.mark.asyncio
