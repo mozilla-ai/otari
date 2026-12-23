@@ -5814,7 +5814,7 @@ def _keychain_refuses(_: object) -> None:
 
 
 _QWEN = "alibaba/qwen3-coder-30b-a3b-instruct"
-_START = "nvidia/nemotron-3.5-lightning-30b-a3b"
+_START = "deepseek/deepseek-v4.1-flash-1214"
 
 
 def _set_up_on(home: Path, monkeypatch: pytest.MonkeyPatch, *served: str, arguments: tuple[str, ...] = ()) -> Any:

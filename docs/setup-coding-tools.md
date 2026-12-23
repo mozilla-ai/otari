@@ -113,7 +113,7 @@ Your saved starting model stays first while it is selected and available, with
 one exception under [Choose the model](#choose-the-model).
 A running session keeps its list.
 
-Otari recognizes DeepSeek V4, GLM 5, Kimi K3, MiniMax M3 and Nemotron 3.5 Lightning, plus model
+Otari recognizes DeepSeek V4, GLM 5, Kimi K3 and MiniMax M3, plus model
 names with a `code`, `coder`, `codex`, `codestral` or `devstral` segment.
 New versions in these lines appear automatically. Other chat models, including
 new families and custom aliases, are available through `otari models`.
@@ -194,9 +194,8 @@ model your organization's [own provider key](model-providers.md) serves, when it
 has one, so they work without funds or a plan. If the test request is refused for
 insufficient funds and you did not pass `--model`, setup switches the tools to
 such a model and tests again. Without a provider key of your own, the tools
-start on `nvidia/nemotron-3.5-lightning-30b-a3b`, a small open-weight model. If your
-workspace does not serve it, they start on the newest DeepSeek V4 Flash, or else on
-another coding model. To change the starting model later, pass `--model` to a
+start on the newest DeepSeek V4 Flash your workspace serves, a low-cost open-weight
+model, or else on another coding model. To change the starting model later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`
@@ -431,7 +430,7 @@ failure, and a raise adds 3 and 4.
 | `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass the EU region's address for an EU account (see [Base URL](api-reference.md#base-url)), or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
-| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else a small open-weight model your workspace serves. |
+| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else a low-cost open-weight model your workspace serves. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode`, `pi` or `hermes`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 | `--new-key` | Ask for a new key even when a working one is stored. |

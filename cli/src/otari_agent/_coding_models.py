@@ -8,12 +8,12 @@ from typing import Any
 # Match model names, including provider-prefixed selectors, but never a provider's name.
 _CODING = re.compile(
     r"(?:^|[._-])(?:code|coder|codex|codestral|devstral)(?:$|[._-])"
-    r"|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3|nemotron-3\.5-lightning)(?:$|[._-])",
+    r"|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3)(?:$|[._-])",
     re.IGNORECASE,
 )
-# What to start on, best first: small open-weight models with several providers. A longer name is a speed,
+# The family to start on: low-cost open-weight models with several providers. A longer name is a speed,
 # price or region tier of the same model.
-_STARTS = (r"nemotron-3\.5-lightning-30b-a3b", r"deepseek-v4(?:\.\d+)?-flash(?:-\d{4})?")
+_START = re.compile(r"deepseek-v4(?:\.\d+)?-flash(?:-\d{4})?", re.IGNORECASE)
 # Takes no reasoning setting, and coding tools send one. Kept only where a person chose it.
 RETIRED_START = "alibaba/qwen3-coder-30b-a3b-instruct"
 type Catalog = dict[str, dict[str, Any]]
@@ -97,16 +97,11 @@ def _takes(row: dict[str, Any], *parameters: str) -> bool:
 
 
 def default_start(chosen: Catalog) -> str | None:
-    """A model from ``_STARTS``, then the first that fits a coding tool, then the first."""
+    """The newest of the ``_START`` family, then the first that fits a coding tool, then the first."""
     usable = {name: row for name, row in chosen.items() if _chats(row)} or chosen
-    for start in _STARTS:
-        found = [
-            name
-            for name, row in usable.items()
-            if re.fullmatch(start, _bare(name), re.IGNORECASE) and _takes(row, "tools")
-        ]
-        if found:
-            return max(found, key=lambda name: str(usable[name].get("release_date") or ""))
+    family = [name for name, row in usable.items() if _START.fullmatch(_bare(name)) and _takes(row, "tools")]
+    if family:
+        return max(family, key=lambda name: str(usable[name].get("release_date") or ""))
     fits = (name for name, row in usable.items() if _takes(row, "tools", "reasoning"))
     return next(fits, next(iter(usable), None))
 

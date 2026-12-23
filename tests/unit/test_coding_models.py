@@ -69,8 +69,7 @@ def _served(name: str, released: str | None = None, *takes: str) -> dict[str, ob
     return {"id": name, "release_date": released, "supported_parameters": list(takes) or None}
 
 
-def test_the_default_start_is_nemotron_lightning_then_the_newest_plain_deepseek_flash() -> None:
-    lightning = _served("nvidia/nemotron-3.5-lightning-30b-a3b", "2026-08-11", "tools", "reasoning")
+def test_the_default_start_is_the_newest_plain_deepseek_flash() -> None:
     rows = [
         _served(picker.RETIRED_START, "2025-07-31", "tools"),
         _served("deepseek/deepseek-v4-flash-0731", "2026-07-31", "tools", "reasoning"),
@@ -81,8 +80,6 @@ def test_the_default_start_is_nemotron_lightning_then_the_newest_plain_deepseek_
         _served("z-ai/glm-5.4", "2026-12-22", "tools", "reasoning"),
     ]
     assert picker.default_start(picker.chat_models(rows)) == "deepseek/deepseek-v4.1-flash-1214"
-    chat = picker.chat_models([*rows, lightning])
-    assert next(iter(picker.selection(chat, None, {}))) == "nvidia/nemotron-3.5-lightning-30b-a3b"
 
 
 def test_without_that_family_the_default_start_takes_what_coding_tools_send() -> None:
@@ -97,8 +94,8 @@ def test_without_that_family_the_default_start_takes_what_coding_tools_send() ->
 
 
 def test_the_default_start_is_found_behind_a_provider_prefix() -> None:
-    rows = [_served("a:my-coder"), _served("nvidia:nemotron-3.5-lightning-30b-a3b")]
-    assert picker.default_start(picker.chat_models(rows)) == "nvidia:nemotron-3.5-lightning-30b-a3b"
+    rows = [_served("a:my-coder"), _served("deepinfra:deepseek-v4.1-flash-1214")]
+    assert picker.default_start(picker.chat_models(rows)) == "deepinfra:deepseek-v4.1-flash-1214"
 
 
 def test_only_a_retired_start_nobody_picked_is_dropped() -> None:

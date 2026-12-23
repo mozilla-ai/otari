@@ -1,7 +1,7 @@
 import type { ModelObject } from "@/client"
 
 const CODING =
-  /(?:^|[._-])(?:code|coder|codex|codestral|devstral)(?:$|[._-])|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3|nemotron-3\.5-lightning)(?:$|[._-])/i
+  /(?:^|[._-])(?:code|coder|codex|codestral|devstral)(?:$|[._-])|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3)(?:$|[._-])/i
 const ID = /^[a-zA-Z0-9._:/@+][a-zA-Z0-9._:/@+-]*$/
 
 // IDs reach shell commands and OpenCode's file and environment expansion.
