@@ -5958,3 +5958,18 @@ def test_a_launch_moves_to_the_own_key_model_before_the_default(
     again = CliRunner().invoke(cli, _fresh_setup_args())
     assert again.exit_code == 0, again.output
     assert "instead of" not in again.output
+
+
+def test_adding_the_old_model_counts_what_the_next_launch_selects(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    otari_setup._write_manifest(URL, _tool_files(KeyStore(URL)), _QWEN, key=KEY)  # noqa: SLF001
+    gateway = _OwnKeyGateway("vendor/own-chat")
+    gateway.rows = [{"id": _QWEN}, {"id": _START}, {"id": gateway.own, "own_key": True}]
+    monkeypatch.setattr(httpx, "Client", lambda **_: gateway)
+
+    for action, start, count in (("add", _QWEN, 2), ("remove", gateway.own, 3)):
+        changed = CliRunner().invoke(cli, ["models", action, _QWEN])
+        assert f"{count} models selected" in changed.output
+        listed = CliRunner().invoke(cli, ["hermes", "--list-models"]).stdout.splitlines()
+        assert (listed[0], len(listed)) == (start, count)

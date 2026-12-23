@@ -1830,7 +1830,8 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
     elif use_all or coding:
         preferences["all"] = use_all
     preferences["added"] = added
-    chosen = picker.selection(chat, picker.saved_start(manifest), picker.with_own_start(chat, manifest, preferences))
+    upcoming = {**manifest, "model_preferences": preferences}
+    chosen = picker.selection(chat, picker.saved_start(upcoming), picker.with_own_start(chat, upcoming, preferences))
     if use_all or coding or action in ("add", "remove"):
         with _state_lock():
             _current_settings(manifest, key)
