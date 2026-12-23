@@ -1,45 +1,21 @@
 # Layout
 
-A page is a vertical stack of **bands**. Each band sets its own rules and its own
-vertical padding. For authenticated dashboard pages, there is no page-level gap or card: two bands are
-separated by the hairline one of them draws.
+A page is a vertical stack of parts with no gap between them. [lines.md](lines.md)
+says where the lines go and who draws them; a page never draws its own.
 
-## The bleed rule
-
-Rules run the full width of the scroll area; content stays in the centered column.
-That needs two elements, always. `Section` is the pair.
-
-```tsx
-// Correct: the band's rules reach the viewport, its content stays in the column
-<Section className="border-y border-border" contentClassName="grid grid-cols-5">
-  {cells}
-</Section>
-
-// Incorrect: one element cannot be both full-width and centered. On a wide
-// viewport every rule stops at the column edge and the page reads as cards again.
-<section className="border-y border-border mx-auto max-w-[112.5rem]">{cells}</section>
-```
-
-`bleed={false}` for a band nested inside a column rather than sitting directly in
-the scroll area. The escape is `100cqw` against `<main>`, so a nested band that
-still bleeds does not stop at its column: measured inside a 360px grid cell it came
-out 1464px wide and painted 552px past the right edge of the page.
-
-A band that is not a `<section>` (a header row, a page-level notice) writes the two
-halves out: `otari-bleed` on the outer element, and
-`mx-auto w-full max-w-[112.5rem] px-4 md:px-6` on the element inside it. There are no
-constants for these; `Section` is the one place the pair is named.
-
-## The band components
+## The layout components
 
 | Component | Props | Use for |
 | --- | --- | --- |
-| `Section` | `className`, `contentClassName`, `bleed = true`, children | Any band of a page |
+| `PageStack` | children | A page's parts, or a tab's, one under the other |
 | `PageIntro` | `title`, `leading?`, `action?`, `detail?` | The opening of every page |
+| `Section` | children, and any HTML attribute but `className` | A group of a page |
+| `Collection` | `as?`, `label?`, children | A list of records that is not a table |
 | `Toolbar` | `className?`, children | Above a table or list |
-| `SettingsGroup` | `title?`, `description?`, `docsHref?`, `count?`, `bounded?`, children | A form page |
-| `SettingRow` | `label`, `configKey?`, `help?`, `control`, `nested?`, `error?` | One setting inside a group |
-| `KpiStrip` + `KpiCell` | see [metrics.md](metrics.md) | The metrics band |
+| `SettingsGroup` | `title?`, `description?`, `docsHref?`, `count?`, `isBounded?`, children | A form page |
+| `SettingRow` | `label`, `configKey?`, `help?`, `control`, `isNested?`, `error?` | One setting inside a group |
+| `SettingsBlock` | children | Anything else inside a group |
+| `KpiStrip` + `KpiCell` | see [metrics.md](metrics.md) | Headline numbers |
 | `TableScrollFrame` | `className`, children | Around a wide table |
 | `ListDetail` + `ListDetailRow` | `listLabel`, `listAction?`, `list`, `empty?`, `onEmptyPress?`, `detail`, `detailLabel?`, `isDetailShown`, `onShowList`, `backLabel?` | A set of records where reading one is most of the work |
 
@@ -76,13 +52,13 @@ A table page, in order:
 
 ```text
 PageIntro          title, one primary action
-KpiStrip           optional, ruled above and below
+KpiStrip           optional
 Toolbar            search, filters, refresh. FilterChips goes INSIDE it, and
                    renders the selects and their chips together
 BulkActionBar      only while a selection exists, and fixed to the viewport
                    rather than in flow, so no row moves under the cursor
 DataTable          the subject
-TablePagination    range, page size, two bare arrows. No rule under it
+TablePagination    range, page size, two bare arrows. No line under it
 ```
 
 A form page, in order:
@@ -98,7 +74,7 @@ An autosaving settings page, which is the other shape:
 
 ```text
 PageIntro          title
-SettingsGroup      bounded, one per topic
+SettingsGroup      isBounded, one per topic
   SettingRow       label + key left, control right
   DisclosureRow    a list or an explanation that belongs to the row
 ```
@@ -128,9 +104,7 @@ candidate and stayed a `DataTable`, because a flat set of policies has no
 grouping or hierarchy for a detail column to earn. Reach for this when a record
 has more to read than a row can hold.
 
-The frame does not bleed: it is one framed object inside the page column, the
-way a `bounded` settings group is, rather than rules running to the scroll
-area's edges. Every fact a table would have put in a lane goes in the detail
+It is one framed object on the gutter, the way an `isBounded` settings group is. Every fact a table would have put in a lane goes in the detail
 column, since the list column holds a name and a line, and so do the controls
 that act on the open record. **Nothing is edited in either column**: a record is
 created and changed in a `FormDialog` over the page, which is the one create
@@ -144,26 +118,21 @@ is one the reader learns to ignore by the third row, and it has to be held out
 of flow to keep from moving the row it is congratulating. Only a refusal gets a
 line.
 
-`EmptyState`, `PageLoading` and a page-level `ErrorBanner` are bands like any other
-and need no bleed helper; they already run the width they should.
-
-A page component returns the bands as a fragment. There is no page wrapper and no
-page-level gap: each band owns its vertical padding, and `<main>` supplies the
-column.
+A page component returns its parts as a fragment or in a `PageStack`. Never a
+column with a `gap-*`: the gap would sit between a line and what it belongs to.
 
 ## Rules for a settings group
 
-**`SettingsGroup` draws its own row separators.** Its content is
-`divide-y divide-border-subtle`, so **each direct child is one row** and the call
-site never writes a border. Writing `border-border-subtle` on a child gives you two
-lines.
+**`SettingsGroup` draws its own lines.** Each direct child is one row that runs wall
+to wall, so a child that is not a `SettingRow` goes in a `SettingsBlock`, which puts
+it on the gutter. The call site never writes a border.
 
 ```tsx
 // Correct: three children, three rows, separators supplied
 <SettingsGroup title="Access" description="Who can reach this gateway.">
-  <SettingsRow label="Allow passkeys">…</SettingsRow>
-  <SettingsRow label="Open signup">…</SettingsRow>
-  <div className="flex justify-end"><Button variant="primary">Save access</Button></div>
+  <SettingRow label="Allow passkeys">…</SettingRow>
+  <SettingRow label="Open signup">…</SettingRow>
+  <SettingsBlock><Button variant="primary">Save access</Button></SettingsBlock>
 </SettingsGroup>
 
 // Incorrect: one child is one row, so this is a single row with a hand-drawn line
@@ -174,8 +143,8 @@ lines.
 
 **A row is a `SettingRow`.** Label and config key left, help under them, control
 right in a lane every row shares; below `md` the control stacks full width. The
-row draws no rule of its own, because the group divides its children. `nested`
-indents it to `pl-8`, which is how a row says it belongs to the one above it: a
+row draws no line of its own, because the group divides its children. `isNested`
+indents it, which is how a row says it belongs to the one above it: a
 `DisclosureRow`'s panel is rows, not prose.
 
 **The lane is a fixed-width slot and the control fills it**, by the repeated-row
@@ -187,15 +156,13 @@ row picks a control width**, for the reason it picks no field height: sized per
 control the lane is not a lane, and a URL field, a select and a two-digit number
 gave a column three different left edges.
 
-`bounded` frames the rows inside the page column instead of bleeding them, and
+`isBounded` frames the rows on the gutter instead of running them to the walls, and
 the frame is also the dense place (`.otari-settings`), so its controls come out
 32px on a desk and 36px at 16px on a phone. **No row picks a field height or a
 field font size.** Use it where a page stacks several small groups, which run
-together into one striped field as full-width bands. `docsHref` trails the
+together into one striped field at full width. `docsHref` trails the
 description with a `DocsLink`.
 
-- Two border strengths and that is the whole hierarchy: `border-border-subtle`
-  between rows (supplied), `border-border` around the group (supplied).
 - **One Save per group, at that group's foot**, as the group's last child, on a
   group that submits as a unit. Never a floating Save for the whole page: a
   page-level Save cannot say what it is about to write. A group of independent
@@ -204,11 +171,8 @@ description with a `DocsLink`.
 
 ## Spacing
 
-The step is 4px and everything is a multiple. The two values worth knowing by heart:
-a page's column is padded `px-4 md:px-6` with `py-5 md:py-6`, and a KPI cell is
-`px-7 py-[1.125rem]`. On a phone the strip is two lanes: the left one starts
-flush with the page column and the right one 16px off the rule between them, and
-a band that borrows the cell's padding drops it the same way.
+The step is 4px and everything is a multiple. The space around a line is the
+component's, and [lines.md](lines.md) has the numbers.
 
 Vary spacing deliberately: tighter to group, generous to separate. A uniform gap
 everywhere reads as a wireframe.

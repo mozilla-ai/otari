@@ -170,7 +170,7 @@ export function UseModelDrawer({
                 </Button>
               </div>
             </Drawer.Header>
-            <Drawer.Body className="flex flex-col gap-6 overflow-y-auto px-6 py-5">
+            <Drawer.Body className="otari-gutter flex flex-col gap-6 overflow-y-auto py-5 [--gutter:1.5rem]">
               <section className="flex flex-col gap-2">
                 <h3 className="text-title">1. Which provider answers</h3>
                 <p className="text-sm text-muted">

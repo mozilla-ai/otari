@@ -4,6 +4,7 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { ProviderPolicyLinks } from "@/features/providers/ProviderPolicyLinks"
 import {
   catalogPage,
@@ -65,7 +66,7 @@ export function ProvidersView({
   useClampedPage(list, onListChange, count, providers.isPlaceholderData)
 
   return (
-    <div className="flex flex-col gap-5">
+    <PageStack>
       <PageIntro title="Providers" />
       {providers.isError ? <ErrorBanner error={providers.error} /> : null}
       {!rows ? (
@@ -95,6 +96,6 @@ export function ProvidersView({
           onPageSizeChange={(pageSize) => onListChange({ page: 0, pageSize })}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

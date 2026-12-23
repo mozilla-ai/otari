@@ -1,12 +1,12 @@
 import { useState } from "react"
 import { FiEdit2 } from "react-icons/fi"
-
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import { usePricesInEffect } from "@/shared/api/pricing"
 import { useSettings } from "@/shared/api/settings"
@@ -49,13 +49,13 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
   }
   if (!isOperator) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title={TITLES[service]} />
         <EmptyState
           title={`${TITLES[service]} is not available to you`}
           description="Setting what this deployment charges for its tools is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
@@ -122,7 +122,7 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
   ]
 
   return (
-    <div className="flex flex-col gap-4">
+    <PageStack>
       <PageIntro title={TITLES[service]} />
 
       {!isBannerKnown ? (
@@ -161,6 +161,6 @@ export function ToolPricingPage({ service }: { service: ToolPricingService }) {
           onClose={() => setEditingId("")}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

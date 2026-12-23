@@ -111,7 +111,7 @@ security property, not a style choice.
 ## EmptyState
 
 Says what the thing *is*, not that the list is empty, and carries the same action
-the toolbar does.
+the toolbar does. No line and no box around it ([lines.md](lines.md)).
 
 ```tsx
 // Correct

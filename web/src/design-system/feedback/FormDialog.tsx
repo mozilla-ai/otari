@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { createPortal } from "react-dom"
 import { FiX } from "react-icons/fi"
 
 import { Button } from "../actions/Button"
@@ -202,14 +203,18 @@ export function FormDialog({
       {/* HeroUI renders a press responder for the trigger slot and warns when
           nothing fills it. These dialogs are driven from state, so the slot is
           filled and hidden rather than absent; `WorkspaceSwitcher` does the
-          same. `aria-hidden` as well as the class, because the label rule puts
+          same. In the body, so a closed dialog leaves nothing between two parts of a
+          page (design/lines.md). `aria-hidden` as well as the class, because the label rule puts
           the same string on the real trigger and on the submit, and a third
           copy of it in the accessibility tree makes all three ambiguous to a
           screen reader and to a test. `display: none` would do it in a browser;
           this also does it in jsdom, which loads no stylesheet. */}
-      <Modal.Trigger aria-hidden className="hidden">
-        {submitLabel}
-      </Modal.Trigger>
+      {createPortal(
+        <Modal.Trigger aria-hidden className="hidden">
+          {submitLabel}
+        </Modal.Trigger>,
+        document.body,
+      )}
       {/* No `bg-backdrop/50`: an unlayered globals.css rule dims
           `.modal__backdrop--opaque` and outranks the utility. */}
       <Modal.Backdrop isDismissable={isDismissable && !isHeld}>
@@ -237,7 +242,7 @@ export function FormDialog({
           >
             {returnFocusRef ? <RestoreFocus target={returnFocusRef} /> : null}
             <header
-              className={`flex shrink-0 items-start justify-between gap-4 px-6 pt-5 ${
+              className={`flex shrink-0 items-start justify-between gap-4 otari-gutter pt-5 ${
                 tabs ? "" : "pb-4"
               } ${!tabs && isScrolled ? "border-border border-b" : ""}`}
             >
@@ -273,7 +278,7 @@ export function FormDialog({
               ) : null}
             </header>
             {tabs ? (
-              <div className="border-border shrink-0 border-b px-6 pt-4 pb-3">
+              <div className="border-border shrink-0 border-b otari-gutter pt-4 pb-3">
                 {tabs}
               </div>
             ) : null}
@@ -323,7 +328,7 @@ export function FormDialog({
                 onScroll={(event) =>
                   setIsScrolled(event.currentTarget.scrollTop > 0)
                 }
-                className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-1 pb-6"
+                className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto otari-gutter pt-1 pb-6"
               >
                 <ErrorBanner error={error} />
                 {children}
@@ -333,12 +338,12 @@ export function FormDialog({
                   moves up to sit above the notice, so the pair reads as one
                   pinned band. */}
               {footerNotice ? (
-                <div className="border-border text-muted shrink-0 border-t px-6 pt-3 text-sm">
+                <div className="border-border text-muted shrink-0 border-t otari-gutter pt-3 text-sm">
                   {footerNotice}
                 </div>
               ) : null}
               <footer
-                className={`otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 px-6 py-3 ${
+                className={`otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 otari-gutter py-3 ${
                   footerNotice ? "" : "border-t"
                 }`}
               >

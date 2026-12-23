@@ -922,7 +922,10 @@ function AppShellChrome() {
       {/* One wrapper, because the star prompt waits while any band is up and
           there is no shared signal for that: each band decides alone whether it
           renders, and an overlay build's band is invisible to core. */}
-      <div data-slot="shell-bands" className="shrink-0">
+      <div
+        data-slot="shell-bands"
+        className="otari-shell-bands otari-column shrink-0"
+      >
         <PricingWarning />
         <ShellBanner />
         <UnpricedUsageWarning />
@@ -1375,7 +1378,7 @@ function AppShellChrome() {
             <div
               className={cn(
                 !pathname && "min-h-full",
-                "mx-auto flex max-w-[112.5rem] flex-col gap-6 px-4 pt-5 pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))] md:px-6 md:pt-6 md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
+                "otari-page otari-gutter otari-stack pt-5 pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))] md:pt-6 md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
               )}
             >
               {access === "blocked" ? (

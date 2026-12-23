@@ -1,4 +1,5 @@
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { WorkspaceMcpServersCard } from "@/features/tools/WorkspaceMcpServersCard"
 
 /**
@@ -7,9 +8,9 @@ import { WorkspaceMcpServersCard } from "@/features/tools/WorkspaceMcpServersCar
  */
 export function McpServersPage() {
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <PageIntro title="MCP servers" />
       <WorkspaceMcpServersCard />
-    </div>
+    </PageStack>
   )
 }

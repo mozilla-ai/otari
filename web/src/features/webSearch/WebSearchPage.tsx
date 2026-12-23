@@ -12,6 +12,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { ToolRateForm } from "@/features/toolPricing/ToolRateForm"
 import { type ToolRateRow, toRowId } from "@/features/toolPricing/toolRates"
 import { useDeploymentOperator } from "@/shared/api/organizations"
@@ -176,13 +177,13 @@ export function WebSearchPage() {
   if (!isSettled) return <PageLoading label="Loading web search…" />
   if (!isOperator) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Web search" />
         <EmptyState
           title="Web search is not available to you"
           description="Setting up the search and fetch tools this deployment runs is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
@@ -281,7 +282,7 @@ export function WebSearchPage() {
   })
 
   return (
-    <div className="flex flex-col gap-4">
+    <PageStack>
       <PageIntro title="Web search" />
 
       <ErrorBanner
@@ -402,6 +403,6 @@ export function WebSearchPage() {
           onClose={close}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

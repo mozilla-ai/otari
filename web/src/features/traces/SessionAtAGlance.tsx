@@ -73,7 +73,7 @@ const TONE = ["", "opacity-70", "opacity-50", "opacity-40"]
 const LEGEND =
   "grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(max(12.5rem,calc((100%_-_1.5rem)/2)),1fr))] gap-x-6 gap-y-2 pt-1"
 const CELL = "flex min-h-5 min-w-0 items-center gap-2"
-const BAND = "flex flex-col gap-3 pt-5 pb-6"
+const BAND = "otari-gutter flex flex-col gap-3 pt-5 pb-6"
 
 // The gates' verdicts in the order the footer counts them, each with its mark.
 const VERDICTS: { key: GuardrailVerdict; word: string; dot: string }[] = [
@@ -524,7 +524,7 @@ function judgeNote(judges: SessionStats["judges"], isSplit: boolean): string {
 function Gates({ gates }: { gates: SessionStats["gates"] }) {
   if (gates.runs === 0) return null
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-4">
+    <div className="otari-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-4">
       <p className="text-body">
         {plural(gates.runs, "gate")}{" "}
         <span className="text-subtle">ran in hooks</span>
@@ -588,7 +588,7 @@ export function SessionAtAGlance({
   return (
     <section className="flex flex-col">
       <h3 className="text-overline">At a glance</h3>
-      <div className="flex flex-col divide-y divide-border">
+      <div className="otari-bleed flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
         <Cost stats={stats} total={cost} />
         {promptCache ? (

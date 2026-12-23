@@ -51,11 +51,7 @@ export function DeleteAccountCard() {
   }
 
   return (
-    <Section
-      aria-labelledby="account-delete-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-delete-title">
       <h2 id="account-delete-title" className="text-title">
         Delete account
       </h2>

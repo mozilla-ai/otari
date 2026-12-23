@@ -1,0 +1,258 @@
+import { readdirSync } from "node:fs"
+
+import { expect, type Page, type Route, test } from "@playwright/test"
+
+import { API_ROOT } from "@/shared/api/client"
+import { receipt, receiptDetail } from "@/tests/fixtures"
+
+import { authHeaders, gotoRoute, login } from "./helpers"
+import { describeProblems, LINES, lineProblems } from "./lines"
+
+// A phone, a tablet, a laptop, and a window wider than the content's measure.
+const WIDTHS = [390, 820, 1440, 2200]
+
+// Read off the route files, so a page added tomorrow is measured without being
+// listed here. One with a parameter needs a sample below.
+const ROUTES = readdirSync(new URL("../src/routes", import.meta.url), {
+  recursive: true,
+})
+  .map(String)
+  .filter((file) => file.endsWith(".tsx") && !file.startsWith("__"))
+  // A directory is a dot in the flat spelling of the same address.
+  .map((file) => file.replace(/\.tsx$/, "").replaceAll(/[\\/]/g, "."))
+  // A layout route is measured through its children.
+  .filter(
+    (name, _, all) =>
+      name !== "$" && !all.some((other) => other.startsWith(`${name}.`)),
+  )
+  .map(
+    (name) =>
+      `/${name
+        .split(".")
+        .filter((part) => !part.startsWith("_") && part !== "index")
+        .map((part) => part.replace(/_$/, ""))
+        .join("/")}`,
+  )
+
+const SAMPLES: Record<string, string | ((page: Page) => Promise<string>)> = {
+  "/admin/hosted-providers/$name": `/admin/hosted-providers/${LINES.hostedProvider}`,
+  "/routing/$name": `/routing/${LINES.policy}`,
+  "/models/$": "/models/openai/gpt-parity-priced",
+  "/guardrails/$id": async (page) => `/guardrails/${await spendRule(page)}`,
+  "/rules/$ruleId": async (page) => `/rules/${await spendRule(page)}`,
+  "/people/$personId": async (page) =>
+    `/people/${await firstId(page, "/organizations/me/members?skip=0&limit=1", "organization_member_id")}`,
+  "/workspaces/$workspaceId": async (page) =>
+    `/workspaces/${await firstId(page, "/workspaces?skip=0&limit=1", "id")}`,
+  "/mcp-servers/$serverId": (page) => mcpServer(page, "/mcp-servers"),
+  "/tools/mcp-servers/$serverId": (page) =>
+    mcpServer(page, "/tools/mcp-servers"),
+  "/organization/mcp-servers/$serverId": async (page) =>
+    `/organization/mcp-servers/${await firstId(page, "/organizations/me/mcp-servers", "id")}`,
+}
+
+async function read(page: Page, path: string) {
+  const response = await page.request.get(`${API_ROOT}${path}`, {
+    headers: authHeaders,
+  })
+  const body = await response.json()
+  return (Array.isArray(body) ? body : (body.data ?? body.items)) as Record<
+    string,
+    string
+  >[]
+}
+
+async function firstId(page: Page, path: string, key: string) {
+  const [row] = await read(page, path)
+  expect(row, `${path} is empty, so there is no page to open`).toBeTruthy()
+  return row[key]
+}
+
+async function spendRule(page: Page) {
+  return `spend-${await firstId(page, "/organizations/me/spend-ceilings", "id")}`
+}
+
+async function mcpServer(page: Page, base: string) {
+  const workspace = await firstId(page, "/workspaces?skip=0&limit=1", "id")
+  return `${base}/${await firstId(page, `/workspaces/${workspace}/mcp-servers`, "id")}`
+}
+
+/** What the page's lists hold while it is measured. */
+const STATES = {
+  "with rows": async () => {},
+  // The record the address names stays, or its page is only "not found".
+  empty: async (page: Page, address: string) => {
+    const named = address
+      .split("/")
+      .at(-1)
+      ?.replace(/^spend-/, "")
+    const kept = (rows: unknown[]) =>
+      rows.filter((row) =>
+        ["id", "name", "organization_member_id"].some(
+          (key) => (row as Record<string, unknown> | null)?.[key] === named,
+        ),
+      )
+    await eachList(page, async (route) => {
+      const response = await route.fetch()
+      const body = await response.json().catch(() => null)
+      if (Array.isArray(body))
+        return route.fulfill({ response, json: kept(body) })
+      if (!body || typeof body !== "object") return route.fulfill({ response })
+      const emptied = Object.fromEntries(
+        Object.entries(body).map(([key, value]) => {
+          if (Array.isArray(value)) return [key, kept(value)]
+          return [key, /^(count|total)$/.test(key) ? 0 : value]
+        }),
+      )
+      return route.fulfill({ response, json: emptied })
+    })
+  },
+  loading: async (page: Page) => {
+    await eachList(page, () => new Promise(() => {}))
+  },
+} satisfies Record<string, (page: Page, address: string) => Promise<void>>
+
+/** Every read but the ones that decide who is signed in and what they may see. */
+async function eachList(page: Page, answer: (route: Route) => Promise<void>) {
+  await page.route(`**${API_ROOT}/**`, (route) => {
+    const url = new URL(route.request().url())
+    const isShell =
+      /\/(auth|bootstrap|health|settings|me|workspaces|activation)\b[^/]*$/.test(
+        url.pathname,
+      ) || /\/auth\//.test(url.pathname)
+    return route.request().method() !== "GET" || isShell
+      ? route.fallback()
+      : answer(route)
+  })
+}
+
+async function settle(page: Page, state: keyof typeof STATES) {
+  await expect(page.locator("main")).toBeVisible()
+  if (state === "loading") {
+    await page.waitForTimeout(700)
+    return
+  }
+  await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {})
+  await expect(
+    page.locator("main :is([data-loading], .animate-pulse, .spinner)"),
+  ).toHaveCount(0)
+  await painted(page)
+}
+
+/** The frame after a resize, once the page's gutter has followed it. */
+async function painted(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  )
+}
+
+/** Measures what is on screen at every width. */
+async function expectLines(page: Page, state: keyof typeof STATES) {
+  const found: string[] = []
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 1000 })
+    await settle(page, state)
+    const problems = await lineProblems(page)
+    if (problems.length)
+      found.push(`${width}px wide:\n${describeProblems(problems)}`)
+  }
+  expect(found.join("\n"), "lines break the rules in web/design/lines.md").toBe(
+    "",
+  )
+}
+
+test("every route with a parameter has a sample", () => {
+  const missing = ROUTES.filter(
+    (route) => route.includes("$") && !(route in SAMPLES),
+  )
+  expect(missing, "add a sample to SAMPLES in e2e/lines.spec.ts").toEqual([])
+})
+
+for (const [state, prepare] of Object.entries(STATES)) {
+  test.describe(`lines on a page ${state}`, () => {
+    for (const route of ROUTES) {
+      test(`${route} ${state}`, async ({ page }) => {
+        await login(page)
+        const sample = SAMPLES[route] ?? route
+        const address = typeof sample === "string" ? sample : await sample(page)
+        await prepare(page, address)
+        await gotoRoute(page, address)
+        await expectLines(page, state as keyof typeof STATES)
+      })
+    }
+  })
+}
+
+/** What opens over a page has walls of its own. */
+const OPENED: [
+  name: string,
+  route: string,
+  open: (page: Page) => Promise<void>,
+][] = [
+  [
+    "a request's panel",
+    "/requests",
+    (page) => page.getByRole("row").nth(1).click(),
+  ],
+  [
+    "a session's panel",
+    "/traces",
+    (page) => page.getByRole("row").nth(1).click(),
+  ],
+  [
+    "a form dialog",
+    "/budgets",
+    (page) => page.getByRole("button", { name: "Add budget" }).click(),
+  ],
+  [
+    "a list in a dialog",
+    "/people",
+    (page) => page.getByRole("button", { name: "Add people" }).click(),
+  ],
+]
+
+for (const address of [
+  "/models",
+  "/models/openai/gpt-parity-priced",
+  "/providers",
+  `/providers/${LINES.hostedProvider}`,
+]) {
+  test(`${address} signed out`, async ({ page }) => {
+    await page.goto(address)
+    await expect(page.getByRole("banner")).toContainText("Providers")
+    await expectLines(page, "with rows")
+  })
+}
+
+test("lines in a task's detail", async ({ page }) => {
+  await login(page)
+  await page.route(`**${API_ROOT}/organizations/me/receipts**`, (route) =>
+    route.fulfill({
+      json: route.request().url().includes("/detail")
+        ? receiptDetail()
+        : { start: "", end: "", items: [receipt()], has_more: false },
+    }),
+  )
+  await gotoRoute(page, "/?by=tasks")
+  await page.getByRole("grid", { name: "Spend by task" }).waitFor()
+  await page.getByRole("row").nth(1).click()
+  await expect(page.getByRole("region", { name: "By model" })).toBeVisible()
+  await expectLines(page, "with rows")
+})
+
+for (const [name, route, open] of OPENED) {
+  test(`lines in ${name}`, async ({ page }) => {
+    await login(page)
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await gotoRoute(page, route)
+    await settle(page, "with rows")
+    await open(page)
+    await expect(
+      page.locator("[data-side-panel], [role=dialog]").first(),
+    ).toBeVisible()
+    await expectLines(page, "with rows")
+  })
+}

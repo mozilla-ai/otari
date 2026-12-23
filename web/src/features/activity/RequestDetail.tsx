@@ -76,7 +76,7 @@ export function RequestDetail({
       : userDisplay(entry.user_id, entry.user_alias, memberLabels)
   return (
     <div
-      className={`@container flex flex-col gap-5 ${isInset ? "px-4 pt-3 pb-4" : ""}`}
+      className={`@container flex flex-col gap-5 ${isInset ? "otari-gutter pt-3 pb-4" : ""}`}
     >
       {/* A skip is the walk moving past a full model, not a failure, so it is
           worded and styled as a note rather than an error. */}

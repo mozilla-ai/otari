@@ -147,9 +147,29 @@ export default defineConfig({
       // dropped from the run silently, with no warning and a green exit.
       // The screenshot suite is excluded because it has its own six projects
       // below; without this it would also run here, once, unthemed.
-      testIgnore: [/dashboard\.spec\.ts/, /e2e\/screenshots\//, /e2e\/docs\//],
+      testIgnore: [
+        /dashboard\.spec\.ts/,
+        /e2e\/screenshots\//,
+        /e2e\/docs\//,
+        /e2e\/lines\./,
+      ],
       dependencies: ["seed"],
       use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "lines-seed",
+      testMatch: /lines\.setup\.ts/,
+      dependencies: ["seed"],
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      // How lines behave (web/design/lines.md), measured on every route. It
+      // only reads, so its tests can share the gateway in parallel.
+      name: "lines",
+      testMatch: /lines\.spec\.ts/,
+      fullyParallel: true,
+      dependencies: ["lines-seed"],
+      use: { ...devices["Desktop Chrome"], reducedMotion: "reduce" },
     },
     {
       // The models spec covers a scroll container that focus can scroll

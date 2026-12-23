@@ -138,7 +138,7 @@ describe("Dialog", () => {
     for (const text of ["first", "second"]) {
       const section = screen.getByText(text).parentElement
       expect(section).toHaveClass("border-t")
-      expect(section).toHaveClass("px-6")
+      expect(section).toHaveClass("otari-gutter")
     }
   })
 

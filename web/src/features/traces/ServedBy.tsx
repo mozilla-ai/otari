@@ -132,69 +132,76 @@ export function ServedBy({ served }: { served: ServedBySummary }) {
     (served.firstChoice === null && moves === 0) ||
     served.rows.length === 0
   ) {
-    return <div className="flex flex-col gap-3 pt-5 pb-6">{lead}</div>
+    return (
+      <div className="otari-gutter flex flex-col gap-3 pt-5 pb-6">{lead}</div>
+    )
   }
   return (
-    <div className="flex flex-col gap-3 pt-5 pb-6">
+    <div className="otari-gutter flex flex-col gap-3 pt-5 pb-6">
       {lead}
-      <table className="w-full border-collapse">
-        <caption className="sr-only">Served by</caption>
-        <thead className="max-sm:sr-only">
-          <tr className="border-b border-border text-overline">
-            <th scope="col" className="py-1.5 text-left font-normal">
-              Served by
-            </th>
-            <th scope="col" className="py-1.5 text-right font-normal">
-              Requests
-            </th>
-            <th scope="col" className="py-1.5 pl-4 text-right font-normal">
-              Cost
-            </th>
-            <th scope="col" className="py-1.5 pl-4 text-right font-normal">
-              At 1st choice
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {served.rows.map((row) => (
-            <tr
-              key={row.provider}
-              className="border-b border-border max-sm:grid max-sm:grid-cols-[1fr_auto] max-sm:gap-x-3 max-sm:py-2"
-            >
-              <th
-                scope="row"
-                className="py-2 text-left font-normal max-sm:py-0"
-              >
-                <span className="text-body">{row.provider}</span>
-                {row.isFirstChoice ? (
-                  <span className="text-body text-subtle"> · first choice</span>
-                ) : null}
+      <div className="otari-collection otari-bleed">
+        <table className="w-full border-collapse max-sm:[&_tr]:px-(--gutter) sm:[&_tr>*:first-child]:pl-(--gutter) sm:[&_tr>*:last-child]:pr-(--gutter)">
+          <caption className="sr-only">Served by</caption>
+          <thead className="max-sm:sr-only">
+            <tr className="border-b border-border-subtle text-overline">
+              <th scope="col" className="py-1.5 text-left font-normal">
+                Served by
               </th>
-              <td className={`${MONO} py-2 max-sm:hidden`}>
-                {formatNumber(row.requests)}
-              </td>
-              <td className={`${MONO} py-2 pl-4 max-sm:py-0`}>
-                <CostCell row={row} />
-              </td>
-              <td
-                className={`${MONO} py-2 pl-4 text-subtle max-sm:col-span-2 max-sm:py-0 max-sm:pl-0 max-sm:text-left`}
-              >
-                <span className="sm:hidden">
-                  {plural(row.requests, "request")}
-                  {row.atFirstChoice !== null
-                    ? ` · ${formatMoney(row.atFirstChoice)} at first choice`
-                    : ""}
-                </span>
-                <span className="max-sm:hidden">
-                  {row.atFirstChoice !== null
-                    ? formatMoney(row.atFirstChoice)
-                    : "–"}
-                </span>
-              </td>
+              <th scope="col" className="py-1.5 text-right font-normal">
+                Requests
+              </th>
+              <th scope="col" className="py-1.5 pl-4 text-right font-normal">
+                Cost
+              </th>
+              <th scope="col" className="py-1.5 pl-4 text-right font-normal">
+                At 1st choice
+              </th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {served.rows.map((row) => (
+              <tr
+                key={row.provider}
+                className="border-b border-border-subtle last:border-b-0 max-sm:grid max-sm:grid-cols-[1fr_auto] max-sm:gap-x-3 max-sm:py-2"
+              >
+                <th
+                  scope="row"
+                  className="py-2 text-left font-normal max-sm:py-0"
+                >
+                  <span className="text-body">{row.provider}</span>
+                  {row.isFirstChoice ? (
+                    <span className="text-body text-subtle">
+                      {" "}
+                      · first choice
+                    </span>
+                  ) : null}
+                </th>
+                <td className={`${MONO} py-2 max-sm:hidden`}>
+                  {formatNumber(row.requests)}
+                </td>
+                <td className={`${MONO} py-2 pl-4 max-sm:py-0`}>
+                  <CostCell row={row} />
+                </td>
+                <td
+                  className={`${MONO} py-2 pl-4 text-subtle max-sm:col-span-2 max-sm:py-0 max-sm:pl-0 max-sm:text-left`}
+                >
+                  <span className="sm:hidden">
+                    {plural(row.requests, "request")}
+                    {row.atFirstChoice !== null
+                      ? ` · ${formatMoney(row.atFirstChoice)} at first choice`
+                      : ""}
+                  </span>
+                  <span className="max-sm:hidden">
+                    {row.atFirstChoice !== null
+                      ? formatMoney(row.atFirstChoice)
+                      : "–"}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {moves > 0 ? <Sentence served={served} /> : null}
     </div>
   )

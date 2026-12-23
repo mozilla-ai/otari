@@ -73,24 +73,274 @@
   padding-block: var(--field-padding-block);
 }
 
-/* A full-bleed band inside a centered column.
+/* =============================================================
+ * Lines. The rules are in web/design/lines.md; `pnpm run e2e:lines`
+ * measures them on every page.
  *
- * `<main>`'s content sits in a centered `max-width` column, which is right for
- * the reading measure and wrong for the rules: a section divider that stops at
- * the column's edge reads as a card's border rather than as a division of the
- * page, which is the whole distinction this redesign is built on. So a section
- * spans the scroll area edge to edge while the content inside it stays in the
- * column.
+ * Two inherited lengths decide where anything starts. `--gutter` is the space
+ * between a wall and the text beside it. `--bleed` is how much of that gutter
+ * the containers above have already spent, so `.otari-bleed` gives it back and
+ * reaches the wall, and `.otari-gutter` pads only what is still owed.
  *
- * Container query units rather than `100vw`, and this is the reason: `<main>`
- * sits beside the rail, so a viewport-width section would run underneath the
- * sidebar. `100cqw` is the width of `<main>` itself, which is the region a
- * section belongs to. The consuming app owes the container that unit resolves
- * against; here it is `main { container-type: inline-size }` in `globals.css`.
- */
+ * Registered, so `cqw` resolves where the page sets it and not in whichever
+ * container happens to read it.
+ * ============================================================= */
+@property --gutter {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+@property --bleed {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+/* The space between a line and the text beside it. */
+@property --air {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+
+/* The page column. Past 112.5rem the gutter grows and the walls stay put.
+   `cqw` is a share of `<main>`, which the consuming app makes a container. */
+@media (min-width: 48rem) {
+  .otari-page {
+    --gutter: max(1.5rem, 50cqw - 54.75rem);
+    --air: 1.25rem;
+  }
+}
+.otari-dialog,
+.otari-form-dialog {
+  --gutter: 1.5rem;
+  --bleed: 0px;
+  --air: 1.25rem;
+}
+.otari-panel,
+.otari-frame,
+.otari-column {
+  --gutter: 1rem;
+  --bleed: 0px;
+  --air: 1rem;
+}
+@media (min-width: 48rem) {
+  .otari-column {
+    --gutter: 1.5rem;
+    --air: 1.25rem;
+  }
+}
+.otari-frame {
+  border: 1px solid var(--color-border);
+}
+
 .otari-bleed {
-  width: 100cqw;
-  margin-inline: calc((100cqw - 100%) / -2);
+  width: auto;
+  margin-inline: calc(var(--bleed) * -1);
+}
+.otari-bleed > * {
+  --bleed: 0px;
+}
+.otari-gutter {
+  padding-inline: calc(var(--gutter) - var(--bleed));
+}
+.otari-gutter > * {
+  --bleed: var(--gutter);
+}
+
+/* Who draws. A section draws the line above it. A collection (a table, a list,
+   a KPI strip) draws a faint line above its records and a strong one that
+   closes it. A banner is a note between two lines. */
+.otari-section {
+  border-top: 1px solid var(--color-border);
+}
+.otari-collection {
+  border-top: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border);
+}
+.otari-banner {
+  border-block: 1px solid var(--color-border);
+}
+.otari-tabs {
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* Still waiting for its first content, it has nothing to close. */
+.otari-collection:empty {
+  border-block-width: 0;
+}
+/* Under the page title or another section, the line above a collection parts
+   the two. */
+.otari-page-intro + .otari-collection,
+.otari-page-intro + .otari-stack > .otari-collection:first-child,
+.otari-section + .otari-collection {
+  border-top-color: var(--color-border);
+}
+
+/* One boundary, one line. What closes itself takes the line of what follows. */
+:is(
+    .otari-collection:not(:empty),
+    .otari-banner,
+    .otari-tabs,
+    .otari-section:has(> .otari-section__body > .otari-collection:last-child),
+    .otari-section:has(
+      > .otari-section__body > :last-child > .otari-collection:last-child
+    ),
+    .otari-stack:has(> :is(.otari-collection, .otari-banner):last-child)
+  )
+  + :is(.otari-section, .otari-collection, .otari-banner),
+:is(.otari-collection, .otari-banner, .otari-tabs)
+  + .otari-stack
+  > :is(.otari-section, .otari-collection, .otari-banner):first-child,
+.otari-section__body > .otari-collection:first-child,
+.otari-frame > .otari-collection:first-child {
+  border-top-width: 0;
+}
+.otari-frame > .otari-collection:last-child {
+  border-bottom-width: 0;
+}
+/* A collection inside another is one of its records: faint above what follows
+   it, and closed by the outer one when nothing does. */
+.otari-collection .otari-collection {
+  border-bottom-color: var(--color-border-subtle);
+}
+.otari-collection .otari-collection:last-child {
+  border-bottom-width: 0;
+}
+.otari-collection > .otari-collection {
+  margin-inline: 0;
+  border-top-width: 0;
+}
+/* Notices above the shell start at the window's edge, so each only closes. */
+.otari-shell-bands .otari-banner {
+  border-top-width: 0;
+}
+/* Inside anything but the page itself a note gets space, not lines. */
+:is(
+    .otari-section,
+    .otari-frame,
+    .otari-dialog,
+    .otari-form-dialog,
+    .otari-gutter:not(.otari-page)
+  )
+  .otari-banner {
+  border-block-width: 0;
+}
+:is(.otari-section__body, .otari-gutter:not(.otari-page))
+  > .otari-banner
+  > .otari-gutter {
+  padding-block: 0;
+}
+
+/* A strip's cells: a line on the right of every one but the last of its row,
+   and one above every row but the first. The last takes the rest of its row.
+   Two to a row on a phone, three up to 80rem, then as many as the strip has. */
+.otari-kpis > * {
+  min-width: 0;
+  padding: 1.125rem 1rem;
+}
+.otari-kpis > :not(:last-child) {
+  border-right: 1px solid var(--color-border);
+}
+@media (width < 40rem) {
+  .otari-kpis > :nth-child(even) {
+    border-right-width: 0;
+  }
+  .otari-kpis > :nth-child(n + 3) {
+    border-top: 1px solid var(--color-border);
+  }
+  .otari-kpis > :last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+}
+@media (40rem <= width < 80rem) {
+  .otari-kpis > :nth-child(3n) {
+    border-right-width: 0;
+  }
+  .otari-kpis > :nth-child(n + 4) {
+    border-top: 1px solid var(--color-border);
+  }
+  .otari-kpis > :last-child:nth-child(3n + 1) {
+    grid-column: span 3;
+  }
+  .otari-kpis > :last-child:nth-child(3n + 2) {
+    grid-column: span 2;
+  }
+}
+/* The first figure starts on the gutter, however far the gutter has grown. */
+@media (min-width: 48rem) {
+  .otari-kpis {
+    padding-inline: calc(var(--gutter) - 1.5rem);
+  }
+  .otari-kpis > * {
+    padding-inline: 1.5rem;
+  }
+}
+
+/* Air. A page stacks its parts with no gap, because a gap would sit between a
+   line and what it belongs to; loose content brings its own. */
+.otari-stack {
+  display: flex;
+  flex-direction: column;
+}
+.otari-stack > * + * {
+  margin-top: var(--air);
+}
+.otari-stack > .otari-page-intro + *,
+.otari-stack > .otari-tabs + *,
+.otari-stack
+  > :is(.otari-section, .otari-collection, .otari-banner)
+  + :is(.otari-section, .otari-collection, .otari-banner) {
+  margin-top: 0;
+}
+.otari-stack > :is(.otari-toolbar, .otari-pagination) + *,
+.otari-stack > * + .otari-pagination {
+  margin-top: 0.75rem;
+}
+.otari-stack
+  > .otari-tabs
+  + :not(
+    .otari-section,
+    .otari-collection,
+    .otari-banner,
+    .otari-stack:has(
+      > :is(.otari-section, .otari-collection, .otari-banner):first-child
+    )
+  ) {
+  margin-top: var(--air);
+}
+/* A framed group is parted from its neighbors by space, never by a line. */
+.otari-stack > .otari-framed + * {
+  margin-top: 2.5rem;
+}
+.otari-stack > .otari-framed + .otari-section {
+  margin-top: calc(2.5rem - var(--air));
+  border-top-width: 0;
+}
+
+.otari-section__body {
+  --section-gap: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+  padding-block: var(--air);
+}
+.otari-section__body:has(> .otari-toolbar:first-child) {
+  padding-top: 0.75rem;
+}
+.otari-section__body:has(> :is(.otari-toolbar, .otari-pagination):last-child) {
+  padding-bottom: 0.75rem;
+}
+.otari-section__body:has(> .otari-collection:first-child) {
+  padding-top: 0;
+}
+.otari-section__body:has(> .otari-collection:last-child),
+.otari-section__body:has(> :last-child > .otari-collection:last-child) {
+  padding-bottom: 0;
+}
+.otari-section__body
+  > :not(.otari-toolbar, :has(> .otari-toolbar:last-child))
+  + .otari-collection {
+  margin-top: calc(var(--air) - var(--section-gap));
 }
 
 /* The product's focus ring, at utility strength, for the places that draw one
@@ -458,7 +708,7 @@
      SpendCeilingsCard) are the ones that were still
      showing the tint, and this is what converts them. */
   background-color: transparent;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 0;
 }
 .otari-table .table__column,
 .otari-table
@@ -485,6 +735,27 @@
      table DOM, and that is the only reason this rule exists. */
   @apply text-overline;
   border-radius: 0;
+  /* On the cell: with separate borders a row group's own is never painted. */
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+/* The outer lanes start and end on the gutter; `--outer` is what that adds to a
+   lane. `--gutter-end` is the far wall's gutter in a split column. */
+.otari-table :is(.table__column, .table__cell) {
+  --outer: 0rem;
+}
+.otari-table :is(.table__column, .table__cell):first-child {
+  --outer: calc(var(--gutter) - var(--bleed) - 1rem);
+}
+.otari-table :is(.table__column, .table__cell):last-child {
+  --outer: calc(var(--gutter-end, var(--gutter)) - var(--bleed) - 1rem);
+}
+.otari-table .table__column:first-child,
+.otari-table .table__row .table__cell:first-child {
+  padding-inline-start: calc(var(--gutter) - var(--bleed));
+}
+.otari-table .table__column:last-child,
+.otari-table .table__row .table__cell:last-child {
+  padding-inline-end: calc(var(--gutter-end, var(--gutter)) - var(--bleed));
 }
 .otari-table .table__column::after {
   content: none;
@@ -553,8 +824,13 @@
    popping in and shoving the rows below. */
 .otari-table .otari-detail-row > td {
   padding: 0;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border-subtle);
   background-color: var(--color-surface-muted);
+}
+.otari-table .table__row:last-child .table__cell,
+.otari-table .otari-detail-row:last-child > td,
+.otari-table .table__row:has(+ .otari-detail-row) .table__cell {
+  border-bottom-width: 0;
 }
 /* Same-frame acknowledgment of a row click while react-aria's interaction
    render (linear in page size) catches up and the panel slides in.

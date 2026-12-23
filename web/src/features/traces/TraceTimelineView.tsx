@@ -461,7 +461,7 @@ export function TraceTimelineView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border px-1">
+      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border-subtle px-2">
         <ZoomButton
           label="Zoom out"
           isDisabled={fitted}
@@ -497,7 +497,7 @@ export function TraceTimelineView({
           className="relative min-h-full"
         >
           <div
-            className={`sticky top-0 z-20 flex border-b border-border bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}
+            className={`sticky top-0 z-20 flex border-b border-border-subtle bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}
           >
             <div
               style={{ width: gutter }}

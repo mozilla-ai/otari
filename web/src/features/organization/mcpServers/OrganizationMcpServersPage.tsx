@@ -10,6 +10,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { canManage } from "@/features/organization/roles"
@@ -164,7 +165,7 @@ export function OrganizationMcpServersPage() {
   ]
 
   return (
-    <div className="flex flex-col gap-10 pb-10">
+    <PageStack>
       <PageIntro title="MCP servers" />
 
       <McpConnectionNoticeBanner />
@@ -224,6 +225,6 @@ export function OrganizationMcpServersPage() {
         error={create.error}
         onSubmit={submit}
       />
-    </div>
+    </PageStack>
   )
 }

@@ -12,6 +12,7 @@ import {
 } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Field } from "@/design-system/forms/Field"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   useBlockEmail,
@@ -122,10 +123,7 @@ export function BlockedEmailsSection() {
   ]
 
   return (
-    <section
-      aria-labelledby="blocked-emails-heading"
-      className="mt-10 flex flex-col gap-3"
-    >
+    <Section aria-labelledby="blocked-emails-heading">
       <div className="flex flex-col gap-1">
         <h2 id="blocked-emails-heading" className="text-title">
           Blocked emails
@@ -149,7 +147,7 @@ export function BlockedEmailsSection() {
           submit()
         }}
       >
-        <div className="md:w-80">
+        <div className="min-w-0 md:w-80">
           <Field
             label="Address or domain"
             value={value}
@@ -157,7 +155,7 @@ export function BlockedEmailsSection() {
             placeholder="spam.example or person@example.com"
           />
         </div>
-        <div className="md:w-80">
+        <div className="min-w-0 md:w-80">
           <Field
             label="Reason (optional)"
             value={reason}
@@ -200,6 +198,6 @@ export function BlockedEmailsSection() {
         isFetching={entries.isFetching}
         label="entries"
       />
-    </section>
+    </Section>
   )
 }

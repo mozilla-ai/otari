@@ -164,24 +164,26 @@ export function WebSearchSettings({
 
   return (
     <>
-      <SettingsGroup
-        title="The model's web tools"
-        description="How the model searches and reads pages, on whichever tool serves it. The search API, POST /api/v1/search, is not affected. The star on a tool's row makes it the default."
-      >
-        {searchDefault ? (
-          <ModelSearchRow
-            field={searchDefault}
-            disabled={disabled}
-            commit={(value) =>
-              update.mutateAsync(oneField(searchDefault.key, value))
-            }
-          />
-        ) : null}
-        {fieldsFor(BEHAVIOR_KEYS).map(renderField)}
-        {unlisted.length > 0 ? (
-          <AdvancedRows>{unlisted.map(renderField)}</AdvancedRows>
-        ) : null}
-      </SettingsGroup>
+      {own.length > 0 ? (
+        <SettingsGroup
+          title="The model's web tools"
+          description="How the model searches and reads pages, on whichever tool serves it. The search API, POST /api/v1/search, is not affected. The star on a tool's row makes it the default."
+        >
+          {searchDefault ? (
+            <ModelSearchRow
+              field={searchDefault}
+              disabled={disabled}
+              commit={(value) =>
+                update.mutateAsync(oneField(searchDefault.key, value))
+              }
+            />
+          ) : null}
+          {fieldsFor(BEHAVIOR_KEYS).map(renderField)}
+          {unlisted.length > 0 ? (
+            <AdvancedRows>{unlisted.map(renderField)}</AdvancedRows>
+          ) : null}
+        </SettingsGroup>
+      ) : null}
       {legacy.some(isSet) ? (
         <SettingsGroup
           title="Legacy SearXNG backend"

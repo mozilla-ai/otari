@@ -129,10 +129,13 @@ export function ReceiptDetailPanel({
 
   return (
     <div
-      className={`otari-receipt-detail grid gap-6 p-4 lg:grid-cols-2 ${detail.isPlaceholderData ? "opacity-60" : ""}`}
+      className={`otari-receipt-detail otari-bleed grid border-border-subtle lg:grid-cols-2 lg:border-t ${detail.isPlaceholderData ? "opacity-60" : ""}`}
       aria-busy={detail.isPlaceholderData}
     >
-      <section aria-label="By model" className="flex min-w-0 flex-col gap-2">
+      <section
+        aria-label="By model"
+        className="otari-gutter flex min-w-0 flex-col gap-2 pt-(--air) has-[>p:last-child]:pb-3"
+      >
         <h3 className="text-title">By model</h3>
         <DataTable
           ariaLabel={`Cost of ${task.branch} by model`}
@@ -146,7 +149,10 @@ export function ReceiptDetailPanel({
           </p>
         ) : null}
       </section>
-      <section aria-label="By session" className="flex min-w-0 flex-col gap-2">
+      <section
+        aria-label="By session"
+        className="otari-gutter flex min-w-0 flex-col gap-2 border-t border-border pt-(--air) has-[>p:last-child]:pb-3 lg:border-t-0 lg:border-l"
+      >
         <h3 className="text-title">By session</h3>
         <DataTable
           ariaLabel={`Cost of ${task.branch} by session`}

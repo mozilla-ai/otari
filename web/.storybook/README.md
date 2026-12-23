@@ -41,11 +41,8 @@ the left of the frame. Playwright is already a dev dependency here, so this need
 nothing extra. Around ten seconds for the whole catalog against a static build.
 
 That last one is geometry rather than an error, which is why it is measured.
-`.otari-bleed` reaches the width of its container query, so a band inside a
-fixed-width wrapper overflows half the difference on each side and the left half
-lands where nothing can scroll it back. Seven stories shipped that way. The test
-is a negative left edge and not "left of the canvas", because a band bleeding out
-to the canvas edge is what it does on a page.
+`.otari-bleed` gives back the gutter its container declares, so an element whose
+container declares one it does not pad lands where nothing can scroll it back.
 
 Two knobs, both with working defaults. `SMOKE_ORIGIN` is a whole origin and path,
 not just a port, which is what lets the sweep walk a build served under its base

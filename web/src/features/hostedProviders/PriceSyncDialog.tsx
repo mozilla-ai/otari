@@ -4,6 +4,7 @@ import type { HostedPriceResetChange, HostedProvider } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Checkbox } from "@/design-system/forms/Checkbox"
+import { Collection } from "@/design-system/layout/Collection"
 import { formatOfferingPrice } from "@/features/models/pricingUnit"
 import {
   useHostedPriceResetPreview,
@@ -62,9 +63,9 @@ export function PriceSyncDialog({
   }
 
   const list = (rows: HostedPriceResetChange[]) => (
-    <ul className="flex flex-col divide-y divide-border-subtle border border-border">
+    <Collection as="ul">
       {rows.map((change) => (
-        <li key={change.model} className="px-3 py-1.5">
+        <li key={change.model} className="otari-gutter py-1.5">
           <Checkbox
             hasTouchTarget
             className="justify-start"
@@ -83,7 +84,7 @@ export function PriceSyncDialog({
           </Checkbox>
         </li>
       ))}
-    </ul>
+    </Collection>
   )
 
   const body = () => {

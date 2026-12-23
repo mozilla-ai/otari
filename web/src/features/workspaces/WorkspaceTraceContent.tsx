@@ -7,6 +7,10 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { SettingRow } from "@/design-system/layout/SettingRow"
+import {
+  SettingsBlock,
+  SettingsGroup,
+} from "@/design-system/layout/SettingsGroup"
 import { exceptionalAccess } from "@/features/traces/exceptionalAccess"
 import { useTraceContentPolicy } from "@/shared/api/traces"
 import {
@@ -87,50 +91,54 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <SettingRow
-        label={LABEL}
-        help={
-          available
-            ? `Stores the prompt that starts each turn, the commands, file paths and arguments your agents' tools use, and what guardrail checks looked at. ${toolOutput} It is stored encrypted, though not end to end: this deployment holds the keys, so it can read it. Otari shows it only to the person whose session it is, unless they share a session for review. ${exceptions} Other members of this workspace, including its admins, see that a session ran and what it cost, but not what it was about. It is collected only for the workspace's current members; what is already stored stays until it is deleted, after its owner leaves too. Your agents also have to be set to send it. ${retention}`
-            : `This deployment does not keep session content, so a workspace cannot turn it on. Sessions still record their tools, costs and outcomes. ${retention}`
-        }
-        control={
-          <Toggle
-            isSelected={available && enabled}
-            onChange={(next) => setPending(next ? "on" : "off")}
-            label={LABEL}
-            isDisabled={!available || policyPending || setContent.isPending}
-          />
-        }
-      />
-      {available && policy.tool_output ? (
+    <>
+      <SettingsGroup>
         <SettingRow
-          label={TOOL_OUTPUT_LABEL}
-          help="This deployment keeps what each tool returned on requests routed through Otari, such as file contents, command output and web pages. This workspace can stop keeping it."
+          label={LABEL}
+          help={
+            available
+              ? `Stores the prompt that starts each turn, the commands, file paths and arguments your agents' tools use, and what guardrail checks looked at. ${toolOutput} It is stored encrypted, though not end to end: this deployment holds the keys, so it can read it. Otari shows it only to the person whose session it is, unless they share a session for review. ${exceptions} Other members of this workspace, including its admins, see that a session ran and what it cost, but not what it was about. It is collected only for the workspace's current members; what is already stored stays until it is deleted, after its owner leaves too. Your agents also have to be set to send it. ${retention}`
+              : `This deployment does not keep session content, so a workspace cannot turn it on. Sessions still record their tools, costs and outcomes. ${retention}`
+          }
           control={
             <Toggle
-              isSelected={enabled && toolOutputEnabled}
-              onChange={(next) =>
-                setPending(next ? "tool-output-on" : "tool-output-off")
-              }
-              label={TOOL_OUTPUT_LABEL}
-              isDisabled={!enabled || setContent.isPending}
+              isSelected={available && enabled}
+              onChange={(next) => setPending(next ? "on" : "off")}
+              label={LABEL}
+              isDisabled={!available || policyPending || setContent.isPending}
             />
           }
         />
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="ghost"
-          className="min-h-11 md:min-h-9"
-          onPress={() => setPending("delete")}
-          isDisabled={deleteContent.isPending}
-        >
-          Delete stored session content
-        </Button>
-      </div>
-      <ErrorBanner error={setContent.error ?? deleteContent.error} />
+        {available && policy.tool_output ? (
+          <SettingRow
+            label={TOOL_OUTPUT_LABEL}
+            help="This deployment keeps what each tool returned on requests routed through Otari, such as file contents, command output and web pages. This workspace can stop keeping it."
+            control={
+              <Toggle
+                isSelected={enabled && toolOutputEnabled}
+                onChange={(next) =>
+                  setPending(next ? "tool-output-on" : "tool-output-off")
+                }
+                label={TOOL_OUTPUT_LABEL}
+                isDisabled={!enabled || setContent.isPending}
+              />
+            }
+          />
+        ) : null}
+        <SettingsBlock>
+          <div>
+            <Button
+              variant="ghost"
+              className="min-h-11 md:min-h-9"
+              onPress={() => setPending("delete")}
+              isDisabled={deleteContent.isPending}
+            >
+              Delete stored session content
+            </Button>
+          </div>
+          <ErrorBanner error={setContent.error ?? deleteContent.error} />
+        </SettingsBlock>
+      </SettingsGroup>
       <ConfirmDialog
         isOpen={pending !== undefined}
         onOpenChange={(open) => {
@@ -211,6 +219,6 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
         error={setContent.error ?? deleteContent.error}
         onConfirm={() => void confirm()}
       />
-    </div>
+    </>
   )
 }

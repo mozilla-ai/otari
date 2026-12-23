@@ -23,7 +23,9 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { Collection } from "@/design-system/layout/Collection"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { SpendMeter, spendState } from "@/design-system/metrics/SpendMeter"
@@ -446,30 +448,36 @@ function ResetHistory({
 
   if (logs.isLoading) {
     return (
-      <div className="flex items-center gap-2 px-4 py-4 text-sm text-muted">
-        {/* Decorative: the text beside it is the more specific announcement. */}
-        <Spinner size="sm" aria-hidden="true" /> Loading reset history…
-      </div>
+      <Collection>
+        <div className="otari-gutter flex items-center gap-2 py-3 text-sm text-muted">
+          {/* Decorative: the text beside it is the more specific announcement. */}
+          <Spinner size="sm" aria-hidden="true" /> Loading reset history…
+        </div>
+      </Collection>
     )
   }
   if (logs.error) {
     return (
-      <div className="px-4 py-4">
-        <ErrorBanner error={logs.error} />
-      </div>
+      <Collection>
+        <div className="otari-gutter py-3">
+          <ErrorBanner error={logs.error} />
+        </div>
+      </Collection>
     )
   }
   const rows = logs.data ?? []
   if (rows.length === 0) {
     return (
-      <div className="px-4 py-4 text-sm text-muted">
-        No resets recorded yet for this budget.
-      </div>
+      <Collection>
+        <p className="otari-gutter py-3 text-sm text-muted">
+          No resets recorded yet for this budget.
+        </p>
+      </Collection>
     )
   }
   return (
-    <div className="overflow-x-auto overscroll-x-contain px-4 py-3">
-      <table className="w-full border-collapse text-xs">
+    <div className="otari-collection otari-bleed overflow-x-auto overscroll-x-contain">
+      <table className="w-full border-collapse text-xs [&_tr>*:first-child]:pl-(--gutter) [&_tr>*:last-child]:pr-(--gutter)">
         <thead className="text-left text-muted">
           <tr>
             <th scope="col" className="py-1.5 pr-4 font-medium">
@@ -497,7 +505,7 @@ function ResetHistory({
                     memberLabels,
                   )
             return (
-              <tr key={log.id} className="border-t border-border">
+              <tr key={log.id} className="border-t border-border-subtle">
                 {/* Monospace only while it is still an id: a name in `code`
                     reads as a value to paste somewhere. */}
                 <td className="py-1.5 pr-4">
@@ -577,7 +585,10 @@ export function DeploymentBudgetsPage() {
   // nothing.
   const historyRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (historyOpen) historyRef.current?.scrollIntoView?.({ block: "nearest" })
+    if (historyOpen)
+      historyRef.current
+        ?.closest("section")
+        ?.scrollIntoView?.({ block: "nearest" })
   }, [historyOpen])
   const [pendingDelete, setPendingDelete] = useState<Budget>()
   const [assignmentError, setAssignmentError] = useState<Error>()
@@ -823,7 +834,7 @@ export function DeploymentBudgetsPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Deployment budgets"
         action={
@@ -940,28 +951,23 @@ export function DeploymentBudgetsPage() {
       )}
 
       {historyBudget ? (
-        <div ref={historyRef}>
-          <Section className="border-y border-border">
-            <div className="flex items-center justify-between border-b border-border py-2">
-              <span className="text-body">
-                Reset history: {nameBudget(historyBudget)}
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() => setHistoryOpen(undefined)}
-              >
-                Close
-              </Button>
-            </div>
-            {/* The query's own array, not a defaulted copy: a fresh `[]` each
-              render would rebuild the alias map on every paint. */}
-            <ResetHistory
-              budgetId={historyBudget.budget_id}
-              users={users.data}
-            />
-          </Section>
-        </div>
+        <Section>
+          <div ref={historyRef} className="flex items-center justify-between">
+            <span className="text-body">
+              Reset history: {nameBudget(historyBudget)}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => setHistoryOpen(undefined)}
+            >
+              Close
+            </Button>
+          </div>
+          {/* The query's own array, not a defaulted copy: a fresh `[]` each
+            render would rebuild the alias map on every paint. */}
+          <ResetHistory budgetId={historyBudget.budget_id} users={users.data} />
+        </Section>
       ) : null}
 
       <ConfirmDialog
@@ -989,7 +995,7 @@ export function DeploymentBudgetsPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }
 

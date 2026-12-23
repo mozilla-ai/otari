@@ -6,14 +6,16 @@ import { DisclosureRow } from "@/design-system/navigation/DisclosureRow"
 export function AdvancedRows({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false)
   return (
-    <DisclosureRow
-      label="Advanced"
-      isOpen={isOpen}
-      onToggle={() => setIsOpen((open) => !open)}
-    >
-      <div className="flex flex-col divide-y divide-border-subtle">
-        {children}
-      </div>
-    </DisclosureRow>
+    <div>
+      <DisclosureRow
+        label="Advanced"
+        isOpen={isOpen}
+        onToggle={() => setIsOpen((open) => !open)}
+      >
+        <div className="flex flex-col divide-y divide-border-subtle border-t border-border-subtle">
+          {children}
+        </div>
+      </DisclosureRow>
+    </div>
   )
 }

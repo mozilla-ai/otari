@@ -53,7 +53,7 @@ export function DisclosureRow({
         aria-expanded={isOpen}
         aria-controls={panelId}
         onClick={onToggle}
-        className={`flex min-h-11 w-full items-center px-4 py-3 text-left transition-colors duration-150 ease-out hover:bg-surface-subtle focus-visible:otari-focus-ring motion-reduce:transition-none max-sm:flex-wrap max-sm:gap-y-1 ${
+        className={`otari-gutter flex min-h-11 w-full items-center py-3 text-left transition-colors duration-150 ease-out hover:bg-surface-subtle focus-visible:otari-focus-ring motion-reduce:transition-none max-sm:flex-wrap max-sm:gap-y-1 ${
           chevronPlacement === "start" ? "gap-x-2" : "gap-x-6"
         }`}
       >

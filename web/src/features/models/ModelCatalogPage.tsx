@@ -22,6 +22,8 @@ import { Checkbox } from "@/design-system/forms/Checkbox"
 import { INPUT_CLASS } from "@/design-system/forms/inputClass"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { Badge } from "@/design-system/indicators/Badge"
+import { Collection } from "@/design-system/layout/Collection"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Segmented } from "@/design-system/navigation/Segmented"
@@ -142,7 +144,7 @@ function FilterGroup({
 }) {
   const [open, setOpen] = useState(defaultOpen || count > 0)
   return (
-    <div className="flex flex-col border-b border-border-subtle py-2">
+    <div className="flex flex-col border-b border-border-subtle py-2 pl-(--page-gutter) pr-(--gutter) max-lg:last:border-b-0">
       <button
         type="button"
         aria-expanded={open}
@@ -465,13 +467,7 @@ function hasZeroDataRetention(model: CatalogModelSummary): boolean {
  */
 function Fact({ children }: { children: ReactNode }) {
   return (
-    <span className="flex items-center">
-      <span
-        aria-hidden="true"
-        className="w-[1.0625rem] shrink-0 text-center text-subtle"
-      >
-        |
-      </span>
+    <span className="flex items-center before:w-[1.0625rem] before:shrink-0 before:text-center before:text-subtle before:content-['|'/'']">
       {children}
     </span>
   )
@@ -544,7 +540,7 @@ function ModelCard({
       </p>
     </>
   )
-  const cardClass = `group flex flex-col gap-2 border border-border bg-surface p-4 transition-colors duration-150 ease-out hover:bg-surface-alt motion-reduce:transition-none ${isMuted ? FILTERED_INK : ""}`
+  const cardClass = `group flex flex-col gap-2 py-4 pl-(--gutter) pr-(--page-gutter) transition-colors duration-150 ease-out hover:bg-surface-alt motion-reduce:transition-none ${isMuted ? FILTERED_INK : ""}`
   return (
     <article>
       {publicView ? (
@@ -844,8 +840,8 @@ export function ModelCatalogView({
     })
 
   return (
-    <div className="flex flex-col gap-5">
-      <header className="flex flex-col gap-1">
+    <PageStack>
+      <header className="otari-page-intro flex flex-col gap-1 pb-4 md:pb-6">
         <div className="flex items-baseline justify-between gap-3">
           <h1 className="text-display">Models</h1>
           {/* Always mounted, so a refetch changes its text and never the
@@ -904,12 +900,12 @@ export function ModelCatalogView({
         </InfoBanner>
       ) : null}
 
-      <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-8">
+      <div className="otari-section otari-bleed flex flex-col lg:grid [--page-gutter:var(--gutter)] lg:grid-cols-[calc(14rem+var(--gutter)+1.5rem)_minmax(0,1fr)]">
         <aside
           aria-label="Filters"
-          className={`${railOpen ? "flex" : "hidden"} flex-col lg:flex`}
+          className={`${railOpen ? "flex" : "hidden"} otari-column flex-col lg:flex`}
         >
-          <div className="flex items-center justify-between pb-1">
+          <div className="flex min-h-14 items-center justify-between pl-(--page-gutter) pr-(--gutter)">
             <span className="text-overline">Filters</span>
             {activeCount > 0 ? (
               <Button
@@ -929,10 +925,10 @@ export function ModelCatalogView({
         </aside>
 
         <div
-          className="flex min-w-0 flex-col gap-4"
+          className={`otari-column flex min-w-0 flex-col border-border lg:border-l ${railOpen ? "border-t lg:border-t-0" : ""}`}
           aria-busy={catalog.isFetching}
         >
-          <div className="otari-toolbar flex flex-wrap items-center gap-2">
+          <div className="otari-toolbar flex flex-wrap items-center gap-2 py-3 pl-(--gutter) pr-(--page-gutter)">
             {/* The search takes the first line to itself on a phone, so the
                 view controls share the second in either view. */}
             <div className="min-w-[12rem] flex-1 max-sm:basis-full">
@@ -976,18 +972,22 @@ export function ModelCatalogView({
           {catalog.isPending && !catalog.data ? (
             // The empty catalog's height, the least the list takes once it
             // lands, so the pager under it moves no further than the list does.
-            <div className="flex min-h-[12rem] flex-col justify-center">
-              <PageLoading label="Loading models…" />
-            </div>
+            <Collection>
+              <div className="flex min-h-[12rem] flex-col justify-center">
+                <PageLoading label="Loading models…" />
+              </div>
+            </Collection>
           ) : catalog.isError && !catalog.data ? (
             // The banner above says what went wrong; without this the list
             // falls through to "No models yet", which reads as an empty
             // deployment rather than a load that failed.
-            <EmptyMessage minHeightClass="min-h-[12rem]">
-              The catalog could not be loaded.
-            </EmptyMessage>
+            <Collection>
+              <EmptyMessage minHeightClass="min-h-[12rem]">
+                The catalog could not be loaded.
+              </EmptyMessage>
+            </Collection>
           ) : view === "table" ? (
-            <TableScrollFrame className="otari-models-table">
+            <TableScrollFrame className="otari-models-table [--gutter-end:var(--page-gutter)]">
               <DataTable
                 ariaLabel="Models"
                 columns={columns}
@@ -1001,11 +1001,13 @@ export function ModelCatalogView({
               />
             </TableScrollFrame>
           ) : pageRows.length === 0 ? (
-            <EmptyMessage minHeightClass="min-h-[12rem]">
-              {emptyText}
-            </EmptyMessage>
+            <Collection>
+              <EmptyMessage minHeightClass="min-h-[12rem]">
+                {emptyText}
+              </EmptyMessage>
+            </Collection>
           ) : (
-            <ul aria-label="Models" className="flex flex-col gap-3">
+            <Collection as="ul" label="Models">
               {pageRows.map((model) => (
                 <li key={model.id}>
                   <ModelCard
@@ -1017,10 +1019,10 @@ export function ModelCatalogView({
                   />
                 </li>
               ))}
-            </ul>
+            </Collection>
           )}
           {workspaceId !== undefined && (hiddenCount > 0 || showHidden) ? (
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-border py-3 text-sm text-muted">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 text-sm text-muted pl-(--gutter) pr-(--page-gutter)">
               <p role="status">
                 {showHidden
                   ? `Showing the ${countOf(hiddenCount, "model")} no ${allowedBy} serves. Their prices are every provider's.`
@@ -1035,17 +1037,19 @@ export function ModelCatalogView({
               </Button>
             </div>
           ) : null}
-          <TablePagination
-            page={page}
-            pageSize={pageSize}
-            total={count}
-            rowsOnPage={pageRows.length}
-            onPageChange={(next) => update({ page: next })}
-            onPageSizeChange={(size) => update({ pageSize: size, page: 0 })}
-          />
+          <div className="py-3 pl-(--gutter) pr-(--page-gutter)">
+            <TablePagination
+              page={page}
+              pageSize={pageSize}
+              total={count}
+              rowsOnPage={pageRows.length}
+              onPageChange={(next) => update({ page: next })}
+              onPageSizeChange={(size) => update({ pageSize: size, page: 0 })}
+            />
+          </div>
         </div>
       </div>
-    </div>
+    </PageStack>
   )
 }
 

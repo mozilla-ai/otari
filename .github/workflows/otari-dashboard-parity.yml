@@ -45,8 +45,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Two jobs over a gateway each, run side by side: the docs flows take as long
-  # as every other flow together, and need only the seed, not the parity specs.
+  # A job over a gateway each, run side by side: the docs flows take as long as
+  # every other flow together, and need only the seed, not the parity specs. The
+  # line check (web/design/lines.md) measures every route and needs its own rows.
   e2e:
     name: e2e (${{ matrix.suite }})
     runs-on: ubuntu-latest
@@ -59,6 +60,8 @@ jobs:
         include:
           - suite: flows
             browsers: chromium webkit
+          - suite: lines
+            browsers: chromium
           - suite: docs
             browsers: chromium
 
@@ -126,7 +129,7 @@ jobs:
       working-directory: web
       run: pnpm exec vite build
 
-    # `pnpm run e2e` runs both suites in turn; web/src/e2eProjects.test.ts
+    # `pnpm run e2e` runs the suites in turn; web/src/e2eProjects.test.ts
     # checks that between them they name every project.
     - name: Run end-to-end tests
       working-directory: web

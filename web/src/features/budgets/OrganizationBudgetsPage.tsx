@@ -3,6 +3,7 @@ import type { OrganizationContext } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import {
   isNoOrganizationError,
   useOrganizationContext,
@@ -20,7 +21,7 @@ export function OrganizationBudgetsPage({
   organization: OrganizationContext
 }) {
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       {/* No action here, unlike every other page's intro: this page holds two
           collections, and each one's Add sits on its own section heading rather
           than competing for one slot that could only name one of them. */}
@@ -30,7 +31,7 @@ export function OrganizationBudgetsPage({
         organizationId={organization.organization.id}
         organizationName={organization.organization.name}
       />
-    </div>
+    </PageStack>
   )
 }
 

@@ -106,13 +106,13 @@ export function RankedPlanTable({
     entry.status !== "success" ||
     (entry.attempt_position ?? 1) > 1
   return (
-    <div className="overflow-x-auto overscroll-x-contain border border-control-border">
+    <div className="otari-collection otari-bleed overflow-x-auto overscroll-x-contain">
       <table
-        className="w-full text-xs"
+        className="w-full text-xs [&_tr>*:first-child]:pl-(--gutter) [&_tr>*:last-child]:pr-(--gutter)"
         aria-label={`Routing plan for ${entry.policy_name}`}
       >
         <thead>
-          <tr className="border-b border-border">
+          <tr className="border-b border-border-subtle">
             <th scope="col" className="px-3 py-1.5 text-left text-overline">
               #
             </th>
@@ -145,7 +145,7 @@ export function RankedPlanTable({
             return (
               <tr
                 key={attempt.selector}
-                className={`border-t border-border align-top first:border-t-0 ${
+                className={`border-t border-border-subtle align-top first:border-t-0 ${
                   isServed
                     ? "bg-primary-subtle"
                     : isNotNeeded

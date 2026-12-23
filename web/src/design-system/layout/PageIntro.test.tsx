@@ -11,8 +11,8 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
  * quoted, for the reason `PageIntro`'s own docstring gives: the whole-tree rule
  * matches raw file contents and a test file is only excluded from it today.)
  * Converging them is only mechanical while the thing they converge onto is
- * fixed, so the four facts a copy could quietly change (the outline level, the
- * type token, the band's own padding, and the measure) are asserted here
+ * fixed, so the facts a copy could quietly change (the outline level, the type
+ * token, and the measure) are asserted here
  * rather than left to review.
  */
 describe("PageIntro", () => {
@@ -38,15 +38,6 @@ describe("PageIntro", () => {
     render(<PageIntro title="API keys" />)
     const heading = screen.getByRole("heading", { level: 1 })
     expect(heading.className).toBe("text-display")
-  })
-
-  it("carries the band's own bottom padding", () => {
-    // `pb-5` on the header rather than a gap on the page, so no air is added
-    // above the first rule. This is the value the hand-rolled copies drifted
-    // away from, in three directions.
-    expect(
-      render(<PageIntro title="API keys" />).container.firstElementChild,
-    ).toHaveClass("pb-5")
   })
 
   it("stacks on a narrow viewport and turns into a row above it", () => {

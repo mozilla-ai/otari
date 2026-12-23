@@ -28,7 +28,7 @@ const NO_DATA = "border border-dashed border-border-strong bg-surface-subtle"
 const BAR_HEIGHT = "h-24"
 const BAR_MIN_WIDTH = 18
 const BAR_GAP = 4
-const BAND = "flex flex-col gap-3 pt-5 pb-6"
+const BAND = "otari-gutter flex flex-col gap-3 pt-5 pb-6"
 const BAR_BUTTON =
   "flex min-w-[1.125rem] flex-1 flex-col items-center gap-1 rounded-sm bg-transparent p-0 outline-none focus-visible:otari-focus-ring"
 const TEXT_BUTTON =

@@ -1,5 +1,6 @@
 import type { TraceGateSummary } from "@/client"
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
+import { Collection } from "@/design-system/layout/Collection"
 import { formatNumber } from "@/shared/helpers/format"
 
 import { plural } from "./format"
@@ -43,7 +44,7 @@ export function GatesView({
   const count = ran.reduce((sum, gate) => sum + total(gate), 0)
   const blocked = ran.reduce((sum, gate) => sum + stoppedBy(gate), 0)
   return (
-    <div className="flex w-full flex-col gap-4 p-4">
+    <div className="otari-gutter flex w-full flex-col gap-4 py-4">
       <section className="flex flex-col gap-1.5">
         <h3 className="text-overline">Agent guardrail gates</h3>
         <p className="text-caption text-subtle">
@@ -52,14 +53,14 @@ export function GatesView({
             ? `, and stopped the agent ${blocked === 1 ? "once" : `${formatNumber(blocked)} times`}.`
             : ", and none stopped the agent."}
         </p>
-        <ul className="flex flex-col border-t border-border">
+        <Collection as="ul">
           {ran.map((gate) => (
-            <li key={gate.gate_id} className="border-b border-border">
+            <li key={gate.gate_id}>
               <button
                 type="button"
                 disabled={!gate.span_id}
                 onClick={() => gate.span_id && onSelect(gate.span_id)}
-                className="flex min-h-11 w-full flex-col gap-1 px-2 py-2 text-left outline-none enabled:hover:bg-surface-alt focus-visible:otari-focus-ring"
+                className="otari-gutter flex min-h-11 w-full flex-col gap-1 py-2 text-left outline-none enabled:hover:bg-surface-alt focus-visible:otari-focus-ring"
               >
                 <span className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="min-w-0 flex-1 break-words text-mono-caption">
@@ -83,7 +84,7 @@ export function GatesView({
               </button>
             </li>
           ))}
-        </ul>
+        </Collection>
       </section>
       {idle.length > 0 ? (
         <section className="flex flex-col gap-1.5">
@@ -92,11 +93,11 @@ export function GatesView({
             The guardrail declares these, and nothing this session did reached
             them. A gate that never runs in any session may be scoped wrong.
           </p>
-          <ul className="flex flex-col border-t border-border">
+          <Collection as="ul">
             {idle.map((gate) => (
               <li
                 key={gate.gate_id}
-                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-2 py-2"
+                className="otari-gutter flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
               >
                 <span className="min-w-0 flex-1 break-words text-mono-caption text-subtle">
                   {gate.gate_id}
@@ -106,7 +107,7 @@ export function GatesView({
                 ) : null}
               </li>
             ))}
-          </ul>
+          </Collection>
         </section>
       ) : null}
     </div>

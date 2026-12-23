@@ -1,6 +1,7 @@
 import { useId, useState } from "react"
 import { FiChevronRight } from "react-icons/fi"
 import { CodeBlock } from "@/design-system/content/CodeBlock"
+import { Section } from "@/design-system/layout/Section"
 
 /**
  * What the control plane stores for a rule, folded: one record per person
@@ -18,7 +19,7 @@ export function Definition({
   const panel = useId()
   const records = Array.isArray(definition) ? definition.length : 1
   return (
-    <section className="flex flex-col gap-3 border-y border-border">
+    <Section>
       <button
         type="button"
         aria-expanded={isOpen}
@@ -39,7 +40,7 @@ export function Definition({
         </span>
       </button>
       {isOpen ? (
-        <div id={panel} className="pb-4">
+        <div id={panel}>
           <CodeBlock
             label={`${name}.json`}
             value={JSON.stringify(definition, null, 2)}
@@ -47,6 +48,6 @@ export function Definition({
           />
         </div>
       ) : null}
-    </section>
+    </Section>
   )
 }

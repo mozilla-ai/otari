@@ -1,3 +1,4 @@
+import { Collection } from "@/design-system/layout/Collection"
 import { formatMoney, formatPct } from "@/shared/helpers/format"
 
 import { plural } from "./format"
@@ -5,7 +6,7 @@ import type { ToolCostBreakdown, ToolCostRow } from "./toolCostBreakdown"
 
 // Dense on a desk; on a phone a row a finger opens takes the 44px floor.
 const ROW =
-  "grid w-full grid-cols-[1fr_auto_3rem] items-baseline gap-3 px-2 py-1.5 text-left"
+  "grid w-full grid-cols-[1fr_auto_3rem] items-baseline gap-3 otari-gutter py-1.5 text-left"
 const PRESSABLE = "max-md:min-h-11 max-md:items-center"
 
 function Row({
@@ -83,19 +84,19 @@ export function CostByTool({
         is exact. A subagent's calls are listed under the call that ran it, and
         counted there once.
       </p>
-      <ul className="flex flex-col border-t border-border">
+      <Collection as="ul">
         {breakdown.rows.map((row) => (
-          <li key={row.tool} className="border-b border-border">
+          <li key={row.tool}>
             <Row row={row} total={total} onSelect={onSelect} />
             {row.models.length > 0 ? (
-              <p className="px-2 pb-1 text-caption text-subtle">
+              <p className="otari-gutter pb-1 text-caption text-subtle">
                 Its subagents ran on {row.models.join(", ")}.
               </p>
             ) : null}
             {row.inside.length > 0 ? (
               <ul
                 aria-label={`Calls ${row.tool}'s subagents made`}
-                className="flex flex-col pb-1 pl-4"
+                className="flex flex-col pb-1 [&>li>*>span:first-child]:pl-4"
               >
                 {row.inside.map((inner) => (
                   <li key={inner.tool}>
@@ -117,7 +118,7 @@ export function CostByTool({
           </li>
         ))}
         {breakdown.judges > 0 ? (
-          <li className="border-b border-border">
+          <li>
             <Plain
               label="Judge gates"
               hint="their model requests"
@@ -127,7 +128,7 @@ export function CostByTool({
           </li>
         ) : null}
         {breakdown.untied > 0 ? (
-          <li className="border-b border-border">
+          <li>
             <Plain
               label="No tool call"
               hint="prompts, the system prompt and answers"
@@ -136,7 +137,7 @@ export function CostByTool({
             />
           </li>
         ) : null}
-      </ul>
+      </Collection>
     </section>
   )
 }

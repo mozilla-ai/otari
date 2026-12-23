@@ -76,7 +76,6 @@ export function ModerationBand({ moderation }: { moderation: Moderation }) {
           ? undefined
           : moderation.rows.length
       }
-      isLast
     >
       <TableScrollFrame className="otari-rules-table is-data">
         <DataTable

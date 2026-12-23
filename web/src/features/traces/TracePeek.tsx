@@ -824,7 +824,7 @@ export function TracePeek({
               />
             </div>
             <div
-              className={`min-w-0 flex-1 flex-col gap-4 overflow-auto p-4 md:flex md:min-w-[22.5rem] ${
+              className={`min-w-0 flex-1 flex-col gap-4 overflow-auto otari-gutter py-4 md:flex md:min-w-[22.5rem] ${
                 isDetailShown ? "flex" : "hidden"
               }`}
             >

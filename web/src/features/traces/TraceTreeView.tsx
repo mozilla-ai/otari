@@ -294,7 +294,7 @@ function TreeRow({
         aria-label={rowLabel(obs)}
         onClick={() => onSelect(obs.id)}
         onKeyDown={onKeyDown}
-        className={`${ROW} pl-5`}
+        className={`${ROW} pl-6`}
       >
         {treeLines.map((continues, level) => (
           <span
@@ -386,7 +386,7 @@ function SearchRow({
         aria-label={rowLabel(obs)}
         onClick={() => onSelect(obs.id)}
         onKeyDown={moveRowFocus}
-        className={`otari-trace-ring flex min-h-11 w-full items-center gap-1 px-3 text-left ${isSelected ? "bg-primary-subtle" : "hover:bg-surface-alt"}`}
+        className={`otari-trace-ring flex min-h-11 w-full items-center gap-1 px-4 text-left ${isSelected ? "bg-primary-subtle" : "hover:bg-surface-alt"}`}
       >
         <span className={MARK}>
           <TypeMark type={obs.type} />
@@ -495,7 +495,7 @@ export function TraceTreeView({
           aria-label={`Trace, ${trace.name}, ${formatDuration(summary.latencyMs)}`}
           onClick={() => onSelect(null)}
           onKeyDown={moveRowFocus}
-          className={`${ROW} pl-3`}
+          className={`${ROW} pl-4`}
         >
           <span className={MARK}>
             <TypeMark type="TRACE" />

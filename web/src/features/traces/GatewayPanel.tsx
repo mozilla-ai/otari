@@ -1,6 +1,6 @@
 import { useState } from "react"
-
 import { Skeleton } from "@/design-system/feedback/Skeleton"
+import { Collection } from "@/design-system/layout/Collection"
 import { SpendMeter } from "@/design-system/metrics/SpendMeter"
 import { useApiKeyCeiling } from "@/shared/api/budgets"
 import { useDeploymentOperator } from "@/shared/api/organizations"
@@ -103,59 +103,63 @@ function SteppedIn({
         {events.length > 1 ? ` · ${events.length}` : ""}
       </h3>
       {events.length === 0 ? (
-        <p className="flex min-h-10 items-center border-y border-border px-2 text-caption text-subtle">
+        <p className="text-caption text-subtle">
           Nothing in this session: no refusals, failures, fallbacks or guardrail
           flags.
         </p>
       ) : (
-        <ul className="@container flex flex-col border-t border-border">
-          {rows.map(({ event, span }) => {
-            const entry = span && entries.get(span.id)
-            const context = agentContext(trace, span, event)
-            const prompt = span?.failure
-              ? errorPrompt(
-                  withUsage(span.failure, entry),
-                  entry?.error_message ?? null,
-                  { ...context, endpoint: entry?.endpoint },
-                )
-              : eventPrompt(event, context)
-            return (
-              <li
-                key={`${event.spanId}-${event.word}`}
-                className="flex flex-col border-b border-border"
-              >
-                <GatewayEventRow
-                  event={event}
-                  isCompact={
-                    events.length > COMPACT_AFTER &&
-                    event.requests !== undefined
-                  }
-                  onSelect={onSelect}
-                />
-                <div className="mb-2 flex flex-wrap items-center gap-2 pl-2 @md:pl-[7.25rem]">
-                  <CopyForAgent
-                    text={prompt}
-                    isDisabled={
-                      !!span?.requestGroupId &&
-                      !!span.failure &&
-                      usage.isFetching &&
-                      !entry
+        <div className="@container">
+          <Collection as="ul">
+            {rows.map(({ event, span }) => {
+              const entry = span && entries.get(span.id)
+              const context = agentContext(trace, span, event)
+              const prompt = span?.failure
+                ? errorPrompt(
+                    withUsage(span.failure, entry),
+                    entry?.error_message ?? null,
+                    { ...context, endpoint: entry?.endpoint },
+                  )
+                : eventPrompt(event, context)
+              return (
+                <li
+                  key={`${event.spanId}-${event.word}`}
+                  className="flex flex-col"
+                >
+                  <GatewayEventRow
+                    event={event}
+                    isCompact={
+                      events.length > COMPACT_AFTER &&
+                      event.requests !== undefined
                     }
+                    onSelect={onSelect}
                   />
-                  {event.action?.to === "billing" && openBilling ? (
-                    <button
-                      type="button"
-                      onClick={openBilling}
-                      className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
-                    >
-                      {event.action.label}
-                    </button>
-                  ) : null}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+                  <div className="otari-gutter mb-2">
+                    <div className="flex flex-wrap items-center gap-2 @md:pl-[6.75rem]">
+                      <CopyForAgent
+                        text={prompt}
+                        isDisabled={
+                          !!span?.requestGroupId &&
+                          !!span.failure &&
+                          usage.isFetching &&
+                          !entry
+                        }
+                      />
+                      {event.action?.to === "billing" && openBilling ? (
+                        <button
+                          type="button"
+                          onClick={openBilling}
+                          className="min-h-10 self-start rounded text-caption text-foreground underline outline-none focus-visible:otari-focus-ring pointer-coarse:min-h-11"
+                        >
+                          {event.action.label}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </li>
+              )
+            })}
+          </Collection>
+        </div>
       )}
       {events.length > SHOWN && !isAllShown ? (
         <button

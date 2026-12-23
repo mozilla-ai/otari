@@ -6,11 +6,7 @@ import { SettingRow } from "./SettingRow"
 import { SettingsBlock, SettingsGroup } from "./SettingsGroup"
 
 /**
- * A titled band of related rows, which is what a settings page is made of.
- *
- * Replaces `deprecated/SettingsSection`, whose only difference was an
- * `export const` arrow and a name that shadowed this one. That module has no
- * call site anywhere.
+ * A titled group of related rows, which is what a settings page is made of.
  */
 const meta = {
   title: "Design system/Layout/SettingsGroup",
@@ -56,13 +52,13 @@ export const WithCount: Story = {
 
 /**
  * Without a title, which is right when the page's own name already names the
- * group. The rows band keeps its rules; what goes is the heading above it.
+ * group.
  */
 export const Untitled: Story = {
   render: () => (
     <SettingsGroup>
       <p className="text-caption">
-        The band's rules are still here. The heading is not.
+        The rows keep their lines. The heading is gone.
       </p>
     </SettingsGroup>
   ),
@@ -94,10 +90,8 @@ export const WithSave: Story = {
 }
 
 /**
- * `bounded` is the other shape: the heading sits unruled above a framed block of
- * rows, inside the page column rather than bleeding to the scroll area's edges.
- * It reads as one object on a page that stacks several small groups, where the
- * full-width bands run together into a single striped field.
+ * `isBounded` is the other shape: the heading sits above a framed block of rows,
+ * for a page that stacks several small groups.
  *
  * It is also what carries `.otari-settings`, the dense place, so **the controls
  * inside a bounded group are 32px rather than the form height**, and 44px at

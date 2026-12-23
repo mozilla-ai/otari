@@ -15,6 +15,7 @@ import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { budgetLabeler, shortBudgetId } from "@/features/budgets/budgetLabel"
 import { canManage } from "@/features/organization/roles"
@@ -499,7 +500,7 @@ export function WorkspacesPage() {
   ])
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Workspaces"
         action={
@@ -580,6 +581,6 @@ export function WorkspacesPage() {
           }
         }}
       />
-    </div>
+    </PageStack>
   )
 }

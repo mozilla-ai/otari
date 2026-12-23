@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
 import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
+import { Collection } from "@/design-system/layout/Collection"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeletePasskey,
@@ -46,7 +47,7 @@ function PasskeyRow({
   isBusy: boolean
 }) {
   return (
-    <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+    <li className="otari-gutter flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 items-start gap-3">
         {/* Which icon is a hint, not a claim: "backed up" is what the
             authenticator reported about syncing, and it is the difference
@@ -216,10 +217,7 @@ export function PasskeysCard() {
 
   return (
     <>
-      <Section
-        className="border-t border-border pt-6 pb-5"
-        contentClassName="flex flex-col gap-4"
-      >
+      <Section>
         <h2 className="text-title">Passkeys</h2>
 
         <p className="max-w-3xl text-sm text-muted">
@@ -253,7 +251,7 @@ export function PasskeysCard() {
             Loading passkeys…
           </p>
         ) : rows.length > 0 ? (
-          <ul className="flex flex-col">
+          <Collection as="ul">
             {rows.map((passkey) => (
               <PasskeyRow
                 key={passkey.id}
@@ -270,7 +268,7 @@ export function PasskeysCard() {
                 }}
               />
             ))}
-          </ul>
+          </Collection>
         ) : passkeys.isSuccess && passkeys_ready ? (
           <p className="text-sm text-muted">You have no passkeys yet.</p>
         ) : null}

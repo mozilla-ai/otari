@@ -96,8 +96,10 @@ export const getActivityRowKey = (entry: UsageEntry): string => entry.id
 export const getActivityRowClassName = (
   entry: UsageEntry,
 ): string | undefined => {
-  if (entry.status === "error") return "bg-danger-subtle"
-  if (entry.status === "absorbed") return "bg-warning-subtle"
+  if (entry.status === "error")
+    return "bg-danger-subtle [--row-ground:var(--color-danger-subtle)]"
+  if (entry.status === "absorbed")
+    return "bg-warning-subtle [--row-ground:var(--color-warning-subtle)]"
   return undefined
 }
 

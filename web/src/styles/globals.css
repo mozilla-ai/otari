@@ -1510,13 +1510,9 @@ textarea.input {
   padding-block: var(--field-padding-block);
 }
 
-/* The container a full-bleed section measures itself against.
- *
- * `.otari-bleed` spans `100cqw` rather than `100vw`, because `<main>` sits
- * beside the rail and a viewport-width band would run underneath the sidebar.
- * This is what makes that unit resolve to the width of `<main>` itself. It
- * constrains inline size only, so the scroll container still scrolls.
- * `design-system/design-system.css` has the band. */
+/* What `cqw` is a share of in the page's gutter, so a page measures itself
+ * against `<main>` and not against a window that also holds the rail.
+ * Inline size only, so the pane still scrolls. */
 main {
   container-type: inline-size;
 }
@@ -2527,11 +2523,9 @@ body {
  * because a hidden column is a number somebody came to read and cannot.
  *
  * The scroller is the row area only. HeroUI puts `overflow-x-auto` on
- * `.table__scroll-container`, *inside* `.table-root`, and the bounding rules
- * were on `.table__header`, also inside it, so they were as wide as the table
- * rather than as wide as the section and they moved when it scrolled. The rules
- * move to the root, outside the scroller, where they span the section and stay
- * put.
+ * `.table__scroll-container`, *inside* `.table-root`, so the lines above and
+ * below the table are on the frame outside it, where they span the page and
+ * stay put.
  *
  * The identity lane freezes. A row is unreadable the moment the thing it names
  * has scrolled away, so the first column pins to the left with the control edge
@@ -2548,21 +2542,6 @@ body {
  * in by adding its own hook to these selectors rather than by this reaching
  * pages whose design does not exist yet.
  * ============================================================= */
-.otari-breakdown .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
-/* The header's own edges, declared here and nowhere else. `border-top: 0` is
-   load-bearing: the rule above draws the table's top edge on `.table-root`, and
-   the header is its first child, so a top border here would sit directly under
-   that one and read as a 2px rule. This block used to carry only the zero,
-   while `background-color` and `border-bottom` were set again per page some 680
-   lines below at equal specificity, where the later source position won and put
-   the doubled border back. Keeping all three together is what stops the next
-   edit from reintroducing it: there is one place to look. */
-.otari-breakdown .otari-table .table__header {
-  border-top: 0;
-}
 /* Only the breakdown tables freeze a lane. Where a table does scroll and its
    identity is not the first lane, the frozen region runs from the first lane
    through the row header inclusive; if that exceeds about a third of the
@@ -2602,7 +2581,13 @@ body {
    the columns line up. */
 .otari-receipt-detail .table__column[data-key="requests"],
 .otari-receipt-detail .table__column[data-key="cost"] {
-  width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+}
+/* Not pinned: they scroll with the row they open under. */
+.otari-receipt-detail .table__column:first-child,
+.otari-receipt-detail .table__cell:first-child {
+  position: static;
+  background-color: transparent;
 }
 
 /* Models and Providers, on the same terms as the tables before them. Models'
@@ -2611,14 +2596,6 @@ body {
    numeric lanes. A right-aligned number and a left-aligned label put their
    content on the same pixel, so the lane is given explicit room on its left
    rather than relying on the cell padding both sides already spend. */
-.otari-models-table .otari-table.table-root,
-.otari-offerings-table .otari-table.table-root,
-.otari-domains-table .otari-table.table-root,
-.otari-providers-table .otari-table.table-root,
-.otari-routing-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-models-table .table__column[data-key="name"] {
   min-width: 12.5rem;
 }
@@ -2630,8 +2607,8 @@ body {
    to one line rather than doubling the header row. */
 @media (max-width: 767px) {
   .otari-offerings-table .table__column[data-key="provider"] {
-    min-width: 10rem;
-    width: 10rem;
+    min-width: calc(10rem + var(--outer));
+    width: calc(10rem + var(--outer));
   }
   .otari-offerings-table .table__column {
     white-space: nowrap;
@@ -2690,10 +2667,6 @@ body {
    and Status each sized to their longest value, and Model, Routing and API key
    share what is left, cut short with their full text as a title. Below 60rem
    the table holds that width and scrolls, which is what the pins are for. */
-.otari-activity-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-activity-table .table__content {
   table-layout: fixed;
   width: 100%;
@@ -2712,27 +2685,27 @@ body {
   white-space: nowrap;
 }
 .otari-activity-table .table__column[data-key="time"] {
-  width: 5.25rem;
+  width: calc(5.25rem + var(--gutter) - 0.75rem);
 }
 .otari-activity-table .table__column[data-key="user"] {
-  width: 8rem;
+  width: calc(8rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="input_tokens"] {
-  width: 6rem;
+  width: calc(6rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="output_tokens"] {
-  width: 5.5rem;
+  width: calc(5.5rem + var(--outer));
 }
 /* Cost also holds "+$0.0090", what a request that left its first choice paid
    over that choice's rates, beside "$0.0167". */
 .otari-activity-table .table__column[data-key="cost"] {
-  width: 9rem;
+  width: calc(9rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="latency"] {
-  width: 5.75rem;
+  width: calc(5.75rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="status"] {
-  width: 6.5rem;
+  width: calc(6.5rem + var(--gutter) - 0.75rem);
 }
 
 /* Each pin is offset by the width of everything pinned before it. */
@@ -2741,25 +2714,25 @@ body {
   position: sticky;
   left: 0;
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
 }
 .otari-activity-table .table__column[data-key="user"],
 .otari-activity-table .table__cell[data-column="user"] {
   position: sticky;
-  left: 5.25rem;
+  left: calc(5.25rem + var(--gutter) - 0.75rem);
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
 }
 .otari-activity-table .table__column[data-key="model"],
 .otari-activity-table .table__cell[data-column="model"] {
   position: sticky;
-  left: 13.25rem;
+  left: calc(13.25rem + var(--gutter) - 0.75rem);
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
 }
 .otari-activity-table--no-user .table__column[data-key="model"],
 .otari-activity-table--no-user .table__cell[data-column="model"] {
-  left: 5.25rem;
+  left: calc(5.25rem + var(--gutter) - 0.75rem);
 }
 /* One boundary, at the edge of the held region, and only while it is holding
    something back. */
@@ -2769,10 +2742,6 @@ body {
 }
 /* Sessions: one row per agent session, dense on a desk. Last activity and Name
    are held while the measures scroll, from md up; below md the table is cards. */
-.otari-sessions-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-sessions-table .table__row .table__cell {
   height: 2.75rem;
   padding-block: 0;
@@ -2785,8 +2754,8 @@ body {
   white-space: nowrap;
 }
 .otari-sessions-table .table__column[data-key="last_activity"] {
-  width: 11.375rem;
-  min-width: 11.375rem;
+  width: calc(11.375rem + var(--gutter) - 1rem);
+  min-width: calc(11.375rem + var(--gutter) - 1rem);
 }
 .otari-sessions-table .table__column[data-key="name"] {
   min-width: 10rem;
@@ -2794,36 +2763,36 @@ body {
 /* A fixed lane, like Tokens, so the table is as wide before its rows land as
    after. The name in it truncates; the marks and the count never shrink. */
 .otari-sessions-table .table__column[data-key="model"] {
-  width: 18rem;
-  min-width: 18rem;
+  width: calc(18rem + var(--outer));
+  min-width: calc(18rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="user"] {
-  width: 4.5rem;
-  min-width: 4.5rem;
+  width: calc(4.5rem + var(--outer));
+  min-width: calc(4.5rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="levels"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="latency"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 /* Wide enough for a session in the hundreds of thousands of tokens on one
    line, so the lane is the same width before its rows arrive as after. */
 .otari-sessions-table .table__column[data-key="tokens"] {
-  width: 17.75rem;
-  min-width: 17.75rem;
+  width: calc(17.75rem + var(--outer));
+  min-width: calc(17.75rem + var(--outer));
 }
 /* Before Levels, so a desk shows the total and what leaving the first choice
    added without scrolling sideways. */
 .otari-sessions-table .table__column[data-key="cost"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="tags"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 @media (min-width: 48rem) {
   .otari-sessions-table .table__row .table__cell {
@@ -2839,7 +2808,7 @@ body {
   .otari-sessions-table .table__column[data-key="name"],
   .otari-sessions-table .table__cell[data-column="name"] {
     position: sticky;
-    left: 11.375rem;
+    left: calc(11.375rem + var(--gutter) - 1rem);
     z-index: 1;
     background-color: var(--color-background);
   }
@@ -2928,44 +2897,44 @@ body {
   min-width: 10rem;
 }
 .otari-mcp-table .table__column[data-key="mode"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 .otari-mcp-table .table__column[data-key="connections"] {
-  width: 8rem;
-  min-width: 8rem;
+  width: calc(8rem + var(--outer));
+  min-width: calc(8rem + var(--outer));
 }
 /* Wide enough for the longest value, EVERY REQUEST, on one line. */
 .otari-mcp-table .table__column[data-key="availability"] {
-  width: 10.5rem;
-  min-width: 10.5rem;
+  width: calc(10.5rem + var(--outer));
+  min-width: calc(10.5rem + var(--outer));
 }
 /* Three 24px actions 16px apart, plus the cell's padding. */
 .otari-mcp-table .table__column[data-key="actions"] {
-  width: 8.5rem;
-  min-width: 8.5rem;
+  width: calc(8.5rem + var(--outer));
+  min-width: calc(8.5rem + var(--outer));
 }
 /* A server's exceptions: two 24px actions keep a fixed lane while who and
    what share the rest. */
 .otari-mcp-grants-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-budgets-table .table__row .table__cell {
   height: 3.625rem;
   padding-block: 0;
 }
 .otari-budgets-table .table__column[data-key="usage"] {
-  width: 12.5rem;
-  min-width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
+  min-width: calc(12.5rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="users"] {
-  width: 5.625rem;
-  min-width: 5.625rem;
+  width: calc(5.625rem + var(--outer));
+  min-width: calc(5.625rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* The slack absorber, so the lanes after the identity stay next to it. */
 .otari-budgets-table .table__column[data-key="default-for"] {
@@ -2988,20 +2957,20 @@ body {
   border-right: 1px solid var(--color-control-border);
 }
 .otari-budgets-table .table__column[data-key="owner"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="id"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="limit"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="reset"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 .otari-budgets-table .table__cell {
   white-space: nowrap;
@@ -3011,20 +2980,20 @@ body {
   padding-block: 0;
 }
 .otari-accounts-table .table__column[data-key="last-sign-in"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="status"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="access"] {
-  width: 11.875rem;
-  min-width: 11.875rem;
+  width: calc(11.875rem + var(--outer));
+  min-width: calc(11.875rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 /* The slack absorber, so the lanes after the identity stay adjacent to it. */
 .otari-accounts-table .table__column[data-key="organizations"] {
@@ -3036,8 +3005,8 @@ body {
   left: 0;
   z-index: 1;
   background-color: var(--color-background);
-  width: 18.75rem;
-  min-width: 18.75rem;
+  width: calc(18.75rem + var(--outer));
+  min-width: calc(18.75rem + var(--outer));
 }
 .otari-accounts-table[data-scrolled="true"] .table__column[data-key="account"],
 .otari-accounts-table[data-scrolled="true"]
@@ -3050,12 +3019,12 @@ body {
   padding-block: 0;
 }
 .otari-blocked-emails-table .table__column[data-key="added"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-blocked-emails-table .table__column[data-key="actions"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-blocked-emails-table .table__column[data-key="entry"] {
   min-width: 18.75rem;
@@ -3065,8 +3034,8 @@ body {
   padding-block: 0;
 }
 .otari-workspaces-table .table__column[data-key="created"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 /* The slack absorber, for the reason the pricing tables' trailing lane is one:
    without it the identity lane takes every unused pixel and throws the three
@@ -3075,8 +3044,8 @@ body {
   min-width: 13.75rem;
 }
 .otari-workspaces-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-workspaces-table .table__column[data-key="name"],
 .otari-workspaces-table .table__cell[data-column="name"] {
@@ -3084,8 +3053,8 @@ body {
   left: 0;
   z-index: 1;
   background-color: var(--color-background);
-  width: 27.5rem;
-  min-width: 27.5rem;
+  width: calc(27.5rem + var(--outer));
+  min-width: calc(27.5rem + var(--outer));
 }
 .otari-workspaces-table[data-scrolled="true"] .table__column[data-key="name"],
 .otari-workspaces-table[data-scrolled="true"] .table__cell[data-column="name"] {
@@ -3099,19 +3068,19 @@ body {
   min-width: 15rem;
 }
 .otari-provider-keys-table .table__column[data-key="provider"] {
-  width: 9.375rem;
-  min-width: 9.375rem;
+  width: calc(9.375rem + var(--outer));
+  min-width: calc(9.375rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="api_key"] {
-  width: 8.125rem;
-  min-width: 8.125rem;
+  width: calc(8.125rem + var(--outer));
+  min-width: calc(8.125rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="api_base"] {
   min-width: 12.5rem;
 }
 .otari-provider-keys-table .table__column[data-key="created"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 /* The one lane whose armed state is wider than its resting one: the archive
    confirm swaps a glyph for the word "Archive" and a Cancel beside it, and the
@@ -3121,8 +3090,8 @@ body {
    Cancel in the row, it is the smallest width at which arming one moves no
    column, and 17.5rem still shifts the name and api_base lanes. */
 .otari-provider-keys-table .table__column[data-key="actions"] {
-  width: 18rem;
-  min-width: 18rem;
+  width: calc(18rem + var(--outer));
+  min-width: calc(18rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="name"],
 .otari-provider-keys-table .table__cell[data-column="name"] {
@@ -3152,16 +3121,16 @@ body {
   min-width: 14rem;
 }
 .otari-guardrail-definitions-table .table__column[data-key="credentials"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-guardrail-definitions-table .table__column[data-key="status"] {
-  width: 11rem;
-  min-width: 11rem;
+  width: calc(11rem + var(--outer));
+  min-width: calc(11rem + var(--outer));
 }
 .otari-guardrail-definitions-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* Where each one runs. No status lane: the switch in the actions is the
    status. The profile lane is the widest, because under a broken guardrail it
@@ -3178,22 +3147,22 @@ body {
   min-width: 11rem;
 }
 .otari-guardrail-mandates-table .table__column[data-key="mode"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 /* Sized to "Serve it unchecked" on one line, since a wrapped answer reads as
    two. The cell does not wrap either, so a longer phrasing grows the lane
    rather than breaking it. */
 .otari-guardrail-mandates-table .table__column[data-key="on_unavailable"] {
-  width: 12rem;
-  min-width: 12rem;
+  width: calc(12rem + var(--outer));
+  min-width: calc(12rem + var(--outer));
 }
 .otari-guardrail-mandates-table .table__cell[data-column="on_unavailable"] {
   white-space: nowrap;
 }
 .otari-guardrail-mandates-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* The models offered on one organization provider key, inside that key's row
    detail. Five rate lanes and two controls, so the name lane is the one that
@@ -3214,20 +3183,20 @@ body {
 .otari-offered-models-table .table__column[data-key="output"],
 .otari-offered-models-table .table__column[data-key="cache_read"],
 .otari-offered-models-table .table__column[data-key="cache_write"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="source"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="enabled"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="actions"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 /* A column per region beside the provider's price. Narrow, with its header
    free to wrap (a region is named "Southeast Asia"), and a narrower model
@@ -3236,8 +3205,8 @@ body {
   min-width: 12rem;
 }
 .otari-offered-models-table .table__column[data-key^="region:"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
   white-space: normal;
   text-align: end;
 }
@@ -3246,27 +3215,27 @@ body {
   padding-block: 0;
 }
 .otari-members-table .table__column[data-key="member"] {
-  width: 16.25rem;
-  min-width: 16.25rem;
+  width: calc(16.25rem + var(--outer));
+  min-width: calc(16.25rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="role"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="status"] {
-  width: 8.125rem;
-  min-width: 8.125rem;
+  width: calc(8.125rem + var(--outer));
+  min-width: calc(8.125rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="workspaces"] {
   min-width: 13.75rem;
 }
 .otari-members-table .table__column[data-key="spend"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="member"],
 .otari-members-table .table__cell[data-column="member"] {
@@ -3285,10 +3254,6 @@ body {
    above and below, no side rules, cells that never wrap). Rows are 44px at
    every width rather than Sessions' 28px on a desk, because each carries a
    pressable menu trigger. Key takes the width the fixed lanes leave. */
-.otari-keys-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-keys-table .table__row .table__cell {
   height: 2.75rem;
   padding-block: 0;
@@ -3310,38 +3275,38 @@ body {
   max-width: 0;
 }
 .otari-keys-table .table__column[data-key="state"] {
-  width: 7rem;
-  min-width: 7rem;
+  width: calc(7rem + var(--outer));
+  min-width: calc(7rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="owner"] {
-  width: 10.5rem;
-  min-width: 10.5rem;
+  width: calc(10.5rem + var(--outer));
+  min-width: calc(10.5rem + var(--outer));
 }
 .otari-keys-table .table__cell[data-column="owner"] {
   max-width: 10.5rem;
 }
 .otari-keys-table .table__column[data-key="used"],
 .otari-keys-table .table__column[data-key="expires"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 /* A budget is "$15.00 a day" at most. */
 .otari-keys-table .table__column[data-key="budget"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="spend"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="tokens"] {
-  width: 5.5rem;
-  min-width: 5.5rem;
+  width: calc(5.5rem + var(--outer));
+  min-width: calc(5.5rem + var(--outer));
 }
 /* 56px: the 32px trigger, the row's 16px end padding, and 8px before it. */
 .otari-keys-table .table__column[data-key="actions"] {
-  width: 3.5rem;
-  min-width: 3.5rem;
+  width: calc(3.5rem + var(--outer));
+  min-width: calc(3.5rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="actions"],
 .otari-keys-table .table__cell[data-column="actions"] {
@@ -3375,12 +3340,12 @@ body {
 }
 .otari-breakdown .table__column[data-key="requests"],
 .otari-breakdown .table__column[data-key="tokens"] {
-  width: 6.875rem;
+  width: calc(6.875rem + var(--outer));
 }
 .otari-breakdown .table__column[data-key="spend"],
 .otari-breakdown .table__column[data-key="calls"],
 .otari-breakdown .table__column[data-key="failed"] {
-  width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
 } /* Header background and edges: see the divided-surface table block above, which
    is now the only place they are declared. */
 
@@ -3456,16 +3421,12 @@ body {
  * takes what is left, so a long name ends in an ellipsis instead of pushing
  * the figures off the row.
  */
-.otari-rules-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 /* Each band's lanes plus room for its first column, which a narrower table
    would squeeze to nothing: the frame scrolls instead. */
 .otari-rules-table .table__content {
   table-layout: fixed;
   width: 100%;
-  min-width: 68.5rem; /* Budget: 54.25rem of lanes */
+  min-width: 69.25rem; /* Budget: 55rem of lanes */
 }
 .otari-rules-table.is-access .table__content {
   min-width: 60rem; /* 47.5rem, the tools taking the rest */
@@ -3491,48 +3452,48 @@ body {
 /* Each lane is its widest content plus the cell's padding: "$40.00 each,
    a month" is 166px. */
 .otari-rules-table .table__column[data-key="scope"] {
-  width: 16.25rem;
+  width: calc(16.25rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="limit"] {
-  width: 15rem;
+  width: calc(15rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="spent"] {
-  width: 7rem;
+  width: calc(7rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="used"] {
-  width: 13rem;
+  width: calc(13rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="actions"] {
-  width: 3rem;
+  width: calc(3.75rem + var(--outer));
 }
 /* A key's name, then its lists, the tools taking what is left. */
 .otari-rules-table.is-access .table__column[data-key="name"] {
-  width: 16.25rem;
+  width: calc(16.25rem + var(--outer));
 }
 .otari-rules-table.is-access .table__column[data-key="models"] {
-  width: 31.25rem;
+  width: calc(31.25rem + var(--outer));
 }
 /* The profile takes what is left, since under a broken guardrail it also
    carries "Requests served unchecked". */
 .otari-rules-table.is-data .table__column[data-key="scope"] {
-  width: 15.25rem;
+  width: calc(15.25rem + var(--outer));
 }
 .otari-rules-table.is-data .table__column[data-key="runs_on"] {
-  width: 8.5rem;
+  width: calc(8.5rem + var(--outer));
 }
 .otari-rules-table.is-data .table__column[data-key="checks"] {
-  width: 11.875rem;
+  width: calc(11.875rem + var(--outer));
 }
 .otari-rules-table.is-data .table__column[data-key="mode"] {
-  width: 5.5rem;
+  width: calc(5.5rem + var(--outer));
 }
 /* "Serve it unchecked" on one line, since a wrapped answer reads as two. */
 .otari-rules-table.is-data .table__column[data-key="on_unavailable"] {
-  width: 10.125rem;
+  width: calc(10.125rem + var(--outer));
 }
 /* A member's list has no spend lanes, so its words get the room. */
 .otari-rules-table.is-member .table__column[data-key="scope"] {
-  width: 31.25rem;
+  width: calc(31.25rem + var(--outer));
 }
 .otari-rules-table.is-member .table__column[data-key="limit"] {
   width: auto;
@@ -3540,13 +3501,13 @@ body {
 /* The people under one rule: a name, then two or three figures. */
 .otari-rules-table.is-people .table__column[data-key="spent"],
 .otari-rules-table.is-people .table__column[data-key="limit"] {
-  width: 11rem;
+  width: calc(11rem + var(--outer));
 }
 .otari-rules-table.is-people .table__column[data-key="used"] {
-  width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
 }
 .otari-rules-table.is-people .table__column[data-key="team"] {
-  width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
 }
 @media (min-width: 48rem) {
   .otari-rules-table .table__row .table__cell {
