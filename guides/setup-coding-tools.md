@@ -109,7 +109,8 @@ A launcher refuses to start when the key's limit is used up, exiting with 7 and
 
 Each launch through Otari refreshes the coding models your key can use.
 The picker includes every matching release and variant in catalog order.
-Your saved starting model stays first while it is selected and available.
+Your saved starting model stays first while it is selected and available, with
+one exception under [Choose the model](#choose-the-model).
 A running session keeps its list.
 
 Otari recognizes DeepSeek V4, GLM 5, Kimi K3 and MiniMax M3, plus model
@@ -192,12 +193,19 @@ sets the model the tools start on. Without it, a first setup starts them on a
 model your organization's [own provider key](model-providers.md) serves, when it
 has one, so they work without funds or a plan. If the test request is refused for
 insufficient funds and you did not pass `--model`, setup switches the tools to
-such a model and tests again. To change it later, pass `--model` to a
+such a model and tests again. Without a provider key of your own, the tools
+start on the newest DeepSeek V4 Flash your workspace serves, a low-cost open-weight
+model, or else on another coding model. To change the starting model later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`
 prefix. [OpenCode](opencode.md#how-new-models-appear) also picks up changes
 to prices, token limits and capabilities each time you start it through Otari.
+
+If an earlier setup started your tools on `alibaba/qwen3-coder-30b-a3b-instruct`
+and you did not choose it, the next launch or setup moves them to the default
+above and says so once. To stay on it, run
+`otari setup --model alibaba/qwen3-coder-30b-a3b-instruct`.
 
 ## Check the connection
 
@@ -305,7 +313,7 @@ Nothing else about the repository is sent: no path, no file name, no commit.
 
 - **Claude Code** reports from sessions started with `otari claude`. The report
   is a hook in `~/.claude/otari.json`, so plain `claude` sends none. It reads no
-  guardrail: a repository's [Agent Guardrails](https://github.com/mozilla-ai/otari/blob/f5fa7ab2ad651cbc46f1573ac142c712a1536666/cli/docs/agent-guardrails.md)
+  guardrail: a repository's [Agent Guardrails](https://github.com/mozilla-ai/otari/blob/3567416b534f1f746c133e2e7c9d54eaba71baf6/cli/docs/agent-guardrails.md)
   run only where `otari hook setup` registered them.
 - **pi** reports from sessions started with `otari pi`, once the pi-otari
   extension sends pi's session id to the hook.
@@ -422,7 +430,7 @@ failure, and a raise adds 3 and 4.
 | `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass the EU region's address for an EU account (see [Base URL](https://docs.otari.ai/reference#base-url)), or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
-| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else the first coding model your workspace serves. |
+| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else the newest DeepSeek V4 Flash your workspace serves, or another coding model. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode`, `pi` or `hermes`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 | `--new-key` | Ask for a new key even when a working one is stored. |
