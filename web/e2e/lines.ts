@@ -280,11 +280,11 @@ function measure(): LineProblem[] {
         const across = row.getBoundingClientRect().width * 0.6
         for (const el of [
           row,
-          ...[...row.children].filter(
-            (child) =>
-              child.matches("a, button") &&
-              child.getBoundingClientRect().width > across,
-          ),
+          ...[
+            ...row.querySelectorAll(
+              ":scope > :is(a, button), :scope > article > :is(a, button)",
+            ),
+          ].filter((el) => el.getBoundingClientRect().width > across),
         ]) {
           if (!mine(el) || el.closest(NOT_LINES) || !seen(el)) continue
           const box = el.getBoundingClientRect()
@@ -541,8 +541,9 @@ function measure(): LineProblem[] {
           isRecord: el.matches(RECORDS),
           opens: el.matches(".otari-toolbar, h2, h3"),
         }))
+      // A cell's border is a line however narrow; a control's is not.
       for (const { el, left, right, y } of join(strays, () => true))
-        if (right - left >= 200 && inView(y))
+        if ((right - left >= 200 || el.matches("td, th")) && inView(y))
           report(
             "rank",
             y,
