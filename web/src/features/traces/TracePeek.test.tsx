@@ -105,6 +105,15 @@ describe("remembered navigator view", () => {
     expect(screen.getByRole("radio", { name: "Tree" })).toBeChecked()
   })
 
+  it("leaves room for the resize handle beside the tree scrollbar", () => {
+    renderPeek()
+    const scroller = screen.getByRole("list", { name: "Spans" }).parentElement
+    expect(scroller).toHaveClass("md:mr-2")
+    expect(
+      screen.getByRole("separator", { name: "Resize navigation pane" }),
+    ).toBeInTheDocument()
+  })
+
   it("still switches, and starts on Tree, when storage is blocked", async () => {
     const user = userEvent.setup()
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
