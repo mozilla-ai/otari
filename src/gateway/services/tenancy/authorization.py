@@ -25,7 +25,6 @@ from gateway.services.tenancy.organization_service import OrganizationService
 async def workspace_organizations(
     db: AsyncSession | UnitOfWork, organization_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, uuid.UUID]:
-    """Only the named organizations' workspaces; a deployment holds one for every signup."""
     return await WorkspaceRepository(db).list_workspace_organizations(organization_ids)
 
 

@@ -174,3 +174,22 @@ def test_a_failed_preview_restores_the_organization_rule_and_keeps_alias_targets
     assert "chat" in denied.detail
     assert "private-route" not in denied.detail
     assert org_provider_filter(organization) == stored
+
+
+def test_a_filter_saved_since_the_last_refresh_narrows_a_workspace_whose_organization_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    organization = uuid.uuid4()
+    saved = StoredProviderFilter(
+        allowed_providers=None,
+        blocked_providers=frozenset({"mistral"}),
+        allowed_vendors=None,
+        blocked_vendors=frozenset(),
+    )
+    monkeypatch.setattr(access, "_org_filters", {})
+    monkeypatch.setattr(access, "_workspace_orgs", {})
+    bound = access._request_provider_policy.set(access._RequestPolicy(organization, saved, None, None))
+    try:
+        assert narrow_hosted_models({"mistral": None, "openai": None}, OTHER, organization) == {"openai": None}
+    finally:
+        access._request_provider_policy.reset(bound)
