@@ -158,3 +158,10 @@ reason = "In ReadWriteLock or SoftReadWriteLock, which no locked dependency uses
 id = "GHSA-x3f4-g3q6-f985"  # SoftReadWriteLock heartbeat overwrites victim-owned files after inode reuse
 effectiveUntil = 2027-02-07
 reason = "In ReadWriteLock or SoftReadWriteLock, which no locked dependency uses."
+
+# pillow has no release with this fix yet. Remove the entry when one ships.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"  # ImageMath integer division and modulo can trigger a hardware exception
+effectiveUntil = 2027-02-20
+reason = "In ImageMath, which neither the gateway nor a locked dependency uses."
