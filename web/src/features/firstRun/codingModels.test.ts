@@ -17,6 +17,7 @@ it("keeps all coding releases and variants in catalog order", () => {
     "z-ai/glm-5.3",
     "moonshotai/kimi-k3",
     "minimax/minimax-m3.1-flash",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
     "deepseek/deepseek-v4.1-flash-1214-us",
     "provider:Qwen3-Coder-30B",
     "qwen/qwen3-coder:free",

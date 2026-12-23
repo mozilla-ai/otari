@@ -8,9 +8,14 @@ from typing import Any
 # Match model names, including provider-prefixed selectors, but never a provider's name.
 _CODING = re.compile(
     r"(?:^|[._-])(?:code|coder|codex|codestral|devstral)(?:$|[._-])"
-    r"|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3)(?:$|[._-])",
+    r"|^(?:deepseek-v4|glm-5|kimi-k3|minimax-m3|nemotron-3\.5-lightning)(?:$|[._-])",
     re.IGNORECASE,
 )
+# What to start on, best first: small open-weight models with several providers. A longer name is a speed,
+# price or region tier of the same model.
+_STARTS = (r"nemotron-3\.5-lightning-30b-a3b", r"deepseek-v4(?:\.\d+)?-flash(?:-\d{4})?")
+# What setup started on for being first in the catalog. It takes no reasoning setting, and coding tools send one.
+RETIRED_START = "alibaba/qwen3-coder-30b-a3b-instruct"
 type Catalog = dict[str, dict[str, Any]]
 
 
@@ -61,9 +66,38 @@ def own_key_start(chat: Catalog) -> str | None:
     )
 
 
+def saved_start(manifest: dict[str, Any]) -> str | None:
+    """The saved model, unless it is one setup chose by itself and no longer starts on."""
+    model = manifest.get("model")
+    if not isinstance(model, str):
+        return None
+    kept = manifest.get("model_picked") or model in manifest.get("model_preferences", {}).get("added", [])
+    return model if kept or model != RETIRED_START else None
+
+
+def _takes(row: dict[str, Any], *parameters: str) -> bool:
+    supported = row.get("supported_parameters")
+    return supported is None or all(name in supported for name in parameters)
+
+
+def default_start(chosen: Catalog) -> str | None:
+    """A model from ``_STARTS``, then the first that fits a coding tool, then the first."""
+    for start in _STARTS:
+        found = [
+            name
+            for name, row in chosen.items()
+            if re.fullmatch(start, name.rsplit("/", 1)[-1], re.IGNORECASE) and _takes(row, "tools")
+        ]
+        if found:
+            return max(found, key=lambda name: str(chosen[name].get("release_date") or ""))
+    fits = (name for name, row in chosen.items() if _takes(row, "tools", "reasoning"))
+    return next(fits, next(iter(chosen), None))
+
+
 def selection(chat: Catalog, wanted: str | None, preferences: dict[str, Any]) -> Catalog:
     added = set(preferences.get("added", []))
     chosen = {name: row for name, row in chat.items() if preferences.get("all") or name in added or is_coding(name)}
-    if wanted is not None and wanted in chosen:
-        return {wanted: chosen[wanted], **chosen}
-    return chosen
+    if wanted not in chosen:
+        own = own_key_start(chat)
+        wanted = own if own in chosen else default_start(chosen)
+    return chosen if wanted is None else {wanted: chosen[wanted], **chosen}
