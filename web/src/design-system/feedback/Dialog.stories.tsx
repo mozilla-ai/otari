@@ -173,3 +173,22 @@ export const Undismissable: Story = {
 /** The two narrower steps, for reference. */
 export const Small: Story = { args: { ...Default.args, size: "sm" } }
 export const Medium: Story = { args: { ...Default.args, size: "md" } }
+
+/** `xl`, for a document read at its own measure: a file, a transcript. */
+export const ExtraLarge: Story = {
+  args: {
+    ...Default.args,
+    size: "xl",
+    title: "notes/README.md",
+    description: "Read only. Only an owner or admin changes it.",
+    children: (
+      <DialogSection>
+        <CodeBlock
+          label="README.md"
+          value={"# Notes\n\nShared by every harness in this workspace.\n"}
+        />
+      </DialogSection>
+    ),
+    actions: <Button>Close</Button>,
+  },
+}
