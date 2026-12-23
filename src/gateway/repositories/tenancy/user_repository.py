@@ -48,9 +48,7 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         normalized = normalized_address(email)
         candidates = (raw,) if normalized is None or normalized == raw else (raw, normalized)
         result = await self.db.execute(
-            select(User)
-            .where(func.lower(col(User.email)).in_(candidates))
-            .order_by(col(User.created_at), col(User.id))
+            select(User).where(func.lower(col(User.email)).in_(candidates)).order_by(col(User.created_at), col(User.id))
         )
         rows = list(result.scalars().all())
         exact_raw = next((r for r in rows if (r.email or "").strip().lower() == raw), None)
