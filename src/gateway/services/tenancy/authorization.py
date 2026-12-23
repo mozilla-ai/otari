@@ -22,8 +22,10 @@ from gateway.repositories.tenancy import (
 from gateway.services.tenancy.organization_service import OrganizationService
 
 
-async def workspace_organizations(db: AsyncSession | UnitOfWork) -> dict[uuid.UUID, uuid.UUID]:
-    return await WorkspaceRepository(db).list_workspace_organizations()
+async def workspace_organizations(
+    db: AsyncSession | UnitOfWork, organization_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    return await WorkspaceRepository(db).list_workspace_organizations(organization_ids)
 
 
 async def lock_organization_settings(uow: UnitOfWork, organization_id: uuid.UUID) -> None:

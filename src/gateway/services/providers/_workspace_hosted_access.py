@@ -186,20 +186,24 @@ def _workspace_own_filter(workspace_id: uuid.UUID) -> StoredProviderFilter | Non
 type LevelFilters = tuple[tuple[FilterLevel, StoredProviderFilter], ...]
 
 
-def workspace_provider_filters(workspace_id: uuid.UUID | None) -> LevelFilters:
+def workspace_provider_filters(
+    workspace_id: uuid.UUID | None, organization_id: uuid.UUID | None = None
+) -> LevelFilters:
     """Every filter a request billed to the workspace must pass, the organization's first so it is
     the one named where both refuse. Never merged: an allow list left empty by intersecting would
     read as unset.
+
+    A caller that knows the workspace's organization passes it: the cached map holds only workspaces
+    whose organization had a filter at the last refresh.
     """
     if workspace_id is None:
         return ()
     bound = _request_provider_policy.get()
     # Admission resolves a new workspace before the next policy refresh.
-    organization_id = (
-        bound.organization_id
-        if bound is not None and bound.workspace_id == workspace_id
-        else _workspace_orgs.get(workspace_id) or cached_workspace_organization(workspace_id)
-    )
+    if bound is not None and bound.workspace_id == workspace_id:
+        organization_id = bound.organization_id
+    elif organization_id is None:
+        organization_id = _workspace_orgs.get(workspace_id) or cached_workspace_organization(workspace_id)
     levels: tuple[tuple[FilterLevel, StoredProviderFilter | None], ...] = (
         ("organization", org_provider_filter(organization_id)),
         ("workspace", _workspace_own_filter(workspace_id)),
@@ -348,7 +352,9 @@ def workspace_may_use_hosted(workspace_id: uuid.UUID, provider: str, model: str 
     return True
 
 
-def narrow_hosted_models(hosted: HostedModels, workspace_id: uuid.UUID | None) -> HostedModels:
+def narrow_hosted_models(
+    hosted: HostedModels, workspace_id: uuid.UUID | None, organization_id: uuid.UUID | None = None
+) -> HostedModels:
     if workspace_id is None:
         return hosted
     if workspace_requires_zero_data_retention(workspace_id):
@@ -360,7 +366,7 @@ def narrow_hosted_models(hosted: HostedModels, workspace_id: uuid.UUID | None) -
             if any(data_location_admitted(location, allowed) for location in hosted_data_locations(provider))
         }
     # A maker list is judged per model where the model is known, since a roster may be null (any).
-    if filters := workspace_provider_filters(workspace_id):
+    if filters := workspace_provider_filters(workspace_id, organization_id):
         hosted = {
             provider: roster
             for provider, roster in hosted.items()
@@ -416,7 +422,7 @@ async def refresh_workspace_hosted_access_cache(uow: UnitOfWork) -> None:
     async with uow:
         org_filters = await OrganizationProviderFilterRepository(uow).all_filters()
         workspace_filters = await WorkspaceProviderFilterRepository(uow).all_filters()
-        workspace_orgs = await workspace_organizations(uow)
+        workspace_orgs = await workspace_organizations(uow, org_filters)
     if number == _applied_refresh:
         _org_filters, _workspace_filters, _workspace_orgs = org_filters, workspace_filters, workspace_orgs
 

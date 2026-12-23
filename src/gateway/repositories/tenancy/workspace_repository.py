@@ -24,6 +24,8 @@ from gateway.models.tenancy import (
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order
 
+_ORGANIZATION_CHUNK = 500
+
 _MEMBER_UNIQUE = "uq_workspace_member_workspace_user"
 _UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE"})
 # SQLite's foreign-key refusal carries no constraint name, so it cannot be told
@@ -185,9 +187,17 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         result = await self.db.execute(select(col(Workspace.organization_id)).where(col(Workspace.id) == workspace_id))
         return result.scalar_one_or_none()
 
-    async def list_workspace_organizations(self) -> dict[uuid.UUID, uuid.UUID]:
-        result = await self.db.execute(select(col(Workspace.id), col(Workspace.organization_id)))
-        return {workspace_id: organization_id for workspace_id, organization_id in result.all()}
+    async def list_workspace_organizations(self, organization_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+        ids = list(organization_ids)
+        organizations: dict[uuid.UUID, uuid.UUID] = {}
+        for start in range(0, len(ids), _ORGANIZATION_CHUNK):
+            result = await self.db.execute(
+                select(col(Workspace.id), col(Workspace.organization_id)).where(
+                    col(Workspace.organization_id).in_(ids[start : start + _ORGANIZATION_CHUNK])
+                )
+            )
+            organizations.update((workspace_id, organization_id) for workspace_id, organization_id in result.all())
+        return organizations
 
     async def get_organization_ids(self, workspace_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         if not workspace_ids:

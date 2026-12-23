@@ -282,7 +282,7 @@ async def resolve_session_catalog_scope(
         byo_allowlist = await _get_byo_allowlist(db, active_keys)
         reachable: dict[str, set[str] | None] = {}
         for workspace_id, keys in active_keys.items():
-            for provider, roster in narrow_hosted_models(hosted_models, workspace_id).items():
+            for provider, roster in narrow_hosted_models(hosted_models, workspace_id, scope.organization.id).items():
                 if (key := keys.get(provider)) is not None and has_credential(key):
                     continue
                 if roster is None or (provider in reachable and reachable[provider] is None):

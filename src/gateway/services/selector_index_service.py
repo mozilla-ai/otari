@@ -506,7 +506,7 @@ async def rebuild_selector_index(
     grouped = group_offerings(seeds).values()
     identities = _identities(grouped)
     organizations = await _organization_views(db, config, catalog, rows, seeds)
-    workspace_organization = await workspace_organizations(db) if organizations else {}
+    workspace_organization = await workspace_organizations(db, organizations) if organizations else {}
     if build < _build_published:
         return
     _build_published = build
