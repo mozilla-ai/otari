@@ -17,16 +17,12 @@ import { useEffect, useLayoutEffect, useState } from "react"
 import { useLandingPhaseValue } from "./landingPhase"
 
 /** `1 - 2^(-10t)`, reaching exactly 1 at the end. */
-export function easeOutExpo(t: number): number {
+function easeOutExpo(t: number): number {
   return t >= 1 ? 1 : 1 - 2 ** (-10 * t)
 }
 
 /** `value` at `progress` along the count, floored to `step` so it never passes the end. */
-export function countedValue(
-  value: number,
-  progress: number,
-  step: number,
-): number {
+function countedValue(value: number, progress: number, step: number): number {
   if (progress >= 1) return value
   const raw = value * easeOutExpo(Math.max(0, progress))
   return Math.min(value, Math.floor(raw / step + 1e-9) * step)
