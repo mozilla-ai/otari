@@ -1,6 +1,6 @@
 import { createBrowserHistory, createRouter } from "@tanstack/react-router"
 import { PendingPage } from "@/app/PendingPage"
-import { speculate } from "@/app/speculation"
+import { speculate, watchNavigation } from "@/app/speculation"
 import { PageError } from "@/design-system/feedback/PageError"
 import { routeTree } from "@/routeTree.gen"
 import { BASE_PATH } from "@/shared/helpers/appLocation"
@@ -43,6 +43,8 @@ export const router = createRouter({
     </PageError>
   ),
 })
+
+watchNavigation(() => router.state.status === "pending")
 
 const preloadRoute = router.preloadRoute
 router.preloadRoute = async (options) => {
