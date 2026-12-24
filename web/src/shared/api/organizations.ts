@@ -68,6 +68,7 @@ import {
   ORGANIZATIONS,
   WORKSPACES,
 } from "@/shared/api/queryKeys"
+import { isOnlyReadAhead } from "@/shared/api/warmed"
 
 /** The context key as React Query addresses it, for a filter that excludes it. */
 const ORGANIZATION_CONTEXT_HASH = hashKey(ORGANIZATION_CONTEXT)
@@ -330,18 +331,18 @@ function enterOrganization(
   }
   const isContext = (query: Query) =>
     query.queryHash === ORGANIZATION_CONTEXT_HASH
-  // Nothing on screen uses these, and a page opened later must not show them.
+  // A read-ahead observer keeps a query active, and a refused refetch keeps
+  // the left organization's answer.
   queryClient.removeQueries({
-    type: "inactive",
-    predicate: (query) => !isContext(query),
+    predicate: (query) =>
+      !isContext(query) && (!query.isActive() || isOnlyReadAhead(query)),
   })
-  // The invalidation below replaces a read only once it has data, so a first
-  // read still in flight would pass for the new organization's.
+  // The invalidation below replaces neither a first read in flight nor the
+  // context, so either could answer late for the organization left.
   void queryClient.cancelQueries({
     predicate: (query) =>
-      query.state.data === undefined &&
-      !isContext(query) &&
-      !isKeyedOnLeftWorkspace(query),
+      isContext(query) ||
+      (query.state.data === undefined && !isKeyedOnLeftWorkspace(query)),
   })
   // Written before the invalidation below, so queries gated on the role decide
   // against the new organization rather than the one just left.

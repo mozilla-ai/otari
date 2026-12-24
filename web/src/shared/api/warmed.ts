@@ -7,6 +7,19 @@ type AnyQuery = Query<any, any, any, any>
 
 const warmedAt = new WeakMap<AnyQuery, number>()
 
+/** The `refetchOnMount` of the observers that read a page ahead of its click. */
+export const readsAhead = () => false
+
+/** Whether every observer of a query is one reading ahead. */
+export function isOnlyReadAhead(query: AnyQuery): boolean {
+  return (
+    query.observers.length > 0 &&
+    query.observers.every(
+      (observer) => observer.options.refetchOnMount === readsAhead,
+    )
+  )
+}
+
 /** Records a query read for a page nobody has opened yet. */
 export function markWarmed(query: AnyQuery) {
   warmedAt.set(query, Date.now())

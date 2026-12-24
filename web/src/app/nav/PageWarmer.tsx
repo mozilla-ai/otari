@@ -18,15 +18,13 @@ import {
 import { PAGE_READS } from "@/app/nav/pageReads"
 import type { NavPath } from "@/app/nav/types"
 import { speculate } from "@/app/speculation"
-import { markWarmed } from "@/shared/api/warmed"
+import { markWarmed, readsAhead } from "@/shared/api/warmed"
 
 // Below this a pointer is on its way across the rail, not at a row.
 const INTENT_DELAY_MS = 50
 // Long enough for reads that follow from other reads, short enough that a page
 // nobody opened does not go on polling.
 const HOLD_MS = 5_000
-
-const never = () => false
 
 interface WarmRow {
   onPointerEnter: () => void
@@ -122,7 +120,7 @@ export function PageWarmer({ children }: { children: ReactNode }) {
           ...app.getDefaultOptions(),
           queries: {
             ...app.getDefaultOptions().queries,
-            refetchOnMount: never,
+            refetchOnMount: readsAhead,
           },
         },
       }),
@@ -132,7 +130,7 @@ export function PageWarmer({ children }: { children: ReactNode }) {
       app.getQueryCache().subscribe((event) => {
         if (
           event.type === "observerAdded" &&
-          event.observer.options.refetchOnMount === never &&
+          event.observer.options.refetchOnMount === readsAhead &&
           event.query.state.data === undefined
         ) {
           markWarmed(event.query)
