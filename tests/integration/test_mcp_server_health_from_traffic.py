@@ -54,14 +54,16 @@ class _Session:
 
 def _answers(monkeypatch: pytest.MonkeyPatch, outcomes: list[str]) -> None:
     """Open a session that, in turn, answers (``ok``), errors (``error``) or outlasts the deadline (``hang``)."""
+    hangs = "hang" in outcomes
     deadlines: list[asyncio.Timeout] = []
     start_timeout = asyncio.timeout
 
     def timeout(delay: float | None) -> asyncio.Timeout:
-        started = start_timeout(delay)
-        if delay == mcp_stateless.DISCOVERY_TOTAL_TIMEOUT_S:
-            deadlines.append(started)
-        return started
+        if not hangs or delay != mcp_stateless.DISCOVERY_TOTAL_TIMEOUT_S:
+            return start_timeout(delay)
+        # Without an end of its own, so a slow machine cannot reach it before the server is contacted.
+        deadlines.append(start_timeout(None))
+        return deadlines[-1]
 
     monkeypatch.setattr(asyncio, "timeout", timeout)
 

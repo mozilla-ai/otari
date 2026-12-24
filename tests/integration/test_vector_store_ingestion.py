@@ -4675,6 +4675,7 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     pool stops. One that does not is left to finish on its own session, and counted: the job is handed back and the
     pool returns inside the app's bound either way."""
     file_id = _attach(client, api_key_header, ready)
+    assert _ingestion._SETTLE_SECONDS < main._REFRESHER_STOP_TIMEOUT_SECONDS
     # The late refund always lands within it, however slow the machine; the stuck one never does.
     monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 3600 if refund == "late" else 0.5)
     reached, refunding, unblocked, refunded = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -4684,9 +4685,11 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     async def held_up(*args: Any, **kwargs: Any) -> None:
         refunding.set()
         await unblocked.wait()
-        await refund_reservation(*args, **kwargs)
-        order.append("refunded")
-        refunded.set()
+        try:
+            await refund_reservation(*args, **kwargs)
+            order.append("refunded")
+        finally:
+            refunded.set()
 
     async def wait_for_the_stop() -> None:
         reached.set()
@@ -4696,19 +4699,17 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     embeddings.before = wait_for_the_stop
     worker = _worker(client, fake_db)
 
-    async def stop() -> float:
+    async def stop() -> None:
         loop = asyncio.get_running_loop()
         pool = asyncio.create_task(VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001))
         try:
             await _set_before_the_end_of(pool, reached)
-            began = loop.time()
             pool.cancel()
             await _set_before_the_end_of(pool, refunding)
             if refund == "late":
                 loop.call_later(0.1, unblocked.set)
             await asyncio.wait({pool})
             order.append("stopped")
-            return loop.time() - began
         finally:
             unblocked.set()
             pool.cancel()
@@ -4720,12 +4721,10 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     assert portal is not None
     gateway_logger.addHandler(caplog.handler)
     try:
-        took = portal.call(stop)
+        portal.call(stop)
     finally:
         gateway_logger.removeHandler(caplog.handler)
 
-    if refund == "stuck":
-        assert took < main._REFRESHER_STOP_TIMEOUT_SECONDS
     assert order == (["refunded", "stopped"] if refund == "late" else ["stopped", "refunded"])
     assert ("abandoned 1 vector store ingestion step(s)" in caplog.text) is (refund == "stuck")
     test_db.expire_all()

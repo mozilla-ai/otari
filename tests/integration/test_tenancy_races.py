@@ -3023,15 +3023,17 @@ async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
             await session.commit()
 
     deletion = asyncio.create_task(delete())
+    started: list[asyncio.Task[object]] = [deletion]
     try:
         await _reached(workspaces_held, deletion)
         writing = asyncio.create_task(write())
+        started.append(writing)
         await _wait_until_blocked(sessions, writing)
         assert writing.done(), "the write must not wait for the deletion"
         await writing
     finally:
         resume_deletion.set()
-        outcome = (await asyncio.gather(deletion, return_exceptions=True))[0]
+        outcome = (await asyncio.gather(*started, return_exceptions=True))[0]
 
     assert not isinstance(outcome, BaseException), str(outcome)
     async_db.expire_all()
