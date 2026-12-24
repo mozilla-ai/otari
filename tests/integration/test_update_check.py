@@ -6,10 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.update_check import UpdateCheckState
 from gateway.repositories.update_check import UpdateCheckStateRepository
 from gateway.schemas.update_check import UpdateCheckAdvisory, UpdateCheckAnswer, UpdateCheckReply
 from gateway.services.update_check import UpdateCheckService
@@ -159,6 +161,9 @@ async def test_a_yes_is_checked_at_once_and_then_once_a_day(async_db: AsyncSessi
     server, clock = _Server(), _Clock()
     service = _service(async_db, test_config, server, clock)
     status = await service.answer(UpdateCheckAnswer(enabled=True))
+    # A random seed can put the next daily check within the minute below.
+    await async_db.execute(update(UpdateCheckState).values(schedule_seed=uuid.UUID(int=0)))
+    await async_db.commit()
 
     assert await service.check_if_due() is True
     # Another replica polling a moment later finds the check already sent.
