@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { entry, mockApi, renderPage } from "@/tests/activity"
+import { entry, listRequested, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
 import { ActivityPage } from "./ActivityPage"
 import { RoutingMoveBanner } from "./RoutingMoveBanner"
@@ -46,8 +46,12 @@ const failed = entry({
 describe("RoutingMoveBanner", () => {
   it("keeps the failed attempt open when its time window changes", async () => {
     const user = userEvent.setup()
-    mockApi({ rows: [served, failed], groupRows: [failed, served] })
+    const { calls } = mockApi({
+      rows: [served, failed],
+      groupRows: [failed, served],
+    })
     renderPage(<ActivityPage />, "/requests?request=b")
+    await listRequested(calls)
     await user.click(
       await screen.findByRole("link", { name: "See DeepSeek's attempt" }),
     )
