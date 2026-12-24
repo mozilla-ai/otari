@@ -58,11 +58,11 @@ const columns: DataTableColumn<Webhook>[] = [
   },
   { id: "state", header: "State", cell: (row) => <WebhookStateMark state={row.state} /> },
   {
-    id: "last",
-    header: "Last delivery",
-    align: "end",
+    id: "last", header: "Last delivery", align: "end",
     cell: (row) => (
-      <span className="text-mono-caption text-muted">{formatRelative(row.last_delivery_at)}</span>
+      <span className="text-mono-caption text-muted">
+        {row.last_delivery_at ? formatRelative(row.last_delivery_at) : "Never"}
+      </span>
     ),
   },
   {

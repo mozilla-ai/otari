@@ -67,11 +67,15 @@ Four values are set once, for everything. Never restate them:
 - A component lives at `@/design-system/<topic>/<Component>`: `@/design-system/data/DataTable`.
   There is no barrel, and every export is named. Import `Button` from
   `@/design-system/actions/Button`, never from `@heroui/react`.
+- Six live in a neighbor's file: `CopyableValue` in `actions/CopyField`, `RowActionRow` in `actions/RowAction`,
+  `Tab` in `navigation/TabRow`, `SettingsBlock` in `layout/SettingsGroup`, `DialogSection` in `feedback/Dialog`,
+  and every chart in `metrics/charts`.
 - `@/shared/components/` holds what knows about the app: `Band`, `BackLink`, `ViewTabs`, `PeekPanel`.
 - **Never format a value by hand.** `@/shared/helpers/format` has `formatUsd`, `formatNumber`,
   `formatTokens`, `formatPct`, `formatDate`, `formatDateTime` and `formatRelative`.
   `toLocaleString()` at a call site is how two pages print one number two ways.
 - Icons come from `react-icons/fi`, `size-4`, always `aria-hidden`.
+- **Never write `useMemo`, `useCallback` or `memo`.** The React Compiler does it.
 - **A component's props are its types.** Open the file: these docs say when, not every prop.
 - Never import from `@/shared/components/deprecated/`, and never use HeroUI's `Card`: each puts a
   box back on a flat page. The replacements are `KpiStrip`, `SettingsGroup` and `Section`.

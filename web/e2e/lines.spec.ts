@@ -38,6 +38,29 @@ const ROUTES = readdirSync(new URL("../src/routes", import.meta.url), {
         .join("/")}`,
   )
 
+if (LOOK && !ROUTES.includes(LOOK))
+  throw new Error(`No page at ${LOOK}. Use one of:\n${ROUTES.join("\n")}`)
+
+/**
+ * What an API that is not built yet will answer, by its path under the API
+ * root: `"/webhooks": [{ id: "wh_1", url: "https://example.com" }]`.
+ */
+const MOCKED: Record<string, unknown> = {}
+
+function mockedBody(route: Route) {
+  return MOCKED[new URL(route.request().url()).pathname.slice(API_ROOT.length)]
+}
+
+async function answerMocked(page: Page) {
+  if (Object.keys(MOCKED).length === 0) return
+  await page.route(`**${API_ROOT}/**`, (route) => {
+    const body = mockedBody(route)
+    return body === undefined
+      ? route.fallback()
+      : route.fulfill({ json: body as object })
+  })
+}
+
 const SAMPLES: Record<string, string | ((page: Page) => Promise<string>)> = {
   "/admin/hosted-providers/$name": `/admin/hosted-providers/${LINES.hostedProvider}`,
   "/routing/$name": `/routing/${LINES.policy}`,
@@ -97,6 +120,8 @@ const STATES = {
         ),
       )
     await eachList(page, async (route) => {
+      const mocked = mockedBody(route)
+      if (Array.isArray(mocked)) return route.fulfill({ json: kept(mocked) })
       const response = await route.fetch()
       const body = await response.json().catch(() => null)
       if (Array.isArray(body))
@@ -166,7 +191,23 @@ async function painted(page: Page) {
 
 /** Saves the page as it stands, a failed one included: that is worth seeing. */
 async function look(page: Page, name: string) {
-  const folder = LOOK?.replaceAll(/\W+/g, "-").replaceAll(/^-|-$/g, "")
+  const folder = LOOK?.replace(/\$$/, "splat")
+    .replaceAll(/\W+/g, "-")
+    .replaceAll(/^-|-$/g, "")
+  // `main` scrolls inside the shell, so the window grows to show all of it. Not
+  // under a dialog, which would then float in the middle of a tall page.
+  const viewport = page.viewportSize()
+  const hidden = await page.evaluate(() => {
+    const main = document.querySelector("main")
+    return !main || document.querySelector("[role=dialog]")
+      ? 0
+      : main.scrollHeight - main.clientHeight
+  })
+  if (viewport && hidden > 0)
+    await page.setViewportSize({
+      ...viewport,
+      height: viewport.height + hidden,
+    })
   for (const colorScheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme })
     await painted(page)
@@ -175,6 +216,7 @@ async function look(page: Page, name: string) {
       animations: "disabled",
     })
   }
+  if (viewport && hidden > 0) await page.setViewportSize(viewport)
 }
 
 /** Measures what is on screen at every width. */
@@ -217,6 +259,7 @@ for (const [state, prepare] of Object.entries(STATES)) {
         await login(page)
         const sample = SAMPLES[route] ?? route
         const address = typeof sample === "string" ? sample : await sample(page)
+        await answerMocked(page)
         await prepare(page, address)
         await gotoRoute(page, address)
         await expectLines(page, state as keyof typeof STATES)

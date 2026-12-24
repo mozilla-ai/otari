@@ -18,8 +18,9 @@ LOOK=/people pnpm --dir web exec playwright test --project=lines --grep "lines (
 ```
 
 - **Never keep mock data inside the app.** Every picture then shows its rows, so empty and loading prove nothing.
-  Write the real hook in `src/shared/api/`, and answer its address with `page.route` in the spec, even when the API
-  is not built yet.
+  Write the real hook in `src/shared/api/`. When the API is not built yet, put its answer, as a list, in `MOCKED` in
+  `web/e2e/lines.spec.ts`, and every state works.
+- `/workspaces` and `/settings` show their rows in the empty and loading pictures too: the rail reads the same address.
 - **Changing a page that exists? Run it first**, then `mv web/look/people web/look/people-before`. The next run
   writes over the pictures.
 - A page with no sample rows: add them in `web/e2e/lines.setup.ts`.
