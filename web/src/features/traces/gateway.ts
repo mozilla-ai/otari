@@ -1,7 +1,6 @@
 import type { TraceDetail, TraceSpan } from "@/client"
 import type { ChipTone } from "@/design-system/indicators/Chip"
 import { formatMoney } from "@/shared/helpers/format"
-import { providerDisplayName } from "@/shared/helpers/providers"
 import {
   classifyFailure,
   type Failure,
@@ -16,6 +15,7 @@ import {
   gatewayOutcome,
   type OfferingRates,
   offeringProvider,
+  providerOf,
   type RoutingMove,
   requestNumbers,
   servedRates,
@@ -551,10 +551,6 @@ function failedVerb(span: TraceSpan, calls: readonly TraceSpan[]): string {
       : "failed"
 }
 
-function providerOf(span: TraceSpan): string | null {
-  return span.provider ? providerDisplayName(span.provider) : null
-}
-
 function rateRow(
   provider: string,
   rates: OfferingRates | null,
@@ -580,7 +576,7 @@ function fallbackEvent(
     failed.model === answer.model || firstChoiceCostOf(answer) !== null
   const from = providerOf(failed) ?? modelName(failed)
   const to = providerOf(answer) ?? modelName(answer)
-  const firstChoice = firstChoiceOf(answer)
+  const firstChoice = firstChoiceName(answer)
   const firstRates = firstChoiceRates(answer)
   const firstCost = firstChoiceCostOf(answer)
   const rows = [
@@ -624,7 +620,7 @@ function fallbackEvent(
   }
 }
 
-function firstChoiceOf(span: TraceSpan): string | null {
+function firstChoiceName(span: TraceSpan): string | null {
   const routing = spanRouting(span)
   const selector =
     routing?.firstChoice ??
@@ -667,7 +663,7 @@ function stayEvents(
     const [first] = run
     const last = run[run.length - 1]
     const to = providerOf(first) ?? modelName(first)
-    const from = firstChoiceOf(first) ?? "The first choice"
+    const from = firstChoiceName(first) ?? "The first choice"
     const extras = run
       .map((span) => spanRouting(span)?.extra)
       .filter((value): value is number => typeof value === "number")
@@ -686,7 +682,7 @@ function stayEvents(
           : `Routed to ${to} for ${run.length === 1 ? "one request" : `${run.length} requests`}`,
       detail: STAY[move].detail(to, from, extra > 0),
       extra: extra > 0 ? extra : undefined,
-      firstChoice: firstChoiceOf(first),
+      firstChoice: firstChoiceName(first),
       requests:
         run.length === 1 || !firstWord || !lastNumber
           ? firstWord
