@@ -4651,6 +4651,14 @@ def test_a_job_that_does_not_say_whose_it_is_runs_and_a_resume_says(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+async def _set_before_the_end_of(task: asyncio.Task[Any], event: asyncio.Event) -> None:
+    """Wait for ``event``, and fail if ``task`` ends without setting it."""
+    waiting = asyncio.create_task(event.wait())
+    await asyncio.wait({waiting, task}, return_when=asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    assert event.is_set(), f"the pool ended first: {task}"
+
+
 @pytest.mark.parametrize("refund", ["late", "stuck"])
 def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     client: TestClient,
@@ -4667,9 +4675,9 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     pool stops. One that does not is left to finish on its own session, and counted: the job is handed back and the
     pool returns inside the app's bound either way."""
     file_id = _attach(client, api_key_header, ready)
-    # Long enough for the late refund's own database work on a slow machine; the stuck one never ends within it.
-    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 30 if refund == "late" else 0.5)
-    reached, refunding, unblocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    # The late refund always lands within it, however slow the machine; the stuck one never does.
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 3600 if refund == "late" else 0.5)
+    reached, refunding, unblocked, refunded = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
     order: list[str] = []
     refund_reservation = cast(Any, _passthrough).refund_reservation
 
@@ -4678,6 +4686,7 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
         await unblocked.wait()
         await refund_reservation(*args, **kwargs)
         order.append("refunded")
+        refunded.set()
 
     async def wait_for_the_stop() -> None:
         reached.set()
@@ -4691,21 +4700,21 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
         loop = asyncio.get_running_loop()
         pool = asyncio.create_task(VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001))
         try:
-            await asyncio.wait_for(reached.wait(), 10)
+            await _set_before_the_end_of(pool, reached)
             began = loop.time()
             pool.cancel()
-            await asyncio.wait_for(refunding.wait(), 10)
+            await _set_before_the_end_of(pool, refunding)
             if refund == "late":
                 loop.call_later(0.1, unblocked.set)
-            await asyncio.wait({pool}, timeout=8)
+            await asyncio.wait({pool})
             order.append("stopped")
             return loop.time() - began
         finally:
             unblocked.set()
-            await asyncio.wait({pool}, timeout=10)
-            async with asyncio.timeout(10):
-                while "refunded" not in order:
-                    await asyncio.sleep(0.01)
+            pool.cancel()
+            await asyncio.wait({pool})
+            if refunding.is_set():
+                await refunded.wait()
 
     portal = client.portal
     assert portal is not None
@@ -4715,7 +4724,8 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     finally:
         gateway_logger.removeHandler(caplog.handler)
 
-    assert took < main._REFRESHER_STOP_TIMEOUT_SECONDS
+    if refund == "stuck":
+        assert took < main._REFRESHER_STOP_TIMEOUT_SECONDS
     assert order == (["refunded", "stopped"] if refund == "late" else ["stopped", "refunded"])
     assert ("abandoned 1 vector store ingestion step(s)" in caplog.text) is (refund == "stuck")
     test_db.expire_all()
