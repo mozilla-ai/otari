@@ -55,7 +55,7 @@ the same dialog. **It always opens a `FormDialog`** ([dialogs.md](dialogs.md)).
 
 - **Create** is for a thing born here: a key, a workspace, a policy.
 - **Add** attaches something that exists elsewhere: a provider, an MCP server, a member, a URL.
-- *Invite* and *Claim* keep their own verb.
+- *Invite* and *Claim* keep their own verb, and the title may repeat it: `Invite member` for all three.
 
 ```tsx
 // Correct
@@ -90,6 +90,9 @@ When a glyph needs explaining, use a `Button` with text.
 | `CopyButton` | The copy control alone, beside something you already draw |
 | `CodeBlock` | Code. `isBounded` inside a dialog, so a long snippet scrolls in place |
 | `RefreshButton` | A refetch. Pass `updatedAt`, or its freshness line is empty |
+
+On a page, wrap a `CopyField` in `max-w-xl`. It fills its parent, and across a full page the copy button lands
+a thousand pixels from the value.
 
 A credential is always `concealed`: `CONCEALED_SECRET`, or `concealedFingerprint` when the reader has
 to tell two keys apart. Copy copies the real value either way.

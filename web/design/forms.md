@@ -46,7 +46,8 @@ error. A filter wears its label beside and never does.
 - **A `description` changes what someone types**: a format, a limit, a consequence. Never
   "Enter the name of your key".
 - **`shouldReserveMessage` is on by default** and holds one line, so an error does not move the form. Set
-  it to `false` on a field with no `description`, in a table row and in a toolbar.
+  it to `false` on a field with no `description`, in a dialog too, in a table row and in a toolbar. An error there
+  opens a line of its own, which beats a permanent hole.
 - An error replaces the description. It says how to fix it: `No spaces. Use a hyphen.`
 - **Mark required the same way across a form.** `isRequired` on every field that is, a group included,
   or on none when all of them are. Never type a `*`: the control draws it.
@@ -60,10 +61,9 @@ Every form control says the same things the same way: `label`, `value`, `onChang
 
 ## Validation timing
 
-Validate on submit, and on blur. Never on a keystroke: it tells someone they are wrong before they
-have finished.
+In a form, validate on submit. Never on a keystroke: it tells someone they are wrong before they have finished.
 
-On a page that saves itself, blur and Enter also commit, and only when the value changed. A save that
+On a page that saves itself, blur and Enter commit, and only when the value changed. A save that
 worked says nothing. One that was refused keeps the value and puts the message in the row through
 `SettingRow`'s `error`. `useAutosave` holds that state, one per control.
 

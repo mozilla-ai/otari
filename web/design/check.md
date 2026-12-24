@@ -17,6 +17,9 @@ detail page is `LOOK='/people/$personId'`. It builds once per run; to repeat wit
 LOOK=/people pnpm --dir web exec playwright test --project=lines --grep "lines (on a page|in an? )"
 ```
 
+- **Data mocked inside the app shows its rows in every picture**, so empty and loading prove nothing. Give the
+  page a hook in `src/shared/api/`, and answer its address with `page.route` in the spec. With no API at all yet,
+  write a story for each state instead.
 - A page with no sample rows: add them in `web/e2e/lines.setup.ts`.
 - A dialog or a side panel: add it to `OPENED` in `web/e2e/lines.spec.ts`. Its pictures come with
   its route's.

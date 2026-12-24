@@ -2,7 +2,7 @@
 
 ```text
 Is it 3 to 5 headline numbers for the page? -> KpiStrip of KpiCell
-Is it 1 or 2 numbers?                       -> a line in the band they describe
+Is it 1 or 2 numbers?                       -> a sentence in its own Section, above the rows
 Is it a number's change over a period?      -> TrendChip
 Is it a value against a limit?
  ├── Money                                  -> SpendMeter

@@ -35,7 +35,7 @@ layout, because otari.ai's own pages move into this repo at M5.
 importing either of the layers above it. No layer may import an overlay's tree,
 which lives in `otari-ai` and is composed onto this base at build time.
 `src/architecture.test.ts` proves the lint still rejects each of those. See
-[AGENTS.md](./AGENTS.md) for the reasoning.
+[AGENTS.md](../AGENTS.md) for the reasoning.
 
 ## Develop
 

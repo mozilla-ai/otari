@@ -1,6 +1,6 @@
 # Page recipes
 
-Copy the structure of the page a recipe names. Where that page and these docs disagree, the docs win.
+Copy the structure of the page a recipe names. Where it and these docs disagree, the docs win.
 
 ```text
 What is the page for?
@@ -51,8 +51,8 @@ const columns: DataTableColumn<Webhook>[] = [
     header: "URL",
     isRowHeader: true,
     cell: (row) => (
-      <span className="block max-w-80 truncate text-foreground" title={row.url}>
-        {row.url}
+      <span className="flex max-w-md">
+        <CopyableValue value={row.url} label={`Copy ${row.url}`} isTruncated />
       </span>
     ),
   },
@@ -79,17 +79,16 @@ const columns: DataTableColumn<Webhook>[] = [
 ]
 ```
 
-Add only what the page needs, in this order:
+Between the title and the table, add only what the page needs, in this order:
 
 | Part | Add it when | Never |
 | --- | --- | --- |
-| `InfoBanner` | A standing condition changes what to do | To explain the page |
 | `KpiStrip` | 3 to 5 figures were asked for, and the rows do not already show them | For 1 or 2 figures, or above a list of 10 rows |
 | `Toolbar` | The list can pass 25 rows, or a filter was asked for | Above a list that fits on one screen |
-| `BulkActionBar` | One act on many rows is a real job | "In case it is useful" |
-| `TablePagination` | The endpoint pages | Below 25 rows in total |
 
-Two collections on one page are two `Band`s, each with its own table and its own action.
+Two collections are two `Band`s, each with its own action. One or two figures about the rows go in a
+`Section` above the table, as a sentence. A setting that belongs to the list goes after it in a `SettingsGroup`
+**with a title**: without one it reads as the table's last row.
 
 ## Settings page
 
@@ -111,7 +110,7 @@ Copy `src/features/tools/ToolsGuardrailsPage.tsx`.
   text field on blur or Enter. No Save button, and no "Saved".
 - Settings that only make sense together get one `primary` Save, last in their group. Never one
   Save for the page: it cannot say what it is about to write.
-- `help` is a consequence the label does not carry. Most rows have none.
+- `help` is a consequence the label does not carry. Most have none.
 
 ## Detail page
 
@@ -122,13 +121,12 @@ Copy `src/features/rules/RulePage.tsx`.
   <BackLink to="/guardrails" label="Guardrails" />
   <PageIntro title={rule.name} action={<Button onPress={openEdit}>Change spend limit</Button>} />
   <ErrorBanner error={error} />
-  <Section>{/* 3 to 6 facts, each a text-overline label over its value */}</Section>
+  <Section>{/* 3 to 6 facts: a text-overline label over each value */}</Section>
   <Band title="People">…</Band>
 </PageStack>
 ```
 
-- The title is the record's own name, never "Webhook details".
-- Its action is `ghost`, unless the page exists to do one thing.
+- The title is the record's own name, never "Webhook details". Its action is `ghost`.
 - A missing record renders `EmptyState` and a `BackLink`, never a blank page.
 
 ## Create and edit

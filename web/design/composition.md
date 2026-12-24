@@ -20,7 +20,8 @@ Did the request ask for it, or does a person need it to act?
 
 - **Never pad a component to fill its shape.** Asked for two numbers, show two numbers. A
   third figure invented to complete a row is a claim nobody asked for and somebody has to
-  maintain. Two numbers do not make a `KpiStrip`: put them in the section they describe.
+  maintain. Two numbers do not make a `KpiStrip`: write them as a sentence in their own `Section`, above
+  the rows they count: `1,284 delivered this week, 17 failed`.
 - **No sentence under a title explaining the page.** The title and the content say what it is.
 - **Nothing on the page is larger than its title.**
 - **One way at a time.** When there are several ways to do a thing, show one and a control to
@@ -81,6 +82,9 @@ Is it an id, a key or a URL somebody copies?
       ├── Is it in a table?       -> truncate, with title={value}
       └── Is it in prose or a detail panel? -> let it wrap, with break-words
 ```
+
+**Cut only what does not fit.** Give the name's lane the largest `max-w-*` that still fits the table at 1280px:
+`max-w-md` with five lanes, `max-w-2xl` with two or three. A name cut beside empty space is a mistake.
 
 Never `break-all` on a name or a URL in a table: it splits "security" into "securit" and "y".
 Never let a table scroll sideways at 1280px or wider. Cut a lane instead.

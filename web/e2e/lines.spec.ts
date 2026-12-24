@@ -267,6 +267,7 @@ for (const address of [
 }
 
 test("lines in a task's detail", async ({ page }) => {
+  test.skip(!!LOOK && LOOK !== "/", "another page is being looked at")
   await login(page)
   await page.route(`**${API_ROOT}/organizations/me/receipts**`, (route) =>
     route.fulfill({
