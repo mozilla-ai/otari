@@ -1376,11 +1376,16 @@ def _hook_collect_judge_verdicts(
         return [*executor.map(run_one, judge_gates), *skipped]
 
 
-_HOOK_CHECK_TIMEOUT_SECONDS = 30
+# Bounded well under _HOOK_JUDGE_TIMEOUT_SECONDS while leaving headroom for slower repo checks
+# (such as architecture checks at ~24-32s), and kept strictly below
+# _HOOK_CHECK_TOTAL_BUDGET_SECONDS so one hung verifier cannot spend the whole event budget.
+_HOOK_CHECK_TIMEOUT_SECONDS = 60
 
 _HOOK_CHECK_MAX_GATES_PER_RUN = 20
 
-_HOOK_CHECK_TOTAL_BUDGET_SECONDS = 60
+# Set above _HOOK_CHECK_TIMEOUT_SECONDS so the per-script cap binds and later waves still have
+# budget if one verifier hits its 60s limit.
+_HOOK_CHECK_TOTAL_BUDGET_SECONDS = 120
 
 _HOOK_MAX_CHECK_DETAIL_LENGTH = 4_096
 

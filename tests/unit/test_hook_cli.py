@@ -2964,6 +2964,77 @@ def test_hook_run_check_verifier_times_out_on_a_real_slow_script(tmp_path: Path)
     assert "did not respond" in detail
 
 
+def test_hook_run_check_verifier_timeout_respects_per_script_cap_and_shared_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Per-script cap binds inside the shared budget, and remaining budget still bounds each call."""
+    assert hook_cli._HOOK_CHECK_TIMEOUT_SECONDS < hook_cli._HOOK_CHECK_TOTAL_BUDGET_SECONDS
+    assert hook_cli._HOOK_CHECK_TIMEOUT_SECONDS < hook_cli._HOOK_JUDGE_TIMEOUT_SECONDS
+
+    _write_verifier(tmp_path, "v.sh", "exit 0")
+    recorded_timeouts: list[float | None] = []
+
+    class _FakeProcess:
+        returncode = 0
+
+        def __enter__(self) -> "_FakeProcess":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            recorded_timeouts.append(timeout)
+            return "", ""
+
+    now = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: _FakeProcess())
+
+    # Full shared budget leaves more than the per-script cap, so the cap binds.
+    outcome, _ = hook_cli._hook_run_check_verifier(
+        tmp_path,
+        "v.sh",
+        scope=_repo_scope(tmp_path),
+        deadline=now + hook_cli._HOOK_CHECK_TOTAL_BUDGET_SECONDS,
+    )
+    assert outcome == "pass"
+
+    # Exact cap boundary still uses the per-script cap.
+    outcome, _ = hook_cli._hook_run_check_verifier(
+        tmp_path,
+        "v.sh",
+        scope=_repo_scope(tmp_path),
+        deadline=now + hook_cli._HOOK_CHECK_TIMEOUT_SECONDS,
+    )
+    assert outcome == "pass"
+
+    # Remaining budget below the per-script cap reduces the timeout to remaining.
+    outcome, _ = hook_cli._hook_run_check_verifier(tmp_path, "v.sh", scope=_repo_scope(tmp_path), deadline=now + 5.0)
+    assert outcome == "pass"
+
+    # Sub-second positive remaining budget still runs with that exact remaining time.
+    outcome, _ = hook_cli._hook_run_check_verifier(tmp_path, "v.sh", scope=_repo_scope(tmp_path), deadline=now + 0.5)
+    assert outcome == "pass"
+
+    assert recorded_timeouts == [
+        float(hook_cli._HOOK_CHECK_TIMEOUT_SECONDS),
+        float(hook_cli._HOOK_CHECK_TIMEOUT_SECONDS),
+        5.0,
+        0.5,
+    ]
+    assert all(t is not None and t <= hook_cli._HOOK_CHECK_TIMEOUT_SECONDS for t in recorded_timeouts)
+
+    # Zero or negative remaining budget fails before spawning a subprocess.
+    for exhausted_deadline in (now, now - 1.0):
+        outcome, detail = hook_cli._hook_run_check_verifier(
+            tmp_path, "v.sh", scope=_repo_scope(tmp_path), deadline=exhausted_deadline
+        )
+        assert outcome == "error"
+        assert "budget exhausted" in detail
+    assert len(recorded_timeouts) == 4
+
+
 def test_hook_run_check_verifier_timeout_also_kills_a_background_child(tmp_path: Path) -> None:
     """A timed-out verifier takes anything it backgrounded with it.
 
