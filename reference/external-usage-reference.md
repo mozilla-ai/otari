@@ -42,7 +42,7 @@ event takes:
 
 Only metadata and token counts are accepted; prompt, completion and tool fields
 are rejected. The exact schema is in the
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/29014950716b9fe2eae6da197823f6b5b183ae65/docs/public/openapi.json).
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/780136f33ba1046659f07f028ad8520d049598d4/docs/public/openapi.json).
 
 Sending a batch again is safe: events already stored come back as duplicates.
 When the database is busy or unreachable, this endpoint and the OTLP endpoints
