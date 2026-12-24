@@ -328,6 +328,9 @@ function enterOrganization(
       leftWorkspaceIds.includes(workspaceId)
     )
   }
+  // A late answer would clear the invalidation below and pass for this
+  // organization's. Reads on screen are asked again, which replaces theirs.
+  void queryClient.cancelQueries({ type: "inactive" })
   // Written before the invalidation below, so queries gated on the role decide
   // against the new organization rather than the one just left.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
