@@ -287,6 +287,37 @@ async def load_organization_override_index(
     return index
 
 
+async def load_organization_input_rates(
+    db: AsyncSession, organization_ids: Collection[uuid.UUID], as_of: datetime
+) -> dict[uuid.UUID, dict[str, float]]:
+    """Every input rate the organizations override at ``as_of``, by the key it is stored under. The newest
+    applicable period wins, as in resolve_organization_override.
+    """
+    ids = sorted(organization_ids)
+    rates: dict[uuid.UUID, dict[str, float]] = {}
+    for start in range(0, len(ids), _KEY_CHUNK):
+        stmt = (
+            select(
+                OrganizationModelPricing.organization_id,
+                OrganizationModelPricing.model_key,
+                OrganizationModelPricing.input_price_per_million,
+            )
+            .where(
+                OrganizationModelPricing.organization_id.in_(ids[start : start + _KEY_CHUNK]),
+                OrganizationModelPricing.kind == MODEL_KIND,
+                OrganizationModelPricing.effective_from <= as_of,
+                or_(
+                    OrganizationModelPricing.effective_to.is_(None),
+                    OrganizationModelPricing.effective_to > as_of,
+                ),
+            )
+            .order_by(OrganizationModelPricing.effective_from)
+        )
+        for organization_id, model_key, rate in (await db.execute(stmt)).all():
+            rates.setdefault(organization_id, {})[model_key] = float(rate)
+    return rates
+
+
 def _override_period(row: OrganizationModelPricing) -> OverridePeriod:
     # effective_to keeps its None: open-ended means no end, where normalize_effective_at would read
     # it as ends now.
