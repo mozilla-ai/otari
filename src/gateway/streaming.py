@@ -14,6 +14,7 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.usage import (
     GatewayUsage,
     cache_read_tokens_of,
+    cache_read_tokens_reported_of,
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
@@ -163,6 +164,7 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         completion_tokens=update.completion_tokens or current.completion_tokens,
         total_tokens=update.total_tokens or current.total_tokens,
         cache_read_tokens=cache_read_tokens_of(update) or cache_read_tokens_of(current),
+        cache_read_tokens_reported=cache_read_tokens_reported_of(update) or cache_read_tokens_reported_of(current),
         cache_write_tokens=cache_write_tokens_of(update) or cache_write_tokens_of(current),
         cache_write_1h_tokens=cache_write_1h_tokens_of(update) or cache_write_1h_tokens_of(current),
         # All chunks in one stream share a provider convention. Keep it separate
@@ -187,6 +189,7 @@ def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> Comp
         completion_tokens=(first.completion_tokens or 0) + (second.completion_tokens or 0),
         total_tokens=(first.total_tokens or 0) + (second.total_tokens or 0),
         cache_read_tokens=cache_read_tokens_of(first) + cache_read_tokens_of(second),
+        cache_read_tokens_reported=cache_read_tokens_reported_of(first) and cache_read_tokens_reported_of(second),
         cache_write_tokens=cache_write_tokens_of(first) + cache_write_tokens_of(second),
         cache_write_1h_tokens=cache_write_1h_tokens_of(first) + cache_write_1h_tokens_of(second),
         cache_tokens_in_prompt=cache_tokens_in_prompt_of(first) and cache_tokens_in_prompt_of(second),

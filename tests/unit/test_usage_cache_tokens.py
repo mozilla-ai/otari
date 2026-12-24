@@ -14,7 +14,14 @@ from gateway.api.routes.chat import _ChatAdapter
 from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter, _requested_cache_write_ttl
 from gateway.api.routes.responses import _usage_to_completion_usage
 from gateway.core.metered_pricing import calculate_metered_cost
-from gateway.core.usage import GatewayUsage, cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
+from gateway.core.usage import (
+    GatewayUsage,
+    cache_read_tokens_of,
+    cache_read_tokens_reported_of,
+    cache_write_1h_tokens_of,
+    cache_write_tokens_of,
+    reported_cache_read_tokens_of,
+)
 from gateway.models.usage import UsageLog
 from gateway.services.usage_admin_service import _row_cache_tokens_included
 
@@ -71,6 +78,33 @@ def test_from_completion_usage_honors_explicit_zero() -> None:
     )
     usage = GatewayUsage.from_completion_usage(base, cache_read_tokens=0)
     assert usage.cache_read_tokens == 0
+    assert reported_cache_read_tokens_of(usage) == 0
+
+
+def test_responses_usage_without_cache_details_is_unreported() -> None:
+    from openai.types.responses import ResponseUsage
+    from openai.types.responses.response_usage import OutputTokensDetails
+
+    usage_in = ResponseUsage.model_construct(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+        input_tokens_details=None,
+        output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+    )
+    usage = _usage_to_completion_usage(usage_in)
+    assert isinstance(usage, GatewayUsage)
+    assert reported_cache_read_tokens_of(usage) is None
+
+
+def test_messages_usage_without_cache_counts_is_unreported() -> None:
+    from anthropic.types.usage import Usage
+    from any_llm.types.messages import MessageResponse
+
+    result = MessageResponse.model_construct(usage=Usage(input_tokens=100, output_tokens=20))
+    usage = _MessagesAdapter().extract_usage(result)
+    assert isinstance(usage, GatewayUsage)
+    assert reported_cache_read_tokens_of(usage) is None
 
 
 def test_from_completion_usage_preserves_gateway_usage_cache_fields() -> None:
@@ -101,6 +135,37 @@ def test_cache_helpers_on_completion_usage_without_details() -> None:
     plain = CompletionUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12)
     assert cache_read_tokens_of(plain) == 0
     assert cache_write_tokens_of(plain) == 0
+    assert cache_read_tokens_reported_of(plain) is False
+    assert reported_cache_read_tokens_of(plain) is None
+
+
+def test_explicit_zero_cache_reads_are_reported_for_tracing() -> None:
+    plain = CompletionUsage(
+        prompt_tokens=10,
+        completion_tokens=2,
+        total_tokens=12,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=0),
+    )
+    assert cache_read_tokens_reported_of(plain) is True
+    assert reported_cache_read_tokens_of(plain) == 0
+
+
+@pytest.mark.parametrize(
+    "details",
+    [None, PromptTokensDetails(cached_tokens=None)],
+    ids=["no-details", "cached-tokens-none"],
+)
+def test_chat_adapters_preserve_unreported_cache_reads(details: PromptTokensDetails | None) -> None:
+    usage = CompletionUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12, prompt_tokens_details=details)
+    adapter = _ChatAdapter()
+    captured = (
+        adapter.extract_usage(ChatCompletion.model_construct(usage=usage)),
+        adapter.extract_stream_usage(ChatCompletionChunk.model_construct(usage=usage)),
+    )
+    for result in captured:
+        assert isinstance(result, GatewayUsage)
+        assert result.cache_read_tokens == 0
+        assert reported_cache_read_tokens_of(result) is None
 
 
 def test_chat_non_stream_captures_cached_tokens() -> None:

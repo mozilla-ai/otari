@@ -110,7 +110,6 @@ from gateway.core.metered_pricing import (
 )
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import (
-    cache_read_tokens_of,
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
@@ -119,6 +118,7 @@ from gateway.core.usage import (
     provider_reported_cost_of,
     provider_web_searches_of,
     reasoning_tokens_of,
+    reported_cache_read_tokens_of,
     service_tier_of,
 )
 from gateway.exceptions import TenancyError
@@ -342,7 +342,7 @@ async def record_usage(
         usage_log.prompt_tokens = usage_data.prompt_tokens
         usage_log.completion_tokens = usage_data.completion_tokens
         usage_log.total_tokens = usage_data.total_tokens
-        usage_log.cache_read_tokens = cache_read_tokens_of(usage_data)
+        usage_log.cache_read_tokens = reported_cache_read_tokens_of(usage_data)
         usage_log.cache_write_tokens = cache_write_tokens_of(usage_data)
         usage_log.cache_write_1h_tokens = cache_write_1h_tokens_of(usage_data)
         usage_log.reasoning_tokens = reasoning_tokens_of(usage_data)

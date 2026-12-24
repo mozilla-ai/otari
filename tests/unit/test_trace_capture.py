@@ -158,6 +158,18 @@ def test_an_llm_span_counts_the_whole_prompt_whichever_way_the_provider_reported
     assert (span.output_tokens, span.reasoning_tokens) == (20, 12)
 
 
+@pytest.mark.parametrize(("cache_read_tokens", "expected"), [(None, None), (0, 0)])
+def test_an_llm_span_keeps_only_the_cache_read_the_row_reported(
+    cache_read_tokens: int | None, expected: int | None
+) -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(cache_read_tokens=cache_read_tokens)))
+
+    [span] = trace.spans
+    assert span.cache_read_tokens == expected
+
+
 def test_a_failed_attempt_reports_no_prompt() -> None:
     trace = _trace()
 
