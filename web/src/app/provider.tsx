@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import { useState } from "react"
 import { AuthProvider, useAuth } from "@/features/auth/AuthContext"
 import { defaultQueryRetry } from "@/shared/api/client"
+import { refetchUnlessJustRead } from "@/shared/api/freshness"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { ToastProvider } from "@/shared/hooks/useToast"
 
@@ -12,6 +13,7 @@ export function Provider({ children }: { children: ReactNode }) {
       new QueryClient({
         defaultOptions: {
           queries: {
+            refetchOnMount: refetchUnlessJustRead,
             refetchOnWindowFocus: false,
             retry: defaultQueryRetry,
           },

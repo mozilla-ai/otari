@@ -671,7 +671,7 @@ const mutedRow = () => FILTERED_INK
 
 const VIEW_STORAGE_KEY = "otari.dashboard.modelsView"
 
-function readStoredView(): CatalogView {
+export function readStoredView(): CatalogView {
   if (typeof window === "undefined") return "list"
   try {
     const stored = window.localStorage.getItem(VIEW_STORAGE_KEY)

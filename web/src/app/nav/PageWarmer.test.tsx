@@ -1,0 +1,136 @@
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { PageWarmer, useWarmRow } from "@/app/nav/PageWarmer"
+import type { NavPath } from "@/app/nav/types"
+
+const readKeys = vi.fn(async () => ["key"])
+const readTools = vi.fn(async () => ["tool"])
+
+vi.mock("@/app/nav/pageReads", () => ({
+  PAGE_READS: {
+    "/keys": async () => ({
+      default: function KeysReads() {
+        useQuery({ queryKey: ["keys"], queryFn: readKeys })
+        return null
+      },
+    }),
+    "/tools": async () => ({
+      default: function ToolsReads() {
+        useQuery({ queryKey: ["tools"], queryFn: readTools })
+        return null
+      },
+    }),
+    "/routing": async () => ({
+      default: function BrokenReads() {
+        throw new Error("a page's own hook threw")
+      },
+    }),
+    "/models": async () => {
+      throw new Error("the chunk is gone")
+    },
+  },
+}))
+
+function Row({ to }: { to: NavPath }) {
+  return (
+    <a href={to} {...useWarmRow(to)}>
+      {to}
+    </a>
+  )
+}
+
+function draw(client = new QueryClient()) {
+  render(
+    <QueryClientProvider client={client}>
+      <PageWarmer>
+        <Row to="/keys" />
+        <Row to="/tools" />
+        <Row to="/routing" />
+        <Row to="/models" />
+      </PageWarmer>
+    </QueryClientProvider>,
+  )
+  return client
+}
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+beforeEach(() => {
+  vi.useFakeTimers()
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
+
+it("reads a page once the pointer rests on its row, into the app's cache", async () => {
+  const client = draw()
+  fireEvent.pointerEnter(screen.getByText("/keys"))
+  await wait(100)
+  expect(readKeys).toHaveBeenCalledTimes(1)
+  expect(client.getQueryData(["keys"])).toEqual(["key"])
+})
+
+it("reads nothing for a row the pointer only crosses", async () => {
+  draw()
+  fireEvent.pointerEnter(screen.getByText("/keys"))
+  await wait(20)
+  fireEvent.pointerLeave(screen.getByText("/keys"))
+  await wait(1_000)
+  expect(readKeys).not.toHaveBeenCalled()
+})
+
+it("reads at once on a press, which a touch opens with", async () => {
+  draw()
+  fireEvent.pointerDown(screen.getByText("/keys"))
+  await wait(0)
+  expect(readKeys).toHaveBeenCalledTimes(1)
+})
+
+it("reads for keyboard focus as it does for the pointer", async () => {
+  draw()
+  fireEvent.focus(screen.getByText("/tools"))
+  await wait(100)
+  expect(readTools).toHaveBeenCalledTimes(1)
+})
+
+it("asks nothing for a page that is already cached", async () => {
+  const client = new QueryClient()
+  client.setQueryData(["keys"], ["old"], { updatedAt: 1 })
+  draw(client)
+  fireEvent.pointerEnter(screen.getByText("/keys"))
+  await wait(100)
+  expect(readKeys).not.toHaveBeenCalled()
+})
+
+it("lets go of a page nobody opened", async () => {
+  const client = draw()
+  const observers = () =>
+    client
+      .getQueryCache()
+      .find({ queryKey: ["keys"] })
+      ?.getObserversCount()
+  fireEvent.pointerEnter(screen.getByText("/keys"))
+  await wait(100)
+  expect(observers()).toBe(1)
+  await wait(5_000)
+  expect(observers()).toBe(0)
+})
+
+it("keeps the page on screen when a read throws or its code is gone", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {})
+  draw()
+  for (const path of ["/routing", "/models", "/keys"]) {
+    fireEvent.pointerEnter(screen.getByText(path))
+    await wait(100)
+    expect(screen.getByText("/tools")).toBeInTheDocument()
+  }
+  expect(readKeys).toHaveBeenCalledTimes(1)
+  log.mockRestore()
+})

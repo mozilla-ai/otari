@@ -53,7 +53,8 @@ export function FirstRunStrip() {
   )
 }
 
-function OperatorFirstRun() {
+/** Whether an operator's gateway has no provider and has served nothing. */
+export function useOperatorNeedsSetup(): boolean {
   const providers = useProviders()
   const hosted = useHostedProviders()
   // A failed providers query leaves the setup state unknown, so it stays
@@ -63,13 +64,15 @@ function OperatorFirstRun() {
     : 0
   const needsSetup = providers.isSuccess && providerCount === 0
   const usage = useHasAnyUsage(needsSetup)
-  return needsSetup && usage.isKnown && !usage.hasUsage ? (
-    <GetStartedStrip />
-  ) : null
+  return needsSetup && usage.isKnown && !usage.hasUsage
 }
 
-function OrganizationFirstRun() {
-  const managesSpend = canManage(useOrganizationContext().data)
+function OperatorFirstRun() {
+  return useOperatorNeedsSetup() ? <GetStartedStrip /> : null
+}
+
+/** Whether the selected workspace has no model to call and has served nothing. */
+export function useOrganizationNeedsSetup(): boolean {
   const { selected } = useSelectedWorkspace()
   const scope = selected?.workspace_id
   // What this caller could route a request to. Not asked until a workspace is
@@ -77,7 +80,12 @@ function OrganizationFirstRun() {
   const models = useModels(scope !== undefined, scope)
   const hasNoModels = models.isSuccess && models.data.data.length === 0
   const usage = useHasAnyUsage(hasNoModels)
-  return hasNoModels && usage.isKnown && !usage.hasUsage ? (
+  return hasNoModels && usage.isKnown && !usage.hasUsage
+}
+
+function OrganizationFirstRun() {
+  const managesSpend = canManage(useOrganizationContext().data)
+  return useOrganizationNeedsSetup() ? (
     <GetStartedStrip
       description={
         managesSpend
