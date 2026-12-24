@@ -89,7 +89,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
-        cache-python: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -128,7 +128,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
-        cache-python: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -167,7 +167,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
-        cache-python: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -190,7 +190,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
-        cache-python: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: uv sync --frozen
