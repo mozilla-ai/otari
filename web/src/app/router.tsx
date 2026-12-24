@@ -1,5 +1,6 @@
 import { createBrowserHistory, createRouter } from "@tanstack/react-router"
 import { PendingPage } from "@/app/PendingPage"
+import { speculate, watchNavigation } from "@/app/speculation"
 import { PageError } from "@/design-system/feedback/PageError"
 import { routeTree } from "@/routeTree.gen"
 import { BASE_PATH } from "@/shared/helpers/appLocation"
@@ -21,6 +22,8 @@ export const router = createRouter({
   basepath: BASE_PATH || "/",
   parseSearch,
   stringifySearch,
+  // Pointing at a link loads its page's chunk, ahead of the press.
+  defaultPreload: "intent",
   // Each page is its own chunk, so the first visit to one waits on a fetch.
   // Show the loader as soon as that wait starts and drop it the moment the chunk
   // lands: the defaults hold it back a second and then keep it up for half of
@@ -40,6 +43,17 @@ export const router = createRouter({
     </PageError>
   ),
 })
+
+watchNavigation(() => router.state.status === "pending")
+
+const preloadRoute = router.preloadRoute
+router.preloadRoute = async (options) => {
+  let matches: Awaited<ReturnType<typeof preloadRoute>>
+  await speculate(async () => {
+    matches = await preloadRoute(options)
+  })
+  return matches
+}
 
 declare module "@tanstack/react-router" {
   interface Register {

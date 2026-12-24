@@ -68,6 +68,7 @@ import {
   ORGANIZATIONS,
   WORKSPACES,
 } from "@/shared/api/queryKeys"
+import { isReadOnScreen } from "@/shared/api/warmed"
 
 /** The context key as React Query addresses it, for a filter that excludes it. */
 const ORGANIZATION_CONTEXT_HASH = hashKey(ORGANIZATION_CONTEXT)
@@ -328,13 +329,25 @@ function enterOrganization(
       leftWorkspaceIds.includes(workspaceId)
     )
   }
+  const isContext = (query: Query) =>
+    query.queryHash === ORGANIZATION_CONTEXT_HASH
+  // A read-ahead or disabled observer would hand the left organization's answer
+  // to the next page that opens.
+  queryClient.removeQueries({
+    predicate: (query) => !isContext(query) && !isReadOnScreen(query),
+  })
+  // The invalidation below replaces neither a first read in flight nor the
+  // context, so either could answer late for the organization left.
+  void queryClient.cancelQueries({
+    predicate: (query) =>
+      isContext(query) ||
+      (query.state.data === undefined && !isKeyedOnLeftWorkspace(query)),
+  })
   // Written before the invalidation below, so queries gated on the role decide
   // against the new organization rather than the one just left.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
   void queryClient.invalidateQueries({
-    predicate: (query) =>
-      query.queryHash !== ORGANIZATION_CONTEXT_HASH &&
-      !isKeyedOnLeftWorkspace(query),
+    predicate: (query) => !isContext(query) && !isKeyedOnLeftWorkspace(query),
   })
   void queryClient.invalidateQueries({
     predicate: isKeyedOnLeftWorkspace,

@@ -33,6 +33,7 @@ import {
 // Seams by their `@/…` specifiers, never relatively: those are the alias keys.
 import { MobileWalletNavSlot } from "@/app/nav/overlayMobileWalletSlot"
 import { SidebarFooterSlot } from "@/app/nav/overlaySidebarFooterSlot"
+import { PageWarmer, useWarmChunks, useWarmRow } from "@/app/nav/PageWarmer"
 import {
   DEPLOYMENT_NAV_SECTIONS,
   DRAWER_NAV_SECTIONS,
@@ -220,9 +221,11 @@ function NavRowLink({
   onNavigate: () => void
 }) {
   const recordNavigation = useRecordNavigation()
+  const warmRow = useWarmRow(to, isActive)
 
   return (
     <Link
+      {...warmRow}
       to={to}
       params={params}
       search={search}
@@ -504,7 +507,9 @@ export function AppShell() {
       <PostSignInGate>
         {/* The Create API key dialog, opened from any page that offers a key. */}
         <CreateKeyHost>
-          <AppShellChrome />
+          <PageWarmer>
+            <AppShellChrome />
+          </PageWarmer>
         </CreateKeyHost>
       </PostSignInGate>
     </EntitlementResolver>
@@ -683,6 +688,12 @@ function AppShellChrome() {
     DEPLOYMENT_NAV_SECTIONS,
     isRowShown,
   ).flatMap(({ items }) => items)
+  useWarmChunks(
+    (showSettingsRail
+      ? [...organizationItems, ...deploymentItems]
+      : workspaceSections.flatMap(({ items }) => items)
+    ).map(({ to }) => to),
+  )
 
   // Track the mobile breakpoint so the sidebar can render as an off-canvas
   // drawer below it and as the fixed-width rail above it. Closing the drawer when
