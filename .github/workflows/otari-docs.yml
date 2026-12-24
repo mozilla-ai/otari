@@ -175,6 +175,7 @@ jobs:
 
       - name: Install Playwright browsers
         continue-on-error: true
+        timeout-minutes: 6
         working-directory: web
         run: pnpm exec playwright install --with-deps chromium
 
