@@ -332,6 +332,7 @@ for (const [name, route, open] of OPENED.filter(
 )) {
   test(`lines in ${name}`, async ({ page }) => {
     await login(page)
+    await answerMocked(page)
     await page.setViewportSize({ width: 1440, height: 1000 })
     await gotoRoute(page, route)
     await settle(page, "with rows")

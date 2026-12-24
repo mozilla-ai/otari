@@ -58,8 +58,9 @@ cost is not good news.
 ## SpendMeter and Meter
 
 `SpendMeter` takes `spent` and `allocated` and picks its own color: accent, then danger for the part
-past 80%, then all danger when over. Never compute it. `spendState` gives you the word. `Meter` takes a bare `fraction`. Both need an
-`ariaLabel`, because a bar has no text. Print the figures beside the bar: `$42 of $100`.
+past 80%, then all danger when over. Never compute it. `spendState` returns `on-track`, `near-limit` or
+`over`, for the words beside it. `Meter` takes a bare `fraction`. Both need an `ariaLabel`, because a
+bar has no text. Print the figures beside the bar: `$42 of $100`.
 
 `ProgressBar` is for a job that finishes. A limit is not progress.
 
