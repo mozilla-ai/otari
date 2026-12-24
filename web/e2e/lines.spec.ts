@@ -184,6 +184,11 @@ test("every route with a parameter has a sample", () => {
 
 for (const [state, prepare] of Object.entries(STATES)) {
   test.describe(`lines on a page ${state}`, () => {
+    // The page keeps polling, and a handler still fetching when its test ends
+    // fails the run outside any test. A loading page's handlers never finish.
+    if (state !== "loading")
+      test.afterEach(({ page }) => page.unrouteAll({ behavior: "wait" }))
+
     for (const route of ROUTES) {
       test(`${route} ${state}`, async ({ page }) => {
         await login(page)
