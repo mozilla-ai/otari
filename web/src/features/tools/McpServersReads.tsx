@@ -1,5 +1,6 @@
 import { PAGE_SIZE_OPTIONS } from "@/design-system/data/TablePagination"
 import { canManageWorkspace } from "@/features/organization/roles"
+import { useKeys } from "@/shared/api/apiKeys"
 import {
   useMcpServerRequests,
   useMyMcpServerRequests,
@@ -20,7 +21,9 @@ export default function McpServersReads() {
   const context = useOrganizationContext().data
   const workspaceId = selected?.workspace_id ?? null
   const manages = canManageWorkspace(context, selected?.role)
-  useWorkspaceMcpServers(workspaceId)
+  const servers = useWorkspaceMcpServers(workspaceId)
+  // The key scope notice is drawn, and reads keys, once a server is listed.
+  useKeys(workspaceId ?? undefined, (servers.data?.data.length ?? 0) > 0)
   useMyMcpConnections(workspaceId)
   useWorkspaceMcpServerLogos(workspaceId)
   useWorkspace(workspaceId, manages)
