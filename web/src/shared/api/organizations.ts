@@ -68,7 +68,7 @@ import {
   ORGANIZATIONS,
   WORKSPACES,
 } from "@/shared/api/queryKeys"
-import { isOnlyReadAhead } from "@/shared/api/warmed"
+import { isReadOnScreen } from "@/shared/api/warmed"
 
 /** The context key as React Query addresses it, for a filter that excludes it. */
 const ORGANIZATION_CONTEXT_HASH = hashKey(ORGANIZATION_CONTEXT)
@@ -331,11 +331,10 @@ function enterOrganization(
   }
   const isContext = (query: Query) =>
     query.queryHash === ORGANIZATION_CONTEXT_HASH
-  // A read-ahead observer keeps a query active, and a refused refetch keeps
-  // the left organization's answer.
+  // A read-ahead or disabled observer would hand the left organization's answer
+  // to the next page that opens.
   queryClient.removeQueries({
-    predicate: (query) =>
-      !isContext(query) && (!query.isActive() || isOnlyReadAhead(query)),
+    predicate: (query) => !isContext(query) && !isReadOnScreen(query),
   })
   // The invalidation below replaces neither a first read in flight nor the
   // context, so either could answer late for the organization left.

@@ -111,6 +111,9 @@ it("keeps nothing read ahead of a page nobody has opened", async () => {
     wrapper: wrapperOf(ahead),
   })
   await waitFor(() => expect(hidden.result.current.data).toEqual(LEFT.data))
+  renderHook(() => useOrganizationMembers(false), {
+    wrapper: wrapperOf(client),
+  })
   const switcher = renderHook(() => useSwitchOrganization(), {
     wrapper: wrapperOf(client),
   })
