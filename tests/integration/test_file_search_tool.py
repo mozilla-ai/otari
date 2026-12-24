@@ -95,6 +95,34 @@ class _FakeSearch:
         ]
 
 
+def _expire_deadline_on_call(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Expire the file search call's deadline when the returned function is called."""
+    from gateway.services.tools import _file_search_stores
+
+    real_timeout = asyncio.timeout
+    entered: list[asyncio.Timeout] = []
+
+    def timeout(_delay: float) -> asyncio.Timeout:
+        entered.append(real_timeout(60.0))
+        return entered[-1]
+
+    monkeypatch.setattr(
+        _file_search_stores,
+        "asyncio",
+        SimpleNamespace(
+            timeout=timeout,
+            current_task=asyncio.current_task,
+            CancelledError=asyncio.CancelledError,
+        ),
+    )
+
+    def expire() -> None:
+        assert entered, "the file search call has not started its deadline"
+        entered[-1].reschedule(asyncio.get_running_loop().time())
+
+    return expire
+
+
 @contextmanager
 def _searching(fake: _FakeSearch) -> Iterator[_FakeSearch]:
     async def search(port: Any, store_ids: Any, query: str, options: FileSearchOptions) -> list[FileSearchResult]:
@@ -1366,12 +1394,13 @@ def test_a_call_past_its_deadline_keeps_what_the_stores_already_searched_found(
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
     quick, stalled, never = (_store(test_db, key.workspace_id, created_by=key.user_id) for _ in range(3))
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.5)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
     reached: list[str] = []
 
     async def search_one(self: Any, store_id: str, query: str, options: Any) -> Any:
         reached.append(store_id)
         if store_id == stalled:
+            expire()
             await asyncio.sleep(30)
         return FileSearchResult(hits=[_hit()], store_id=store_id)
 
@@ -1393,9 +1422,10 @@ def test_a_call_past_its_deadline_keeps_what_the_stores_already_searched_found(
 def test_a_call_whose_deadline_runs_out_before_any_store_answers_fails(
     client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
 
     async def stalls(*_args: Any) -> Any:
+        expire()
         await asyncio.sleep(30)
 
     with (

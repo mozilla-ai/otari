@@ -41,6 +41,7 @@ from .test_file_search_tool import (
     _call,
     _completed,
     _events,
+    _expire_deadline_on_call,
     _outputs,
     _response,
     _scripted,
@@ -746,10 +747,11 @@ def test_an_embedding_the_deadline_overtakes_is_finished_and_charged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
 
     async def slow(**kwargs: Any) -> Any:
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         return await embeddings(**kwargs)
 
     with (
@@ -784,11 +786,12 @@ def test_an_embedding_that_fails_after_the_deadline_ends_the_call_with_every_sto
         update(VectorStore).where(VectorStore.id == other).values(embedding_target="openai:text-embedding-3-large")
     )
     test_db.commit()
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
 
     async def slow_then_fails(**kwargs: Any) -> Any:
         embeddings.inputs.append([str(kwargs["inputs"])])
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         raise RuntimeError("provider failed")
 
     with (
@@ -818,11 +821,12 @@ def test_an_embedding_the_deadline_overtakes_while_it_is_prepared_is_never_sent_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
     real = reserve_budget
 
     async def slow_reservation(*args: Any, **kwargs: Any) -> Any:
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         return await real(*args, **kwargs)
 
     with (
