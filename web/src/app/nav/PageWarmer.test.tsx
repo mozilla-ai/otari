@@ -5,11 +5,22 @@ import {
 } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { PageWarmer, useWarmRow } from "@/app/nav/PageWarmer"
+import { PageWarmer, useWarmChunks, useWarmRow } from "@/app/nav/PageWarmer"
 import type { NavPath } from "@/app/nav/types"
+import { isSpeculating } from "@/app/speculation"
 
 const readKeys = vi.fn(async () => ["key"])
 const readTools = vi.fn(async () => ["tool"])
+
+const loadRouteChunk = vi.fn<(route: unknown) => Promise<void>>()
+
+vi.mock("@tanstack/react-router", () => {
+  const router = {
+    routesByPath: { "/keys": { id: "/keys" }, "/models": { id: "/models" } },
+    loadRouteChunk: (route: unknown) => loadRouteChunk(route),
+  }
+  return { useRouter: () => router }
+})
 
 vi.mock("@/app/nav/pageReads", () => ({
   PAGE_READS: {
@@ -133,4 +144,27 @@ it("keeps the page on screen when a read throws or its code is gone", async () =
   }
   expect(readKeys).toHaveBeenCalledTimes(1)
   log.mockRestore()
+})
+
+it("loads each page's chunk in turn, and goes on past one that is gone", async () => {
+  // Vite reloads the tab for a chunk that fails outside a speculation, so one
+  // that fails last must still be inside it.
+  const wasSpeculating: boolean[] = []
+  loadRouteChunk.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    wasSpeculating.push(isSpeculating())
+    throw new Error("the chunk is gone")
+  })
+  function Rail() {
+    useWarmChunks(["/models", "/keys"])
+    return null
+  }
+  render(<Rail />)
+  await wait(5_000)
+  expect(loadRouteChunk.mock.calls).toEqual([
+    [{ id: "/models" }],
+    [{ id: "/keys" }],
+  ])
+  expect(wasSpeculating).toEqual([true, true])
+  expect(isSpeculating()).toBe(false)
 })

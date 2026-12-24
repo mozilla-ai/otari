@@ -194,5 +194,6 @@ function loadPage(
     loads.push(router.loadRouteChunk(route))
     route = route.parentRoute
   }
-  return Promise.all(loads)
+  // All of them, so none can fail after the speculation is over.
+  return Promise.allSettled(loads)
 }
