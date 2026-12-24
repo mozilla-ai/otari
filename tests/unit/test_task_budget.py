@@ -1458,6 +1458,9 @@ def test_a_read_that_began_before_a_budget_was_saved_does_not_replace_it(
 
     def slow(*_args: Any, **_kwargs: Any) -> httpx.Response:
         write_state(_SERVER, context, saved, home=isolated_home)
+        # A file's time can read earlier than the wall clock did when the read began.
+        (state,) = budget_dir(_SERVER, isolated_home).glob("*.state")
+        os.utime(state, ns=(0, state.stat().st_mtime_ns - 4_000_000))
         return _ok(limit_usd=3.0)
 
     monkeypatch.setattr(httpx, "request", slow)
