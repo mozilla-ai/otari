@@ -65,11 +65,7 @@ def _state_path(directory: Path, context: TaskContext) -> Path:
 
 
 def _read(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+    return _read_at(path)[0]
 
 
 def _read_at(path: Path) -> tuple[dict[str, Any], float]:
