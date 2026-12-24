@@ -143,7 +143,8 @@ def _write_if_not_superseded(
     *,
     replaces: tuple[int, int] | None,
 ) -> None:
-    if replaces is not None and _version(directory / name) != replaces:
+    # A state that is gone was pruned, not superseded.
+    if replaces is not None and _version(directory / name) not in (replaces, (0, 0)):
         return
     report._write_entry(directory, name, dict(body))  # noqa: SLF001
 
