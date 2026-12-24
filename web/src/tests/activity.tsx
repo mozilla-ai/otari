@@ -347,8 +347,14 @@ export function listCalls(calls: FetchCall[]): string[] {
  * The page has mounted and asked for its rows. The first mount in a file can
  * outlast `findBy`'s one second on a loaded runner, so a test waits it out here.
  */
-export async function listRequested(calls: FetchCall[]) {
-  while (listCalls(calls).length === 0) {
+export async function listRequested(
+  calls: FetchCall[],
+  asked: (calls: FetchCall[]) => unknown[] = listCalls,
+) {
+  const giveUp = Date.now() + 4_500
+  while (asked(calls).length === 0) {
+    if (Date.now() > giveUp)
+      throw new Error("The page never sent its first request")
     await act(() => new Promise((resolve) => setTimeout(resolve)))
   }
 }

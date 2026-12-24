@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { CallerWorkspaceMembership } from "@/client"
 import { ActivityPage } from "@/features/activity/ActivityPage"
-import { entry, mockApi, renderPage } from "@/tests/activity"
+import { entry, listRequested, mockApi, renderPage } from "@/tests/activity"
 
 // The workspace switcher as a store the test moves by hand, so it can trail the
 // organization context the page reads, as it can in a browser on a cold load.
@@ -49,7 +49,7 @@ function LocationProbe() {
 
 describe("ActivityPage while the workspace switcher settles", () => {
   it("keeps a linked request open once the switcher catches up", async () => {
-    mockApi({ rows: [entry({ id: "r1", model: "gpt-4o" })] })
+    const { calls } = mockApi({ rows: [entry({ id: "r1", model: "gpt-4o" })] })
     renderPage(
       <>
         <ActivityPage />
@@ -57,6 +57,8 @@ describe("ActivityPage while the workspace switcher settles", () => {
       </>,
       "/activity?request=r1",
     )
+    // The rows wait for the switcher, so any request shows the page is up.
+    await listRequested(calls, (sent) => sent)
     // The organization context has answered, and the switcher has not yet.
     await screen.findByRole("status")
     expect(
