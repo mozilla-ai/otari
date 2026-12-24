@@ -4,8 +4,8 @@ import type { NavPath } from "@/app/nav/types"
 /**
  * What a page reads when it opens from its row: a component that calls the
  * page's own query hooks and draws nothing, so a query key has one source.
- * `e2e/parity.instant.spec.ts` fails when a page reads something its entry
- * does not.
+ * `e2e/parity.instant.spec.ts` fails when a page reads something for the
+ * operator that its entry does not; list a new path there too.
  */
 export const PAGE_READS: Partial<
   Record<NavPath, () => Promise<{ default: ComponentType }>>
