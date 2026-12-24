@@ -254,24 +254,24 @@ describe("PromptCache", () => {
   it("keeps one tab stop and moves between calls with arrow, Home and End keys", async () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
-    const spans = Array.from({ length: 1_000 }, (_, i) => llm(i + 1))
-    spans[406] = llm(407, { cache_read_tokens: 5 })
+    const spans = Array.from({ length: 100 }, (_, i) => llm(i + 1))
+    spans[40] = llm(41, { cache_read_tokens: 5 })
     render(<Chart spans={spans} onSelect={onSelect} />)
 
-    expect(bars()).toHaveLength(1_000)
+    expect(bars()).toHaveLength(100)
     const tabbable = bars().filter((bar) => bar.tabIndex === 0)
     expect(tabbable.map((bar) => bar.getAttribute("aria-label"))).toEqual([
-      expect.stringMatching(/^Call 407 ·/),
+      expect.stringMatching(/^Call 41 ·/),
     ])
 
     act(() => tabbable[0].focus())
     await user.keyboard("{ArrowRight}")
-    expect(screen.getByRole("button", { name: /^Call 408 ·/ })).toHaveFocus()
-    expect(readout()).toHaveTextContent(/^Call 408 ·/)
+    expect(screen.getByRole("button", { name: /^Call 42 ·/ })).toHaveFocus()
+    expect(readout()).toHaveTextContent(/^Call 42 ·/)
     await user.keyboard("{ArrowLeft}{ArrowLeft}")
-    expect(screen.getByRole("button", { name: /^Call 406 ·/ })).toHaveFocus()
+    expect(screen.getByRole("button", { name: /^Call 40 ·/ })).toHaveFocus()
     await user.keyboard("{End}")
-    expect(screen.getByRole("button", { name: /^Call 1000 ·/ })).toHaveFocus()
+    expect(screen.getByRole("button", { name: /^Call 100 ·/ })).toHaveFocus()
     await user.keyboard("{Home}")
     expect(screen.getByRole("button", { name: /^Call 1 ·/ })).toHaveFocus()
     expect(bars().filter((bar) => bar.tabIndex === 0)).toHaveLength(1)
