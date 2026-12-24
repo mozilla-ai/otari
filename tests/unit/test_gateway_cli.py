@@ -202,7 +202,8 @@ def test_serve_can_spawn_memory_bounded_extraction(tmp_path: Path, monkeypatch: 
                 from gateway.services.web_extraction import ExtractionSupervisor
 
                 async def extract():
-                    supervisor = ExtractionSupervisor()
+                    # The deadline includes the worker's startup.
+                    supervisor = ExtractionSupervisor(timeout_seconds=30)
                     try:
                         result = await supervisor.extract_html(
                             "<html><body><article><h1>CLI extraction probe</h1>"
