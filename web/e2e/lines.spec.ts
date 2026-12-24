@@ -11,6 +11,10 @@ import { describeProblems, LINES, lineProblems } from "./lines"
 // A phone, a tablet, a laptop, and a window wider than the content's measure.
 const WIDTHS = [390, 820, 1440, 2200]
 
+// `LOOK=/people pnpm run e2e:look` keeps that one page and saves what it
+// measured as pictures, in both themes (web/design/check.md).
+const LOOK = process.env.LOOK
+
 // Read off the route files, so a page added tomorrow is measured without being
 // listed here. One with a parameter needs a sample below.
 const ROUTES = readdirSync(new URL("../src/routes", import.meta.url), {
@@ -160,12 +164,30 @@ async function painted(page: Page) {
   )
 }
 
+/** Saves the page as it stands, a failed one included: that is worth seeing. */
+async function look(page: Page, name: string) {
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme })
+    await painted(page)
+    await page.screenshot({
+      path: `test-results/look/${name}-${colorScheme}.png`,
+      animations: "disabled",
+    })
+  }
+}
+
 /** Measures what is on screen at every width. */
-async function expectLines(page: Page, state: keyof typeof STATES) {
+async function expectLines(
+  page: Page,
+  state: keyof typeof STATES,
+  name: string = state,
+) {
   const found: string[] = []
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 1000 })
-    await settle(page, state)
+    await settle(page, state).finally(
+      () => LOOK && look(page, `${name.replaceAll(/\W+/g, "-")}-${width}`),
+    )
     const problems = await lineProblems(page)
     if (problems.length)
       found.push(`${width}px wide:\n${describeProblems(problems)}`)
@@ -189,7 +211,7 @@ for (const [state, prepare] of Object.entries(STATES)) {
     if (state !== "loading")
       test.afterEach(({ page }) => page.unrouteAll({ behavior: "wait" }))
 
-    for (const route of ROUTES) {
+    for (const route of ROUTES.filter((one) => !LOOK || one === LOOK)) {
       test(`${route} ${state}`, async ({ page }) => {
         await login(page)
         const sample = SAMPLES[route] ?? route
@@ -257,10 +279,12 @@ test("lines in a task's detail", async ({ page }) => {
   await page.getByRole("grid", { name: "Spend by task" }).waitFor()
   await page.getByRole("row").nth(1).click()
   await expect(page.getByRole("region", { name: "By model" })).toBeVisible()
-  await expectLines(page, "with rows")
+  await expectLines(page, "with rows", "a task")
 })
 
-for (const [name, route, open] of OPENED) {
+for (const [name, route, open] of OPENED.filter(
+  ([, route]) => !LOOK || route === LOOK,
+)) {
   test(`lines in ${name}`, async ({ page }) => {
     await login(page)
     await page.setViewportSize({ width: 1440, height: 1000 })
@@ -270,6 +294,6 @@ for (const [name, route, open] of OPENED) {
     await expect(
       page.locator("[data-side-panel], [role=dialog]").first(),
     ).toBeVisible()
-    await expectLines(page, "with rows")
+    await expectLines(page, "with rows", name)
   })
 }
