@@ -1894,7 +1894,7 @@ body {
 /* Where an edge is too loud, named as a place rather than remembered per
    button. `.otari-toolbar`, `.otari-pagination`, `.otari-table` and the
    per-page table classes already work this way for inputs and pagination
-   controls; `.otari-bulk-bar` and `.otari-breakdown` already exist too.
+   controls; `.otari-breakdown` already exists too.
    `.otari-rail` is a new class name, for the place the approved prototype
    declared as `place-nav` and this stylesheet had no word for. Its `place-row`
    is deliberately NOT here: measured page by page, every candidate for it was
@@ -2011,7 +2011,6 @@ body {
 .otari-actions .button--ghost,
 .otari-pagination .button--ghost,
 .otari-table .button--ghost,
-.otari-bulk-bar .button--ghost,
 .otari-breakdown .button--ghost,
 .otari-rail .button--ghost,
 .otari-setup-actions .button--ghost,
@@ -3348,27 +3347,6 @@ body {
   width: calc(6.25rem + var(--outer));
 } /* Header background and edges: see the divided-surface table block above, which
    is now the only place they are declared. */
-
-/* The rail's footprint, published by the shell (`data-rail`) so a fixed overlay
- * can center on the content beside the rail instead of on the viewport. Zero by
- * default, which is what every surface without the shell gets and what the
- * off-canvas drawer costs the content below `md`.
- *
- * The media query is belt and braces rather than the thing that makes this
- * correct: the shell says `drawer` below `md`, so the zero above already
- * answers that case. It is kept so a viewport change is right during the frame
- * before the shell's own media listener has re-rendered. */
-[data-rail] {
-  --rail-width: 0px;
-}
-@media (min-width: 48rem) {
-  [data-rail="expanded"] {
-    --rail-width: 15rem;
-  }
-  [data-rail="collapsed"] {
-    --rail-width: 4.5rem;
-  }
-}
 
 /* Rendered Markdown for the bundled user guide lives in
    `design-system/content/Markdown`, not here.

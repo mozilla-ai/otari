@@ -7,7 +7,6 @@ import {
   deploymentManagedSelectors,
   findOverlapping,
   managedModelReason,
-  overrideStatus,
   parseRate,
   periodBlockedReason,
   periodsOverlap,
@@ -201,34 +200,6 @@ describe("findOverlapping", () => {
         excludeId: "override-1",
       }),
     ).toBeUndefined()
-  })
-})
-
-describe("overrideStatus", () => {
-  it("is active inside an open-ended period", () => {
-    expect(overrideStatus(override(), NOW)).toBe("active")
-  })
-
-  it("is scheduled before it starts", () => {
-    const future = override({
-      effective_from: new Date(NOW + HOUR).toISOString(),
-    })
-    expect(overrideStatus(future, NOW)).toBe("scheduled")
-  })
-
-  it("is expired once the end has passed", () => {
-    const past = override({
-      effective_from: new Date(NOW - 2 * HOUR).toISOString(),
-      effective_to: new Date(NOW - HOUR).toISOString(),
-    })
-    expect(overrideStatus(past, NOW)).toBe("expired")
-  })
-
-  // The end is exclusive, so an override is already expired at the instant its
-  // period ends rather than one tick later.
-  it("is expired at the exact instant its period ends", () => {
-    const ending = override({ effective_to: new Date(NOW).toISOString() })
-    expect(overrideStatus(ending, NOW)).toBe("expired")
   })
 })
 

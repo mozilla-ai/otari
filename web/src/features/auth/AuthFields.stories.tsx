@@ -2,10 +2,10 @@ import { Button } from "@heroui/react"
 import type { Meta, StoryObj } from "@storybook/react-vite"
 import { useState } from "react"
 
-import { AuthEmailField, AuthPasswordField, AuthTextField } from "./AuthFields"
+import { AuthEmailField, AuthPasswordField } from "./AuthFields"
 
 /**
- * The three pre-session fields, in one file because they are only ever used
+ * The pre-session fields, in one file because they are only ever used
  * together: every public auth page composes some subset of them.
  *
  * They are separate from `shared/components/Field` because a pre-session form has
@@ -93,24 +93,6 @@ export const PasswordWithProblem: Story = {
       />
     </div>
   ),
-}
-
-/** The generic one, for the master key on a gateway that has not been claimed. */
-export const Text: Story = {
-  render: () => {
-    const [key, setKey] = useState("")
-    return (
-      <div className="w-[22rem]">
-        <AuthTextField
-          label="Master key"
-          value={key}
-          onChange={setKey}
-          autoComplete="off"
-          description="From your gateway's config.yml, or the one-time key it printed on first boot."
-        />
-      </div>
-    )
-  },
 }
 
 /** A whole sign-in form, which is what they add up to. */

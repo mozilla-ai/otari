@@ -521,7 +521,7 @@ export function TracePeek({
     reveal(initialSpanId)
   })
 
-  // The pane swap below md moves focus with it, as ListDetail does. Only on a
+  // The pane swap below md moves focus with it. Only on a
   // change, and a no-op from md up, where the Back control is not displayed.
   const wasDetailShown = useRef(isDetailShown)
   useEffect(() => {
@@ -594,8 +594,8 @@ export function TracePeek({
               <ClientIcon trace={trace} type={shown.type} />
             )}
           </span>
-          {/* Focused only by the panel opening, as ListDetail's landing column
-              is, so it draws no ring: it is not a control. */}
+          {/* Focused only by the panel opening, so it draws no ring: it is
+              not a control. */}
           <h2
             ref={headingRef}
             tabIndex={-1}

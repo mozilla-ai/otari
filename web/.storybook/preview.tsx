@@ -21,7 +21,7 @@ import { themeGlobalType, withTheme } from "./theme"
 /**
  * A live router around every story.
  *
- * `StatCard`'s `to`, `PublicAuthLink` and `Breadcrumbs` all render real links, and
+ * `PublicAuthLink` and `Breadcrumbs` render real links, and
  * a TanStack `Link` outside a router throws rather than degrading. This reuses the
  * test harness (`src/tests/router.tsx`) instead of building a second one: it
  * already carries the app's real `parseSearch`/`stringifySearch` codec and a splat
