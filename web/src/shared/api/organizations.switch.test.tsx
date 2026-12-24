@@ -13,7 +13,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it("drops a read the left organization answers after the switch", async () => {
+const LEFT = { data: [{ id: "left behind" }], count: 1 }
+
+/** Holds the first roster read; every later one answers an empty roster. */
+function setUp() {
   let answer: (page: unknown) => void = () => {}
   let reads = 0
   vi.spyOn(apiClient, "apiFetch").mockImplementation((input) => {
@@ -31,16 +34,50 @@ it("drops a read the left organization answers after the switch", async () => {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
+  const { result } = renderHook(() => useSwitchOrganization(), { wrapper })
+  return {
+    read: () => renderHook(() => useOrganizationMembers(), { wrapper }),
+    reads: () => reads,
+    answer: () => act(async () => answer(LEFT)),
+    switchOrganization: () => act(() => result.current.mutateAsync("there")),
+  }
+}
 
-  // Read for a page nobody opened, and let go before it answers.
-  const warmed = renderHook(() => useOrganizationMembers(), { wrapper })
-  await waitFor(() => expect(reads).toBe(1))
+it("drops a read nobody waits for that answers after the switch", async () => {
+  const { read, reads, answer, switchOrganization } = setUp()
+  const warmed = read()
+  await waitFor(() => expect(reads()).toBe(1))
   warmed.unmount()
 
-  const { result } = renderHook(() => useSwitchOrganization(), { wrapper })
-  await act(() => result.current.mutateAsync("there"))
-  await act(async () => answer({ data: [{ id: "left behind" }], count: 1 }))
+  await switchOrganization()
+  await answer()
 
-  const page = renderHook(() => useOrganizationMembers(), { wrapper })
+  const page = read()
+  await waitFor(() => expect(page.result.current.data).toEqual([]))
+})
+
+it("asks again for a first read the switch overtakes", async () => {
+  const { read, reads, answer, switchOrganization } = setUp()
+  const page = read()
+  await waitFor(() => expect(reads()).toBe(1))
+
+  await switchOrganization()
+  await answer()
+
+  await waitFor(() => expect(page.result.current.data).toEqual([]))
+})
+
+it("shows no roster the left organization had answered", async () => {
+  const { read, reads, answer, switchOrganization } = setUp()
+  const left = read()
+  await waitFor(() => expect(reads()).toBe(1))
+  await answer()
+  await waitFor(() => expect(left.result.current.data).toEqual(LEFT.data))
+  left.unmount()
+
+  await switchOrganization()
+
+  const page = read()
+  expect(page.result.current.data).toBeUndefined()
   await waitFor(() => expect(page.result.current.data).toEqual([]))
 })

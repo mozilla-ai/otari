@@ -328,16 +328,26 @@ function enterOrganization(
       leftWorkspaceIds.includes(workspaceId)
     )
   }
-  // A late answer would clear the invalidation below and pass for this
-  // organization's. Reads on screen are asked again, which replaces theirs.
-  void queryClient.cancelQueries({ type: "inactive" })
+  const isContext = (query: Query) =>
+    query.queryHash === ORGANIZATION_CONTEXT_HASH
+  // Nothing on screen uses these, and a page opened later must not show them.
+  queryClient.removeQueries({
+    type: "inactive",
+    predicate: (query) => !isContext(query),
+  })
+  // The invalidation below replaces a read only once it has data, so a first
+  // read still in flight would pass for the new organization's.
+  void queryClient.cancelQueries({
+    predicate: (query) =>
+      query.state.data === undefined &&
+      !isContext(query) &&
+      !isKeyedOnLeftWorkspace(query),
+  })
   // Written before the invalidation below, so queries gated on the role decide
   // against the new organization rather than the one just left.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
   void queryClient.invalidateQueries({
-    predicate: (query) =>
-      query.queryHash !== ORGANIZATION_CONTEXT_HASH &&
-      !isKeyedOnLeftWorkspace(query),
+    predicate: (query) => !isContext(query) && !isKeyedOnLeftWorkspace(query),
   })
   void queryClient.invalidateQueries({
     predicate: isKeyedOnLeftWorkspace,
