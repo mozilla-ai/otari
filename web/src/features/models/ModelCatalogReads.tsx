@@ -5,7 +5,13 @@ import {
 } from "@/features/models/catalog"
 import { readStoredView } from "@/features/models/ModelCatalogPage"
 import { canManage } from "@/features/organization/roles"
-import { useCatalog } from "@/shared/api/models"
+import {
+  filterPayload,
+  hasFilters,
+  restrictionMode,
+  storedFilters,
+} from "@/features/workspaces/access/providerFilters"
+import { useCatalog, useProviderFilterPreview } from "@/shared/api/models"
 import {
   useOrganizationContext,
   useOrganizationProviderFilters,
@@ -37,7 +43,13 @@ export default function ModelCatalogReads() {
     },
     isSettled,
   )
-  useOrganizationProviderFilters(canManage(organization.data))
+  const providerFilters = storedFilters(
+    useOrganizationProviderFilters(canManage(organization.data)).data,
+  )
+  useProviderFilterPreview(
+    filterPayload(restrictionMode(providerFilters), providerFilters),
+    selected !== null && hasFilters(providerFilters),
+  )
   useWorkspaceProviderFilters(selected?.workspace_id ?? null)
   return null
 }
