@@ -18,7 +18,6 @@ from gateway.services.workspace_scope import lookup_default_workspace_id
 
 __all__ = [
     "POLICY_CACHE_TTL_SECONDS",
-    "cached_policies",
     "effective_policies",
     "load_policies_at_startup",
     "refresh_policy_cache",
@@ -77,16 +76,6 @@ async def list_stored_policies(
 
 def _scope(workspace_id: uuid.UUID | None) -> uuid.UUID | None:
     return workspace_id if workspace_id is not None else _store.snapshot.default_workspace
-
-
-def cached_policies(user_id: str | None = None, *, workspace_id: uuid.UUID | None = None) -> dict[str, PolicySpec]:
-    scope = _scope(workspace_id)
-    if scope is None:
-        return {}
-    snap = _store.snapshot
-    if user_id is None:
-        return dict(snap.workspace.get(scope, {}))
-    return dict(snap.user.get(scope, {}).get(user_id, {}))
 
 
 def _parse(row: RoutingPolicy) -> PolicySpec | None:

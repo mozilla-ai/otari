@@ -940,11 +940,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
     return _require
 
 
-def get_file_store(request: Request) -> FileStoragePort:
-    store: FileStoragePort = request.app.state.file_store
-    return store
-
-
 def get_file_service(
     request: Request,
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
@@ -1215,7 +1210,6 @@ __all__ = [
     "get_federation_token_exchange",
     "get_feedback_delivery_port",
     "get_feedback_service",
-    "get_file_store",
     "get_growth_signal_port",
     "get_identity_provider_port",
     "get_identity_service",
