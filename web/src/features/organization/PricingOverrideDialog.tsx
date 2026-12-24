@@ -144,7 +144,7 @@ export function PricingOverrideDialog({
   onSaved,
 }: PricingOverrideDialogProps) {
   // Below the caller's key with the draft, so a refused save cannot greet the
-  // next open (feedback.md: the component that renders the FormDialog owns the
+  // next open (dialogs.md: the component that renders the FormDialog owns the
   // draft *and* its mutation).
   const create = useCreateOrganizationPricing()
   const replace = useReplaceOrganizationPricing()

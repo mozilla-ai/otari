@@ -5,7 +5,7 @@ application.
 
 - **The specification** is [web/design/DESIGN.md](../../design/DESIGN.md): which
   component to reach for, which variant applies where, which token layer is
-  allowed. Ten topic files; read the one covering what you are building.
+  allowed. It indexes one topic file per directory here.
 - **The catalog** is Storybook: every component here with its variants, its
   states and both themes. `pnpm --dir web run storybook`, and
   [.storybook/README.md](../../.storybook/README.md) for how it is published.
@@ -31,14 +31,25 @@ callback, which is why every control is controlled and why `Avatar` takes
 
 A component that needs the transport, a domain formatter or a generated API type
 is an _application_ component. It belongs in `src/shared/components/`, composing
-the primitive from here. DESIGN.md's "The extraction contract" has the reasoning,
-the two directories that stayed behind, and the five plausible primitives
-deliberately not built.
+the primitive from here.
+
+Two directories in `src/shared/components/` look like they belong here and do not. `access/EntitlementGate`
+asks which deployment answered the page, and a design system does not know deployments exist. `deprecated/` is
+on its way out, and no page imports it.
+
+**The stylesheet follows the same rule.** The `.otari-*` classes these components wear are declared in
+`design-system.css`, never in `globals.css`, and `src/architecture.test.ts` fails when one moves. The app
+supplies the tokens, the `@theme` block and the type utilities. `globals.css` imports this stylesheet first, so
+an application rule wins a tie: a rule here that has to win says so in its selector.
+
+**Not built on purpose**, until something needs one: a `Spinner` wrapper (HeroUI's is enough), an `Alert`
+(`ErrorBanner` and `InfoBanner` are it), a general `Stack` (use `gap-*` on the parent), a `Link` (HeroUI's
+reloads the page on an internal route, so use the router's), and `Breadcrumbs` (it would read the router).
 
 ## Adding one
 
 1. Put it in the topic directory named for the `web/design/` file that specifies
-   it. A new topic needs a new file there; `overlays.md` is the most recent one.
+   it. A new topic needs a new file there.
 2. One component per module, named for the file. No barrels, no default exports.
 3. Closed prop unions (`variant`, `size`, `tone`), booleans that read as
    questions (`isDisabled`, `isInvalid`). `className` is for layout and position

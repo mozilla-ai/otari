@@ -7,9 +7,13 @@ import { receipt, receiptDetail } from "@/tests/fixtures"
 
 import { authHeaders, gotoRoute, login } from "./helpers"
 import { describeProblems, LINES, lineProblems } from "./lines"
+import { LOOK, picturePath } from "./look"
 
 // A phone, a tablet, a laptop, and a window wider than the content's measure.
 const WIDTHS = [390, 820, 1440, 2200]
+
+// `LOOK=/people pnpm run e2e:look` keeps that one page and saves what it
+// measured as pictures, in both themes (web/design/check.md).
 
 // Read off the route files, so a page added tomorrow is measured without being
 // listed here. One with a parameter needs a sample below.
@@ -33,6 +37,29 @@ const ROUTES = readdirSync(new URL("../src/routes", import.meta.url), {
         .map((part) => part.replace(/_$/, ""))
         .join("/")}`,
   )
+
+if (LOOK && !ROUTES.includes(LOOK))
+  throw new Error(`No page at ${LOOK}. Use one of:\n${ROUTES.join("\n")}`)
+
+/**
+ * What an API that is not built yet will answer, by its path under the API
+ * root: `"/webhooks": [{ id: "wh_1", url: "https://example.com" }]`.
+ */
+const MOCKED: Record<string, unknown> = {}
+
+function mockedBody(route: Route) {
+  return MOCKED[new URL(route.request().url()).pathname.slice(API_ROOT.length)]
+}
+
+async function answerMocked(page: Page) {
+  if (Object.keys(MOCKED).length === 0) return
+  await page.route(`**${API_ROOT}/**`, (route) => {
+    const body = mockedBody(route)
+    return body === undefined
+      ? route.fallback()
+      : route.fulfill({ json: body as object })
+  })
+}
 
 const SAMPLES: Record<string, string | ((page: Page) => Promise<string>)> = {
   "/admin/hosted-providers/$name": `/admin/hosted-providers/${LINES.hostedProvider}`,
@@ -93,6 +120,8 @@ const STATES = {
         ),
       )
     await eachList(page, async (route) => {
+      const mocked = mockedBody(route)
+      if (Array.isArray(mocked)) return route.fulfill({ json: kept(mocked) })
       const response = await route.fetch()
       const body = await response.json().catch(() => null)
       if (Array.isArray(body))
@@ -160,12 +189,48 @@ async function painted(page: Page) {
   )
 }
 
+/** Saves the page as it stands, a failed one included: that is worth seeing. */
+async function look(page: Page, name: string) {
+  // `main` scrolls inside the shell, so the window grows to show all of it. Not
+  // under a dialog, which would then float in the middle of a tall page.
+  const viewport = page.viewportSize()
+  const hidden = await page.evaluate(() => {
+    const main = document.querySelector("main")
+    return !main || document.querySelector("[role=dialog]")
+      ? 0
+      : main.scrollHeight - main.clientHeight
+  })
+  if (viewport && hidden > 0)
+    await page.setViewportSize({
+      ...viewport,
+      height: viewport.height + hidden,
+    })
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme })
+    await painted(page)
+    await page.screenshot({
+      path: picturePath(`${name}-${colorScheme}`),
+      animations: "disabled",
+    })
+  }
+  if (viewport && hidden > 0) {
+    await page.setViewportSize(viewport)
+    await painted(page)
+  }
+}
+
 /** Measures what is on screen at every width. */
-async function expectLines(page: Page, state: keyof typeof STATES) {
+async function expectLines(
+  page: Page,
+  state: keyof typeof STATES,
+  name: string = state,
+) {
   const found: string[] = []
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 1000 })
-    await settle(page, state)
+    await settle(page, state).finally(
+      () => LOOK && look(page, `${name}-${width}`),
+    )
     const problems = await lineProblems(page)
     if (problems.length)
       found.push(`${width}px wide:\n${describeProblems(problems)}`)
@@ -189,11 +254,12 @@ for (const [state, prepare] of Object.entries(STATES)) {
     if (state !== "loading")
       test.afterEach(({ page }) => page.unrouteAll({ behavior: "wait" }))
 
-    for (const route of ROUTES) {
+    for (const route of ROUTES.filter((one) => !LOOK || one === LOOK)) {
       test(`${route} ${state}`, async ({ page }) => {
         await login(page)
         const sample = SAMPLES[route] ?? route
         const address = typeof sample === "string" ? sample : await sample(page)
+        await answerMocked(page)
         await prepare(page, address)
         await gotoRoute(page, address)
         await expectLines(page, state as keyof typeof STATES)
@@ -245,6 +311,7 @@ for (const address of [
 }
 
 test("lines in a task's detail", async ({ page }) => {
+  test.skip(!!LOOK && LOOK !== "/", "another page is being looked at")
   await login(page)
   await page.route(`**${API_ROOT}/organizations/me/receipts**`, (route) =>
     route.fulfill({
@@ -257,12 +324,15 @@ test("lines in a task's detail", async ({ page }) => {
   await page.getByRole("grid", { name: "Spend by task" }).waitFor()
   await page.getByRole("row").nth(1).click()
   await expect(page.getByRole("region", { name: "By model" })).toBeVisible()
-  await expectLines(page, "with rows")
+  await expectLines(page, "with rows", "a task")
 })
 
-for (const [name, route, open] of OPENED) {
+for (const [name, route, open] of OPENED.filter(
+  ([, route]) => !LOOK || route === LOOK,
+)) {
   test(`lines in ${name}`, async ({ page }) => {
     await login(page)
+    await answerMocked(page)
     await page.setViewportSize({ width: 1440, height: 1000 })
     await gotoRoute(page, route)
     await settle(page, "with rows")
@@ -270,6 +340,6 @@ for (const [name, route, open] of OPENED) {
     await expect(
       page.locator("[data-side-panel], [role=dialog]").first(),
     ).toBeVisible()
-    await expectLines(page, "with rows")
+    await expectLines(page, "with rows", name)
   })
 }

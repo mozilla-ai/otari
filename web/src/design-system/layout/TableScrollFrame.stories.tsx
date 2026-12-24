@@ -10,9 +10,8 @@ import { TableScrollFrame } from "./TableScrollFrame"
  * for has to scroll *within its own frame*, so the shell's chrome stays put and
  * the operator's scroll gesture means one thing.
  *
- * In `layout/` rather than `data/`, which looks arbitrary and is not: layout.md
- * lists it among the band components, because what it frames is a band of the
- * page rather than a property of the table inside it.
+ * In `layout/` rather than `data/`, because what it frames is a band of
+ * the page rather than a property of the table inside it.
  */
 const meta = {
   title: "Design system/Layout/TableScrollFrame",

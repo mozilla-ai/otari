@@ -1,188 +1,95 @@
-# Data display
+# Tables
 
-## Which shape?
-
-```text
-Is it a list of records with more than one attribute each?
- └── DataTable, inside a TableScrollFrame if it is wide
-Anything else on this list is a metric, and lives in [metrics.md](metrics.md):
- └── headline numbers -> KpiStrip · a change -> TrendChip · a limit -> SpendMeter
-     a quantity over time -> TrendChart or Sparkline · a part-to-whole -> a ramp
-```
+`DataTable` is for records with more than one attribute each. One line per record is a `Collection`
+([layout.md](layout.md)). Numbers about the whole page are in [metrics.md](metrics.md).
 
 ## DataTable
 
-```ts
-DataTable: { ariaLabel, columns, rows, getRowKey, isLoading?, emptyContent?,
-  selectionMode?: "none" | "multiple", selectedKeys?, onSelectionChange?,
-  disabledKeys?, sortDescriptor?, onSortChange?, onRowAction?, rowClassName?,
-  resizable?, detailKey?, renderDetail?, mobileLayout?: "table" | "cards" }
-
-DataTableColumn: { id, header, cell: (row) => ReactNode, align?: "start" | "end",
-  isRowHeader?, allowsSorting?, width?, minWidth? }
-```
-
-Note the names: `id` not `key`, `header` not `label`, `cell` not `renderCell`, and
-`align: "end"` not `"right"`. `align` moves the header with the cell. One column
-carries `isRowHeader` (usually the name); that is the cell a screen reader announces
-as the row's identity.
-
-The trailing action column takes `header: "Actions"`, not an empty string: the header
-row is a set of labels and a blank one reads as a missing label, not as a deliberate
-gap. `emptyContent` renders only once loading has finished, so it never flashes
-"nothing matches" during a first fetch.
-
-`mobileLayout="cards"` is for a table too wide to read at phone width. Under 768px it
-renders one card per row instead of the grid: the `isRowHeader` column is the title, a
-column with id `actions` sits beside it, and every other column is a label and value
-line. Selection, `onRowAction` and `renderDetail` carry over; sorting and resize do not.
-Without it the grid stays and scrolls sideways.
-
-No fill on the body: the rows sit on the page canvas, ruled by hairlines, and a
-pinned column takes the canvas color so a scrolled cell passes under it without a
-seam. The header is set in the `text-overline` role, so it never outweighs the
-rows it labels.
-
-In the card layout an `align: "end"` cell is shrunk to its content, so its figure
-starts in the card's value lane with the others rather than at the screen's right
-edge.
-
 ```tsx
 // Correct
-<TableScrollFrame className="otari-keys-table">
-  <DataTable
-    ariaLabel="API keys"
-    columns={columns}
-    rows={rows}
-    getRowKey={(row) => row.id}
-    selectionMode="multiple"
-    selectedKeys={selected}
-    onSelectionChange={setSelected}
-    isLoading={query.isLoading}
-    emptyContent={<EmptyMessage>No keys match this filter.</EmptyMessage>}
-    detailKey={openRow}
-    renderDetail={(row) => <KeyDetail row={row} />}
-  />
-</TableScrollFrame>
+<DataTable
+  ariaLabel="API keys"
+  columns={columns}
+  rows={rows}
+  getRowKey={(row) => row.id}
+  isLoading={keys.isLoading}
+  emptyContent={<EmptyMessage>No keys match this filter.</EmptyMessage>}
+  mobileLayout="cards"
+/>
 
-// Incorrect: a hand-rolled table loses selection, keyboard grid navigation,
-// sort and resize, and it will not pick up the .otari-table rules.
+// Incorrect: no keyboard navigation, no sort, no loading state, no cards on a phone
 <table className="w-full">…</table>
 ```
 
-Row states, and the only three:
+A column is `id`, `header` and `cell`, and then `align`, `isRowHeader`, `allowsSorting`, `description` and
+`placeholder`. The names are not `key`, `label`, `render` or `align: "right"`.
 
-| State | Ground |
+- **Every table takes `mobileLayout="cards"`.** Under 768px each row becomes a card: the `isRowHeader` column
+  is its title, and the column with id `actions` sits beside it.
+- **One column is `isRowHeader`**, usually the name. A screen reader announces it as the row's identity.
+- The last lane is `id: "actions"` with `header: "Actions"`, holding a `RowActionRow`
+  ([row-actions.md](row-actions.md)).
+- A `description` on a column explains its header on hover. Use it when the header is a term.
+
+## How many lanes
+
+**Four to six, the actions included.** A person compares rows on two or three of them, and the rest belong
+on the record's page or in `renderDetail`. Never add a lane whose value is the same on every row.
+
+## What goes in a cell
+
+| Cell | Write |
 | --- | --- |
-| Rest | **No fill.** The page ground shows through, divided by a `border-subtle` hairline. The name is the only emphasis in the row |
-| Hover | `surface-muted`. The whole row is the hit area, so the whole row lights |
-| Selected | `primary-subtle`. Translucent, so it still reads over a hovered row |
+| The name | `text-foreground`. Every other cell is `text-muted` or quieter |
+| A second fact about the name | `text-caption` under it. One, never two |
+| A state | A `Dot` and its word ([indicators.md](indicators.md)) |
+| A number, money | `align: "end"`, `text-mono-caption`, through a formatter |
+| An id, a URL | `CopyableValue isTruncated` |
+| A time | `formatRelative`, with the exact time in a `Tooltip` |
+| A link to another record | `text-link underline` |
+| Nothing | `—` in `text-subtle`, or the word ([composition.md](composition.md)) |
 
-Never zebra striping, never vertical rules between cells, never a bolder header.
+**Every row is one line, or every row is two.** Never a mix, and never text that wraps.
 
-## The base decides; a per-table class carries only its own lanes
+## Row states
 
-`.otari-table` is the whole treatment: no fill on the root or the header, no
-radius, no padding, no column separators, and the row separator on the faint
-tier. **A table is a region of the one surface.** It runs wall to wall and closes
-itself with a line ([lines.md](lines.md)).
+Rest has no fill. Hover is `surface-muted` across the row. Selected is `primary-subtle`. Nothing else
+exists: never zebra stripes, never vertical rules, never a bolder header.
 
-That is worth stating because it was not true until recently and the shape of
-the mistake is instructive. HeroUI's `Table.Root` ships as a card, the base rule
-only half-neutralized it (it swapped HeroUI's fill for `--color-surface` and gave
-the header a `--color-primary-subtle` tint), and so all sixteen per-table classes
-carried the same three declarations to undo it:
+`onRowAction` makes the whole row open its record. Then the name needs no link and the menu no "View".
+
+## Lane widths
+
+Most tables need none. When one does, or when its first column pins while it scrolls, wrap it in a
+`TableScrollFrame` whose `className` is that table's own class, `otari-<page>-table`.
+
+**The class only works once `src/styles/globals.css` has rules for it.** An invented one compiles and styles
+nothing. To add one, copy the nearest existing block there:
 
 ```css
-/* What each of sixteen classes said, each commented "Same terms as the others" */
-.otari-keys-table .otari-table.table-root      { background-color: transparent; }
-.otari-keys-table .otari-table .table__header  { background-color: transparent; … }
-.otari-keys-table .otari-table .table__row, …  { border-color: var(--color-border-subtle); }
+/* Correct: a lane named by its column id. The first and last lanes add the page's gutter */
+.otari-keys-table .table__column[data-key="state"] { width: 9rem; }
+.otari-keys-table .table__cell[data-column="state"] { … }
+
+/* Incorrect: a body cell's data-key is generated, so this matches nothing */
+.otari-keys-table .table__cell[data-key="state"] { … }
 ```
 
-Forty-eight copies of one decision, because there was nowhere to say it once.
-The base is now those terms and the copies are gone.
+It holds that table's row height, lane widths and pinned lanes. Never its lines, its fill or its header:
+`.otari-table` already says those, and `foundation.test.ts` rejects a copy.
 
-**So a per-table class is for what is genuinely that table's:** its row height,
-its lane widths (keyed on the header's `[data-key="…"]`, so a lane is named rather
-than counted) and its sticky columns. Never its lines, and never the padding of its
-outer lanes, which is the page's gutter. A fixed outer lane adds it:
-`calc(5.25rem + var(--gutter) - 0.75rem)`.
-If you find yourself writing one of the three above, the base already says it and
-`src/styles/foundation.test.ts` will reject the copy.
+## TablePagination
 
-Two consequences worth knowing. Sixteen consumers overriding a default with no
-exceptions is not a default: it is a base value that was wrong, and the fix is
-to move it rather than to keep overriding. And the three cards that render a bare
-`DataTable` with no wrapper class (`OrganizationBudgetsCard`,
-`SpendCeilingsCard`, `OrganizationRosterCard`) were the ones still showing the
-old treatment, so correcting the base is what converted them: their headers lose
-a teal tint and their row separators move to the faint tier.
-The lane does the aligning; see [layout.md](layout.md).
+For an endpoint that pages. `page` counts from zero. `rowsOnPage` is how many rows this page drew, and
+`total` is null when the endpoint does not count: pass `hasNextFallback` then. Page sizes are
+`PAGE_SIZE_OPTIONS`, 25, 50 and 100. Nothing else exists. Filtering and sorting run on the server, or they
+only see one page.
 
-**`TableScrollFrame`'s `className` is a declared place, not a free label.** It
-tracks horizontal scroll so a first column can pin, and the per-page class is what
-`globals.css` hangs that page's column widths and pinning off. The list is closed:
-`otari-keys-table`, `otari-models-table`, `otari-providers-table`,
-`otari-routing-table`, `otari-domains-table`, `otari-members-table`,
-`otari-provider-keys-table`, `otari-offered-models-table`,
-`otari-workspaces-table`, `otari-accounts-table`, `otari-activity-table`,
-`otari-budgets-table`, `otari-mcp-table`, `otari-offerings-table`,
-`otari-sessions-table`, `otari-rules-table`, `otari-spend-table`. Inventing one
-at the call site compiles and styles nothing.
+## BulkActionBar
 
-A new page adds its class to `src/styles/globals.css`, beside the others, and the
-block is small: the per-page rules there set column widths on
-`.otari-<page>-table .table__column[data-key="…"]` and, where a column pins, its
-sticky treatment on that header and on
-`.otari-<page>-table .table__cell[data-column="…"]`. A body cell's `data-key` is a
-generated react-aria key, not the column id, so a rule on it matches nothing: the
-header pins and its cells scroll away underneath. Copy the nearest existing block;
-do not invent properties. If
-your table needs no column widths, you still need the class for the scroll tracking,
-and an empty selector is not enough: add it to the shared group at the top of that
-section instead.
+Appears while rows are selected, fixed near the bottom of the window, so no row moves under the pointer.
+Add selection only when one act on many rows is a real job.
 
-Column rules: right-align a number, left-align everything else. A number in a cell
-is `text-mono-caption` so digits line up between rows. An id is a `CopyableValue`,
-which keeps the press off the row so a drag selects text instead of toggling
-selection.
-
-## TablePagination, BulkActionBar
-
-```ts
-TablePagination: { page, pageSize, total, rowsOnPage, onPageChange,
-  onPageSizeChange, pageSizeOptions?, isFetching?, hasNextFallback? }
-```
-
-`page` is zero-based. `rowsOnPage` is separate from `total` on purpose: it is how
-many rows this page actually rendered, which is what the range reads from, and
-`total` may be null when the endpoint does not count. `hasNextFallback` is how a
-non-counting endpoint says there is more.
-
-`TablePagination` carries the range, the page size and two bare arrows. Page sizes
-are `PAGE_SIZE_OPTIONS` (25, 50, 100); do not invent a fourth. There is no line
-under it.
-
-Known cost, accepted: with the boxes gone, "which arrow can I press" rests on
-`opacity: 0.4` alone at glyph size.
-
-```ts
-BulkActionBar: { selectedCount, allMatching, matchingTotal, canSelectAllMatching,
-  onSelectAllMatching, onClear, children }
-```
-
-Every prop except `children` is required, including the four that describe the
-select-all-matching affordance. Pass `allMatching: false` and
-`canSelectAllMatching: false` when the page does not offer it.
-
-`BulkActionBar` appears while a selection exists, **fixed near the bottom of the
-viewport rather than in flow.** That is deliberate: an in-flow bar rendered above
-the table on first selection and shifted every row down under the operator's
-cursor mid-click-spree, and it scrolled out of view on long pages. Fixed gives zero
-layout shift and stays reachable however deep the selection goes.
-
-It carries the count, a Clear, the actions, and, once the visible page is fully
-selected and more rows match the filter, a "select all N matching" affordance. The
-destructive action names its count (`Revoke 3`), because a bulk action's blast
-radius is the thing worth reading twice.
+- A destructive button names its count: `Revoke 3`.
+- `allMatching` and `canSelectAllMatching` are required. Pass `false` for both when the page cannot act on
+  rows it has not loaded.

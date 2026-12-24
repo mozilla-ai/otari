@@ -1,117 +1,74 @@
 # Metrics
 
-The numbers a page leads with, and the marks that qualify them. Tables are in
-[data.md](data.md).
-
 ```text
-Is it a handful of headline numbers for the whole page?
- └── KpiStrip + KpiCell            (never StatCard; see DESIGN.md)
-Is it one number's change over a period?
- └── TrendChip                      (inside a KpiCell's meta line, or a table cell)
+Is it 3 to 5 headline numbers for the page? -> KpiStrip of KpiCell
+Is it 1 or 2 numbers?                       -> a sentence in its own Section, above the rows
+Is it a number's change over a period?      -> TrendChip
 Is it a value against a limit?
- └── SpendMeter (money against a ceiling) or Meter (a bare fraction)
-Is it a status?
- └── SeverityMark, which ships the word beside the mark
-Is it a quantity over time?
- └── TrendChart, or Sparkline when it sits inside a cell
-Is it a part-to-whole with ordered segments?
- └── A stacked bar on ramp-1..4
+ ├── Money                                  -> SpendMeter
+ └── Anything else                          -> Meter
+Is it a quantity over time?                 -> TrendChart, or Sparkline inside a cell
+Is it parts of a whole, in order?           -> a stacked bar on ramp-1 to ramp-4
 ```
 
 ## KpiStrip and KpiCell
 
-```ts
-KpiStrip: { empty: boolean, children }
-KpiCell: { label: string, value: string, severity?: Severity, subline?: string,
-  delta?: ReactNode, graphic?: ReactNode }
-Severity: { status: "ok" | "warn" | "alert", word: string }
-```
-
-`empty` is required and means **this page has no data in the selected range**, not
-"this cell has no value". It is the page's own emptiness test, passed down so the
-strip can shorten as one: it drops the reserved graphic row from every cell at once.
-Pass it together with passing no `graphic` to any cell; passing one without the other
-is what leaves one cell taller than its neighbors.
-
-`value` is a formatted string, from `@/shared/helpers/format` and never from
-`toLocaleString()` at the call site. `delta` and `graphic` take elements (a
-`TrendChip`, a `Sparkline`); `severity` takes data.
-
-A cell may carry `severity`, `delta` and `subline` at once: the meta line drops the
-subline first, because its facts also live in the breakdown table below while a delta
-lives nowhere else.
-
-**Four or five cells.** The strip's grid is 2 / 3 columns, then one per cell on a wide
-viewport. Pass `columns={4}` for four cells; five is the default. If a page has fewer
-than four things worth leading with, it does not want this band.
-
-A cell has four rows and **always four**, in this order:
-
-1. `label`: overline, bottom-aligned so a wrapped label still shares its baseline.
-2. `value`: `text-mono-figure`, weight 400, tabular.
-3. The meta line: `severity`, then `delta`, then `subline`, most-judged to least.
-   One line, never two, and only the subline truncates.
-4. `graphic`: a `Sparkline`. Reserved even when absent.
-
-The reserved rows are the whole point: an absent sparkline must not make one cell
-shorter than the four beside it.
-
-Always pass `subline`, in every page state. An em dash with nothing under it makes
-the reader guess whether the number is missing or zero.
-
-## TrendChip
-
-```ts
-TrendChip: { fraction: number | null | undefined, polarity?: TrendPolarity,
-  size?: "sm" | "md" | "lg", text?, caption?, className? }
-TrendPolarity: "up-is-good" | "down-is-good" | "neutral"   // default "neutral"
-```
-
-`fraction` is a **ratio, not a percentage**: `0.124` prints "+12.4%". `deltaFraction`
-in `@/shared/helpers/format` computes one from a current and prior value.
-
-`polarity` is a prop, not a color choice: `up-is-good`, `down-is-good`, `neutral`.
-A rising cost is not good news. The call site declares which direction is good and
-the chip picks its own hue.
+**A strip exists when the request asks for headline numbers and the rows below do not already show
+them.** Three to five cells, and `columns` matches the count. When you have two, do not find a third: a
+padded strip makes the reader check a number that answers nothing.
 
 ```tsx
 // Correct
-<TrendChip fraction={delta} polarity="down-is-good" size="md" caption="vs prior 30 days" />
+<KpiStrip isEmpty={!hasUsage} columns={4}>
+  <KpiCell label="Spend" value={formatUsd(spend)} subline="Last 30 days"
+    delta={<TrendChip fraction={change} polarity="down-is-good" />} />
+  …
+</KpiStrip>
 
-// Incorrect: hardcoding the hue is how a rising spend turns green
-<span className="text-success">▲ {formatPct(delta)}</span>
+// Incorrect: a strip over a 3-row table, whose rows already say it
+<KpiStrip isEmpty={false} columns={3}>
+  <KpiCell label="Active endpoints" value="2 of 3" subline="1 paused" /> …
+</KpiStrip>
 ```
 
-`fraction` of `null` or `undefined` renders nothing, so a caller never branches.
+- `isEmpty` means **the page has no data in this range**. Every cell shortens together. Pass
+  no `graphic` then: the strip does not take it away.
+- `value` is a formatted string, from `@/shared/helpers/format`.
+- **`subline` is what the number is measured over, or why it is missing**: `Last 30 days`. When you have
+  nothing to say but the label again, change the label.
+- `severity`, `delta` and `subline` share one line, and `subline` gives way first.
+- `graphic` is a `Sparkline`, on the cells whose history matters. The others stay level without one.
 
-## Meters
+## TrendChip
 
-```ts
-SpendMeter: { spent, allocated, ariaLabel, valueText?, nearLimitAt = 0.8, className? }
-Meter: { fraction, ariaLabel }
-SeverityMark: { severity: { status: "ok" | "warn" | "alert", word: string } }
-Dot: { className }
+`fraction` is a ratio: `0.124` prints "+12.4%". `deltaFraction` computes it. `null` draws nothing, so never
+wrap it in a condition.
+
+`polarity` is `up-is-good`, `down-is-good` or `neutral` (the default). It picks the color, because a rising
+cost is not good news.
+
+```tsx
+// Correct
+<TrendChip fraction={change} polarity="down-is-good" caption="vs prior 30 days" />
+
+// Incorrect: a rising bill, in green
+<span className="text-success">▲ {formatPct(change)}</span>
 ```
 
-`SeverityMark` is the status mark **with its word**, and it is what a status belongs
-in: `Dot` is the 6px square alone, for a cell that supplies its own word beside it.
-Never hand-roll `<span className="text-success">Active</span>`; that is a status
-whose only channel is hue.
+## SpendMeter and Meter
 
-`SpendMeter` takes `spent` and `allocated` and derives its own state:
-`on-track` (accent), `near-limit` (warning, from `nearLimitAt`, default 0.8),
-`over` (danger, bar full rather than overflowing). Never compute the color at the
-call site; use `spendState` if you need the word.
+`SpendMeter` takes `spent` and `allocated` and picks its own color: accent, then danger for the part
+past 80%, then all danger when over. Never compute it. `spendState` returns `on-track`, `near-limit` or
+`over`, for the words beside it. `Meter` takes a bare `fraction`. Both need an `ariaLabel`, because a
+bar has no text. Print the figures beside the bar: `$42 of $100`.
+
+`ProgressBar` is for a job that finishes. A limit is not progress.
 
 ## Charts
 
-Data ink is the accent and the chart slots. No gridline is heavier than a hairline
-and no chart sits in a box.
-
-- `TrendChart` for a series over time. Pass `ariaLabel` and `formatValue`; both are
-  required because a chart with no accessible name is a picture.
-- `Sparkline` inside a cell, 32px tall by default.
-- `ChartLegend` renders nothing below two series, which is correct: a legend for one
-  series is decoration.
-- Meters and spinners stay on `--color-primary`, and so do charts. They are quantity
-  and motion, not state, so they do **not** take `control-indicator`.
+- `TrendChart` needs `ariaLabel` and `formatValue`. `Sparkline` is 32px tall.
+- One series is the accent. More take `chart-cat-1` onward, in order, never cycled
+  ([colors.md](colors.md)).
+- `ChartLegend` draws nothing for one series. The heading names it.
+- Never a box around a chart, and no gridline heavier than a hairline.
+- Fewer than 3 points is not a trend. Print the numbers.

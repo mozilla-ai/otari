@@ -66,7 +66,7 @@ export const Untitled: Story = {
 
 /**
  * A group that saves takes one `primary` at its own foot. Never a floating
- * page-level Save; layout.md says why.
+ * page-level Save; recipes.md says why.
  */
 export const WithSave: Story = {
   render: () => (
