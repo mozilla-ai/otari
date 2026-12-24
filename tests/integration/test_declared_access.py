@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
@@ -274,7 +275,9 @@ def test_a_declaration_restored_to_config_is_written_back_over_the_api_change(te
         assert _authenticates(client, SECRET)
 
 
-def test_a_declared_key_cannot_demote_a_service_key_with_live_end_users(test_config: GatewayConfig) -> None:
+def test_a_declared_key_cannot_demote_a_service_key_with_live_end_users(
+    test_config: GatewayConfig, test_db: Session
+) -> None:
     """The API refuses to demote a service key whose owner has an end user, and a declared entry writes the same
     columns straight from config.yml, so it must refuse too rather than leave the end user billed to a plain key."""
     with _boot(_config(test_config, mlpa=_key())) as client:
@@ -293,8 +296,9 @@ def test_a_declared_key_cannot_demote_a_service_key_with_live_end_users(test_con
     ):
         pass
 
-    refused = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
-    assert refused["is_service_key"] is True
+    refused = test_db.get(APIKey, key["id"])
+    assert refused is not None
+    assert refused.is_service_key is True
 
 
 def test_a_declared_key_demotes_a_service_key_whose_end_users_are_deleted(test_config: GatewayConfig) -> None:

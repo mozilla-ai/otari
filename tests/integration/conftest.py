@@ -201,14 +201,16 @@ def build_async_session_override(
     """Return an async get_db override for ad-hoc FastAPI apps."""
 
     async_engine = create_async_engine(_to_async_url(database_url), pool_pre_ping=True)
-    async_session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
+    # Emptied on dispose: FastAPI caches every override it calls, for good, and with it whatever the override holds.
+    session_factory = [async_sessionmaker(async_engine, expire_on_commit=False)]
 
     async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
-        async with async_session_factory() as session:
+        async with session_factory[0]() as session:
             yield session
 
     def dispose() -> None:
-        pass
+        session_factory.clear()
+        dispose_async_engine(async_engine)
 
     return override_get_db, dispose
 
@@ -513,13 +515,8 @@ def build_test_client(config: GatewayConfig, *, base_url: str = "http://testserv
     server sees.
     """
     _run_alembic_migrations(config.database_url)
-    async_engine = create_async_engine(_to_async_url(config.database_url), pool_pre_ping=True)
-    async_session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
+    override_get_db, dispose_override = build_async_session_override(config.database_url)
     app = app_for(config)
-
-    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
-        async with async_session_factory() as session:
-            yield session
 
     # Assigned rather than updated: the app outlives the test, so an override
     # left by an earlier boot would otherwise stay registered.
@@ -529,7 +526,7 @@ def build_test_client(config: GatewayConfig, *, base_url: str = "http://testserv
         with TestClient(app, base_url=base_url) as test_client:
             yield test_client
     finally:
-        dispose_async_engine(async_engine)
+        dispose_override()
 
 
 @pytest.fixture
