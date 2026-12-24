@@ -62,6 +62,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The runner's own Python 3.14.4 never runs a full garbage collection by itself, so the apps the tests discard
+  # fill the machine's memory and one collection can stop a worker for minutes. uv's builds are newer.
+  UV_PYTHON_PREFERENCE: only-managed
+
 jobs:
   test-unit:
     name: test-unit (${{ matrix.shard }})
@@ -84,6 +89,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-python: true
 
     - name: Install dependencies
       run: |
@@ -122,6 +128,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-python: true
 
     - name: Install dependencies
       run: |
@@ -160,6 +167,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-python: true
 
     - name: Install dependencies
       run: |
@@ -182,6 +190,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-python: true
 
     - name: Install dependencies
       run: uv sync --frozen
