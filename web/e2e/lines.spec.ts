@@ -7,13 +7,13 @@ import { receipt, receiptDetail } from "@/tests/fixtures"
 
 import { authHeaders, gotoRoute, login } from "./helpers"
 import { describeProblems, LINES, lineProblems } from "./lines"
+import { LOOK, picturePath } from "./look"
 
 // A phone, a tablet, a laptop, and a window wider than the content's measure.
 const WIDTHS = [390, 820, 1440, 2200]
 
 // `LOOK=/people pnpm run e2e:look` keeps that one page and saves what it
 // measured as pictures, in both themes (web/design/check.md).
-const LOOK = process.env.LOOK
 
 // Read off the route files, so a page added tomorrow is measured without being
 // listed here. One with a parameter needs a sample below.
@@ -191,9 +191,6 @@ async function painted(page: Page) {
 
 /** Saves the page as it stands, a failed one included: that is worth seeing. */
 async function look(page: Page, name: string) {
-  const folder = LOOK?.replace(/\$$/, "splat")
-    .replaceAll(/\W+/g, "-")
-    .replaceAll(/^-|-$/g, "")
   // `main` scrolls inside the shell, so the window grows to show all of it. Not
   // under a dialog, which would then float in the middle of a tall page.
   const viewport = page.viewportSize()
@@ -212,11 +209,14 @@ async function look(page: Page, name: string) {
     await page.emulateMedia({ colorScheme })
     await painted(page)
     await page.screenshot({
-      path: `look/${folder || "overview"}/${name}-${colorScheme}.png`,
+      path: picturePath(`${name}-${colorScheme}`),
       animations: "disabled",
     })
   }
-  if (viewport && hidden > 0) await page.setViewportSize(viewport)
+  if (viewport && hidden > 0) {
+    await page.setViewportSize(viewport)
+    await painted(page)
+  }
 }
 
 /** Measures what is on screen at every width. */
@@ -229,7 +229,7 @@ async function expectLines(
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 1000 })
     await settle(page, state).finally(
-      () => LOOK && look(page, `${name.replaceAll(/\W+/g, "-")}-${width}`),
+      () => LOOK && look(page, `${name}-${width}`),
     )
     const problems = await lineProblems(page)
     if (problems.length)

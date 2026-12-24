@@ -31,7 +31,8 @@ padded strip makes the reader check a number that answers nothing.
 </KpiStrip>
 ```
 
-- `isEmpty` means **the page has no data in this range**. Every cell shortens together.
+- `isEmpty` means **the page has no data in this range**. Every cell shortens together. Pass
+  no `graphic` then: the strip does not take it away.
 - `value` is a formatted string, from `@/shared/helpers/format`.
 - **`subline` is what the number is measured over, or why it is missing**: `Last 30 days`. When you have
   nothing to say but the label again, change the label.

@@ -22,7 +22,7 @@ LOOK=/people pnpm --dir web exec playwright test --project=lines --grep "lines (
   `web/e2e/lines.spec.ts`, and every state works.
 - `/workspaces` and `/settings` show their rows in the empty and loading pictures too: the rail reads the same address.
 - **Changing a page that exists? Run it first**, then `mv web/look/people web/look/people-before`. The next run
-  writes over the pictures.
+  empties the folder.
 - A page with no sample rows: add them in `web/e2e/lines.setup.ts`.
 - A dialog or a side panel: add it to `OPENED` in `web/e2e/lines.spec.ts`. Its pictures come with
   its route's.
@@ -50,7 +50,7 @@ Answer each from the picture, never from the code. Fix every "no".
 
 **Rows**
 
-7. Is every row one line, with no word broken in the middle?
+7. Are all rows the same height, one line or a uniform two, with no word broken in the middle?
 8. Do numbers align on the right, and does each lane start on one vertical edge?
 9. Is color only on rows that need a person?
 

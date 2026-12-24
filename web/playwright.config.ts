@@ -75,6 +75,7 @@ const screenshotProjects = Object.entries(SCREENSHOT_VIEWPORTS).flatMap(
 )
 
 export default defineConfig({
+  globalSetup: "./e2e/look.ts",
   testDir: "./e2e",
   // otari-ai's layout: snapshots sit beside the spec that takes them, scoped
   // per project. `{platform}` is deliberately absent, so there is one canonical
