@@ -264,9 +264,9 @@ describe("App", () => {
     )
     renderApp(bootstrap({ oauth_providers: ["google"] }))
 
+    await waitFor(() => expect(currentRoute()).toBe("/"))
     await vi.dynamicImportSettled()
     expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
-    expect(currentRoute()).toBe("/")
     expect(screen.queryByText("Checking with the gateway…")).toBeNull()
   })
 
