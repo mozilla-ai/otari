@@ -83,7 +83,7 @@ function TeamHomeReads() {
   const { now, window } = useHomeWindow()
   const hasSessions = useSurfaces()("traces")
   useHomeAccount()
-  useWorkspaces()
+  const workspaces = useWorkspaces().data ?? []
   useSavingsTile(window)
   useTraceCount(
     {
@@ -106,6 +106,10 @@ function TeamHomeReads() {
     window,
     workspaceId: "",
   })
+  // The default limit under People is read once it knows which workspace.
+  useWorkspaceBudgetDefaults(
+    cut === "people" && workspaces.length === 1 ? workspaces[0].id : null,
+  )
   return null
 }
 
