@@ -11,6 +11,7 @@ coverage/
 
 # Playwright E2E
 /test-results/
+/look/
 /playwright-report/
 /blob-report/
 /playwright/.cache/

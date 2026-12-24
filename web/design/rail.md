@@ -1,7 +1,17 @@
 # The rail
 
-The left rail. Never hand-write a row: `rowStyles.ts` owns the classes, and a page adds its route to the nav
-registry.
+The left rail. Never hand-write a row: `rowStyles.ts` owns the classes, and a page adds its route to
+`src/app/nav/registry.ts`:
+
+```text
+Who is the page for?
+ ├── Whoever runs this deployment      -> `DEPLOYMENT_SECTIONS`
+ ├── An organization's owner or admin  -> `ORGANIZATION_NAV_SECTIONS`. Name its `surface`
+ ├── Anyone working in the workspace   -> `BASE_NAV_SECTIONS`
+ └── It is one record of a listed page -> no row. The list's row stays selected
+```
+
+`surface` hides the row where the deployment does not serve that API. Without it, the row opens a page that fails.
 
 One row shell, four states. The 2px left border is **always present** and
 transparent when unselected, so a selection adds no width and nothing shifts.

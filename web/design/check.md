@@ -9,7 +9,7 @@ LOOK=/people pnpm --dir web run e2e:look
 ```
 
 It builds the dashboard, starts a gateway with sample data, opens that one route and writes
-pictures to `web/test-results/look/`: with rows, empty and loading, at 390, 820, 1440 and 2200, in
+pictures to `web/look/<route>/`: with rows, empty and loading, at 390, 820, 1440 and 2200, in
 light and dark. It also runs the line check. `LOOK` is the route as its file spells it, so a
 detail page is `LOOK='/people/$personId'`. It builds once per run; to repeat without a build:
 
@@ -17,9 +17,11 @@ detail page is `LOOK='/people/$personId'`. It builds once per run; to repeat wit
 LOOK=/people pnpm --dir web exec playwright test --project=lines --grep "lines (on a page|in an? )"
 ```
 
-- **Data mocked inside the app shows its rows in every picture**, so empty and loading prove nothing. Give the
-  page a hook in `src/shared/api/`, and answer its address with `page.route` in the spec. With no API at all yet,
-  write a story for each state instead.
+- **Never keep mock data inside the app.** Every picture then shows its rows, so empty and loading prove nothing.
+  Write the real hook in `src/shared/api/`, and answer its address with `page.route` in the spec, even when the API
+  is not built yet.
+- **Changing a page that exists? Run it first**, then `mv web/look/people web/look/people-before`. The next run
+  writes over the pictures.
 - A page with no sample rows: add them in `web/e2e/lines.setup.ts`.
 - A dialog or a side panel: add it to `OPENED` in `web/e2e/lines.spec.ts`. Its pictures come with
   its route's.

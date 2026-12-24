@@ -30,7 +30,7 @@ danger ink only when the state is a failure.
 | Broken, and somebody must act: Failed, Down | `bg-danger` | `text-danger` |
 | Ran out on its own: Expired | `bg-danger` | `text-muted` |
 | Chosen by a person: Off, Disabled, Archived | `bg-text-subtle` | `text-subtle` |
-| Waiting: Starting, Invited | `bg-text-subtle` | `text-subtle` |
+| Not finished: Starting, Invited, Signed up | `bg-text-subtle` | `text-subtle` |
 
 A state a person chose is never red. Nothing is wrong.
 

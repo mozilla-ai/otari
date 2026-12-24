@@ -166,11 +166,12 @@ async function painted(page: Page) {
 
 /** Saves the page as it stands, a failed one included: that is worth seeing. */
 async function look(page: Page, name: string) {
+  const folder = LOOK?.replaceAll(/\W+/g, "-").replaceAll(/^-|-$/g, "")
   for (const colorScheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme })
     await painted(page)
     await page.screenshot({
-      path: `test-results/look/${name}-${colorScheme}.png`,
+      path: `look/${folder || "overview"}/${name}-${colorScheme}.png`,
       animations: "disabled",
     })
   }

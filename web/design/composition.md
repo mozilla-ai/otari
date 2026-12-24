@@ -64,7 +64,7 @@ Put first what is broken, then what it costs, then everything else.
 | It is | Show |
 | --- | --- |
 | Unknown, or this row has none | `—` in `text-subtle` |
-| A real answer that happens to be nothing | The word: `None`, `Never`, `No limit` |
+| A real answer that happens to be nothing | The word: `None`, `Never`, `No limit`. Write it yourself: `formatRelative` says "never" |
 | Zero, and measured | `0` or `$0.00` |
 | Money not known yet | Never `$0.00`. `—`, or leave the lane out |
 | Failed to load | `ErrorBanner`. Never a dash, which reads as "none" |
