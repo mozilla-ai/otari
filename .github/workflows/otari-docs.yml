@@ -220,7 +220,8 @@ jobs:
           REF="refs/heads/${BRANCH}"
           gh auth setup-git
 
-          # The site is staged in an index of its own, as plain files whatever their mode.
+          # The site is staged in an index of its own: exact bytes whatever its .gitattributes say, plain file modes.
+          echo '* -text -filter -ident' > .git/info/attributes
           export GIT_INDEX_FILE="$RUNNER_TEMP/site.index"
           git -c core.fileMode=false --git-dir="$PWD/.git" --work-tree="$PWD/site" -C site add --all --force .
           TREE_SHA=$(git write-tree)
