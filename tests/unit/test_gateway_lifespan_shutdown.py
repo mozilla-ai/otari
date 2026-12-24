@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -74,8 +75,28 @@ async def _absorbs_cancellation() -> None:
         await asyncio.sleep(86400)
 
 
+@pytest_asyncio.fixture
+async def skipped_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Time in this test's loop moves only by what the loop would wait, so a slow machine adds nothing."""
+    loop = cast(Any, asyncio.get_running_loop())
+    now = loop.time()
+    select = loop._selector.select
+
+    def skip(timeout: float | None = None) -> Any:
+        nonlocal now
+        if timeout is None:
+            return select(None)
+        events = select(0)
+        if not events:
+            now += timeout
+        return events
+
+    monkeypatch.setattr(loop, "time", lambda: now)
+    monkeypatch.setattr(loop._selector, "select", skip)
+
+
 @pytest.mark.asyncio
-async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation() -> None:
+async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation(skipped_waits: None) -> None:
     """The regression: shutdown gives up on a refresher instead of hanging."""
     task = asyncio.create_task(_absorbs_cancellation())
     await asyncio.sleep(0)  # let it reach its first await
@@ -93,14 +114,9 @@ async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation() -
         await task
 
 
-@pytest.mark.flaky(reruns=2)
 @pytest.mark.asyncio
-async def test_stop_refreshers_bounds_multiple_stuck_tasks_together() -> None:
-    """Several cancellation-resistant refreshers share one shutdown bound.
-
-    Reruns cover a loaded runner overshooting the wall-clock upper bound, which
-    it has done by a millisecond, not a shutdown that fails to return.
-    """
+async def test_stop_refreshers_bounds_multiple_stuck_tasks_together(skipped_waits: None) -> None:
+    """Several cancellation-resistant refreshers share one shutdown bound."""
     tasks = [asyncio.create_task(_absorbs_cancellation()) for _ in range(2)]
     await asyncio.sleep(0)
 
@@ -123,7 +139,7 @@ async def test_stop_refreshers_allows_no_tasks() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stop_refresher_is_prompt_for_a_well_behaved_refresher() -> None:
+async def test_stop_refresher_is_prompt_for_a_well_behaved_refresher(skipped_waits: None) -> None:
     """The normal path must stay instant; the bound is only a backstop."""
 
     async def cooperative() -> None:
