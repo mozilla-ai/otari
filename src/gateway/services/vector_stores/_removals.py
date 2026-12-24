@@ -46,6 +46,7 @@ from gateway.services.vector_stores._database import (
     tenant_database,
     without_secrets,
 )
+from gateway.services.vector_stores._idle import work_queued
 
 GIVE_UP_AFTER = timedelta(hours=24)
 # Who a record of a removal given up names as having forgotten it: no person did.
@@ -120,6 +121,7 @@ async def stage_file_removal(
             key=str,
         )
         chunk_ids = list(await repos.chunks.ids_for_generations(store.id, file_id, generations))
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=file_id,
@@ -141,6 +143,7 @@ async def stage_store_removal(
     The caller locks the store.
     """
     if store.collection_created or store.embedding_target is not None or store.next_index_version is not None:
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=None,

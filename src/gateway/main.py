@@ -1307,6 +1307,7 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
                 await trace_writer.start()
                 trace_writer_started = True
                 app.state.trace_writer = trace_writer
+            app.state.serves_api = not worker_only
             # After the writers, which a worker acting as a request to the app records its calls through.
             app_workers = _start_lifespan_workers(config, container, app, in_app=True)
             app.state.app_worker_tasks = [task for task, _worker in app_workers]

@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, select, text, update
+from sqlalchemy import create_engine, delete, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -44,6 +44,7 @@ from gateway.services.files import FileBackends
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import VectorStoreCreators, VectorStoreRemovals
 from gateway.services.vector_stores import _removals as _removals_module
+from gateway.services.vector_stores._idle import work_queued
 from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
 from ._lock_waits import until_a_session_waits_on_a_lock
@@ -283,6 +284,36 @@ def test_deleting_a_file_through_the_files_api_removes_it_from_its_stores_and_it
     run_removals_to_the_end(client, fake_db)
     assert fake_db.state.collections[f"otari_{store_id}_v1"] == {}
     assert _leftovers(test_db) == []
+
+
+def test_attaching_a_file_and_removing_it_or_its_store_each_wake_the_idle_workers_once_committed(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    engine = test_db.get_bind()
+    seen: list[tuple[int, int]] = []
+
+    def look() -> None:
+        with Session(engine) as session:
+            jobs, leftovers = (
+                session.execute(select(func.count()).select_from(table)).scalar_one()
+                for table in (VectorStoreJob, VectorStoreLeftover)
+            )
+        seen.append((jobs, leftovers))
+
+    monkeypatch.setattr(work_queued, "raise_", look)
+    store_id, file_id, _ = _attached_file(client, api_key_header, test_db, fake_db)
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+
+    assert seen[0][0] == 1
+    assert [leftovers for _jobs, leftovers in seen] == [0, 1, 2]
 
 
 def test_an_expired_file_leaves_its_stores_when_the_file_sweep_takes_it(

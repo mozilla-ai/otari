@@ -107,7 +107,9 @@ class VectorStoreSettings(BaseModel):
         allow_inf_nan=False,
         description=(
             "How long a process with nothing to do waits before looking again for a queued file or a due removal. "
-            "A first removal can wait this long."
+            "A first removal can wait this long. In a process that serves the API, a shorter wait doubles up to "
+            "30 seconds while no file or removal is unfinished, and goes back to this once one is attached or removed "
+            "through that process."
         ),
     )
     vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(

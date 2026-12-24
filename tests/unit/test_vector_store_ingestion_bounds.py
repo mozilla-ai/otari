@@ -115,6 +115,12 @@ class _NothingToCleanUp:
     async def sweep_kept(self) -> bool:
         return False
 
+    async def any_unfinished(self) -> bool:
+        return False
+
+    async def any_unremoved(self) -> bool:
+        return False
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hangs", ["remove_once", "sweep_kept"])

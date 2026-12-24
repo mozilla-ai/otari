@@ -69,6 +69,7 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
+from gateway.services.vector_stores._idle import IdlePoll, work_queued
 from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
 
 _RESERVED_KEYS = frozenset(
@@ -582,9 +583,17 @@ class VectorStoreIngestion:
 
     @staticmethod
     async def run_workers(
-        build: Callable[[], "VectorStoreIngestion"], *, concurrency: int, poll_interval: float
+        build: Callable[[], "VectorStoreIngestion"],
+        *,
+        concurrency: int,
+        poll_interval: float,
+        longest_wait: float | None = None,
     ) -> None:
         """Each loop waits once before its first look, so the app it serves has finished starting.
+
+        While its queue is empty, a loop's wait doubles from ``poll_interval`` to ``longest_wait``, which is also the
+        longest a job queued by another process waits to be found. One queued by this process ends the wait, and one
+        still to be retried or taken over keeps it at ``poll_interval``.
 
         Cleanup has loops of its own: it waits on tenants' databases, which may never
         answer, and must not hold up a file.
@@ -592,26 +601,37 @@ class VectorStoreIngestion:
         Stopping it raises ``FilesNotHandedBackError`` when a file could not be put back in the queue.
         """
 
-        async def loop(kind: str, step: Callable[[], Awaitable[bool]], idle: float) -> None:
+        async def loop(
+            kind: str,
+            step: Callable[[], Awaitable[bool]],
+            idle: float,
+            unfinished: Callable[[], Awaitable[bool]] | None = None,
+        ) -> None:
             await asyncio.sleep(poll_interval)
+            poll = IdlePoll(idle, idle if unfinished is None or longest_wait is None else longest_wait)
             while True:
+                seen = work_queued.raised
                 try:
                     ran = await step()
+                    if ran or (poll.grows and unfinished is not None and await unfinished()):
+                        poll.start_over()
                 except asyncio.CancelledError:
                     if _being_stopped():
                         raise
                     # A cancelled step is not this loop's stop: ending here would end the loop
                     # silently, since a task group takes it for a stop.
                     logger.warning("Vector store %s was interrupted; retrying in %ss", kind, idle)
+                    poll.start_over()
                     ran = False
                 except Exception:
                     # An escaping error would end this loop and nothing restarts it.
                     logger.warning("Vector store %s failed; retrying in %ss", kind, idle, exc_info=True)
+                    poll.start_over()
                     ran = False
                 if _being_stopped():
                     raise asyncio.CancelledError
                 if not ran:
-                    await asyncio.sleep(idle)
+                    await poll.rest(seen)
 
         # A task group, not gather: gather returns on the first loop to end, leaving another mid-
         # transaction while the app closes its engine.
@@ -622,10 +642,11 @@ class VectorStoreIngestion:
         try:
             async with asyncio.TaskGroup() as group:
                 for _ in range(concurrency):
-                    group.create_task(loop("ingestion", build().run_once, poll_interval))
+                    ingestion = build()
+                    group.create_task(loop("ingestion", ingestion.run_once, poll_interval, ingestion.any_unfinished))
                 cleanup = build()
                 for _ in range(_REMOVAL_LOOPS):
-                    group.create_task(loop("removal", cleanup.remove_once, poll_interval))
+                    group.create_task(loop("removal", cleanup.remove_once, poll_interval, cleanup.any_unremoved))
                 group.create_task(loop("kept chunk cleanup", cleanup.sweep_kept, _KEPT_SWEEP_WAIT))
         except asyncio.CancelledError:
             if not_handed_back:
@@ -677,6 +698,10 @@ class VectorStoreIngestion:
         )
         await self._run(claim)
         return True
+
+    async def any_unfinished(self) -> bool:
+        async with self._tx() as repos:
+            return await repos.jobs.any_unfinished()
 
     @staticmethod
     def _claim_of(job: VectorStoreJob) -> _Claim:
@@ -1395,6 +1420,10 @@ class VectorStoreIngestion:
 
     async def remove_once(self) -> bool:
         return await self._removals.run_one()
+
+    async def any_unremoved(self) -> bool:
+        async with self._tx() as repos:
+            return await repos.leftovers.any_left()
 
     async def sweep_kept(self) -> bool:
         """The job stops being resumable in the same step that picks it, checked under the job's
