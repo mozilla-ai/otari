@@ -91,6 +91,7 @@ test.describe("the rail", () => {
   })
 
   test("reads nothing for a pointer sweeping across it", async ({ page }) => {
+    await page.clock.install()
     await login(page)
     const requests = recordRequests(page)
     await page.goto("/routing")
@@ -102,8 +103,11 @@ test.describe("the rail", () => {
     const first = await rows.first().boundingBox()
     const last = await rows.last().boundingBox()
     if (!first || !last) throw new Error("the rail has no rows")
+    // Stopped, so a slow runner cannot make a crossing look like a rest.
+    await page.clock.pauseAt(new Date(Date.now() + 1_000))
     await page.mouse.move(first.x + 40, first.y - 10)
     await page.mouse.move(last.x + 40, last.y + last.height + 10, { steps: 12 })
+    await page.clock.resume()
     await requests.settle()
     expect(requests.urls.filter((url) => url.includes(API_ROOT))).toEqual([])
   })

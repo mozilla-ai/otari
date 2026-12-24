@@ -221,7 +221,7 @@ function NavRowLink({
   onNavigate: () => void
 }) {
   const recordNavigation = useRecordNavigation()
-  const warmRow = useWarmRow(to)
+  const warmRow = useWarmRow(to, isActive)
 
   return (
     <Link

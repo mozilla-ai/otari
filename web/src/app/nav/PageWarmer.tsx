@@ -18,12 +18,15 @@ import {
 import { PAGE_READS } from "@/app/nav/pageReads"
 import type { NavPath } from "@/app/nav/types"
 import { speculate } from "@/app/speculation"
+import { markWarmed } from "@/shared/api/warmed"
 
 // Below this a pointer is on its way across the rail, not at a row.
 const INTENT_DELAY_MS = 50
 // Long enough for reads that follow from other reads, short enough that a page
 // nobody opened does not go on polling.
 const HOLD_MS = 5_000
+
+const never = () => false
 
 interface WarmRow {
   onPointerEnter: () => void
@@ -38,9 +41,9 @@ const Context = createContext<
 >(null)
 
 /** Handlers for a rail row, so pointing at it reads what its page opens on. */
-export function useWarmRow(to: NavPath): Partial<WarmRow> {
+export function useWarmRow(to: NavPath, isActive = false): Partial<WarmRow> {
   const warm = useContext(Context)
-  if (!warm || !PAGE_READS[to]) return {}
+  if (!warm || isActive || !PAGE_READS[to]) return {}
   const start = () => warm(to, INTENT_DELAY_MS)
   const stop = () => warm(null, 0)
   return {
@@ -74,14 +77,19 @@ export function PageWarmer({ children }: { children: ReactNode }) {
   } | null>(null)
   const intent = useRef<ReturnType<typeof setTimeout>>(undefined)
   const release = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const pressed = useRef<NavPath | null>(null)
   const latest = useRef<NavPath | null>(null)
 
   const warm = useMemo(
     () => (to: NavPath | null, delay: number) => {
+      // A press focuses the link too, which must not put its read off.
+      if (to !== null && pressed.current === to) return
+      pressed.current = delay === 0 ? to : null
       clearTimeout(intent.current)
       const load = to && PAGE_READS[to]
       if (!load) return
       intent.current = setTimeout(() => {
+        pressed.current = null
         latest.current = to
         void speculate(async () => {
           const reads = await load()
@@ -103,9 +111,7 @@ export function PageWarmer({ children }: { children: ReactNode }) {
     [],
   )
 
-  // The app's own cache under a client that only fills gaps: a page read before
-  // shows what is cached and refreshes on opening, so pointing at it asks
-  // nothing.
+  // Shares the app's cache, but reads only what is missing from it.
   const app = useQueryClient()
   const [filler] = useState(
     () =>
@@ -116,10 +122,23 @@ export function PageWarmer({ children }: { children: ReactNode }) {
           ...app.getDefaultOptions(),
           queries: {
             ...app.getDefaultOptions().queries,
-            refetchOnMount: false,
+            refetchOnMount: never,
           },
         },
       }),
+  )
+  useEffect(
+    () =>
+      app.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "observerAdded" &&
+          event.observer.options.refetchOnMount === never &&
+          event.query.state.data === undefined
+        ) {
+          markWarmed(event.query)
+        }
+      }),
+    [app],
   )
 
   return (

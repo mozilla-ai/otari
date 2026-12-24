@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { PageWarmer, useWarmChunks, useWarmRow } from "@/app/nav/PageWarmer"
 import type { NavPath } from "@/app/nav/types"
 import { isSpeculating } from "@/app/speculation"
+import { refetchUnlessWarmed } from "@/shared/api/warmed"
 
 const readKeys = vi.fn(async () => ["key"])
 const readTools = vi.fn(async () => ["tool"])
@@ -100,8 +101,49 @@ it("reads nothing for a row the pointer only crosses", async () => {
 it("reads at once on a press, which a touch opens with", async () => {
   draw()
   fireEvent.pointerDown(screen.getByText("/keys"))
+  // The browser focuses a pressed link.
+  fireEvent.focus(screen.getByText("/keys"))
   await wait(0)
   expect(readKeys).toHaveBeenCalledTimes(1)
+})
+
+it("reads nothing for the row of the page on screen", async () => {
+  function OpenRow() {
+    return <a {...useWarmRow("/keys", true)}>Open page</a>
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <PageWarmer>
+        <OpenRow />
+      </PageWarmer>
+    </QueryClientProvider>,
+  )
+  fireEvent.pointerEnter(screen.getByText("Open page"))
+  await wait(1_000)
+  expect(readKeys).not.toHaveBeenCalled()
+})
+
+it("spares the opened page a second read, and only the page it warmed", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnMount: refetchUnlessWarmed } },
+  })
+  function Page() {
+    useQuery({ queryKey: ["keys"], queryFn: readKeys })
+    useQuery({ queryKey: ["tools"], queryFn: readTools })
+    return null
+  }
+  client.setQueryData(["tools"], ["read by another page just now"])
+  draw(client)
+  fireEvent.pointerEnter(screen.getByText("/keys"))
+  await wait(100)
+  render(
+    <QueryClientProvider client={client}>
+      <Page />
+    </QueryClientProvider>,
+  )
+  await wait(0)
+  expect(readKeys).toHaveBeenCalledTimes(1)
+  expect(readTools).toHaveBeenCalledTimes(1)
 })
 
 it("reads for keyboard focus as it does for the pointer", async () => {
