@@ -365,6 +365,18 @@ def _resolve_file_store(config: GatewayConfig, container: Container) -> FileStor
         return None
 
 
+def _warn_if_files_are_single_node(config: GatewayConfig, advisory_level: int = logging.WARNING) -> None:
+    """The process cannot tell how many replicas run, or whether its disk outlives it."""
+    if not config.files_api_enabled or config.files_backend.strip().lower() != "local":
+        return
+    logger.log(
+        advisory_level,
+        "files_backend is 'local', which is for a single node with a persistent disk: another replica, or this one "
+        "once its disk is replaced, cannot read the files stored in files_local_dir. Set files_backend to 's3' or "
+        "'fsspec', or mount the same directory in every replica.",
+    )
+
+
 def _resolve_trace_content(config: GatewayConfig, container: Container) -> SpanContent:
     """Keys that cannot be built stop the boot while content is kept; with content off the
     deployment starts and says so.
@@ -1264,6 +1276,7 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
         container: Container = app.state.container
         log_writer = create_log_writer(config.log_writer_strategy, container.resolve(UsageSignalPort, None))
         app.state.file_store = _resolve_file_store(config, container)
+        _warn_if_files_are_single_node(config, advisory_level)
         app.state.trace_content = _resolve_trace_content(config, container)
         app.state.provider_files = container.resolve(ProviderFilePort, None)
         await _warn_about_unreclaimed_files(config, app.state.file_store, app.state.provider_files)
