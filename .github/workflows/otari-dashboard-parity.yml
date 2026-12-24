@@ -83,8 +83,7 @@ jobs:
       matrix:
         suite: [flows, lines, docs]
 
-    # Browsers and their system libraries come with the image. Installing them
-    # here downloads some 100 packages from an Ubuntu mirror that is often slow.
+    # Browsers and their system libraries come with the image.
     container:
       image: mcr.microsoft.com/playwright:v${{ needs.playwright.outputs.version }}-noble
       options: --user 1001
