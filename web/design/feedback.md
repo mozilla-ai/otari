@@ -62,7 +62,7 @@ would change what the reader does. Never for how the page works.
 
 `EmptyState` is for a page or band where none was ever created. It says what the thing is and offers
 the page's own create action. It takes `actionLabel` and `onAction`, never a button. No box, no line,
-no illustration. While it shows, hide the toolbar and the numbers: a search over nothing is noise.
+no illustration. The page's own create button stays in its heading row, and both open one dialog. While it shows, hide the toolbar and the numbers: a search over nothing is noise.
 
 ```tsx
 // Correct

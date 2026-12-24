@@ -43,7 +43,7 @@ Anything else                             -> text-body, which you inherit. Write
 | `text-mono-caption` | 13 | Numbers, ids and states in a row |
 | `text-mono-micro` | 11 | Axis ticks |
 | `text-mono-overline` | 11, capitals | A mono label above a group |
-| `text-shell-label`, `text-shell-secondary`, `text-shell-monogram` | 13, 12, 9 | The rail, menus and top bar. Never a page |
+| `text-shell-label`, `text-shell-secondary`, `text-shell-monogram` | 13, 12, 9 | The rail, menus and top bar. Never a page. The 9px is `Avatar`'s two letters, recognized and not read |
 
 **Nothing on a page is larger than its name.** The 30px figure is mono at 400, which is why it does not compete
 with the 28px title. Never make a figure bold.

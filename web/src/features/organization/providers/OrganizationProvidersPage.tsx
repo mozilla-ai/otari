@@ -523,7 +523,7 @@ export function OrganizationProvidersPage() {
   // exit: the dialog keeps its content while it animates out, so clearing on
   // the way out would blank the body in front of the operator. The mutation is
   // inside `KeyForm`, below the key, so a previous refusal's banner goes with
-  // it. See feedback.md, "A draft is fresh on every open and untouched through
+  // it. See dialogs.md, "A draft is fresh on every open and untouched through
   // the exit".
   const openAdd = () => {
     setEditingId(undefined)

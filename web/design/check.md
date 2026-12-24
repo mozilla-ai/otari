@@ -25,6 +25,7 @@ LOOK=/people pnpm --dir web exec playwright test --project=lines --grep "lines (
 - A page with no sample rows: add them in `web/e2e/lines.setup.ts`.
 - A dialog or a side panel: add it to `OPENED` in `web/e2e/lines.spec.ts`. Its pictures come with
   its route's.
+- In a spec, match a heading with `exact: true`: `Alerts` also matches `No alerts yet`.
 - One component in every state: `pnpm --dir web run storybook`.
 
 Open at least four: `with-rows-1440-light`, `with-rows-390-light`, `with-rows-1440-dark` and

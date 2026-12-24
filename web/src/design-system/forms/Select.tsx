@@ -68,7 +68,7 @@ export function Select({
   labelAction?: ReactNode
   /** Shown while nothing is selected. An example, never the label. */
   placeholder?: string
-  /** A form's first field takes this; see feedback.md. Same as `ComboBoxField`'s. */
+  /** A form's first field takes this; see dialogs.md. Same as `ComboBoxField`'s. */
   autoFocus?: boolean
   isRequired?: boolean
   isDisabled?: boolean

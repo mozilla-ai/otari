@@ -200,7 +200,7 @@ export function RoutingPage() {
 
       {/* Mounted while closed so the frame plays its exit with the content
           intact, and keyed on the open counter so the draft is fresh on the way
-          in rather than cleared on the way out. See feedback.md. */}
+          in rather than cleared on the way out. See dialogs.md. */}
       <CreatePolicyDialog
         key={createCount}
         isOpen={isAdding}

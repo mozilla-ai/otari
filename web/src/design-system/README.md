@@ -49,7 +49,7 @@ reloads the page on an internal route, so use the router's), and `Breadcrumbs` (
 ## Adding one
 
 1. Put it in the topic directory named for the `web/design/` file that specifies
-   it. A new topic needs a new file there; `overlays.md` is the most recent one.
+   it. A new topic needs a new file there.
 2. One component per module, named for the file. No barrels, no default exports.
 3. Closed prop unions (`variant`, `size`, `tone`), booleans that read as
    questions (`isDisabled`, `isInvalid`). `className` is for layout and position

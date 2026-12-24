@@ -70,7 +70,7 @@ consequence.
   }}
   heading="Delete API key"
   body={
-    pendingDelete ? `Applications using ${pendingDelete.name} stop working now.` : ""
+    pendingDelete ? `Applications using ${pendingDelete.name} stop working now.` : null
   }
   confirmLabel="Delete permanently"
   isPending={remove.isPending}
@@ -82,8 +82,8 @@ consequence.
 <ConfirmDialog heading="Are you sure?" body="This cannot be undone." confirmLabel="Yes" … />
 ```
 
-- **Hold the row in `pendingDelete`**, `undefined` when closed. `onSuccess` clears it. Guard
-  the body as above, or the dialog reads "undefined" while it closes.
+- **Hold the row in `pendingDelete`**, `undefined` when closed. `onSuccess` clears it. The
+  body is `null` then, because a closed dialog draws nothing.
 - **Reset the mutation on close**, or the next row's dialog opens showing the last row's error.
 - **Its `error` is the only place the failure shows.** The page's `ErrorBanner` leaves this mutation
   out: a message behind the backdrop is one nobody reads.

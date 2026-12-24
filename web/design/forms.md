@@ -52,7 +52,8 @@ error. A filter wears its label beside and never does.
 - **Mark required the same way across a form.** `isRequired` on every field that is, a group included,
   or on none when all of them are. Never type a `*`: the control draws it.
 - `onChange` hands you the value, never an event.
-- `Field` has no `type` for an email or a URL. Use the default, and check the value on submit.
+- `Field` has no `type` for an email or a URL. Use the default, as `FederationRulesDialog` does. Several addresses go in
+  one `TextArea`, as `Invite member` does.
 
 ## Signatures
 
