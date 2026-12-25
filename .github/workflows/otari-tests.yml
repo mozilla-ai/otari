@@ -104,6 +104,8 @@ jobs:
       with:
         files: ./coverage.xml
         flags: unit
+        # The plugins rebuild the report pytest just wrote, which takes 20 seconds.
+        plugins: noop
         fail_ci_if_error: false
 
   test-integration:
@@ -148,6 +150,8 @@ jobs:
       with:
         files: ./coverage.xml
         flags: integration
+        # The plugins rebuild the report pytest just wrote, which takes 20 seconds.
+        plugins: noop
         fail_ci_if_error: false
 
   # The any-search, any-fetch and any-vector libraries test apart from the gateway's suite,
