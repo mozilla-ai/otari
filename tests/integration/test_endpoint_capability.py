@@ -2,7 +2,9 @@
 that is not is refused by name, before anything is sent.
 """
 
+import asyncio
 from collections.abc import Generator, Iterator
+from contextlib import suppress
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +18,7 @@ from gateway.core.error_codes import ERROR_CODE_HEADER, UNSUPPORTED_ENDPOINT
 from gateway.core.run_to_completion import run_to_completion
 from gateway.models.routing import RoutingConfig
 from gateway.services import catalog as selectors
+from gateway.services.budgets import refund_reservation as real_refund
 from gateway.services.provider_kwargs import ResolvedProvider
 
 from .conftest import ALL_KEY_SCOPES, build_test_client, shared_test_config
@@ -290,4 +293,45 @@ def test_the_final_authorization_reads_the_key_allow_list_again(
 
     assert response.status_code == 403, response.text
     assert response.json()["code"] == "model_not_allowed"
+    mock.assert_not_awaited()
+
+
+def test_a_hosted_upstream_without_the_endpoint_is_refused_though_the_name_in_front_has_it(
+    hosted_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    admit = AsyncMock()
+    with (
+        patch("gateway.api.routes._passthrough.serve_on_hosted_provider", _hosted(LLMProvider("ovhcloud"))),
+        patch("gateway.api.routes._passthrough.admit_deployment_paid", admit),
+        patch("gateway.api.routes.audio.atranscription", new_callable=AsyncMock) as mock,
+    ):
+        response = _transcribe(hosted_client, _key(hosted_client, master_key_header, ["openai:*"]), "openai:whisper-1")
+
+    assert response.status_code == 400, response.text
+    assert response.headers[ERROR_CODE_HEADER] == UNSUPPORTED_ENDPOINT
+    admit.assert_not_awaited()
+    mock.assert_not_awaited()
+
+
+def test_a_request_canceled_during_the_hosted_lookup_gives_its_reservation_back(
+    hosted_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    refunds: list[object] = []
+
+    async def refund(db: Any, reservation: Any) -> None:
+        refunds.append(reservation)
+        await real_refund(db, reservation)
+
+    async def canceled(*_args: Any, **_kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    with (
+        patch("gateway.api.routes._passthrough.serve_on_hosted_provider", canceled),
+        patch("gateway.api.routes._passthrough.refund_reservation", refund),
+        patch("gateway.api.routes.audio.atranscription", new_callable=AsyncMock) as mock,
+        suppress(BaseException),
+    ):
+        _transcribe(hosted_client, _key(hosted_client, master_key_header, ["ovhcloud:*"]), _OVH)
+
+    assert len(refunds) == 1
     mock.assert_not_awaited()
