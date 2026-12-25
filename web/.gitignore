@@ -7,6 +7,7 @@ dist/
 *.local
 .vite/
 coverage/
+.vitest/
 *.tsbuildinfo
 
 # Playwright E2E

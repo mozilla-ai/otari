@@ -493,7 +493,7 @@ describe("the layout", () => {
 // from under a primitive, and a size added to a dialog's union with no rule to
 // match. It does not catch a *second* rule for one of these classes added to
 // `globals.css`, because several legitimately live there: the ghost-border
-// family names `.otari-toolbar`, `.otari-table` and `.otari-bulk-bar` beside the
+// family names `.otari-toolbar` and `.otari-table` beside the
 // feature places it also covers, and splitting that decision across two files
 // would cost more than the check is worth.
 describe("the design system's stylesheet dependency", () => {

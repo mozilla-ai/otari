@@ -5,7 +5,6 @@ import {
   describeRefusal,
   findFreeName,
   hostOf,
-  normalizeEndpoint,
   suggestMode,
   toCatalogPick,
 } from "@/features/tools/mcpCatalog"
@@ -14,27 +13,6 @@ import {
   workspaceMcpServer,
   workspaceMcpServerHealth,
 } from "@/tests/fixtures"
-
-describe("normalizeEndpoint", () => {
-  it("reads two spellings of one endpoint as the same", () => {
-    expect(normalizeEndpoint("https://MCP.Example.com/mcp/")).toBe(
-      normalizeEndpoint(" https://mcp.example.com/mcp"),
-    )
-  })
-
-  it("keeps different paths and queries apart", () => {
-    expect(normalizeEndpoint("https://mcp.example.com/a")).not.toBe(
-      normalizeEndpoint("https://mcp.example.com/b"),
-    )
-    expect(normalizeEndpoint("https://mcp.example.com/a?team=1")).not.toBe(
-      normalizeEndpoint("https://mcp.example.com/a?team=2"),
-    )
-  })
-
-  it("falls back to the text of something that is not a URL", () => {
-    expect(normalizeEndpoint(" not a url ")).toBe("not a url")
-  })
-})
 
 describe("findFreeName", () => {
   it("uses the title when no server has it", () => {

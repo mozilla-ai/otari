@@ -33,9 +33,8 @@ A component that needs the transport, a domain formatter or a generated API type
 is an _application_ component. It belongs in `src/shared/components/`, composing
 the primitive from here.
 
-Two directories in `src/shared/components/` look like they belong here and do not. `access/EntitlementGate`
-asks which deployment answered the page, and a design system does not know deployments exist. `deprecated/` is
-on its way out, and no page imports it.
+One directory in `src/shared/components/` looks like it belongs here and does not. `access/EntitlementGate`
+asks which deployment answered the page, and a design system does not know deployments exist.
 
 **The stylesheet follows the same rule.** The `.otari-*` classes these components wear are declared in
 `design-system.css`, never in `globals.css`, and `src/architecture.test.ts` fails when one moves. The app

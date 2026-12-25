@@ -862,56 +862,12 @@
   }
 }
 
-/* The floating bulk bar slides up from the viewport edge; fixed positioning
-   means it never reflows the table it acts on. `--rail-width` is the one
-   variable here that is not a token: the shell publishes it from `data-rail`
-   in `globals.css`, and the fallback below is what a host without a rail gets. */
-.otari-bulk-bar {
-  animation: otari-bulk-bar-in 160ms ease-out;
-  /* Centered on the content, not the viewport: `left-1/2` alone put the bar
-     132px left of the table it belongs to and over the last visible rows.
-     The width goes with it, because a fixed element's `100%` is the viewport
-     too: centered but still viewport-wide, the bar reached back over the rail
-     on a narrow desktop (at 768px with the rail expanded it is 736px wide in a
-     504px pane). The call site's `max-w-3xl` still caps it. */
-  left: calc(50% + var(--rail-width, 0px) / 2);
-  width: calc(100% - var(--rail-width, 0px) - 2rem);
-}
 /* A KPI figure that would overrun its cell shrinks to fit it, and one that
  * fits keeps the role's 30px. Fira Code's figures advance 0.6em, so
  * `--figure-chars` of them fill the cell's content width (the figure's
  * wrapper is the container) at the size below; `KpiCell` sets the count from the value. */
 .otari-kpi-figure {
   font-size: min(1.875rem, calc(100cqi / (var(--figure-chars, 1) * 0.6)));
-}
-
-/* While the bar is up, the end of the page scrolls clear of it: the bar is
- * fixed to the viewport, so nothing in flow makes room for it. The space goes
- * after the content rather than before it, so no row moves when a selection
- * starts, and is sized to the bar and its 16px offset at each width. */
-main:has(.otari-bulk-bar)::after {
-  content: "";
-  display: block;
-  height: 4.5rem;
-}
-@media (max-width: 639px) {
-  main:has(.otari-bulk-bar)::after {
-    height: 8.5rem;
-  }
-}
-/* Animates `translate`, not `transform`: the bar centers itself with Tailwind's
- * `-translate-x-1/2`, which under Tailwind v4 sets the `translate` property, and
- * a `transform` here would compose with it into a -100% offset for the length of
- * the animation, so the bar slid in from half its width to the left. */
-@keyframes otari-bulk-bar-in {
-  from {
-    opacity: 0;
-    translate: -50% 0.5rem;
-  }
-  to {
-    opacity: 1;
-    translate: -50% 0;
-  }
 }
 
 /* The scanning border, for a panel that is waiting on something to arrive.
@@ -1190,9 +1146,6 @@ main:has(.otari-bulk-bar)::after {
   .otari-detail-reveal {
     animation: none;
     grid-template-rows: 1fr;
-  }
-  .otari-bulk-bar {
-    animation: none;
   }
   /* The arc stops where it stands rather than the ring disappearing: the panel
      still reads as the one thing on the sheet that is watching. */

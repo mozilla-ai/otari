@@ -47,7 +47,7 @@ Four values are set once, for everything. Never restate them:
 | [check.md](check.md) | The last step: how to see your page, and what to look for |
 | [layout.md](layout.md) | `PageStack`, `PageIntro`, `Section`, `Band`, `Toolbar`, `SettingsGroup`, side panels |
 | [lines.md](lines.md) | A border, a gap or padding. The answer is nearly always "do not" |
-| [data.md](data.md) | `DataTable`, `TablePagination`, `BulkActionBar` |
+| [data.md](data.md) | `DataTable`, `TablePagination` |
 | [indicators.md](indicators.md) | A status, a tag, a badge: `Dot`, `Chip`, `Badge`, `SeverityMark` |
 | [metrics.md](metrics.md) | `KpiStrip`, `TrendChip`, `SpendMeter`, charts |
 | [actions.md](actions.md) | `Button`, `IconButton`, a create action, copy, refresh |
@@ -77,8 +77,8 @@ Four values are set once, for everything. Never restate them:
 - Icons come from `react-icons/fi`, `size-4`, always `aria-hidden`.
 - **Never write `useMemo`, `useCallback` or `memo`.** The React Compiler does it.
 - **A component's props are its types.** Open the file: these docs say when, not every prop.
-- Never import from `@/shared/components/deprecated/`, and never use HeroUI's `Card`: each puts a
-  box back on a flat page. The replacements are `KpiStrip`, `SettingsGroup` and `Section`.
+- Never use HeroUI's `Card`: it puts a box back on a flat page. The replacements are
+  `KpiStrip`, `SettingsGroup` and `Section`.
 - Data comes from the hooks in `src/shared/api/`, never a raw `fetch`. Filters and page state live in
   the address, through `src/shared/helpers/urlState.ts`.
 

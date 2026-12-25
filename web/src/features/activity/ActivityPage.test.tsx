@@ -773,9 +773,6 @@ describe("ActivityPage", () => {
 
     await screen.findByText("gpt-4o")
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("toolbar", { name: "Bulk actions" }),
-    ).not.toBeInTheDocument()
   })
 
   it("prices the model from a request that carried no cost", async () => {
