@@ -722,13 +722,13 @@ async def run_passthrough(
             )
         except asyncio.CancelledError:
             raise
+        except (HostedAccessDeniedError, CountryNotServedError, UnknownHostedUpstreamError):
+            return None
+        except DATABASE_ERRORS:
+            # Rolling back expires the key this request still reads, so the request ends here.
+            await db.rollback()
+            raise
         except Exception:
-            try:
-                await db.rollback()
-            except DATABASE_ERRORS as rollback_error:
-                logger.warning(
-                    "Could not roll back a failed hosted lookup: %s", describe_database_error(rollback_error)
-                )
             return None
         return resolved if served is None else served
 
@@ -741,6 +741,9 @@ async def run_passthrough(
         try:
             serving = await _serving(resolved)
         except asyncio.CancelledError:
+            await run_to_completion(refund_reservation(db, reservation))
+            raise
+        except DATABASE_ERRORS:
             await run_to_completion(refund_reservation(db, reservation))
             raise
         if serving is None or provider_supports(serving.provider, capability):
