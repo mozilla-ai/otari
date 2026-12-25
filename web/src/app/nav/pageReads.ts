@@ -8,7 +8,14 @@ import type { NavPath } from "@/app/nav/types"
 export const PAGE_READS: Partial<
   Record<NavPath, () => Promise<{ default: ComponentType }>>
 > = {
-  "/": () => import("@/features/home/HomeReads"),
+  "/": async () => {
+    const [reads] = await Promise.all([
+      import("@/features/activityDashboard/DashboardReads"),
+      // Its agents' marks, which are a chunk of their own.
+      import("@/shared/components/marks/BrandMarkGlyph"),
+    ])
+    return reads
+  },
   "/traces": () => import("@/features/traces/SessionsReads"),
   "/people": () => import("@/features/people/PeopleReads"),
   "/guardrails": () => import("@/features/rules/GuardrailsReads"),

@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { useLocation } from "@tanstack/react-router"
-import { render, screen, waitFor, within } from "@testing-library/react"
-import type { ReactElement } from "react"
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useLocation,
+} from "@tanstack/react-router"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import { type ReactElement, useEffect } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { OverviewIndex } from "@/features/overview/OverviewPage"
@@ -232,6 +239,62 @@ describe("the Sessions layout", () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByRole("navigation", SESSIONS_VIEWS)).toBeNull()
     expect(screen.queryByRole("heading", { name: "Traces" })).toBeNull()
+  })
+
+  it.each([
+    ["/", "/traces"],
+    ["/traces", "/"],
+  ])("keeps the page at %s as it is while %s loads", async (from, to) => {
+    mockApi()
+    let mounts = 0
+    function Page() {
+      useEffect(() => {
+        mounts += 1
+      }, [])
+      return <p>the page being left</p>
+    }
+    let arrive = () => {}
+    const loaded = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    const root = createRootRoute({ component: OverviewIndex })
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: from,
+          component: Page,
+        }),
+        createRoute({
+          getParentRoute: () => root,
+          path: to,
+          loader: () => loaded,
+          component: () => <p>the page arrived at</p>,
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [from] }),
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DeploymentProvider value={bootstrap({ surfaces: ALL_SURFACES })}>
+          <RouterProvider router={router as never} />
+        </DeploymentProvider>
+      </QueryClientProvider>,
+    )
+    await screen.findByText("the page being left")
+    const isTraces = () =>
+      screen.queryByRole("heading", { name: "Traces" }) !== null
+
+    act(() => void router.navigate({ to }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(to))
+    await act(async () => {})
+    expect(screen.getByText("the page being left")).toBeInTheDocument()
+    expect(isTraces()).toBe(from === "/traces")
+    expect(mounts).toBe(1)
+
+    await act(async () => arrive())
+    await screen.findByText("the page arrived at")
+    expect(isTraces()).toBe(to === "/traces")
   })
 })
 

@@ -278,7 +278,10 @@ export function useOrganizationSpendCeilings(
  * again, and per organization for the reason `useOrganizationSpendCeilings`
  * gives.
  */
-export function useOwnSpendCeilings(enabled = true) {
+export function useOwnSpendCeilings(
+  enabled = true,
+  refetchInterval: number | false = false,
+) {
   const queryClient = useQueryClient()
   const context = useOrganizationContext().data
   const organizationId = context?.organization?.id
@@ -288,6 +291,7 @@ export function useOwnSpendCeilings(enabled = true) {
       apiFetch<OwnSpendCeilings>("/organizations/me/spend-ceilings/mine"),
     select: (page) => page.data,
     staleTime: 60_000,
+    refetchInterval,
     // Held until the organization is known, so its rows are never cached
     // under no organization at all, and gated on the context as
     // `useOrganizationSpendCeilings` is, for the reason it gives.
@@ -520,7 +524,10 @@ export function useMemberCeilingWriter(surface: "deployment" | "organization") {
  * invalidates the ceilings refreshes this too, and a switch to an
  * organization where the caller is a member does not make the read.
  */
-export function useAllSpendCeilings(enabled = true) {
+export function useAllSpendCeilings(
+  enabled = true,
+  refetchInterval: number | false = false,
+) {
   const queryClient = useQueryClient()
   const context = useOrganizationContext().data
   const organizationId = context?.organization?.id ?? null
@@ -531,6 +538,7 @@ export function useAllSpendCeilings(enabled = true) {
         "/organizations/me/spend-ceilings",
       ),
     staleTime: 60_000,
+    refetchInterval,
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === organizationId ? previous : undefined,
     enabled: () =>

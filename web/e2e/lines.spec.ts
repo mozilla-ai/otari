@@ -4,6 +4,7 @@ import { expect, type Page, type Route, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 import { receipt, receiptDetail } from "@/tests/fixtures"
+import { testActivity } from "@/tests/traceActivity"
 
 import { authHeaders, gotoRoute, login } from "./helpers"
 import { describeProblems, LINES, lineProblems } from "./lines"
@@ -306,6 +307,44 @@ for (const address of [
   test(`${address} signed out`, async ({ page }) => {
     await page.goto(address)
     await expect(page.getByRole("banner")).toContainText("Providers")
+    await expectLines(page, "with rows")
+  })
+}
+
+/** Forty sessions over two days: more than the list opens with. */
+const busy = () => {
+  const now = Date.now()
+  return testActivity({
+    start: now - 30 * 86_400_000,
+    sessions: Array.from({ length: 40 }, (_, n) => ({
+      id: `s${n}`,
+      name: "Move the sign-in form onto the shared field",
+      harness: ["claude-code", "codex", null][n % 3],
+      calls: [0, 1, 2].map((step) => ({
+        at: now - (n + 1) * 70 * 60_000 + step * 60_000,
+        model: ["claude-opus-4-8", "gpt-5.4"][n % 2],
+        task: n % 4 ? `acme/web@${n % 2 ? "main" : "sign-in-form"}` : undefined,
+        cost: 0.2 + (n % 5) / 4,
+        failed: n % 9 === 4 && step === 1,
+      })),
+    })),
+  })
+}
+
+for (const [name, address] of [
+  ["the month", "/"],
+  ["a week of one model", "/?show=7d&model=gpt-5.4"],
+]) {
+  test(`lines around ${name} of a developer's own activity`, async ({
+    page,
+  }) => {
+    const activity = busy()
+    await login(page)
+    await page.route(`**${API_ROOT}/**/traces/activity?**`, (route) =>
+      route.fulfill({ json: activity }),
+    )
+    await gotoRoute(page, address)
+    await expect(page.getByRole("region", { name: "Sessions" })).toBeVisible()
     await expectLines(page, "with rows")
   })
 }
