@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from fastapi import status
 
+from gateway.core.error_codes import KEY_SCOPE_MISSING
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
@@ -13,6 +14,8 @@ from gateway.exceptions import (
     TenancyNotFoundError,
     TenancyValidationError,
 )
+from gateway.exceptions.api_keys_exceptions import scope_challenge
+from gateway.types.key_scope import KeyScope
 
 
 class VectorStoreNotFoundError(TenancyNotFoundError):
@@ -92,12 +95,18 @@ class ConnectionInUseError(TenancyConflictError):
 class FileReadingRequiredError(TenancyForbiddenError):
     """The key may not read files, so it may not attach one where search hands its text back, or search for it."""
 
+    error_code = KEY_SCOPE_MISSING
+    challenge = scope_challenge(KeyScope.FILES_READ)
+
     def __init__(self, action: str = "Attaching a file to a vector store") -> None:
         super().__init__(f"{action} needs a key with the files:read scope.")
 
 
 class InferenceRequiredError(TenancyForbiddenError):
     """The key may not call models, so it may not have a file or a query embedded on its behalf."""
+
+    error_code = KEY_SCOPE_MISSING
+    challenge = scope_challenge(KeyScope.INFERENCE_RUN)
 
     def __init__(self, action: str = "Attaching a file to a vector store") -> None:
         super().__init__(f"{action} needs a key with the inference:run scope.")
