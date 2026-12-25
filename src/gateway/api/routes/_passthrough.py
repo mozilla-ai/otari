@@ -103,7 +103,7 @@ from gateway.services.budgets import (
     refund_reservation,
     reserve_budget,
 )
-from gateway.services.catalog import hide_alias_target
+from gateway.services.catalog import EndpointCapability, hide_alias_target, provider_supports, unsupported_detail
 from gateway.services.inference import (
     DecisionProvider,
     DecisionProviderError,
@@ -399,6 +399,7 @@ async def run_passthrough(
     on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
     rate_limit_checked: bool = False,
     within_request: str | None = None,
+    capability: EndpointCapability | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """``enforce_require_pricing`` is honored only on the resolve-first path; a
     ``reserve_before_resolve`` route skips the gate and serves unpriced.
@@ -409,6 +410,9 @@ async def run_passthrough(
     ``within_request`` is the id of the request this call is a side call of (a
     gateway tool's): its rows join that request's group, and it neither answers
     under an id of its own nor registers as in flight, since that request does both.
+
+    ``capability`` is what the endpoint needs of a provider: a catalog id lands on an offering that
+    has it, and a provider without it is refused.
     """
     request_id = within_request or str(uuid.uuid4())
     if within_request is None:
@@ -697,7 +701,9 @@ async def run_passthrough(
         # The reservation is already held, so refund it before mapping an unresolvable selector to
         # 400.
         try:
-            resolved = resolve_provider_selector(config, model, user_id, workspace_id=workspace_id)
+            resolved = resolve_provider_selector(
+                config, model, user_id, workspace_id=workspace_id, capability=capability
+            )
         except (ValueError, AnyLLMError) as exc:
             await refund_reservation(db, reservation)
             detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
@@ -728,7 +734,9 @@ async def run_passthrough(
             pricing = found_pricing.pricing if found_pricing is not None else None
     else:
         try:
-            resolved = resolve_provider_selector(config, model, user_id, workspace_id=workspace_id)
+            resolved = resolve_provider_selector(
+                config, model, user_id, workspace_id=workspace_id, capability=capability
+            )
         except (ValueError, AnyLLMError) as exc:
             detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
             await _log_rejection(
@@ -893,6 +901,10 @@ async def run_passthrough(
                     raise refused from exc
 
     refused_model = refuse_model(resolved) if refuse_model is not None else None
+    if refused_model is None and capability is not None and not provider_supports(resolved.provider, capability):
+        refused_model = HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=unsupported_detail(resolved.provider, capability)
+        )
     if refused_model is not None:
         raise await _refuse(
             reservation, resolved, refused_model.status_code, str(refused_model.detail), **(refused_model.headers or {})
