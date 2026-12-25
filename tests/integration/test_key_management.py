@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from gateway.auth.models import API_KEY_PREFIX
+from gateway.auth.models import API_KEY_PREFIX, hash_key
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.models.api_keys import APIKey
 from gateway.models.users import User
 
 from .conftest import MODEL_NAME, drain_last_used_bumps
@@ -615,3 +616,21 @@ def test_authorization_header_accepted(client: TestClient, test_config: GatewayC
     assert response.status_code == 200
     data = response.json()
     assert data["key_name"] == "auth-header-test"
+
+
+def test_a_rotation_clears_a_use_recorded_after_it_read_the_key(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    created = client.post(f"{API_ROOT}/keys", json={"key_name": "racing"}, headers=master_key_header).json()
+
+    def use_the_old_secret_then_hash(raw: str) -> str:
+        db_session.execute(update(APIKey).where(APIKey.id == created["id"]).values(last_used_at=datetime.now(UTC)))
+        db_session.commit()
+        return hash_key(raw)
+
+    with patch("gateway.api.routes.keys.hash_key", use_the_old_secret_then_hash):
+        rotated = client.post(f"{API_ROOT}/keys/{created['id']}/rotate", headers=master_key_header)
+
+    assert rotated.status_code == 200
+    state = client.get(f"{API_ROOT}/keys/{created['id']}", headers=master_key_header)
+    assert state.json()["last_used_at"] is None
