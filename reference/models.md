@@ -865,6 +865,8 @@ curl http://localhost:8000/api/v1/models \
   -H "Authorization: Bearer $OTARI_API_KEY"
 ```
 
+A listing read with an API key can be a few seconds old, while the dashboard and the master key read the current state.
+
 The listing has one entry per model, and its `id` is the model's catalog id
 (`z-ai/glm-5.3`, `openai/gpt-4o`), not a `provider:model` selector. Send that id
 as `model` and Otari chooses the provider: it tries the model's offerings best
