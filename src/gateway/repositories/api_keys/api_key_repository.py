@@ -198,8 +198,11 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         result = await self.db.execute(select(APIKey).where(APIKey.key_hash == key_hash))
         return result.scalar_one_or_none()
 
-    async def touch_last_used(self, key_id: str, when: datetime) -> None:
-        await self.db.execute(update(APIKey).where(APIKey.id == key_id).values(last_used_at=when))
+    async def touch_last_used(self, key_id: str, key_hash: str, when: datetime) -> None:
+        """Matching the hash keeps a bump that lands after a rotation from marking the new secret used."""
+        await self.db.execute(
+            update(APIKey).where(APIKey.id == key_id, APIKey.key_hash == key_hash).values(last_used_at=when)
+        )
 
     async def add_declared_if_absent(
         self,
