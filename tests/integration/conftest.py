@@ -44,6 +44,7 @@ from gateway.api.deps import (
     get_membership_listener,
     set_config,
 )
+from gateway.api.routes.models import new_listing_cache
 from gateway.container import build_container
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.db import get_db
@@ -489,6 +490,9 @@ def _refresh_process_state(app: FastAPI, config: GatewayConfig) -> None:
         signup_invite=functools.partial(build_invitation_link, config=config),
     )
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
+    # Holds a task on the loop of the test that built it. Nothing is kept, so a test that changes
+    # something and lists with an API key reads the change; calls in flight still share a build.
+    app.state.models_listing = new_listing_cache(ttl_seconds=0.0)
     install_rate_limits(app, config)
 
 

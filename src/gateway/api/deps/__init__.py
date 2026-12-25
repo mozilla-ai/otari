@@ -74,7 +74,13 @@ from gateway.api.deps.budgets import (
     build_budget_service,
     get_budget_service,
 )
-from gateway.api.deps.catalog import SelectorReindexDep, get_selector_reindex
+from gateway.api.deps.catalog import (
+    ListingServices,
+    SelectorReindexDep,
+    detached_key,
+    get_selector_reindex,
+    listing_services_on,
+)
 from gateway.api.deps.identity import (
     CurrentIdentity,
     DeploymentAdministrationAccessDep,
@@ -1101,6 +1107,7 @@ __all__ = [
     "InvitationLinkDep",
     "InvitationMailLimitDep",
     "InvitationsDep",
+    "ListingServices",
     "MaintenanceModeDep",
     "McpCatalogServiceDep",
     "McpServerRequestServiceDep",
@@ -1243,6 +1250,7 @@ __all__ = [
     "get_search_catalog_caller",
     "get_search_tool_service",
     "get_search_tool_tester",
+    "detached_key",
     "get_selector_reindex",
     "get_session_identity",
     "get_signup_address_port",
@@ -1282,6 +1290,7 @@ __all__ = [
     "is_personal_access_token_request",
     "is_valid_master_key",
     "is_workspace_member",
+    "listing_services_on",
     "misdirected_key_detail",
     "model_provider_port_on",
     "oauth_app_issuer",

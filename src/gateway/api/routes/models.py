@@ -1,7 +1,7 @@
 import uuid
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,9 +10,11 @@ from gateway.api.deps import (
     ModelProviderPortDep,
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
+    detached_key,
     get_config,
     get_db,
     get_session_identity,
+    listing_services_on,
     refuse_access_tokens,
     require_deployment_operator,
     verify_catalog_reader,
@@ -20,6 +22,8 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
+from gateway.core.database import create_session, release_session
+from gateway.core.single_flight import SingleFlightCache
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import User as TenancyUser
@@ -45,7 +49,7 @@ from gateway.services.merged_catalog_service import (
     viewer_organization,
     withheld_as_unadvertised,
 )
-from gateway.services.model_access import is_model_allowed
+from gateway.services.model_access import is_model_allowed, resolve_request_allowlist
 from gateway.services.model_catalog_service import (
     ModelCatalogEntry,
     background_catalog_enabled,
@@ -78,6 +82,15 @@ catalog_router = APIRouter(
 )
 
 SURFACE = Surface("models")
+
+# An API key's listing is kept this long from the start of its build, on every worker. The master key
+# and dashboard sessions are never served from it.
+LISTING_CACHE_TTL_SECONDS = 5.0
+LISTING_CACHE_MAX_ENTRIES = 64
+# Builds are CPU-bound: run together, each finishes later and keeps less of its 5 seconds.
+LISTING_MAX_CONCURRENT_BUILDS = 1
+
+type ListingKey = tuple[str, str | None, uuid.UUID, tuple[str, ...] | None, str | None]
 
 
 class ModelListResponse(BaseModel):
@@ -189,8 +202,11 @@ def _to_metadata_schema(entry: ModelCatalogEntry) -> ModelMetadata:
     )
 
 
-@catalog_router.get("/models", response_model_exclude_none=True, openapi_extra=key_scope(None))
+@catalog_router.get(
+    "/models", response_model=ModelListResponse, response_model_exclude_none=True, openapi_extra=key_scope(None)
+)
 async def list_models(
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
@@ -205,7 +221,7 @@ async def list_models(
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the models a request billed to this workspace may call."),
     ] = None,
-) -> ModelListResponse:
+) -> ModelListResponse | Response:
     """List all available models, one entry per model however many providers serve it.
 
     Each `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a
@@ -232,20 +248,77 @@ async def list_models(
 
     A model a request tries first on the organization's own provider key is marked
     `own_key`, for a caller acting in one workspace.
+
+    A listing read with an API key can be a few seconds old, while the dashboard and the master key read the
+    current state.
     """
-    return ModelListResponse(
-        data=await _listing(
-            db,
-            config,
-            auth,
-            session_identity,
-            model_provider,
-            org_provider_keys,
-            organizations=organizations,
-            provider=provider,
-            workspace_id=workspace_id,
+    api_key = auth[0]
+    if session_identity is not None or api_key is None:
+        # A dashboard session or the master key is an operator reading back its own change.
+        return ModelListResponse(
+            data=await _listing(
+                db,
+                config,
+                auth,
+                session_identity,
+                model_provider,
+                org_provider_keys,
+                organizations=organizations,
+                provider=provider,
+                workspace_id=workspace_id,
+            )
         )
+    # What an API key's listing depends on, none of it taken from the query: the workspace it asks
+    # about is ignored for a key, which lists for its own.
+    allowlist = await resolve_request_allowlist(db, api_key)
+    key: ListingKey = (
+        api_key.id,
+        api_key.user_id,
+        api_key.workspace_id,
+        None if allowlist is None else tuple(allowlist),
+        provider,
     )
+    # The build lists with the allow-list in its key, from values copied before the request's session is
+    # released: a failed release rolls back and expires `api_key`.
+    caller = detached_key(api_key, allowlist)
+
+    async def build() -> bytes:
+        # Its own session: the request's closes when the caller that began the build is done.
+        async with create_session() as session:
+            services = listing_services_on(request, session, config)
+            listed = await _listing(
+                session,
+                config,
+                (caller, False),
+                None,
+                services.model_provider,
+                services.org_provider_keys,
+                organizations=services.organizations,
+                provider=provider,
+            )
+        # Kept as the body it is sent as, so a later call does not encode it again.
+        return ModelListResponse(data=listed).model_dump_json(by_alias=True, exclude_none=True).encode()
+
+    # Authentication has run. Waiting on a shared build must not hold the request's connection.
+    await release_session(db)
+    body = await _listing_cache(request).get(key, build)
+    return Response(content=body, media_type="application/json")
+
+
+def new_listing_cache(ttl_seconds: float = LISTING_CACHE_TTL_SECONDS) -> SingleFlightCache[ListingKey, bytes]:
+    return SingleFlightCache(
+        ttl_seconds=ttl_seconds,
+        max_entries=LISTING_CACHE_MAX_ENTRIES,
+        max_concurrent_builds=LISTING_MAX_CONCURRENT_BUILDS,
+    )
+
+
+def _listing_cache(request: Request) -> SingleFlightCache[ListingKey, bytes]:
+    cache: SingleFlightCache[ListingKey, bytes] | None = getattr(request.app.state, "models_listing", None)
+    if cache is None:
+        cache = new_listing_cache()
+        request.app.state.models_listing = cache
+    return cache
 
 
 async def _listing(
