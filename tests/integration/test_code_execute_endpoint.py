@@ -258,6 +258,7 @@ def test_staging_an_upload_needs_files_read(
     assert resp.status_code == 403, resp.text
     assert "'files:read'" in resp.json()["detail"]
     assert resp.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="files:read"'
+    assert resp.headers["Otari-Error-Code"] == "key_scope_missing"
     assert port.opened == []
 
 
@@ -294,6 +295,7 @@ def test_resuming_a_container_needs_files_read(
     assert resumed.status_code == 403, resumed.text
     assert "'files:read'" in resumed.json()["detail"]
     assert resumed.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="files:read"'
+    assert resumed.headers["Otari-Error-Code"] == "key_scope_missing"
 
 
 def test_an_upload_the_caller_cannot_reach_is_a_400(

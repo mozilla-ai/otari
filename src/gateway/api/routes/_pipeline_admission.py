@@ -68,6 +68,7 @@ from gateway.api.routes._pipeline_types import (
     budget_exhausted_mid_failover_detail,
     domain_error,
     hosted_model_not_offered_detail,
+    scope_refusal_row_due,
     spend_ceiling_refusal,
 )
 from gateway.api.routes._sponsorship import (
@@ -1907,7 +1908,7 @@ async def resolve_request_context(
         # resolving one may create it.
         if (missing := _missing_tool_scope(api_key, declared, config)) is not None:
             # api_key is set here: the master key holds every scope.
-            if api_key is not None and not await throttle_early_rejection(raw_request, str(api_key.user_id)):
+            if api_key is not None and scope_refusal_row_due(api_key_id, missing.scope):
                 await log_gateway_rejection(
                     db=db,
                     log_writer=log_writer,
@@ -1923,6 +1924,7 @@ async def resolve_request_context(
                     request_id=request_id,
                     tags=tags,
                     error_code=missing.error_code,
+                    key_without_user=True,
                 )
             raise domain_error(adapter, missing)
         workspace_id = await resolve_workspace_id(db, api_key)
